@@ -7,13 +7,13 @@ description: "Python coding standards:  portability-first by default, modern-adv
 
 # Python Writing Style
 
-**Version:** 1.10.20260910.0
+**Version:** 1.11.20261129.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-09-10
+- **Last Updated:** 2026-11-29
 - **Scope:** Defines Python coding standards for all Python files in this repository, including modules, scripts, tests, and tooling. Covers style, structure, error handling, testing, and documentation requirements.
 - **Related:** [Repository Copilot Instructions](../copilot-instructions.md)
 
@@ -243,6 +243,7 @@ except json.JSONDecodeError as error:
 ```
 
 - **MUST NOT** swallow errors silently.  If you must continue, **MUST** log at `debug` or `warning` with rationale.
+- When a command documents that it runs every planned step and reports the failures together, an expected failure of one step, such as an `OSError` because the step's program is missing, **MUST** count as a failure of that step, and the command **MUST** still run the later steps and print its summary. Raise a dedicated exception type for that case, and catch only that type, so that a programming error still stops the command.
 - **SHOULD NOT** interpolate an `OSError`-derived exception directly into user-facing output. User-facing output includes CLI output written to stdout/stderr, generated reports, warnings emitted to a user-visible terminal, and any log line intended to be pasted, shared, or quoted verbatim into bug reports, GitHub issues, or chat. For `OSError` and subclasses such as `FileNotFoundError`, `PermissionError`, `IsADirectoryError`, and `NotADirectoryError`, **SHOULD NOT** use `str(error)`, `f"{error}"`, `error.filename`, or `error.filename2` directly in those surfaces, because the default string form and filename attributes can expose absolute local filesystem paths.
 - **SHOULD** report `OSError`-derived failures in user-facing output with the exception class name plus a short human-readable cause derived from `error.strerror`, using a non-`None` fallback because `strerror` may be `None` for some `OSError` instances:
 
