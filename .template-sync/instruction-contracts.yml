@@ -955,7 +955,9 @@ instruction_contracts:
             branch. When the working branch is a task-owned PR head branch, as defined in [Safe
             PR-head placement](.github/copilot-instructions.md#safe-pr-head-placement), the step-7
             push is the placement and needs no separate grant. Otherwise, choose the appropriate
-            placement strategy:
+            placement strategy below. If the unowned PR head is the working branch and the direct
+            placement conditions are unmet, use a separate authorized working branch or wait for
+            owner integration.
           - '- **Default — push to the working branch only.** Cross-branch integration onto the PR
             head is a manual owner action. State in the step-6 reply which branch the commit will
             be pushed to and whether a merge or cherry-pick will be required to make it visible on
@@ -1384,13 +1386,15 @@ instruction_contracts:
           - >-
             A push of a task-owned working branch that is also the PR head branch is ordinary
             placement, not direct PR-head placement. A working branch is task-owned when the PR
-            head is in the same repository and the current task created the branch or the owner
-            explicitly named it as the task's working branch. Ordinary placement needs no separate
-            branch-placement grant. The existing outgoing-commit audit, required-check, and
-            remote-readback rules still apply. Direct PR-head placement is every other update of a
-            PR head branch: commits from a different working branch, or a push to a PR head branch
-            that the task does not own. Branch-placement authority in platform rules applies only
-            to direct PR-head placement.
+            head is in the same repository and either the current task created the branch or the
+            owner explicitly named it as the task's working branch. Ordinary placement needs no
+            separate branch-placement grant. The existing outgoing-commit audit, required-check,
+            and remote-readback rules still apply. Use a non-force update for ordinary placement.
+            If the update is rejected as non-fast-forward or by branch protection, reconcile the
+            head or stop. Direct PR-head placement is every other update of a PR head branch:
+            commits from a different working branch, or a push to a PR head branch that the task
+            does not own. Branch-placement authority in platform rules applies only to direct
+            PR-head placement.
           - >-
             When direct PR-head placement is already authorized, agents MUST apply this procedure before each
             Git or API update. It adds safety checks, not authority. Keep the retained platform's content,
