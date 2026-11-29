@@ -1021,7 +1021,7 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
     unsupported_quote = False
     paragraph_can_continue = False
     list_content_indent: int | None = None
-    in_comment = False
+    comment_kind: Literal["block", "inline"] | None = None
     active_fence: MarkdownFence | None = None
     active_html_end: re.Pattern[str] | None = None
     code_end: tuple[int, int] | None = None
@@ -1029,7 +1029,7 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
         if row < frontmatter_end:
             emit(row)
             continue
-        continued_comment = in_comment
+        continued_comment = comment_kind is not None
         if active_html_end is not None:
             if active_html_end is POLICY_HTML_LITERAL_END and POLICY_HTML_TEXTAREA_END.search(line):
                 emit(row, POLICY_HTML_AMBIGUITY_PREFIX + line, mark="ambiguous_html")
@@ -1050,7 +1050,7 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                 emit(row)
                 continue
             active_fence = None
-        if not in_comment and code_end is None:
+        if comment_kind is None and code_end is None:
             if POLICY_HTML_AMBIGUOUS_START.match(line):
                 # These starts differ between CommonMark 0.31.2 and GFM 0.29.
                 # Keep document-level uncertainty visible even outside a section.
@@ -1193,7 +1193,7 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                 emit(row)
                 continue
         visible: list[str] = []
-        elided_comment = in_comment
+        elided_comment = comment_kind is not None
         row_marked = False
         column = 0
         while column < len(line):
@@ -1204,13 +1204,14 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                 visible.append(line[column : code_end[1]])
                 column = code_end[1]
                 code_end = None
-            elif in_comment:
+            elif comment_kind is not None:
                 end = line.find("-->", column)
                 if end == -1:
                     break
                 column = end + 3
-                in_comment = False
-                if not anchor_view and line[column:].strip(" \t"):
+                block_tail = comment_kind == "block"
+                comment_kind = None
+                if (block_tail or not anchor_view) and line[column:].strip(" \t"):
                     visible.append("[unsupported comment tail] " + line)
                     row_marked = True
                     break
@@ -1260,25 +1261,28 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                         visible.append(line[column : end + 3])
                     column = end + 3
                     continue
-                in_comment = end == -1
-                column = column + 4 if in_comment else end + 3
+                if end == -1:
+                    comment_kind = "block" if block_comment else "inline"
+                    column += 4
+                else:
+                    column = end + 3
             else:
                 visible.append(line[column])
                 column += 1
         live_source = "".join(visible)
         observed = live_source.strip(" \t")
-        trailing_spaces = re.search(r" {2,}$", line)
+        trailing_spaces = len(line) - len(line.rstrip(" "))
         if (
             observed
-            and trailing_spaces is not None
+            and trailing_spaces >= 2
             and code_end is None
-            and not in_comment
+            and comment_kind is None
             and not is_policy_heading(line)
             and not observed.startswith("|")
         ):
             # Keep physical endings until the paragraph parser can distinguish
             # a hard break from harmless block-final padding.
-            observed += trailing_spaces.group()
+            observed += " " * trailing_spaces
         if elided_comment and (
             (is_policy_heading(observed) and not is_policy_heading(line))
             or (starts_policy_list(observed) and not starts_policy_list(line))
@@ -1298,13 +1302,13 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                 or re.match(r"^ {0,3}<!--", line)
                 or re.fullmatch(r"(?:[-+*]|[0-9]{1,9}[.)])[ \t]*", observed)
             )
-        elif not continued_comment and not in_comment:
+        elif not continued_comment and comment_kind is None:
             paragraph_can_continue = False
     return result
 
 
 def operative_markdown_lines(text: str) -> list[str]:
-    """Return the section check's live Markdown and diagnostic rows."""
+    """Return section rows from the reader shared by headings and structural phrases."""
     return [row.value or "" for row in read_policy_source(text)]
 
 
@@ -1314,8 +1318,11 @@ def plain_phrase_heading(value: str) -> str:
         return ""
     if any(character in value for character in "<[]|"):
         return ""
-    body = value.lstrip("#")
-    return re.sub(r"[ \t]+#+[ \t]*$", "", body).strip(" \t")
+    body = value.lstrip("#").rstrip(" \t")
+    before_hashes = body.rstrip("#")
+    if before_hashes.endswith((" ", "\t")):
+        body = before_hashes
+    return body.strip(" \t")
 
 
 def fill_plain_phrase_run(run: list[PolicySourceRow], output: list[str]) -> None:

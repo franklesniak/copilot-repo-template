@@ -1397,7 +1397,9 @@ def test_required_heading_and_phrase_use_distinct_inputs(
         "> ```\n> ## Required\n> garden notes\n> ```\n",
         "- Item <!-- open\n\n## Required\n\ngarden notes\n-->\n",
         "---\n## Required\ngarden notes\n---\n",
+        "\ufeff---\n## Required\ngarden notes\n---\n",
         "<search>\n\n## Required\n\ngarden notes\n",
+        "<script></textarea>\n\n## Required\n\ngarden notes\n",
     ],
 )
 def test_required_anchors_reject_non_live_sources(
@@ -1416,6 +1418,82 @@ def test_required_anchors_reject_non_live_sources(
     assert result.returncode == 1, result.stdout + result.stderr
     assert "CLAUDE.md: missing required heading: ## Required" in result.stdout
     assert "CLAUDE.md: missing required phrase: garden notes" in result.stdout
+
+
+@pytest.mark.parametrize("live_control", [False, True])
+def test_leading_frontmatter_is_inert_for_all_required_checks(
+    tmp_path: Path, live_control: bool
+) -> None:
+    """Wait for live heading, phrase and section rows outside a complete header."""
+    heading = "## Loose anchor"
+    phrase = "Deliberate garden notes."
+    section = _scoped_policy()
+    required_text = heading + "\n\n" + phrase + "\n\n" + _render_section(section)
+    document = "---\n<script></textarea>\n\n" + required_text + "---\n"
+    if live_control:
+        document += "\n" + required_text
+
+    contracts = _contracts(required_headings=[heading], required_phrases=[phrase])
+    contracts["instruction_contracts"][0]["required_sections"] = [section]
+    _write_common_contract_repo(tmp_path, contracts)
+    _write_text(tmp_path, "CLAUDE.md", document)
+    result = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert result.returncode == int(not live_control), result.stdout + result.stderr
+    for finding in (
+        f"CLAUDE.md: missing required heading: {heading}",
+        f"CLAUDE.md: missing required phrase: {phrase}",
+        "CLAUDE.md: missing required section content:",
+    ):
+        assert (finding in result.stdout) is not live_control
+
+
+def test_multiline_block_comment_close_cannot_supply_a_phrase(
+    anchor_validator: Any, tmp_path: Path
+) -> None:
+    """A physical blank inside the HTML block cannot expose its closing row."""
+    document = "## Required\n\n<!--\ninside\n\n--> garden notes\n"
+    rows = anchor_validator.read_policy_source(document, anchor_view=True)
+    assert rows[-1].line_number == 6
+    assert rows[-1].source == "--> garden notes"
+    assert rows[-1].mark == "unsupported"
+    _, phrases = anchor_validator.required_anchor_inputs(document)
+    assert "garden notes" not in phrases
+
+    _write_common_contract_repo(
+        tmp_path, _contracts(required_headings=["## Required"], required_phrases=["garden notes"])
+    )
+    _write_text(tmp_path, "CLAUDE.md", document)
+    result = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "CLAUDE.md: missing required phrase: garden notes" in result.stdout
+    assert "CLAUDE.md: missing required heading:" not in result.stdout
+
+
+@pytest.mark.parametrize("reader", ["heading", "source"])
+def test_required_anchor_suffix_scans_handle_long_internal_space(reader: str) -> None:
+    """Exercise terminal syntax checks on a large nonterminal run of ASCII spaces."""
+    program = r"""
+import sys
+sys.path.insert(0, sys.argv[1])
+from instruction_contract_core import plain_phrase_heading, required_anchor_inputs
+
+spaces = " " * 200_000
+if sys.argv[2] == "heading":
+    assert plain_phrase_heading("# " + spaces + "garden notes") == "garden notes"
+else:
+    source = "Garden " + spaces + "notes"
+    assert required_anchor_inputs(source + "\n") == (source, source)
+print("Long internal space accepted")
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", program, str(CORE_PATH.parent), reader],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout == "Long internal space accepted\n"
 
 
 @pytest.mark.parametrize(
@@ -5343,7 +5421,7 @@ def test_comment_structure_oracle_detects_removed_guard(tmp_path: Path, kind: st
         original = 'if block_comment and end != -1 and line[end + 3 :].strip(" \\t"):'
         replacement = "if False:"
     elif kind == "wrapped-tail":
-        original = 'if not anchor_view and line[column:].strip(" \\t"):'
+        original = 'if (block_tail or not anchor_view) and line[column:].strip(" \\t"):'
         replacement = "if False:"
     else:
         original = "if elided_comment and ("
