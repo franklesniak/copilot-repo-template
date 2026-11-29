@@ -1489,6 +1489,59 @@ def test_required_anchors_qualify_wrapped_inline_comments(
     ) is not phrase_available
 
 
+@pytest.mark.parametrize("block", ["> ", "<div> ", "- ", "[^note]: ", ""])
+def test_inline_comment_close_does_not_hide_container_prefix(
+    anchor_validator: Any, tmp_path: Path, block: str
+) -> None:
+    """Only a genuine plain closing-row tail may supply a structural phrase."""
+    document = f"- Item <!-- open\n\n{block}--> garden notes\n"
+    rows = anchor_validator.read_policy_source(document, anchor_view=True)
+    assert rows[2].source == f"{block}--> garden notes"
+    assert rows[2].mark == ("unsupported" if block else None)
+    assert "## Required" not in anchor_validator.required_anchor_inputs(document)[0]
+    assert ("garden notes" in anchor_validator.required_anchor_inputs(document)[1]) is not bool(
+        block
+    )
+    _write_common_contract_repo(tmp_path, _contracts(required_phrases=["garden notes"]))
+    _write_text(tmp_path, "CLAUDE.md", document)
+    result = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert result.returncode == int(bool(block)), result.stdout + result.stderr
+    assert ("CLAUDE.md: missing required phrase: garden notes" in result.stdout) is bool(block)
+
+
+def test_footnote_definition_interrupts_wrapped_inline_comment(
+    anchor_validator: Any, tmp_path: Path
+) -> None:
+    """Footnote syntax remains its own source when it appears after an opener."""
+    document = "Reference [^note].\n\nBefore <!-- open\n[^note]: --> garden notes\n"
+    rows = anchor_validator.read_policy_source(document, anchor_view=True)
+    assert rows[2].mark == "unsupported"
+    assert rows[3].value == "[^note]: --> garden notes"
+    assert "garden notes" not in anchor_validator.required_anchor_inputs(document)[1]
+    _write_common_contract_repo(tmp_path, _contracts(required_phrases=["garden notes"]))
+    _write_text(tmp_path, "CLAUDE.md", document)
+    result = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "CLAUDE.md: missing required phrase: garden notes" in result.stdout
+
+
+@pytest.mark.parametrize("header", ["Before <!-- open | other", "Before <!-- open"])
+def test_table_separator_interrupts_inline_only_with_header(
+    anchor_validator: Any, tmp_path: Path, header: str
+) -> None:
+    """Differentiate a GFM table from a separator-like row inside a live comment."""
+    document = f"{header}\n|---|---|\n--> garden notes\n"
+    rows = anchor_validator.read_policy_source(document, anchor_view=True)
+    assert rows[0].mark == ("unsupported" if "|" in header else None)
+    assert (rows[1].value == "|---|---|") is ("|" in header)
+    assert "garden notes" not in anchor_validator.required_anchor_inputs(document)[1]
+    _write_common_contract_repo(tmp_path, _contracts(required_phrases=["garden notes"]))
+    _write_text(tmp_path, "CLAUDE.md", document)
+    result = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "CLAUDE.md: missing required phrase: garden notes" in result.stdout
+
+
 @pytest.mark.parametrize("live_control", [False, True])
 def test_leading_frontmatter_is_inert_for_all_required_checks(
     tmp_path: Path, live_control: bool

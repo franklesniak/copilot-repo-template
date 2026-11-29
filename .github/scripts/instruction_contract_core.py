@@ -997,6 +997,38 @@ def leading_policy_frontmatter_end(lines: list[str]) -> int:
     return 0
 
 
+def policy_table_interrupts_inline(line: str, previous: str) -> bool:
+    """Recognize a table separator paired with an apparent source header."""
+    if "|" not in line or "|" not in previous or line.startswith(("    ", "\t")):
+        return False
+
+    def cells(row: str) -> list[str]:
+        content = row.strip(" \t").removeprefix("|")
+        if content.endswith("|") and not content.endswith("\\|"):
+            content = content[:-1]
+        return re.split(r"(?<!\\)\|", content)
+
+    delimiters = cells(line)
+    return len(delimiters) == len(cells(previous)) and all(
+        re.fullmatch(r":?-+:?", cell.strip(" \t")) is not None for cell in delimiters
+    )
+
+
+def policy_inline_block_boundary(line: str, previous: str) -> bool:
+    """Recognize source rows that interrupt a plain paragraph's inline markup."""
+    return (
+        not line.strip(" \t")
+        or is_policy_heading(line)
+        or starts_policy_list(line)
+        or is_policy_thematic_break(line)
+        or re.match(r"^ {0,3}(?:>|<!--|=+[ \t]*$|\[\^[^\] \t]+\]:)", line) is not None
+        or parse_markdown_fence_open(line, MARKDOWN_FENCE_CONTEXT) is not None
+        or policy_html_block_end(line, paragraph_can_continue=True) is not None
+        or POLICY_HTML_AMBIGUOUS_START.match(line) is not None
+        or policy_table_interrupts_inline(line, previous)
+    )
+
+
 def policy_inline_comment_closers(lines: list[str]) -> tuple[list[bool], int]:
     """Index possible wrapped closes without rescanning the remaining document."""
     within_paragraph = [False] * len(lines)
@@ -1008,16 +1040,7 @@ def policy_inline_comment_closers(lines: list[str]) -> tuple[list[bool], int]:
         close = line.find("-->")
         if close >= 0 and last_close == -1:
             last_close = row
-        if (
-            not line.strip(" \t")
-            or is_policy_heading(line)
-            or starts_policy_list(line)
-            or is_policy_thematic_break(line)
-            or re.match(r"^ {0,3}(?:>|<!--|=+[ \t]*$)", line) is not None
-            or parse_markdown_fence_open(line, MARKDOWN_FENCE_CONTEXT) is not None
-            or policy_html_block_end(line, paragraph_can_continue=True) is not None
-            or POLICY_HTML_AMBIGUOUS_START.match(line) is not None
-        ):
+        if policy_inline_block_boundary(line, lines[row - 1] if row else ""):
             next_close = False
         elif close >= 0:
             next_close = close == 0 or line[close - 1] != "-"
@@ -1248,7 +1271,11 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                 column = end + 3
                 block_tail = comment_kind == "block"
                 comment_kind = None
-                if (block_tail or not anchor_view) and line[column:].strip(" \t"):
+                if line[column:].strip(" \t") and (
+                    block_tail
+                    or not anchor_view
+                    or policy_inline_block_boundary(line, lines[row - 1] if row else "")
+                ):
                     visible.append("[unsupported comment tail] " + line)
                     row_marked = True
                     break
