@@ -2461,20 +2461,35 @@ def test_materialized_no_baseline_profile_rejects_removed_json_baseline_guards(
 
 
 @pytest.mark.upstream_template_only
-def test_materialized_json_yaml_guides_retain_local_navigation(tmp_path: Path) -> None:
-    """Retained baseline JSON and YAML guides keep their companion links."""
+@pytest.mark.parametrize("include_json", [True, False], ids=["json-present", "json-omitted"])
+def test_materialized_json_yaml_guides_retain_local_navigation(
+    tmp_path: Path, include_json: bool
+) -> None:
+    """The materialized YAML guide links only to retained companion guides."""
+    modules = ("baseline", "agent-instructions", "yaml")
+    if include_json:
+        modules += ("json",)
     target_root = materialize_module_fixture(
         tmp_path,
-        ("baseline", "agent-instructions", "json", "yaml"),
+        modules,
         authorize_protected_files=True,
     )
-    json_guide = read_file(target_root / ".github/instructions/json.instructions.md")
+    json_guide_path = target_root / ".github/instructions/json.instructions.md"
     yaml_guide = read_file(target_root / ".github/instructions/yaml.instructions.md")
 
-    assert "[YAML Writing Style](./yaml.instructions.md)" in json_guide
-    assert "[JSON Writing Style](./json.instructions.md)" in yaml_guide
-    assert json_guide.count("[`.gitattributes` Rules](./gitattributes.instructions.md)") == 3
+    assert yaml_guide.count("- **Related:** [Repository Copilot Instructions]") == 1
     assert "[`.gitattributes` Rules](./gitattributes.instructions.md)" in yaml_guide
+    assert json_guide_path.is_file() == include_json
+    if not include_json:
+        assert "json.instructions.md" not in yaml_guide
+        assert "**Related JSON guidance:**" not in yaml_guide
+        assert "json-reference-only" not in yaml_guide
+        return
+
+    json_guide = read_file(json_guide_path)
+    assert "[JSON Writing Style](./json.instructions.md)" in yaml_guide
+    assert "[YAML Writing Style](./yaml.instructions.md)" in json_guide
+    assert json_guide.count("[`.gitattributes` Rules](./gitattributes.instructions.md)") == 3
     assert "Files **MUST** end with a single newline" in json_guide
 
 
