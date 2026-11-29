@@ -89,9 +89,11 @@ def test_quote_state_oracle_detects_removed_boundary_guard(tmp_path: Path, kind:
         guard = (
             "                    quoted_paragraph_can_continue = False\n"
             "                    quoted_paragraph_depth = 0\n"
-            '                    result.append("[unsupported list code] " + line)'
+            '                    emit(row, "[unsupported list code] " + line, mark="unsupported")'
         )
-        replacement = '                    result.append("[unsupported list code] " + line)'
+        replacement = (
+            '                    emit(row, "[unsupported list code] " + line, mark="unsupported")'
+        )
     _write_scoped_repo(root, section, original)
     if kind == "list-sibling":
         _waive_reported_inventory(root, "paragraphs")
@@ -1266,6 +1268,436 @@ def _run_validator(repo_root: Path, *extra_args: str) -> subprocess.CompletedPro
         capture_output=True,
         text=True,
     )
+
+
+@pytest.fixture
+def anchor_validator(monkeypatch: Any) -> Any:
+    """Load the same validator core used by the public entry points."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    return importlib.import_module("instruction_contract_core")
+
+
+@pytest.mark.parametrize(
+    ("text", "phrase", "phrase_rows"),
+    [
+        ("garden notes\n", "garden notes", ["garden notes"]),
+        (
+            "Read **garden notes** and `garden notes`.\n",
+            "garden notes",
+            [
+                "Read **garden notes** and `garden notes`.",
+            ],
+        ),
+        ("First row\n  garden notes\n", "garden notes", ["First row", "  garden notes"]),
+        ("  garden notes\ncontinued\n", "garden notes", ["", ""]),
+        ("\tgarden notes\n", "garden notes", [""]),
+        ("garden notes\n    continuation\n", "garden notes", ["", ""]),
+        ("garden\u2028notes\n", "garden\u2028notes", ["garden\u2028notes"]),
+        ("garden notes\n====\n", "garden notes", ["garden notes", ""]),
+        ("garden notes\n---\n", "garden notes", ["garden notes", ""]),
+        ("| a |\n| - |\n\ngarden notes\n", "garden notes", ["", "", "", "garden notes"]),
+        ("- item\n\ngarden notes\n", "garden notes", ["", "", "garden notes"]),
+        ("[^id]: footnote\n\ngarden notes\n", "garden notes", ["", "", "garden notes"]),
+        ("<!-- closed -->\n\ngarden notes\n", "garden notes", ["", "", "garden notes"]),
+        ("garden <!-- concealed -->notes\n", "garden notes", ["garden notes"]),
+        ("Before <!-- concealed\ngarden notes --> After\n", "garden notes", ["Before ", " After"]),
+        ("garden notes\n<!-- hidden -->\ncontinuation\n", "garden notes", ["", "", ""]),
+        ("garden notes\ncontinued < text\n", "garden notes", ["", ""]),
+        ("garden notes\ncontinued [ text\n", "garden notes", ["", ""]),
+        ("garden notes\ncontinued ] text\n", "garden notes", ["", ""]),
+        ("garden notes\ncontinued | text\n", "garden notes", ["", ""]),
+        ("\n    garden notes\n", "garden notes", ["", ""]),
+    ],
+)
+def test_required_phrase_structural_runs(
+    anchor_validator: Any, tmp_path: Path, text: str, phrase: str, phrase_rows: list[str]
+) -> None:
+    """Verify provider rows and the public phrase-only contract independently."""
+    _heading_text, phrase_text = anchor_validator.required_anchor_inputs(text)
+    assert phrase_text == "\n".join(phrase_rows)
+    _write_common_contract_repo(tmp_path, _contracts(required_phrases=[phrase]))
+    _write_text(tmp_path, "CLAUDE.md", text)
+    result = _run_validator(tmp_path, "--mode", "upstream-template")
+    accepted = phrase in "\n".join(phrase_rows)
+    assert result.returncode == int(not accepted), result.stdout + result.stderr
+    assert (f"CLAUDE.md: missing required phrase: {phrase}" in result.stdout) is not accepted
+
+
+@pytest.mark.parametrize(
+    ("source", "required_heading", "phrase", "phrase_value"),
+    [
+        ('## "garden notes"', '## "garden notes"', "garden notes", '"garden notes"'),
+        (
+            "## Intro (garden notes)",
+            "## Intro (garden notes)",
+            "garden notes",
+            "Intro (garden notes)",
+        ),
+        (
+            '## Topic [label](dest "garden notes")',
+            '## Topic [label](dest "garden notes")',
+            "garden notes",
+            "",
+        ),
+        (
+            "## Topic [label](dest (garden notes))",
+            "## Topic [label](dest (garden notes))",
+            "garden notes",
+            "",
+        ),
+        ("##\tgarden notes ###\t", "##\tgarden notes ###", "garden notes", "garden notes"),
+        (
+            "## **garden notes** and `garden notes`# ",
+            "## **garden notes** and `garden notes`#",
+            "garden notes",
+            "**garden notes** and `garden notes`#",
+        ),
+        ("  ## garden notes", "## garden notes", "garden notes", ""),
+        ("Plain legacy alias", "Plain legacy alias", "legacy alias", "Plain legacy alias"),
+        (
+            "## Protected Instruction Files",
+            "## Protected Instruction Files",
+            "Protected Instruction Files",
+            "Protected Instruction Files",
+        ),
+    ],
+)
+def test_required_heading_and_phrase_use_distinct_inputs(
+    anchor_validator: Any,
+    tmp_path: Path,
+    source: str,
+    required_heading: str,
+    phrase: str,
+    phrase_value: str,
+) -> None:
+    """Retain exact legacy heading matching and independently qualified phrase text."""
+    text = source + "\n"
+    headings, phrases = anchor_validator.required_anchor_inputs(text)
+    assert headings == source
+    assert phrases == phrase_value
+    _write_common_contract_repo(
+        tmp_path,
+        _contracts(required_headings=[required_heading], required_phrases=[phrase]),
+    )
+    _write_text(tmp_path, "CLAUDE.md", text)
+    result = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert "missing required heading:" not in result.stdout
+    assert result.returncode == int(not phrase_value), result.stdout + result.stderr
+    assert (f"CLAUDE.md: missing required phrase: {phrase}" in result.stdout) is not bool(
+        phrase_value
+    )
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        "<!--\n## Required\n\ngarden notes\n-->\n",
+        "<div>\n## Required\ngarden notes\n</div>\n",
+        "Outside\n\n    ## Required\n    garden notes\n",
+        "> ```\n> ## Required\n> garden notes\n> ```\n",
+        "- Item <!-- open\n\n## Required\n\ngarden notes\n-->\n",
+        "---\n## Required\ngarden notes\n---\n",
+        "<search>\n\n## Required\n\ngarden notes\n",
+    ],
+)
+def test_required_anchors_reject_non_live_sources(
+    anchor_validator: Any, tmp_path: Path, document: str
+) -> None:
+    """A loose-only contract rejects hidden sources without a section failure."""
+    headings, phrases = anchor_validator.required_anchor_inputs(document)
+    assert not anchor_validator.heading_is_present(headings, "## Required")
+    assert "garden notes" not in phrases
+    _write_common_contract_repo(
+        tmp_path,
+        _contracts(required_headings=["## Required"], required_phrases=["garden notes"]),
+    )
+    _write_text(tmp_path, "CLAUDE.md", document)
+    result = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "CLAUDE.md: missing required heading: ## Required" in result.stdout
+    assert "CLAUDE.md: missing required phrase: garden notes" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "literal",
+    ["[unsupported nested policy]", "[unsupported inline comment]", "[unsupported HTML grammar]"],
+)
+def test_anchor_reader_keeps_literal_diagnostics_unmarked(
+    anchor_validator: Any, literal: str
+) -> None:
+    """Only an actual parser mark may remove an otherwise live heading source."""
+    text = f"{literal} literal text\n\n- list\n    ## Nested\n"
+    records = anchor_validator.read_policy_source(text, anchor_view=True)
+    assert records[0].source == records[0].value == f"{literal} literal text"
+    assert records[0].mark is None
+    assert records[-1].source == "    ## Nested"
+    assert records[-1].mark == "unsupported"
+    headings, phrases = anchor_validator.required_anchor_inputs(text)
+    assert headings.startswith(f"{literal} literal text\n")
+    assert "literal text" not in phrases
+    assert "## Nested" not in headings
+
+
+@pytest.mark.parametrize(
+    ("document", "live_rows", "present"),
+    [
+        (
+            "## Required\n\nBefore <!-- garden notes --> after.\n",
+            ["## Required", "", "Before  after."],
+            False,
+        ),
+        (
+            "## Required\n\nBefore <!--\ngarden notes --> after.\n",
+            ["## Required", "", "Before ", " after."],
+            False,
+        ),
+        (
+            "## Required\n\n- Before <!-- open\n\nhidden\n--> after.\n\nLive garden notes.\n",
+            ["## Required", "", "- Before ", "", "", " after.", "", "Live garden notes."],
+            True,
+        ),
+        (
+            "## Required\n\nBefore <!-- hidden --> garden notes.\n",
+            ["## Required", "", "Before  garden notes."],
+            True,
+        ),
+    ],
+)
+def test_anchor_reader_comment_prefilter_and_native_anchors(
+    anchor_validator: Any,
+    tmp_path: Path,
+    document: str,
+    live_rows: list[str],
+    present: bool,
+) -> None:
+    """Test live adjacent text separately from the structural paragraph filter."""
+    rows = anchor_validator.read_policy_source(document, anchor_view=True)
+    assert [row.line_number for row in rows] == list(range(1, len(live_rows) + 1))
+    assert [row.source for row in rows] == document.split("\n")[:-1]
+    assert [row.value or "" for row in rows] == live_rows
+    assert [row.mark for row in rows] == [None] * len(live_rows)
+    _write_common_contract_repo(
+        tmp_path,
+        _contracts(required_headings=["## Required"], required_phrases=["garden notes"]),
+    )
+    _write_text(tmp_path, "CLAUDE.md", document)
+    result = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert result.returncode == int(not present), result.stdout + result.stderr
+    assert "missing required heading:" not in result.stdout
+    assert ("CLAUDE.md: missing required phrase: garden notes" in result.stdout) is not present
+
+
+@pytest.mark.parametrize(
+    ("mutation", "expected", "mutant_expected"),
+    [("heading", 0, 1), ("phrase", 1, 0), ("fences-only", 1, 0)],
+)
+def test_native_required_anchor_inputs_detect_disconnected_checks(
+    tmp_path: Path, mutation: str, expected: int, mutant_expected: int
+) -> None:
+    """Prove each loose connection reaches the public validator independently."""
+    fixture = tmp_path / "fixture"
+    if mutation == "heading":
+        document = "## Required\n"
+        contracts = _contracts(required_headings=["## Required"])
+        target = "if heading_is_present(heading_text, heading):"
+        replacement = "if heading_is_present(phrase_text, heading):"
+        missing_row = "CLAUDE.md: missing required heading: ## Required"
+    elif mutation == "phrase":
+        document = '## Topic [label](dest "garden notes")\n'
+        contracts = _contracts(required_phrases=["garden notes"])
+        target = "if phrase in phrase_text:"
+        replacement = "if phrase in heading_text:"
+        missing_row = "CLAUDE.md: missing required phrase: garden notes"
+    else:
+        document = "Other paragraph.\n\n    garden notes\n"
+        contracts = _contracts(required_phrases=["garden notes"])
+        target = "heading_text, phrase_text = required_anchor_inputs(text)"
+        replacement = "heading_text = phrase_text = strip_fenced_code_blocks(text)"
+        missing_row = "CLAUDE.md: missing required phrase: garden notes"
+    _write_common_contract_repo(fixture, contracts)
+    _write_text(fixture, "CLAUDE.md", document)
+    actual = _run_validator(fixture, "--mode", "upstream-template")
+    assert actual.returncode == expected, actual.stdout + actual.stderr
+    assert (missing_row in actual.stdout) is bool(expected)
+    mutant_dir = tmp_path / "mutant"
+    mutant_dir.mkdir()
+    _copy_mutation_surface(mutant_dir)
+    mutant = mutant_dir / SCRIPT_PATH.name
+    source = mutant.read_text(encoding="utf-8")
+    assert source.count(target) == 1
+    mutant.write_text(source.replace(target, replacement), encoding="utf-8")
+    changed = subprocess.run(
+        [sys.executable, str(mutant), "--repo-root", str(fixture), "--mode", "upstream-template"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert changed.returncode == mutant_expected, changed.stdout + changed.stderr
+    assert (missing_row in changed.stdout) is bool(mutant_expected)
+
+
+@pytest.mark.parametrize(
+    ("document", "is_present"),
+    [
+        ("## Required", True),
+        ("\ufeff## Required", True),
+        ("```\nother\n```\n## Required", True),
+        ("\ufeff```\nother\n```\n## Required", True),
+        ("```\n## Required\n```", False),
+        ("\ufeff```\n## Required\n```", False),
+        ("\ufeff\ufeff## Required", False),
+        ("## Re\ufeffquired", False),
+        ("```\nother\n```\n\ufeff## Required", False),
+        ("\ufeff\ufeff## Required\n\n## Required", True),
+        ("\ufeff---\n## Required\n---\n## Required", True),
+    ],
+)
+@pytest.mark.parametrize("ending", ["\n", "\r\n", "\r"])
+def test_required_heading_bom_uses_original_document_start(
+    tmp_path: Path, document: str, is_present: bool, ending: str
+) -> None:
+    """The public reader counts bytes and removes one mark before classifying blocks."""
+    _write_common_contract_repo(tmp_path, _contracts(required_headings=["## Required"]))
+    fixture = tmp_path / "CLAUDE.md"
+    original = (document.replace("\n", ending) + ending).encode("utf-8")
+    fixture.write_bytes(original)
+    result = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert result.returncode == int(not is_present), result.stdout + result.stderr
+    assert ("CLAUDE.md: missing required heading: ## Required" in result.stdout) is not is_present
+    assert fixture.read_bytes() == original
+
+
+@pytest.mark.parametrize("document", ["\ufeff\ufeff## Required\n", "\ufeff## Required\n"])
+def test_required_heading_bom_preserves_waiver_identity(tmp_path: Path, document: str) -> None:
+    """Only a real missing required heading applies its original path and anchor waiver."""
+    _write_common_contract_repo(tmp_path, _contracts(required_headings=["## Required"]))
+    _write_yaml(
+        tmp_path,
+        ".template-sync/marker.yml",
+        _marker(
+            ["agent-instructions"],
+            waivers=[
+                {
+                    "path": "CLAUDE.md",
+                    "anchor": "## Required",
+                    "reason": "Fixture preserves an independently reviewed heading exception.",
+                    "authorization_basis": "Synthetic maintainer grant.",
+                },
+            ],
+        ),
+    )
+    fixture = tmp_path / "CLAUDE.md"
+    original = document.encode("utf-8")
+    fixture.write_bytes(original)
+    result = _run_validator(tmp_path, "--mode", "downstream", "--require-marker")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "missing required heading:" not in result.stdout
+    assert ("CLAUDE.md: ## Required" in result.stdout) is document.startswith("\ufeff\ufeff")
+    assert fixture.read_bytes() == original
+
+
+@pytest.mark.parametrize("case", ["exact", "over", "invalid"])
+def test_required_heading_bom_preserves_reader_limit_and_error_position(
+    anchor_validator: Any, tmp_path: Path, case: str
+) -> None:
+    """The strict, byte-bounded reader still sees the original encoding."""
+    _write_common_contract_repo(tmp_path, _contracts(required_headings=["## Required"]))
+    prefix = b"\xef\xbb\xbf## Required\n"
+    maximum = 1024 * 1024
+    if case == "invalid":
+        original = prefix + b"\xff"
+    else:
+        # Padding cannot create any new heading; the cap includes all three BOM bytes.
+        original = prefix + b" " * (maximum - len(prefix) - 1 + int(case == "over")) + b"\n"
+    fixture = tmp_path / "CLAUDE.md"
+    fixture.write_bytes(original)
+    result = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert result.returncode == int(case != "exact"), result.stdout + result.stderr
+    if case == "over":
+        assert "exceeds the 1048576-byte input limit" in result.stdout + result.stderr
+    elif case == "invalid":
+        with pytest.raises(anchor_validator.support.TemplateSyncMaterializationError) as caught:
+            anchor_validator.read_instruction_file(tmp_path, "CLAUDE.md")
+        cause = caught.value.__cause__
+        assert isinstance(cause, UnicodeDecodeError)
+        assert cause.start == len(prefix)
+    assert fixture.read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["one-phrase", "two-phrases", "mixed", "waived-phrase", "heading", "section", "clean"],
+)
+def test_structural_phrase_report_explains_only_unwaived_misses(tmp_path: Path, case: str) -> None:
+    """Append one explanation after the final missing-anchor row on the native CLI."""
+    explanation = (
+        "  A required phrase counts only in a plain paragraph or heading line that "
+        "starts at the left margin, is outside lists, block quotes, tables, and code, "
+        "and holds no <, [, ], or | character."
+    )
+    expected: list[str] = []
+    if case == "section":
+        section = _scoped_policy()
+        _write_scoped_repo(tmp_path, section, "## Other\n\nDifferent content.\n")
+        expected.append("  - CLAUDE.md: missing required section content:")
+    else:
+        primary: dict[str, Any] = {"path": "CLAUDE.md", "requires_modules": ["agent-instructions"]}
+        entries = [primary]
+        if case in {"one-phrase", "two-phrases", "mixed", "waived-phrase", "clean"}:
+            primary["required_phrases"] = ["garden notes"]
+        if case in {"waived-phrase", "heading"}:
+            primary["required_headings"] = ["## Required"]
+            expected.append("  - CLAUDE.md: missing required heading: ## Required")
+        if case in {"one-phrase", "two-phrases", "mixed"}:
+            expected.append("  - CLAUDE.md: missing required phrase: garden notes")
+        if case in {"two-phrases", "mixed"}:
+            secondary: dict[str, Any] = {
+                "path": "AGENTS.md",
+                "requires_modules": ["agent-instructions"],
+            }
+            if case == "two-phrases":
+                secondary["required_phrases"] = ["delivery record"]
+                expected.append("  - AGENTS.md: missing required phrase: delivery record")
+            else:
+                secondary["required_headings"] = ["## Other"]
+                expected.append("  - AGENTS.md: missing required heading: ## Other")
+            entries.append(secondary)
+            _write_text(tmp_path, "AGENTS.md", "Different text.\n")
+        _write_common_contract_repo(tmp_path, {"instruction_contracts": entries})
+        _write_text(
+            tmp_path, "CLAUDE.md", "garden notes\n" if case == "clean" else "Different text.\n"
+        )
+    waivers = (
+        [
+            {
+                "path": "CLAUDE.md",
+                "anchor": "garden notes",
+                "reason": "The verified fixture uses alternate plain wording.",
+                "authorization_basis": "Synthetic maintainer waiver.",
+            }
+        ]
+        if case == "waived-phrase"
+        else None
+    )
+    _write_yaml(
+        tmp_path, ".template-sync/marker.yml", _marker(["agent-instructions"], waivers=waivers)
+    )
+    result = _run_validator(tmp_path, "--mode", "downstream", "--require-marker")
+    assert result.returncode == int(case != "clean"), result.stdout + result.stderr
+    lines = result.stdout.split("\n")
+    triggering = case in {"one-phrase", "two-phrases", "mixed"}
+    assert lines.count(explanation) == int(triggering)
+    if case == "section":
+        assert any(line.startswith(expected[0]) for line in lines)
+    elif expected:
+        first_row = lines.index("Missing required anchors:") + 1
+        assert lines[first_row : first_row + len(expected)] == expected
+        if triggering:
+            assert lines[first_row + len(expected)] == explanation
+    else:
+        assert "Missing required anchors:" not in lines
+    if waivers:
+        assert "CLAUDE.md: garden notes" in result.stdout
 
 
 def _copy_real_instruction_contract_surface(repo_root: Path) -> None:
@@ -4463,12 +4895,12 @@ def test_security_oracle_detects_removed_scanner_guard(tmp_path: Path, kind: str
     source_text = target.read_text(encoding="utf-8")
     changes = {
         "list": (
-            'result.append("[unsupported nested policy] " + line)',
-            'result.append("")',
+            'emit(row, "[unsupported nested policy] " + line, mark="unsupported")',
+            "emit(row)",
         ),
         "paragraph": (
-            '"[unsupported indented policy] " + line if paragraph_can_continue else ""',
-            '""',
+            'emit(row, "[unsupported indented policy] " + line, mark="unsupported")',
+            "emit(row)",
         ),
         "comment": ('line.find("-->", column + 2)', 'line.find("-->", column + 4)'),
         "inline-comment": ("end == -1 and not block_comment", "False"),

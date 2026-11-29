@@ -18,7 +18,7 @@ from html import unescape
 from html.entities import html5
 from itertools import pairwise
 from pathlib import Path
-from typing import Any, NoReturn, cast
+from typing import Any, Literal, NoReturn, cast
 from urllib.parse import SplitResult, unquote, urlsplit
 
 import instruction_contract_support as support
@@ -976,18 +976,46 @@ def policy_html_block_end(line: str, *, paragraph_can_continue: bool) -> re.Patt
     return None
 
 
-def operative_markdown_lines(text: str) -> list[str]:
-    """Read the deliberately narrow live policy subset, preserving block boundaries.
+@dataclass(frozen=True, slots=True)
+class PolicySourceRow:
+    """One physical source row with a separate live value and reader mark."""
 
-    Section contracts accept top-level ATX headings, paragraphs/list items, and
-    pipe tables. Fences, block quotes, indented code, and raw HTML blocks cannot
-    supply an obligation. Existing loose heading/phrase contracts keep their
-    compatibility behavior. This is a static policy guard, not an agent runner.
+    line_number: int
+    source: str
+    value: str | None
+    mark: Literal["unsupported", "ambiguous_html"] | None = None
+
+
+def leading_policy_frontmatter_end(lines: list[str]) -> int:
+    """Return the exclusive bound of a complete leading YAML header."""
+    if lines and lines[0] == "---":
+        return next(
+            (index + 1 for index in range(1, len(lines)) if lines[index] == "---"),
+            0,
+        )
+    return 0
+
+
+def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySourceRow]:
+    """Classify policy block and inline state without inferring marks from prose.
+
+    Section checks retain their diagnostic and paragraph-normalization input.
+    Required anchors use physical margins and live text around closed comments.
     """
-    lines = markdown_lines(text)
+    lines = markdown_lines(text.removeprefix("\ufeff") if anchor_view else text)
+    frontmatter_end = leading_policy_frontmatter_end(lines)
     span_ends = policy_code_span_ends(lines)
     backtick_run = re.compile(r"`+")
-    result: list[str] = []
+    result: list[PolicySourceRow] = []
+
+    def emit(
+        row: int,
+        value: str | None = None,
+        *,
+        mark: Literal["unsupported", "ambiguous_html"] | None = None,
+    ) -> None:
+        result.append(PolicySourceRow(row + 1, lines[row], value, mark))
+
     quoted_paragraph_can_continue = False
     quoted_paragraph_depth = 0
     unsupported_quote = False
@@ -998,13 +1026,16 @@ def operative_markdown_lines(text: str) -> list[str]:
     active_html_end: re.Pattern[str] | None = None
     code_end: tuple[int, int] | None = None
     for row, line in enumerate(lines):
+        if row < frontmatter_end:
+            emit(row)
+            continue
         continued_comment = in_comment
         if active_html_end is not None:
             if active_html_end is POLICY_HTML_LITERAL_END and POLICY_HTML_TEXTAREA_END.search(line):
-                result.append(POLICY_HTML_AMBIGUITY_PREFIX + line)
+                emit(row, POLICY_HTML_AMBIGUITY_PREFIX + line, mark="ambiguous_html")
             if active_html_end.search(line):
                 active_html_end = None
-            result.append("")
+            emit(row)
             continue
         if active_fence is not None:
             content = active_fence_content(line, active_fence)
@@ -1016,14 +1047,14 @@ def operative_markdown_lines(text: str) -> list[str]:
                     allow_arbitrary_indent=active_fence.allow_arbitrary_indent,
                 ):
                     active_fence = None
-                result.append("")
+                emit(row)
                 continue
             active_fence = None
         if not in_comment and code_end is None:
             if POLICY_HTML_AMBIGUOUS_START.match(line):
                 # These starts differ between CommonMark 0.31.2 and GFM 0.29.
                 # Keep document-level uncertainty visible even outside a section.
-                result.append(POLICY_HTML_AMBIGUITY_PREFIX + line)
+                emit(row, POLICY_HTML_AMBIGUITY_PREFIX + line, mark="ambiguous_html")
             expanded = line.expandtabs(4)
             indent = len(expanded) - len(expanded.lstrip(" "))
             quote_depth, quote_offset = consume_blockquote_prefix(expanded)
@@ -1039,7 +1070,7 @@ def operative_markdown_lines(text: str) -> list[str]:
                 # block and later live text. Do not guess paragraph laziness.
                 unsupported_quote = True
                 quoted_paragraph_can_continue = False
-                result.append("[unsupported quoted policy] " + line)
+                emit(row, "[unsupported quoted policy] " + line, mark="unsupported")
                 continue
             html_end = policy_html_block_end(
                 line,
@@ -1054,7 +1085,7 @@ def operative_markdown_lines(text: str) -> list[str]:
             ):
                 # A non-1 start cannot interrupt a direct paragraph. Do not
                 # let a stateless fence parser hide this live continuation.
-                result.append("[unsupported ordered continuation] " + line)
+                emit(row, "[unsupported ordered continuation] " + line, mark="unsupported")
                 continue
             outside_block = (
                 is_policy_heading(line)
@@ -1074,7 +1105,7 @@ def operative_markdown_lines(text: str) -> list[str]:
                     or html_end is not None
                     or parse_markdown_fence_open(line, MARKDOWN_FENCE_CONTEXT) is not None
                 ):
-                    result.append("[unsupported nested policy] " + line)
+                    emit(row, "[unsupported nested policy] " + line, mark="unsupported")
                     continue
                 if indent < list_content_indent and (not paragraph_can_continue or outside_block):
                     list_content_indent = None
@@ -1091,7 +1122,7 @@ def operative_markdown_lines(text: str) -> list[str]:
             if unsupported_quote:
                 # Preserve the entire ambiguous region in the failure identity;
                 # none of its lines can masquerade as a required live clause.
-                result.append("[unsupported quoted policy] " + line)
+                emit(row, "[unsupported quoted policy] " + line, mark="unsupported")
                 continue
             if not consume_blockquote_prefix(line)[0]:
                 item_indent = policy_list_content_indent(line)
@@ -1105,12 +1136,12 @@ def operative_markdown_lines(text: str) -> list[str]:
                     paragraph_can_continue = False
                     quoted_paragraph_can_continue = False
                     quoted_paragraph_depth = 0
-                    result.append("[unsupported list code] " + line)
+                    emit(row, "[unsupported list code] " + line, mark="unsupported")
                     continue
             active_fence = parse_markdown_fence_open(line, MARKDOWN_FENCE_CONTEXT)
             if active_fence is not None:
                 quoted_paragraph_can_continue = False
-                result.append("")
+                emit(row)
                 continue
             if consume_blockquote_prefix(line)[0]:
                 if not quoted_paragraph_can_continue:
@@ -1125,7 +1156,10 @@ def operative_markdown_lines(text: str) -> list[str]:
                     quoted_paragraph_depth = max(quoted_paragraph_depth, quote_depth)
                 else:
                     quoted_paragraph_depth = 0
-                result.append("[unsupported quoted policy] " + line if unsupported_quote else "")
+                if unsupported_quote:
+                    emit(row, "[unsupported quoted policy] " + line, mark="unsupported")
+                else:
+                    emit(row)
                 continue
             if quoted_paragraph_can_continue:
                 if (
@@ -1137,28 +1171,30 @@ def operative_markdown_lines(text: str) -> list[str]:
                 elif re.match(r"^ {0,3}<", line) or "|" in line:
                     unsupported_quote = True
                     quoted_paragraph_can_continue = False
-                    result.append("[unsupported quoted policy] " + line)
+                    emit(row, "[unsupported quoted policy] " + line, mark="unsupported")
                     continue
                 else:
-                    result.append("")
+                    emit(row)
                     continue
             if re.match(r"^(?: {4}| *\t)", line):
-                result.append(
-                    "[unsupported indented policy] " + line if paragraph_can_continue else ""
-                )
+                if paragraph_can_continue:
+                    emit(row, "[unsupported indented policy] " + line, mark="unsupported")
+                else:
+                    emit(row)
                 continue
             if html_end is not None:
                 # A block start wins over inline delimiters on this whole line.
                 if html_end is POLICY_HTML_LITERAL_END and POLICY_HTML_TEXTAREA_END.search(line):
-                    result.append(POLICY_HTML_AMBIGUITY_PREFIX + line)
+                    emit(row, POLICY_HTML_AMBIGUITY_PREFIX + line, mark="ambiguous_html")
                 active_html_end = None if html_end.search(line) else html_end
                 paragraph_can_continue = False
                 quoted_paragraph_can_continue = False
                 list_content_indent = None
-                result.append("")
+                emit(row)
                 continue
         visible: list[str] = []
         elided_comment = in_comment
+        row_marked = False
         column = 0
         while column < len(line):
             if code_end is not None:
@@ -1174,8 +1210,9 @@ def operative_markdown_lines(text: str) -> list[str]:
                     break
                 column = end + 3
                 in_comment = False
-                if line[column:].strip(" \t"):
+                if not anchor_view and line[column:].strip(" \t"):
                     visible.append("[unsupported comment tail] " + line)
+                    row_marked = True
                     break
             elif line[column] == "\\" and column + 1 < len(line):
                 # Escaped delimiters are literal, including escaped backticks.
@@ -1192,10 +1229,11 @@ def operative_markdown_lines(text: str) -> list[str]:
             elif line.startswith("<!--", column):
                 end = line.find("-->", column + 2)
                 block_comment = column <= 3 and not line[:column].strip(" ")
-                if end == -1 and not block_comment:
+                if end == -1 and not block_comment and not anchor_view:
                     # Inline comments need a complete delimiter. Wrapped forms
                     # are outside this subset and must never hide later policy.
                     visible.append("[unsupported inline comment] " + line[column:])
+                    row_marked = True
                     break
                 comment_content = line[column + 4 : end]
                 ambiguous_inline = end < column + 4 or (
@@ -1207,16 +1245,19 @@ def operative_markdown_lines(text: str) -> list[str]:
                     # Use the shared CommonMark/GFM grammar. Renderer-specific
                     # inline forms must not hide a potentially visible clause.
                     visible.append("[unsupported inline comment] " + line[column:])
+                    row_marked = True
                     break
                 if block_comment and end != -1 and line[end + 3 :].strip(" \t"):
                     visible.append("[unsupported comment tail] " + line)
+                    row_marked = True
                     break
                 elided_comment = True
                 if not block_comment and end != -1:
                     # A comment is an inline token boundary, not removable
                     # source text. Keep it before paragraph normalization so
                     # deleting it cannot synthesize links or other markup.
-                    visible.append(line[column : end + 3])
+                    if not anchor_view:
+                        visible.append(line[column : end + 3])
                     column = end + 3
                     continue
                 in_comment = end == -1
@@ -1224,7 +1265,8 @@ def operative_markdown_lines(text: str) -> list[str]:
             else:
                 visible.append(line[column])
                 column += 1
-        observed = "".join(visible).strip(" \t")
+        live_source = "".join(visible)
+        observed = live_source.strip(" \t")
         trailing_spaces = re.search(r" {2,}$", line)
         if (
             observed
@@ -1243,7 +1285,11 @@ def operative_markdown_lines(text: str) -> list[str]:
             or observed.startswith("|")
         ):
             observed = "[unsupported comment structure] " + line
-        result.append(observed)
+            row_marked = True
+        if row_marked:
+            emit(row, observed, mark="unsupported")
+        else:
+            emit(row, live_source if anchor_view else observed)
         if observed:
             paragraph_can_continue = not (
                 is_policy_heading(line)
@@ -1255,6 +1301,75 @@ def operative_markdown_lines(text: str) -> list[str]:
         elif not continued_comment and not in_comment:
             paragraph_can_continue = False
     return result
+
+
+def operative_markdown_lines(text: str) -> list[str]:
+    """Return the section check's live Markdown and diagnostic rows."""
+    return [row.value or "" for row in read_policy_source(text)]
+
+
+def plain_phrase_heading(value: str) -> str:
+    """Return the literal phrase content of a qualified left-margin ATX row."""
+    if not value.startswith("#") or not is_policy_heading(value):
+        return ""
+    if any(character in value for character in "<[]|"):
+        return ""
+    body = value.lstrip("#")
+    return re.sub(r"[ \t]+#+[ \t]*$", "", body).strip(" \t")
+
+
+def fill_plain_phrase_run(run: list[PolicySourceRow], output: list[str]) -> None:
+    """Supply a whole eligible paragraph run at its original physical rows."""
+    if not run or run[0].source.startswith((" ", "\t")):
+        return
+    accepted: list[str] = []
+    for index, row in enumerate(run):
+        value = row.value
+        if (
+            row.mark is not None
+            or value is None
+            or not value.strip(" \t")
+            or any(character in value for character in "<[]|")
+            or re.match(r"^(?: {4}| *\t| {0,3}>)", value)
+            or parse_markdown_fence_open(value, MARKDOWN_FENCE_CONTEXT) is not None
+        ):
+            return
+        if is_policy_thematic_break(value) or (
+            index and re.fullmatch(r" {0,3}(?:=+|-+)[ \t]*", value)
+        ):
+            # Delimiter rows contain syntax, even when they end a live setext heading.
+            accepted.append("")
+        elif starts_policy_list(value):
+            return
+        else:
+            accepted.append(value)
+    for row, value in zip(run, accepted, strict=True):
+        output[row.line_number - 1] = value
+
+
+def required_anchor_inputs(text: str) -> tuple[str, str]:
+    """Build distinct heading and structural phrase views from trusted live rows."""
+    rows = read_policy_source(text, anchor_view=True)
+    if not rows or any(row.mark == "ambiguous_html" for row in rows):
+        return "", ""
+    headings = [""] * rows[-1].line_number
+    phrases = [""] * rows[-1].line_number
+    run: list[PolicySourceRow] = []
+    for row in rows:
+        index = row.line_number - 1
+        eligible = row.mark is None and bool(row.value)
+        if eligible:
+            headings[index] = row.source
+        heading = is_policy_heading(row.source) and eligible
+        if not row.source.strip(" \t") or heading:
+            fill_plain_phrase_run(run, phrases)
+            run.clear()
+            if heading and row.value is not None:
+                phrases[index] = plain_phrase_heading(row.value)
+        else:
+            run.append(row)
+    fill_plain_phrase_run(run, phrases)
+    return "\n".join(headings), "\n".join(phrases)
 
 
 def claude_container_content(line: str) -> tuple[str, str]:
@@ -3138,9 +3253,11 @@ def validate_contracts(
         checked_contracts.append(contract)
         if contract.path.rsplit("/", 1)[-1] == "CLAUDE.md":
             active_imports.extend(active_claude_imports(contract.path, text))
-        scannable_text = strip_fenced_code_blocks(text)
+        heading_text = phrase_text = ""
+        if contract.required_headings or contract.required_phrases:
+            heading_text, phrase_text = required_anchor_inputs(text)
         for heading in contract.required_headings:
-            if heading_is_present(scannable_text, heading):
+            if heading_is_present(heading_text, heading):
                 continue
             waiver = find_waiver(waivers, contract.path, heading)
             if waiver is not None:
@@ -3154,7 +3271,7 @@ def validate_contracts(
                     )
                 )
         for phrase in contract.required_phrases:
-            if phrase in scannable_text:
+            if phrase in phrase_text:
                 continue
             waiver = find_waiver(waivers, contract.path, phrase)
             if waiver is not None:
@@ -3328,6 +3445,12 @@ def print_report(report: InstructionContractReport) -> None:
             print(
                 f"  - {missing_anchor.path}: missing required "
                 f"{missing_anchor.anchor_type}: {missing_anchor.anchor}"
+            )
+        if any(anchor.anchor_type == "phrase" for anchor in report.missing_anchors):
+            print(
+                "  A required phrase counts only in a plain paragraph or heading line that "
+                "starts at the left margin, is outside lists, block quotes, tables, and code, "
+                "and holds no <, [, ], or | character."
             )
 
     if report.stale_protected_guide_sections:
