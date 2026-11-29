@@ -1196,7 +1196,7 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                 continue
         # Keep an ATX block break even when its own inline text is unsupported.
         # A heading-like line in an open comment or code span is still content.
-        boundary = (
+        boundary: Literal["atx"] | None = (
             "atx" if comment_kind is None and code_end is None and is_policy_heading(line) else None
         )
         visible: list[str] = []
