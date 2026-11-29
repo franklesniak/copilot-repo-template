@@ -997,6 +997,33 @@ def leading_policy_frontmatter_end(lines: list[str]) -> int:
     return 0
 
 
+def policy_inline_comment_closers(lines: list[str]) -> tuple[list[bool], int]:
+    """Index possible wrapped closes without rescanning the remaining document."""
+    within_paragraph = [False] * len(lines)
+    next_close = False
+    last_close = -1
+    for row in range(len(lines) - 1, -1, -1):
+        line = lines[row]
+        within_paragraph[row] = next_close
+        close = line.find("-->")
+        if close >= 0 and last_close == -1:
+            last_close = row
+        if (
+            not line.strip(" \t")
+            or is_policy_heading(line)
+            or starts_policy_list(line)
+            or is_policy_thematic_break(line)
+            or re.match(r"^ {0,3}(?:>|<!--|=+[ \t]*$)", line) is not None
+            or parse_markdown_fence_open(line, MARKDOWN_FENCE_CONTEXT) is not None
+            or policy_html_block_end(line, paragraph_can_continue=True) is not None
+            or POLICY_HTML_AMBIGUOUS_START.match(line) is not None
+        ):
+            next_close = False
+        elif close >= 0:
+            next_close = close == 0 or line[close - 1] != "-"
+    return within_paragraph, last_close
+
+
 def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySourceRow]:
     """Classify policy block and inline state without inferring marks from prose.
 
@@ -1006,6 +1033,9 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
     lines = markdown_lines(text.removeprefix("\ufeff") if anchor_view else text)
     frontmatter_end = leading_policy_frontmatter_end(lines)
     span_ends = policy_code_span_ends(lines)
+    inline_closers, last_comment_close = (
+        policy_inline_comment_closers(lines) if anchor_view else ([], -1)
+    )
     backtick_run = re.compile(r"`+")
     result: list[PolicySourceRow] = []
 
@@ -1237,9 +1267,19 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
             elif line.startswith("<!--", column):
                 end = line.find("-->", column + 2)
                 block_comment = column <= 3 and not line[:column].strip(" ")
-                if end == -1 and not block_comment and not anchor_view:
-                    # Inline comments need a complete delimiter. Wrapped forms
-                    # are outside this subset and must never hide later policy.
+                wrapped_comment = (
+                    anchor_view
+                    and boundary is None
+                    and not line.startswith((">", "->"), column + 4)
+                    and (
+                        inline_closers[row]
+                        or (list_content_indent is not None and row < last_comment_close)
+                    )
+                )
+                if end == -1 and not block_comment and not wrapped_comment:
+                    # Unmatched inline markup stays unsupported without hiding
+                    # later blocks. In the anchor view, the explicit list
+                    # policy also keeps a complete comment hidden across dedent.
                     visible.append("[unsupported inline comment] " + line[column:])
                     row_marked = True
                     break

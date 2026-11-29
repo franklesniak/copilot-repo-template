@@ -1439,6 +1439,56 @@ def test_required_anchors_reject_non_live_sources(
     assert "CLAUDE.md: missing required phrase: garden notes" in result.stdout
 
 
+@pytest.mark.parametrize(
+    ("document", "heading_available", "phrase_available", "expected_marks"),
+    [
+        ("Intro <!-- unclosed\n\n## Required\n", True, False, {1}),
+        ("garden notes <!-- unclosed\n\n## Required\n", True, False, {1}),
+        ("garden notes <!-- unclosed\n", False, False, {1}),
+        ("garden notes <!-- open\n\n## Required\n-->\n", True, False, {1}),
+        ("## Required\n\ngarden <!--\nconcealed --> notes\n", True, False, set()),
+        ("## Required\n\ngarden notes <!--\nconcealed --> remain live.\n", True, True, set()),
+        ("garden notes <!--\nconcealed --->\n\n## Required\n", True, False, {1}),
+        ("garden notes <!-->\nconcealed -->\n\n## Required\n", True, False, {1}),
+        ("garden notes <!-- open\n## Required\n-->\n", True, False, {1}),
+        ("- Item <!-- open\n\n## Required\n\ngarden notes\n-->\n", False, False, set()),
+        ("<!--\n## Required\n\ngarden notes\n", False, False, set()),
+    ],
+)
+def test_required_anchors_qualify_wrapped_inline_comments(
+    anchor_validator: Any,
+    tmp_path: Path,
+    document: str,
+    heading_available: bool,
+    phrase_available: bool,
+    expected_marks: set[int],
+) -> None:
+    """Keep incomplete inline source literal and preserve complete and block cases."""
+    rows = anchor_validator.read_policy_source(document, anchor_view=True)
+    assert {row.line_number for row in rows if row.mark == "unsupported"} == expected_marks
+    if 1 in expected_marks:
+        assert rows[0].source == document.split("\n", 1)[0]
+        assert "<!--" in rows[0].value
+    headings, phrases = anchor_validator.required_anchor_inputs(document)
+    assert anchor_validator.heading_is_present(headings, "## Required") is heading_available
+    assert ("garden notes" in phrases) is phrase_available
+    _write_common_contract_repo(
+        tmp_path,
+        _contracts(required_headings=["## Required"], required_phrases=["garden notes"]),
+    )
+    _write_text(tmp_path, "CLAUDE.md", document)
+    result = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert result.returncode == int(not (heading_available and phrase_available)), (
+        result.stdout + result.stderr
+    )
+    assert (
+        "CLAUDE.md: missing required heading: ## Required" in result.stdout
+    ) is not heading_available
+    assert (
+        "CLAUDE.md: missing required phrase: garden notes" in result.stdout
+    ) is not phrase_available
+
+
 @pytest.mark.parametrize("live_control", [False, True])
 def test_leading_frontmatter_is_inert_for_all_required_checks(
     tmp_path: Path, live_control: bool
