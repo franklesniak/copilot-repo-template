@@ -33,6 +33,6 @@ A failed setup step stops later setup steps, but Copilot may still start with th
 
 ## Updating or removing setup
 
-Review tool installation changes together with the workflow's entry in the [workflow security contract](../.github/workflow-security-contract.yml). Existing package and tool pin sources continue to govern updates; action identities remain full SHAs with release annotations. Setup does not make transitive Python or PowerShell dependencies fully locked.
+Review tool installation changes together with the workflow's entry in the [workflow security contract](../.github/workflow-security-contract.yml). A change to that entry also updates the contract's marker record, as [Updates and removal](workflow-security.md#updates-and-removal) describes. Existing package and tool pin sources continue to govern updates; action identities remain full SHAs with release annotations. Setup does not make transitive Python or PowerShell dependencies fully locked.
 
 When removing Copilot or GitHub Actions, materialize the new selection and review its cleanup report. The materializer preserves existing files until reviewed removal; it does not silently delete them. Remove the excluded setup workflow and this guide, and authorize the corresponding protected workflow-contract update. Replace retained setup references with their pruned versions. Repeat materialization and downstream validation to check that no excluded references remain. Unrelated adopter workflows retain their local ownership.
