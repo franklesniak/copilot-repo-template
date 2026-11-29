@@ -2466,7 +2466,7 @@ def test_materialized_json_yaml_guides_retain_local_navigation(
     tmp_path: Path, include_json: bool
 ) -> None:
     """The materialized YAML guide links only to retained companion guides."""
-    modules = ("baseline", "agent-instructions", "yaml")
+    modules: tuple[str, ...] = ("baseline", "agent-instructions", "yaml")
     if include_json:
         modules += ("json",)
     target_root = materialize_module_fixture(
