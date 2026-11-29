@@ -7,13 +7,13 @@ description: "YAML authoring standards: explicit, conservative, schema-backed, a
 
 # YAML Writing Style
 
-**Version:** 1.7.20260923.0
+**Version:** 1.8.20261129.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-09-23
+- **Last Updated:** 2026-11-29
 - **Scope:** Defines authoring standards for all YAML files in this repository, including GitHub Actions workflows, Azure Pipelines YAML, pre-commit configuration, linter configuration, and any other human-authored YAML configuration. Does not cover JSON files (covered by the companion JSON guide, if present) or generated YAML artifacts that are owned by another tool's serializer.
 - **Related:** [Repository Copilot Instructions](../copilot-instructions.md)
 <!-- template-sync: begin baseline-reference-only -->
@@ -43,6 +43,7 @@ To keep YAML safe to edit, easy to diff, and portable across parsers, this repos
 - **[All]** **SHOULD NOT** use anchors, aliases, merge keys, custom tags, or multi-document files unless required and supported by the consumer.
 - **[All]** **MUST NOT** commit secrets in YAML.
 - **[Actions]** **MUST** apply least-privilege `permissions:` on GitHub Actions workflows.
+- **[Actions]** A privileged verifier that fetches a proposed pull request commit **MUST** check it against the exact expected event commit. A persistent local destination **MUST** reject non-fast-forward updates, and the fetch **MUST NOT** force the update. See [Fetching proposed pull request commits](#fetching-proposed-pull-request-commits).
 - **[Actions]** `setup-*` action `with.*-version:` inputs (for example, `python-version`, `node-version`, `go-version`, and `dotnet-version`) in workflow files under `.github/workflows/` **MUST** resolve from checked-in release-line selectors and **MUST NOT** use a broad floating selector such as `'3.x'`, `'latest'`, or `'*'`. The required granularity follows each ecosystem's release model: Python and Go **MUST** use major.minor (for example, `"3.13"` or `"1.26"`); Node.js **MAY** use major for an LTS line (for example, `"24"`) or major.minor (for example, `"24.17"`); .NET **MAY** use the most specific stable SDK channel selector documented by `actions/setup-dotnet`, such as major.minor.x (for example, `"10.0.x"`); for other ecosystems, use the most specific stable release-line selector documented by the action's README.
 - **[Actions]** `actions/setup-node` **MAY** instead use the guarded [exact Node.js version-file exception](#exact-nodejs-version-file-exception). Its file, precedence, exactness, and verification conditions all apply.
 - **[AzurePipelines]** Repositories that use Azure Pipelines language/runtime/SDK tool-installer tasks **MUST** explicitly provide checked-in compliant selectors for in-scope `version` or `versionSpec` inputs and **MUST NOT** rely on broad task defaults, queue-time-only values, `"latest"`, bare `"*"`, comparator/operator ranges, or composite ranges.
@@ -578,6 +579,31 @@ Additional ecosystem-specific validators (for example, `kubeval`/`kubeconform` f
 - GitHub Actions workflows **MUST** declare **least-privilege** `permissions:` blocks at the workflow or job level. Workflows **SHOULD** start from `permissions: {}` (or `contents: read`) and grant additional scopes only where required.
 - YAML loaded by application code **MUST** use a **safe loader**. In Python, this means `yaml.safe_load` (or `yaml.load(..., Loader=yaml.SafeLoader)`); authors **MUST NOT** call `yaml.load` with `Loader=yaml.FullLoader` or `Loader=yaml.UnsafeLoader` on untrusted input, and **MUST NOT** call `yaml.load` without an explicit safe `Loader=` argument (calling `yaml.load` without `Loader=` raises a warning in modern PyYAML and historically defaulted to the unsafe full loader). Equivalent safe-loading APIs **MUST** be used in other languages.
 - Custom or unsafe deserialization tags (for example, `!!python/object`, `!!python/object/apply`, `!ruby/object`) **MUST NOT** appear in YAML files in this repository, and the loaders that read those files **MUST NOT** be configured to honor such tags.
+
+### Fetching proposed pull request commits
+
+When a privileged GitHub Actions job fetches proposed pull request data into a persistent local ref, the fetch **MUST NOT** use a leading `+` in the refspec or `--force`. Use a destination that rejects a non-fast-forward update, such as a dedicated, unchecked-out ref under `refs/heads/`. An unexpected non-fast-forward state **MUST** stop the job. Git documents namespace-dependent fetch behavior, so the lack of a force flag alone does not establish this guarantee for an arbitrary ref. See [Git fetch refspec rules](https://git-scm.com/docs/git-fetch).
+
+After fetching, the job **MUST** resolve the fetched commit and compare it for equality with the full expected commit from the event before reading proposed objects. A fetch that writes only `FETCH_HEAD` has no persistent local destination to update. Omit the destination and use `--refmap=` to ignore configured tracking mappings for that case. The same exact comparison still applies before reading candidate data.
+
+The example assumes that `origin` and the verifier workspace already come from the trusted repository and that the job retains the inert-data controls below. It passes event values through `env` and checks their shapes before constructing a ref. See the [GitHub Actions secure-use guidance](https://docs.github.com/en/actions/reference/security/secure-use#use-an-intermediate-environment-variable).
+
+```yaml
+- name: Fetch and verify the proposed pull request head
+  shell: bash
+  env:
+    PR_NUMBER: ${{ github.event.pull_request.number }}
+    PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+  run: |
+    set -euo pipefail
+    [[ "${PR_NUMBER}" =~ ^[1-9][0-9]*$ ]]
+    [[ "${PR_HEAD_SHA}" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]
+    destination="refs/heads/verification/pr-${PR_NUMBER}"
+    git fetch --no-tags --no-recurse-submodules --refmap= origin \
+      "refs/pull/${PR_NUMBER}/head:${destination}"
+    fetched_head="$(git rev-parse --verify "${destination}^{commit}")"
+    test "${fetched_head}" = "${PR_HEAD_SHA}"
+```
 
 ### Privileged verification of proposed changes
 
