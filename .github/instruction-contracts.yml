@@ -424,9 +424,24 @@ instruction_contracts:
           - '- `get_reviews` returns a new review authored by `copilot-pull-request-reviewer[bot]`
             with a `submitted_at` timestamp **strictly newer** than the `get_reviews` baseline recorded
             in step 1.'
-          - '- `get_review_comments` returns new comments authored by `copilot-pull-request-reviewer[bot]`
-            with a `created_at` timestamp **strictly newer** than the `get_review_comments` baseline
-            recorded in step 1.'
+          - '- `get_review_comments` returns new comments from the Copilot code review account with
+            a `created_at` timestamp **strictly newer** than the `get_review_comments` baseline
+            recorded in step 1. In the recorded interface observations, REST review comments showed
+            `Copilot`, which coding-agent comments also used. GraphQL review-thread responses,
+            including `get_review_comments` at github/github-mcp-server commit
+            85598ba6e1256f7ebf4867b95d63b833c4549264, showed `copilot-pull-request-reviewer`.
+            Attribute the comment only through its own verified parent review, using
+            `pull_request_review_id` or `pullRequestReview`. The parent must be authored by the
+            authenticated Copilot code reviewer, observed as `copilot-pull-request-reviewer[bot]` on
+            REST review objects. Verify the corresponding authenticated reviewer identity on other
+            interfaces. If a tool omits the parent link, use an authenticated equivalent to find the
+            linked native review and leave the comment unattributed until verified. A discovery
+            alias, a fixed numeric account ID, or an unrelated account lookup cannot establish
+            reviewer identity. Apply verified review identity to the review-head diagnostic and the
+            complete review-body and inline finding inventory. Keep the existing authenticated
+            request linkage, native identity, reviewed input, head, and timing checks. Verify
+            pagination completeness for each relevant source, including all pages of nested thread
+            comments.'
           - If no baseline exists, a new bot record is a discovery signal only. Check authenticated
             actor, native identity, request linkage, timing, and head before attributing it. Fresh
             inline findings permit immediate work in steps 3 and 5 without waiting for a summary,
