@@ -295,7 +295,7 @@ This template supports Python versions that are currently receiving bugfix updat
    - Black `target-version` entries in the root and template `pyproject.toml` files
    - `[tool.mypy] python_version` entries when the lowest supported version changes
    - `.github/instructions/python.instructions.md` (version references, after explicit protected-file authorization)
-4. When a branch ruleset requires the `Test` checks, whose names contain each matrix version, change its required checks directly before the merge of the pull request that changes the matrix. A pull request that removes a version cannot merge while the ruleset requires the removed names, and a ruleset change before an added version merges blocks every other pull request.
+4. When a branch ruleset requires the `Test` checks, whose names contain each matrix version, change its required checks directly before the merge of the pull request that changes the matrix. Remove names that the pull request no longer reports. Require new names once their checks pass on that pull request. Other pull requests without those results need new check runs before they can merge.
 
 ---
 
