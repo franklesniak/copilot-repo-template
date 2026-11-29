@@ -7,13 +7,13 @@ description: "Documentation standards:  contract-first, traceable, drift-resista
 
 # Documentation Writing Style
 
-**Version:** 1.6.20260923.0
+**Version:** 1.7.20261129.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-09-23
+- **Last Updated:** 2026-11-29
 - **Scope:** Defines documentation standards for Markdown (`**/*.md`) and Cursor Markdown rule (`**/*.mdc`) files in this repository, including specs, design docs, runbooks, ADRs, instruction files, and developer documentation. Does not cover code comments or inline documentation in source files.
 - **Related:** [Repository Copilot Instructions](../copilot-instructions.md)
 
@@ -312,6 +312,10 @@ For repositories where this subsection applies, it is a template-materialization
 When the template-sync relation shows that a valid downstream materialization can retain the linking Markdown file while excluding the linked target file, authors **MUST NOT** use an unguarded repo-relative Markdown link to that target. This **MUST NOT** is stricter than, and narrower than, the general "prefer relative links" guidance: the general preference continues to apply when the target is retained with the linking file.
 
 Determine this condition from [the template-sync manifest](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.template-sync/manifest.yml), not from informal module names. The relevant question is whether the target path's most-specific manifest mapping can be excluded while the linking file's most-specific mapping remains retained, including equally-specific mapping union behavior and `requires_all` / `requires_any` semantics.
+
+The same condition applies to a path in a code span or in plain prose, and to a list item or table row that describes a module-owned file, such as a workflow, a configuration file, or a validation command. When a valid materialization can retain the document and exclude that file, put the item, sentence, or paragraph in the registered `*-reference-only` block of the module that owns the file, or use neutral wording. When a sentence mixes files of two modules, split it so that each part can sit in the block of its own module.
+
+Apply this paragraph to claims that a file or command is available locally. For a command, check the tools and configuration it actually needs. Use a registered block only when it expresses the full manifest condition, including the conditions already guaranteed by the containing document. Use an existing remedy below when no registered block matches. Keep accurate conditional instructions, valid absolute upstream pointers and intentional source-template examples.
 
 When this exception applies, authors **SHOULD** choose one of these remedies based on the reference's intent:
 
