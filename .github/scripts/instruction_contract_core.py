@@ -984,6 +984,7 @@ class PolicySourceRow:
     source: str
     value: str | None
     mark: Literal["unsupported", "ambiguous_html"] | None = None
+    boundary: Literal["atx", "frontmatter"] | None = None
 
 
 def leading_policy_frontmatter_end(lines: list[str]) -> int:
@@ -1013,8 +1014,9 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
         value: str | None = None,
         *,
         mark: Literal["unsupported", "ambiguous_html"] | None = None,
+        boundary: Literal["atx", "frontmatter"] | None = None,
     ) -> None:
-        result.append(PolicySourceRow(row + 1, lines[row], value, mark))
+        result.append(PolicySourceRow(row + 1, lines[row], value, mark, boundary))
 
     quoted_paragraph_can_continue = False
     quoted_paragraph_depth = 0
@@ -1027,7 +1029,7 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
     code_end: tuple[int, int] | None = None
     for row, line in enumerate(lines):
         if row < frontmatter_end:
-            emit(row)
+            emit(row, boundary="frontmatter")
             continue
         continued_comment = comment_kind is not None
         if active_html_end is not None:
@@ -1192,6 +1194,11 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                 list_content_indent = None
                 emit(row)
                 continue
+        # Keep an ATX block break even when its own inline text is unsupported.
+        # A heading-like line in an open comment or code span is still content.
+        boundary = (
+            "atx" if comment_kind is None and code_end is None and is_policy_heading(line) else None
+        )
         visible: list[str] = []
         elided_comment = comment_kind is not None
         row_marked = False
@@ -1291,9 +1298,9 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
             observed = "[unsupported comment structure] " + line
             row_marked = True
         if row_marked:
-            emit(row, observed, mark="unsupported")
+            emit(row, observed, mark="unsupported", boundary=boundary)
         else:
-            emit(row, live_source if anchor_view else observed)
+            emit(row, live_source if anchor_view else observed, boundary=boundary)
         if observed:
             paragraph_can_continue = not (
                 is_policy_heading(line)
@@ -1367,11 +1374,10 @@ def required_anchor_inputs(text: str) -> tuple[str, str]:
         eligible = row.mark is None and bool(row.value)
         if eligible:
             headings[index] = row.source
-        heading = is_policy_heading(row.source) and eligible
-        if not row.source.strip(" \t") or heading:
+        if row.boundary is not None or not row.source.strip(" \t"):
             fill_plain_phrase_run(run, phrases)
             run.clear()
-            if heading and row.value is not None:
+            if row.boundary == "atx" and eligible and row.value is not None:
                 phrases[index] = plain_phrase_heading(row.value)
         else:
             run.append(row)

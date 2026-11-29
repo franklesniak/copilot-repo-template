@@ -1302,6 +1302,25 @@ def anchor_validator(monkeypatch: Any) -> Any:
         ("garden <!-- concealed -->notes\n", "garden notes", ["garden notes"]),
         ("Before <!-- concealed\ngarden notes --> After\n", "garden notes", ["Before ", " After"]),
         ("garden notes\n<!-- hidden -->\ncontinuation\n", "garden notes", ["", "", ""]),
+        (
+            "garden notes\n## T <!-- a -- b -->\norchard notes\n",
+            "garden notes",
+            ["garden notes", "", "orchard notes"],
+        ),
+        ("<!--\n## Hidden -->\ngarden notes\n", "garden notes", ["", "", ""]),
+        ("<!--\n## Hidden -->\n\ngarden notes\n", "garden notes", ["", "", "", "garden notes"]),
+        ("---\ntitle: notes\n---\ngarden notes\n", "garden notes", ["", "", "", "garden notes"]),
+        (
+            "\ufeff---\ntitle: notes\n---\ngarden notes\n",
+            "garden notes",
+            ["", "", "", "garden notes"],
+        ),
+        (
+            "---\ntitle: notes\n---\ngarden notes\nunsafe [row]\n",
+            "garden notes",
+            ["", "", "", "", ""],
+        ),
+        ("~~~\n## Hidden\n~~~\ngarden notes\n", "garden notes", ["", "", "", ""]),
         ("garden notes\ncontinued < text\n", "garden notes", ["", ""]),
         ("garden notes\ncontinued [ text\n", "garden notes", ["", ""]),
         ("garden notes\ncontinued ] text\n", "garden notes", ["", ""]),
@@ -1445,6 +1464,32 @@ def test_leading_frontmatter_is_inert_for_all_required_checks(
         "CLAUDE.md: missing required section content:",
     ):
         assert (finding in result.stdout) is not live_control
+
+
+def test_marked_atx_still_delimits_phrase_runs(anchor_validator: Any, tmp_path: Path) -> None:
+    """Exclude the marked heading from both checks while retaining the two live runs."""
+    heading = "## Title <!-- a -- b -->"
+    document = f"garden notes\n{heading}\norchard notes\n"
+    rows = anchor_validator.read_policy_source(document, anchor_view=True)
+    assert (rows[1].line_number, rows[1].source, rows[1].boundary, rows[1].mark) == (
+        2,
+        heading,
+        "atx",
+        "unsupported",
+    )
+    assert anchor_validator.required_anchor_inputs(document) == (
+        "garden notes\n\norchard notes",
+        "garden notes\n\norchard notes",
+    )
+    _write_common_contract_repo(
+        tmp_path,
+        _contracts(required_headings=[heading], required_phrases=["garden notes", "orchard notes"]),
+    )
+    _write_text(tmp_path, "CLAUDE.md", document)
+    result = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert f"CLAUDE.md: missing required heading: {heading}" in result.stdout
+    assert "missing required phrase:" not in result.stdout
 
 
 def test_multiline_block_comment_close_cannot_supply_a_phrase(
