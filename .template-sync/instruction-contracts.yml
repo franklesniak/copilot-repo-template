@@ -441,7 +441,8 @@ instruction_contracts:
             complete review-body and inline finding inventory. Keep the existing authenticated
             request linkage, native identity, reviewed input, head, and timing checks. Verify
             pagination completeness for each relevant source, including all pages of nested thread
-            comments.'
+            comments. If a nested thread response is truncated, obtain a complete authenticated read
+            or record an indeterminate observation.'
           - If no baseline exists, a new bot record is a discovery signal only. Check authenticated
             actor, native identity, request linkage, timing, and head before attributing it. Fresh
             inline findings permit immediate work in steps 3 and 5 without waiting for a summary,
