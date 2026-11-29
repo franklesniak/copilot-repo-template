@@ -584,9 +584,9 @@ Additional ecosystem-specific validators (for example, `kubeval`/`kubeconform` f
 
 When a privileged GitHub Actions job fetches proposed pull request data into a persistent local ref, the fetch **MUST NOT** use a leading `+` in the refspec or `--force`. Use a destination that rejects a non-fast-forward update, such as a dedicated, unchecked-out ref under `refs/heads/`. An unexpected non-fast-forward state **MUST** stop the job. Git documents namespace-dependent fetch behavior, so the lack of a force flag alone does not establish this guarantee for an arbitrary ref. See [Git fetch refspec rules](https://git-scm.com/docs/git-fetch).
 
-After fetching, the job **MUST** resolve the fetched commit and compare it for equality with the full expected commit from the event before reading proposed objects. A fetch that writes only `FETCH_HEAD` has no persistent local destination to update. Omit the destination and use `--refmap=` to ignore configured tracking mappings for that case. The same exact comparison still applies before reading candidate data.
+After fetching, the job **MUST** compare the fetched ref value for equality with the full expected commit from the event before reading candidate object contents. A fetch that writes only `FETCH_HEAD` has no persistent local destination to update. Omit the destination and use `--refmap=` to ignore configured tracking mappings for that case. The same exact comparison still applies before reading candidate data.
 
-The example assumes that `origin` and the verifier workspace already come from the trusted repository and that the job retains the inert-data controls below. It passes event values through `env` and checks their shapes before constructing a ref. See the [GitHub Actions secure-use guidance](https://docs.github.com/en/actions/reference/security/secure-use#use-an-intermediate-environment-variable).
+This `pull_request_target` example uses a disposable verifier workspace initialized from the verified trusted base. Its `origin` points to the authenticated base repository. It retains the inert-data controls below. The local branch ref can store only a commit, so the comparison uses its value directly. The step passes event values through `env` and checks their shapes before constructing a ref. See the [GitHub Actions secure-use guidance](https://docs.github.com/en/actions/reference/security/secure-use#use-an-intermediate-environment-variable).
 
 ```yaml
 - name: Fetch and verify the proposed pull request head
@@ -601,7 +601,7 @@ The example assumes that `origin` and the verifier workspace already come from t
     destination="refs/heads/verification/pr-${PR_NUMBER}"
     git fetch --no-tags --no-recurse-submodules --refmap= origin \
       "refs/pull/${PR_NUMBER}/head:${destination}"
-    fetched_head="$(git rev-parse --verify "${destination}^{commit}")"
+    fetched_head="$(git rev-parse --verify "${destination}")"
     test "${fetched_head}" = "${PR_HEAD_SHA}"
 ```
 
