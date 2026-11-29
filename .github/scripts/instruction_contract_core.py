@@ -1079,7 +1079,7 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
     unsupported_quote = False
     paragraph_can_continue = False
     list_content_indent: int | None = None
-    comment_kind: Literal["block", "inline"] | None = None
+    comment_kind: Literal["block", "inline", "list-inline"] | None = None
     active_fence: MarkdownFence | None = None
     active_html_end: re.Pattern[str] | None = None
     code_end: tuple[int, int] | None = None
@@ -1089,6 +1089,8 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
             continue
         continued_comment = comment_kind is not None
         if active_html_end is not None:
+            if comment_kind == "list-inline" and "-->" in line:
+                comment_kind = None
             if active_html_end is POLICY_HTML_LITERAL_END and POLICY_HTML_TEXTAREA_END.search(line):
                 emit(row, POLICY_HTML_AMBIGUITY_PREFIX + line, mark="ambiguous_html")
             if active_html_end.search(line):
@@ -1098,6 +1100,8 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
         if active_fence is not None:
             content = active_fence_content(line, active_fence)
             if content is not None:
+                if comment_kind == "list-inline" and "-->" in line:
+                    comment_kind = None
                 if parse_fence_close_from_content(
                     content,
                     fence_character=active_fence.character,
@@ -1108,6 +1112,35 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                 emit(row)
                 continue
             active_fence = None
+        if comment_kind == "list-inline":
+            # Real code or HTML can begin after the source leaves the list
+            # while the anchor view still hides its wrapped comment.
+            previous = lines[row - 1] if row else ""
+            before_previous = lines[row - 2] if row > 1 else ""
+            if POLICY_HTML_AMBIGUOUS_START.match(line):
+                emit(row, POLICY_HTML_AMBIGUITY_PREFIX + line, mark="ambiguous_html")
+            html_end = policy_html_block_end(
+                line,
+                paragraph_can_continue=not policy_inline_block_boundary(previous, before_previous),
+            )
+            if html_end is not None:
+                if html_end is POLICY_HTML_LITERAL_END and POLICY_HTML_TEXTAREA_END.search(line):
+                    emit(row, POLICY_HTML_AMBIGUITY_PREFIX + line, mark="ambiguous_html")
+                active_html_end = None if html_end.search(line) else html_end
+                close = line.find("-->")
+                if close >= 0:
+                    comment_kind = None
+                    if line[close + 3 :].strip(" \t"):
+                        emit(row, "[unsupported comment tail] " + line, mark="unsupported")
+                        continue
+                emit(row)
+                continue
+            active_fence = parse_markdown_fence_open(line, MARKDOWN_FENCE_CONTEXT)
+            if active_fence is not None:
+                if "-->" in line:
+                    comment_kind = None
+                emit(row)
+                continue
         if comment_kind is None and code_end is None:
             if POLICY_HTML_AMBIGUOUS_START.match(line):
                 # These starts differ between CommonMark 0.31.2 and GFM 0.29.
@@ -1301,7 +1334,6 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                     end == -1
                     and anchor_view
                     and boundary is None
-                    and not line.startswith((">", "->"), column + 4)
                     and line.find("--", column + 4) == -1
                     and (
                         inline_closers[row]
@@ -1341,7 +1373,12 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                     column = end + 3
                     continue
                 if end == -1:
-                    comment_kind = "block" if block_comment else "inline"
+                    if block_comment:
+                        comment_kind = "block"
+                    elif anchor_view and not inline_closers[row]:
+                        comment_kind = "list-inline"
+                    else:
+                        comment_kind = "inline"
                     column += 4
                 else:
                     column = end + 3
@@ -1416,6 +1453,7 @@ def fill_plain_phrase_run(run: list[PolicySourceRow], output: list[str]) -> None
             or value is None
             or not value.strip(" \t")
             or any(character in value for character in "<[]|")
+            or re.match(r"^(?: {4}| *\t)", row.source)
             or re.match(r"^(?: {4}| *\t| {0,3}>)", value)
             or parse_markdown_fence_open(value, MARKDOWN_FENCE_CONTEXT) is not None
         ):

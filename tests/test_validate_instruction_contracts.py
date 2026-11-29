@@ -1455,6 +1455,9 @@ def test_required_anchors_reject_non_live_sources(
         ("## Required\n\ngarden notes <!-- a\nb -- c\nd --> tail\n", True, False, {3}),
         ("## Required\n\ngarden notes <!-- a\nb -- c --> tail\n", True, False, {3}),
         ("## Required\n\ngarden notes <!-- a-\nb --> tail\n", True, True, set()),
+        ("## Required\n\nBefore <!-- a\n    --> garden notes\n", True, False, set()),
+        ("## Required\n\nBefore <!-- a\n   --> garden notes\n", True, True, set()),
+        ("## Other <!-- open\n--> tail\n\n## Required\n", True, False, {1}),
         ("- Item <!-- open\n\n## Required\n\ngarden notes\n-->\n", False, False, set()),
         ("- Item <!-- a -- b\n\n## Required\n\n-->\n", True, False, {1}),
         ("- Item <!-- a\n\nb -- c\n\n## Required\n\n-->\n", True, False, {1}),
@@ -1513,6 +1516,60 @@ def test_inline_comment_close_does_not_hide_container_prefix(
     result = _run_validator(tmp_path, "--mode", "upstream-template")
     assert result.returncode == int(bool(block)), result.stdout + result.stderr
     assert ("CLAUDE.md: missing required phrase: garden notes" in result.stdout) is bool(block)
+
+
+@pytest.mark.parametrize(
+    ("document", "heading_available", "phrase_available"),
+    [
+        ("- Item <!-- open\n\n```\n-->\n\ngarden notes\n\n## Required\n\n```\n", False, False),
+        ("- Item <!-- open\n\n```\n\n--> garden notes\n```\n\n## Required\n", True, False),
+        ("- Item <!-- open\n\n~~~text -->\ngarden notes\n~~~\n\n## Required\n", True, False),
+        ("- Item <!-- open\n\n```\n-->\n```\n\ngarden notes\n\n## Required\n", True, True),
+        (
+            "- Item <!-- open\n\n```\nexample\n```\n\n## Required\n\ngarden notes\n-->\n",
+            False,
+            False,
+        ),
+        ("- Item <!-- open\n\n<pre>\n-->\ngarden notes\n\n## Required\n</pre>\n", False, False),
+        (
+            "- Item <!-- open\n\n<div>\n```\n-->\n</div>\n\n## Required\n\ngarden notes\n",
+            True,
+            True,
+        ),
+        (
+            "- Item <!-- open\n\n<span>\n```\n-->\n</span>\n\n## Required\n\ngarden notes\n",
+            True,
+            True,
+        ),
+        (
+            "- Item <!-- open\n\n<search>\n-->\n\n## Required\n\ngarden notes\n",
+            False,
+            False,
+        ),
+    ],
+)
+def test_conservative_list_comment_preserves_real_block_state(
+    anchor_validator: Any,
+    tmp_path: Path,
+    document: str,
+    heading_available: bool,
+    phrase_available: bool,
+) -> None:
+    """A physical fence or HTML block still controls rows that the comment covers."""
+    heading, phrases = anchor_validator.required_anchor_inputs(document)
+    assert anchor_validator.heading_is_present(heading, "## Required") == heading_available
+    assert ("garden notes" in phrases) == phrase_available
+    _write_common_contract_repo(
+        tmp_path,
+        _contracts(required_headings=["## Required"], required_phrases=["garden notes"]),
+    )
+    _write_text(tmp_path, "CLAUDE.md", document)
+    result = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert result.returncode == int(not (heading_available and phrase_available))
+    assert (
+        "CLAUDE.md: missing required heading: ## Required" in result.stdout
+    ) != heading_available
+    assert ("CLAUDE.md: missing required phrase: garden notes" in result.stdout) != phrase_available
 
 
 def test_footnote_definition_interrupts_wrapped_inline_comment(
