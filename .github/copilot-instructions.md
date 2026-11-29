@@ -1,13 +1,13 @@
 <!-- markdownlint-disable MD013 -->
 # Repository Copilot Instructions (Repo-Wide Constitution)
 
-**Version:** 1.6.20260923.0
+**Version:** 1.6.20261129.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-09-23
+- **Last Updated:** 2026-11-29
 - **Scope:** Repo-wide canonical instructions ("constitution") that govern all changes in this repository. This file is the authoritative source of truth for repository rules; all language-specific instruction files and agent entry points defer to it.
 <!-- template-sync: begin markdown-reference-only -->
 - **Related:** [Documentation Writing Style](instructions/docs.instructions.md)
@@ -155,6 +155,9 @@ pipeline also re-runs `yamllint`.
 > - Invalid example fixtures under `schemas/examples/<name>/invalid/`.
 > - The pre-commit hook scope in `.pre-commit-config.yaml` when baseline is retained.
 > - `.github/workflows/data-ci.yml` only when both `baseline` and `github-actions` are retained and the change is **adding or removing a hook ID** (for example, introducing a new `check-yaml-custom` hook), or when adding, removing, or renaming an explicit CI step or hook alias that the workflow invokes by name. Apply the same condition to `.azuredevops/pipelines/data-ci.yml` when both `baseline` and `azure-pipelines` are retained. Changes to an **existing** hook's `files:` regex (including `check-jsonschema` scope changes) are picked up automatically, because each `data-ci.yml` step invokes hooks by ID via `pre-commit run <hook-id> --all-files`.
+>
+>   When `.github/workflow-security-contract.yml` lists `.github/workflows/data-ci.yml`, adding, removing, renaming, or moving a step or changing its command requires updating that workflow's contract entries in the same change and in workflow order. Obtain the explicit authorization required by [Protected Instruction Files](#protected-instruction-files) before editing the contract. For each added or changed run command, review it and compute its `run_sha256` with `describe_workflow` as described in the [workflow security guide](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/docs/workflow-security.md#updates-and-removal). Never regenerate the contract merely to make validation pass. The contract covers only workflows under `.github/workflows/`. Apply the Azure Pipelines validation process to changes in `.azuredevops/pipelines/data-ci.yml`.
+>
 > - The **Built-in Schema Validation for Real Load-Bearing Configuration Files** ADR in [`.github/TEMPLATE_DESIGN_DECISIONS.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/TEMPLATE_DESIGN_DECISIONS.md) when **adding or removing** a default validated real load-bearing configuration file (for example, when wiring or unwiring a new built-in vendor schema).
 > - Any documentation that references the schema or the validation policy (for example, `schemas/README.md`, `README.md`, `CONTRIBUTING.md`, and `OPTIONAL_CONFIGURATIONS.md`).
 <!-- template-sync: end schema-reference-only -->
