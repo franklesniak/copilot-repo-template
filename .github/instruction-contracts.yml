@@ -180,13 +180,15 @@ instruction_contracts:
             option or direction."*'
           - 'Operational complexity in an already-selected or already-documented fallback path is
             insufficient to escalate. Escalation remains appropriate only when one of conditions
-            (a)-(d) in the **Operationalized escalation gate** below applies. For GitHub MCP/API
-            file-write placement after an applicable, definitive local Git transport failure, use an
-            available tool that satisfies [Safe PR-head
-            placement](.github/copilot-instructions.md#safe-pr-head-placement) for every complete
-            tree it would publish. Apply **Operational complexity is not failure or unavailability**
-            under **Direct PR-head placement during an active loop**. The agent **MUST NOT** post
-            owner-decision options solely because a qualifying API path requires work such as
+            (a)-(d) in the **Operationalized escalation gate** below applies. For the GitHub MCP/API
+            fallback under **Push mechanism**, first reconcile any uncertain local Git outcome
+            against the authenticated PR head, exact tree, and fix reachability. Once the applicable
+            local Git transport failure is definitive, use an available tool that satisfies [Safe
+            PR-head placement](.github/copilot-instructions.md#safe-pr-head-placement) for every
+            complete tree it would publish. Apply **Operational complexity is not failure or
+            unavailability** under **Direct PR-head placement during an active loop**. While a
+            qualifying path exists, the agent **MUST NOT** pause the loop, ask the owner to choose a
+            route, or post owner-decision options solely because the path requires work such as
             preparing payload chunks. Reconcile any uncertain Git or API outcome against the
             authenticated PR head, exact tree, and fix reachability before choosing another route.'
           - When escalation has been chosen, **PAUSE** processing of this comment until the owner
@@ -520,9 +522,10 @@ instruction_contracts:
             path fail, are unavailable, or are disallowed by a legitimate GitHub policy or higher-priority
             instruction does the documented manual-integration fallback below apply.'
           - '**Operational complexity is not failure or unavailability.** The agent **MAY** prepare
-            encoded payloads and use chunked or staged calls that assemble one complete candidate
-            before publication. A sequence of visible commits is eligible only when each entire tree
-            independently passes [Safe PR-head
+            encoded payloads or use chunked calls to assemble one complete candidate locally or in
+            unreferenced objects before publication, without updating the PR head or any extra ref
+            as part of that placement. A sequence of visible commits is eligible only when each
+            entire tree independently passes [Safe PR-head
             placement](.github/copilot-instructions.md#safe-pr-head-placement) before its commit
             becomes visible on the PR head. Verify the actual tool''s expected-parent handling and
             ability to preserve the authorized changes, including deletions, renames, and modes.
@@ -532,11 +535,14 @@ instruction_contracts:
             and the manual **Fallback** below, an API qualifies for publication only when it can
             establish these guarantees for the intended fix. An API that would expose an unchecked
             partial tree is unavailable for that fix. Determine availability before any PR-head
-            write. Under this cross-branch active-loop grant, after an applicable, definitive local
-            Git transport failure, the agent **MUST** use an available qualifying API path despite
-            operational inconvenience. Continue reasonable use of that path until placement is
-            confirmed, the path is legitimately disallowed, or it definitively fails. Record the
-            concrete limitation or failure. Reconcile any uncertain Git or API outcome against the
+            write. For **Push mechanism**, establish an applicable local Git transport failure as
+            definitive through reconciliation when its outcome is uncertain. Under this cross-branch
+            active-loop grant, the agent **MUST** then use an available qualifying API path. While a
+            qualifying path remains available, the agent **MUST NOT** pause the loop or ask the
+            owner to choose between API placement and manual integration solely because that path
+            requires more work. Continue reasonable use of that path until placement is confirmed,
+            the path is legitimately disallowed, or it definitively fails. Record the concrete
+            limitation or failure. Reconcile any uncertain Git or API outcome against the
             authenticated PR head, exact tree, and fix reachability before another update. After
             publication, verify the resulting head, exact tree, and fix reachability through
             authenticated readback. Preserve the required replies, commit identities, and
@@ -573,13 +579,17 @@ instruction_contracts:
             reachability steps. Keep reconciling an unresolved outcome before changing routes. For a
             verified direct-route limitation or definitive failure, record the concrete evidence and
             use the existing authorized manual-integration route where repository policy permits.
-            Before any manual ref update, the authorized integrator **MUST** authenticate the
-            repository, ref, and expected head, audit the complete outgoing changes, validate the
-            exact complete candidate tree, and satisfy non-force ancestry, signing, branch
-            protection, and applicable repository controls. After integration, verify the
-            authenticated resulting head, exact tree, and fix reachability, repeat applicable
-            validation on that exact integration, and record the resulting commit identities. A
-            failed or uncertain readback leaves placement incomplete.'
+            The agent **MUST** give the authorized integrator the authenticated repository, PR head
+            ref and expected commit, the exact validated candidate tree identity, and the audit and
+            validation evidence. Before any manual ref update, the authorized integrator **MUST**
+            authenticate the repository, ref, and expected head, audit the complete outgoing
+            changes, validate the exact complete candidate tree, and satisfy non-force ancestry,
+            signing, branch protection, and applicable repository controls. If the head or
+            integration tree changes, repeat the affected audit and validation before the update.
+            After integration, the agent **MUST** verify the authenticated resulting head, exact
+            tree, and fix reachability, repeat applicable validation on that exact integration, and
+            record the resulting commit identities. A failed or uncertain readback leaves placement
+            incomplete.'
           - When all intended fixes are reachable, reconcile older in-flight requests and apply the
             shared input-invalidation rules before returning to step 1. A new head requires both reviews.
             A material description change invalidates affected reviews. An unchanged input permits
