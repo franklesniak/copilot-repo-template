@@ -6,7 +6,7 @@
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-09-23
+- **Last Updated:** 2026-11-29
 - **Scope:** Periodic maintenance procedures for the `franklesniak/copilot-repo-template` repository, including dependency review cadence, pre-commit hook upkeep, Terraform/TFLint version reviews, schema and worked-example reviews, template sync taxonomy upkeep, and validation steps for template-only changes. Does not cover repositories created FROM this template; consumers of the template should follow [OPTIONAL_CONFIGURATIONS.md](OPTIONAL_CONFIGURATIONS.md#ongoing-maintenance) instead.
 - **Related:** [Repository Copilot Instructions](.github/copilot-instructions.md), [Optional Configurations](OPTIONAL_CONFIGURATIONS.md), [upstream Contributing](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/CONTRIBUTING.md)
 
@@ -295,6 +295,7 @@ This template supports Python versions that are currently receiving bugfix updat
    - Black `target-version` entries in the root and template `pyproject.toml` files
    - `[tool.mypy] python_version` entries when the lowest supported version changes
    - `.github/instructions/python.instructions.md` (version references, after explicit protected-file authorization)
+4. When a branch ruleset requires the `Test` checks, whose names contain each matrix version, change its required checks directly before the merge of the pull request that changes the matrix. A pull request that removes a version cannot merge while the ruleset requires the removed names, and a ruleset change before an added version merges blocks every other pull request.
 
 ---
 
