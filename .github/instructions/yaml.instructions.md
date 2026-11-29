@@ -7,13 +7,13 @@ description: "YAML authoring standards: explicit, conservative, schema-backed, a
 
 # YAML Writing Style
 
-**Version:** 1.7.20260923.0
+**Version:** 1.8.20261129.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-09-23
+- **Last Updated:** 2026-11-29
 - **Scope:** Defines authoring standards for all YAML files in this repository, including GitHub Actions workflows, Azure Pipelines YAML, pre-commit configuration, linter configuration, and any other human-authored YAML configuration. Does not cover JSON files (covered by the companion JSON guide, if present) or generated YAML artifacts that are owned by another tool's serializer.
 - **Related:** [Repository Copilot Instructions](../copilot-instructions.md)
 <!-- template-sync: begin baseline-reference-only -->
@@ -181,6 +181,8 @@ The required selector granularity follows each ecosystem's release model. These 
 - Other ecosystems **MUST** use the most specific stable release-line selector documented by the setup action or tool-installer task.
 
 Selectors narrower than the coarsest acceptable form are also compliant for ecosystems where exact versions are covered by the task or action behavior, because they are at least as deterministic. For Microsoft-hosted Azure Pipelines agents, tool-cache tasks such as `UseNode@1`, `NodeTool@0`, `UsePythonVersion@0`, and `GoTool@0` resolve the newest installed or available version matching the selector, and an exact patch that is not pre-installed may need to be downloaded or may be unavailable. Prefer the release-line granularity above for those tasks unless an exact pin is specifically required. On self-hosted agents, `UsePythonVersion@0` cannot download missing Python versions, so exact Python pins require the desired version to be present in the agent tool cache. `UseDotNet@2` is less dependent on preinstalled hosted-agent contents because it is designed to acquire the requested SDK or runtime from the internet or local cache.
+
+A GitHub Actions setup action on a self-hosted runner can depend on the runner's contents in the same way as `UsePythonVersion@0` on a self-hosted agent. For example, `actions/setup-python` downloads a missing version only when a build exists for the runner's platform and the job can write the folder where the action installs that build. When a checked-in selector, such as a `python-version` matrix value, feeds a job that can run on a self-hosted runner, the workflow or a document that it links MUST state where that runner gets each selected version. When a job on that runner cannot install a missing version, the runner image MUST provide each selected version before the selector changes.
 
 The distinction between allowed and prohibited selectors is granularity per ecosystem, not `.x` spelling by itself. For Node.js selectors whose task or action uses SemVer X-range rules, `"24"`, `"24.x"`, and `"24.*"` all select the Node.js 24 line. Prefer bare-major `"24"` for readability, but do not classify `"24.x"` as prohibited when a Node major selector is allowed. By contrast, `"3.x"` is prohibited for Python because Python selectors must be at least major.minor.
 
@@ -551,7 +553,7 @@ Choose the indicator that matches the consumer's expectations. When passing a mu
 
 - YAML comments (lines beginning with `#` after optional whitespace) are **allowed and encouraged** for non-obvious configuration choices.
 - Comments **SHOULD** explain **why** a value is set the way it is, not **what** the value is. Restating the literal value adds noise without information.
-- Comments **MUST NOT** be the only place where behavior is described. If a configuration value's correctness depends on context, that context **MUST** also be captured somewhere a reader will see (in linked documentation, in the surrounding configuration block, or in the consuming code).
+- Comments **MUST NOT** be the only place where behavior is described. If a configuration value's correctness depends on context, that context **MUST** also be captured somewhere a reader will see (in linked documentation, in the surrounding configuration block, or in the consuming code). When that context lives in another document, the YAML file **SHOULD** name that document in a comment next to the value. A link only from the document to the YAML file does not show the context to a reader of the YAML file. A value that keeps an external identity, such as a matrix value that forms a required status check name, **SHOULD** have a comment next to it that names that identity or the document that explains it.
 
 ## Schema-backed YAML
 
@@ -578,6 +580,20 @@ Additional ecosystem-specific validators (for example, `kubeval`/`kubeconform` f
 - GitHub Actions workflows **MUST** declare **least-privilege** `permissions:` blocks at the workflow or job level. Workflows **SHOULD** start from `permissions: {}` (or `contents: read`) and grant additional scopes only where required.
 - YAML loaded by application code **MUST** use a **safe loader**. In Python, this means `yaml.safe_load` (or `yaml.load(..., Loader=yaml.SafeLoader)`); authors **MUST NOT** call `yaml.load` with `Loader=yaml.FullLoader` or `Loader=yaml.UnsafeLoader` on untrusted input, and **MUST NOT** call `yaml.load` without an explicit safe `Loader=` argument (calling `yaml.load` without `Loader=` raises a warning in modern PyYAML and historically defaulted to the unsafe full loader). Equivalent safe-loading APIs **MUST** be used in other languages.
 - Custom or unsafe deserialization tags (for example, `!!python/object`, `!!python/object/apply`, `!ruby/object`) **MUST NOT** appear in YAML files in this repository, and the loaders that read those files **MUST NOT** be configured to honor such tags.
+
+### Self-hosted runners
+
+When a GitHub Actions job can run on a self-hosted runner, the workflow or a document that it links MUST state the items below. The workflow SHOULD name that document in a comment next to the runner selector.
+
+- who can start a run on that runner with their own code, for example each account or app that can push a branch, and automated pull requests such as Dependabot;
+- which repository or organization settings keep fork pull request code off that runner, including the relevant repository visibility and the "Run workflows from fork pull requests" setting for private repositories;
+- which settings or approvals gate execution and which checks gate only merges. A job, condition, or check in a workflow that a pull request can change does not enforce the execution boundary for that pull request;
+- the steps required before widening those settings, including removing affected runner registrations so a pull request-controlled workflow cannot select them;
+- for each interpreter and tool that the runner image adds to the base operating system: its publisher and release (a binary of that release or a build from its source), the check of the publisher's digest or signature before installation, and the image record that lists its publisher, release, and digest;
+- where the runner gets each version that a setup action selects (see "GitHub Actions Setup Version Pins");
+- GitHub's runner software update requirement, including the deadline measured from when a newer runner version becomes available for updates when automatic updates are off, the minimum runner version that the runtime of each pinned action needs and the source that states it, and where a job log shows the runner version.
+
+The document MUST NOT present a check that runs inside a job on that image as proof of the interpreter and tool items. The change that adds or widens self-hosted routing MUST record the repository owner's acceptance of the exposure that these items describe, or name the control outside the workflow files that limits it, such as a runner-owned job-started script that blocks workflow steps after assignment. State whether that control limits runner assignment or only workflow steps. Cite GitHub's [hardening guidance for self-hosted runners](https://docs.github.com/en/actions/reference/security/secure-use#hardening-for-self-hosted-runners), [self-hosted runner reference](https://docs.github.com/en/actions/reference/runners/self-hosted-runners), and [pull request event reference](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request) next to these statements. See also [repository Actions settings](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository) and [runner pre-job scripts](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/run-scripts).
 
 ### Privileged verification of proposed changes
 
