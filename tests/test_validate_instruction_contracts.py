@@ -6138,8 +6138,8 @@ def test_whitespace_matching_oracle_detects_broad_normalization(tmp_path: Path, 
     section = _scoped_policy()
     if kind == "table":
         text = _render_section(section).replace("Not clean", "Not\x1cclean")
-        original = 'cell.strip(" \\t")'
-        replacement = '" ".join(cell.split())'
+        original = r'row_cells = tuple(cell.strip(" \t") for cell in row[1:-1].split("|"))'
+        replacement = original.replace(r'cell.strip(" \t")', '" ".join(cell.split())')
     else:
         text = _render_section(section).replace("Agents MUST", "Agents\x1cMUST")
         original = 'return re.sub(r"[ \\t\\r\\n]+", " ", text).strip(" ")'
