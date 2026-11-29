@@ -1029,22 +1029,25 @@ def policy_inline_block_boundary(line: str, previous: str) -> bool:
     )
 
 
-def policy_inline_comment_closers(lines: list[str]) -> tuple[list[bool], int]:
-    """Index possible wrapped closes without rescanning the remaining document."""
+def policy_inline_comment_closers(lines: list[str]) -> tuple[list[bool], list[bool]]:
+    """Index valid wrapped bodies, including the conservative list-item view."""
     within_paragraph = [False] * len(lines)
-    next_close = False
-    last_close = -1
+    across_list_item = [False] * len(lines)
+    paragraph_closes = False
+    list_comment_closes = False
     for row in range(len(lines) - 1, -1, -1):
         line = lines[row]
-        within_paragraph[row] = next_close
-        close = line.find("-->")
-        if close >= 0 and last_close == -1:
-            last_close = row
+        within_paragraph[row] = paragraph_closes
+        across_list_item[row] = list_comment_closes
+        dash = line.find("--")
+        if dash >= 0:
+            # An intervening double dash, including a dash directly before the
+            # closing delimiter, invalidates a wrapped body's shared grammar.
+            list_comment_closes = line.startswith("-->", dash)
+            paragraph_closes = list_comment_closes
         if policy_inline_block_boundary(line, lines[row - 1] if row else ""):
-            next_close = False
-        elif close >= 0:
-            next_close = close == 0 or line[close - 1] != "-"
-    return within_paragraph, last_close
+            paragraph_closes = False
+    return within_paragraph, across_list_item
 
 
 def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySourceRow]:
@@ -1056,8 +1059,8 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
     lines = markdown_lines(text.removeprefix("\ufeff") if anchor_view else text)
     frontmatter_end = leading_policy_frontmatter_end(lines)
     span_ends = policy_code_span_ends(lines)
-    inline_closers, last_comment_close = (
-        policy_inline_comment_closers(lines) if anchor_view else ([], -1)
+    inline_closers, list_comment_closers = (
+        policy_inline_comment_closers(lines) if anchor_view else ([], [])
     )
     backtick_run = re.compile(r"`+")
     result: list[PolicySourceRow] = []
@@ -1295,12 +1298,14 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                 end = line.find("-->", column + 2)
                 block_comment = column <= 3 and not line[:column].strip(" ")
                 wrapped_comment = (
-                    anchor_view
+                    end == -1
+                    and anchor_view
                     and boundary is None
                     and not line.startswith((">", "->"), column + 4)
+                    and line.find("--", column + 4) == -1
                     and (
                         inline_closers[row]
-                        or (list_content_indent is not None and row < last_comment_close)
+                        or (list_content_indent is not None and list_comment_closers[row])
                     )
                 )
                 if end == -1 and not block_comment and not wrapped_comment:

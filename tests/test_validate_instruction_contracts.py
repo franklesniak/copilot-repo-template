@@ -1451,7 +1451,13 @@ def test_required_anchors_reject_non_live_sources(
         ("garden notes <!--\nconcealed --->\n\n## Required\n", True, False, {1}),
         ("garden notes <!-->\nconcealed -->\n\n## Required\n", True, False, {1}),
         ("garden notes <!-- open\n## Required\n-->\n", True, False, {1}),
+        ("## Required\n\ngarden notes <!-- a -- b\nc --> tail\n", True, False, {3}),
+        ("## Required\n\ngarden notes <!-- a\nb -- c\nd --> tail\n", True, False, {3}),
+        ("## Required\n\ngarden notes <!-- a\nb -- c --> tail\n", True, False, {3}),
+        ("## Required\n\ngarden notes <!-- a-\nb --> tail\n", True, True, set()),
         ("- Item <!-- open\n\n## Required\n\ngarden notes\n-->\n", False, False, set()),
+        ("- Item <!-- a -- b\n\n## Required\n\n-->\n", True, False, {1}),
+        ("- Item <!-- a\n\nb -- c\n\n## Required\n\n-->\n", True, False, {1}),
         ("<!--\n## Required\n\ngarden notes\n", False, False, set()),
     ],
 )
@@ -1466,9 +1472,9 @@ def test_required_anchors_qualify_wrapped_inline_comments(
     """Keep incomplete inline source literal and preserve complete and block cases."""
     rows = anchor_validator.read_policy_source(document, anchor_view=True)
     assert {row.line_number for row in rows if row.mark == "unsupported"} == expected_marks
-    if 1 in expected_marks:
-        assert rows[0].source == document.split("\n", 1)[0]
-        assert "<!--" in rows[0].value
+    for index in expected_marks:
+        assert rows[index - 1].source == document.split("\n")[index - 1]
+        assert "<!--" in rows[index - 1].value
     headings, phrases = anchor_validator.required_anchor_inputs(document)
     assert anchor_validator.heading_is_present(headings, "## Required") is heading_available
     assert ("garden notes" in phrases) is phrase_available
@@ -1530,10 +1536,10 @@ def test_table_separator_interrupts_inline_only_with_header(
     anchor_validator: Any, tmp_path: Path, header: str
 ) -> None:
     """Differentiate a GFM table from a separator-like row inside a live comment."""
-    document = f"{header}\n|---|---|\n--> garden notes\n"
+    document = f"{header}\n|-|-|\n--> garden notes\n"
     rows = anchor_validator.read_policy_source(document, anchor_view=True)
     assert rows[0].mark == ("unsupported" if "|" in header else None)
-    assert (rows[1].value == "|---|---|") is ("|" in header)
+    assert (rows[1].value == "|-|-|") is ("|" in header)
     assert "garden notes" not in anchor_validator.required_anchor_inputs(document)[1]
     _write_common_contract_repo(tmp_path, _contracts(required_phrases=["garden notes"]))
     _write_text(tmp_path, "CLAUDE.md", document)
@@ -5569,8 +5575,8 @@ def test_comment_structure_oracle_detects_removed_guard(tmp_path: Path, kind: st
         original = 'if block_comment and end != -1 and line[end + 3 :].strip(" \\t"):'
         replacement = "if False:"
     elif kind == "wrapped-tail":
-        original = 'if (block_tail or not anchor_view) and line[column:].strip(" \\t"):'
-        replacement = "if False:"
+        original = 'if line[column:].strip(" \\t") and ('
+        replacement = "if False and ("
     else:
         original = "if elided_comment and ("
         replacement = "if False and ("
