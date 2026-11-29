@@ -3711,11 +3711,13 @@ def test_physical_line_and_heading_oracle_detects_removed_guard(tmp_path: Path, 
     if kind == "splitlines":
         text = section["heading"] + "\n\n```\nexample\n```\v\n"
         text += section["required_paragraphs"][0]
-        original, replacement = "lines = markdown_lines(text)", "lines = text.splitlines()"
+        document = 'text.removeprefix("\\ufeff") if anchor_view else text'
+        original = f"lines = markdown_lines({document})"
+        replacement = f"lines = ({document}).splitlines()"
     else:
         text = "\u00a0" + _render_section(section)
-        original = 'observed = "".join(visible).strip(" \\t")'
-        replacement = 'observed = "".join(visible).strip()'
+        original = 'observed = live_source.strip(" \\t")'
+        replacement = "observed = live_source.strip()"
     fixture = tmp_path / "fixture"
     _write_scoped_repo(fixture, section, text)
     baseline = _run_validator(fixture, "--mode", "downstream")
@@ -5341,7 +5343,7 @@ def test_comment_structure_oracle_detects_removed_guard(tmp_path: Path, kind: st
         original = 'if block_comment and end != -1 and line[end + 3 :].strip(" \\t"):'
         replacement = "if False:"
     elif kind == "wrapped-tail":
-        original = 'if line[column:].strip(" \\t"):'
+        original = 'if not anchor_view and line[column:].strip(" \\t"):'
         replacement = "if False:"
     else:
         original = "if elided_comment and ("
