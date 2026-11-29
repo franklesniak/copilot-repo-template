@@ -7,13 +7,13 @@ description: "Python coding standards:  portability-first by default, modern-adv
 
 # Python Writing Style
 
-**Version:** 1.10.20260910.0
+**Version:** 1.11.20261129.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-09-10
+- **Last Updated:** 2026-11-29
 - **Scope:** Defines Python coding standards for all Python files in this repository, including modules, scripts, tests, and tooling. Covers style, structure, error handling, testing, and documentation requirements.
 - **Related:** [Repository Copilot Instructions](../copilot-instructions.md)
 
@@ -546,6 +546,7 @@ When a test or test helper isolates an external tool's configuration by setting 
 - **SHOULD** avoid quadratic algorithms in obvious hot paths (parsers, matchers, large loops).
 - **MUST** validate untrusted input at boundaries; **MUST NOT** use `eval`.
 - **MUST** escape serialized output appropriately for its output context before embedding it into markup, templates, or generated documents. For example, `json.dumps()` output embedded in an inline HTML `<script>` block **MUST** escape `</` sequences (for example, `<\/`) so user-controlled data cannot terminate the script tag and enable XSS. Use framework-provided escaping utilities when available.
+- When code rewrites a section of a file that people also edit, such as a template block between two headings, code **MUST** remove only the text that it owns: the template text that it expects and its own earlier output. Code **MUST** keep every other line in the replaced section, or stop with an error that names the file before it writes anything, and a second run with the same inputs **MUST** give the same text. Tests **SHOULD** put an unknown entry inside each replaced section and run the renderer twice. When a selected mode requires the whole section to change, such as a security reporting mode, and the section does not start with a text that the code owns, code **MAY** replace the whole section instead of stopping. Code **MUST** then log a warning that names the file, and the result **MUST** be the same as a run on the template text. Code **MUST NOT** use this exception when it can find the end of its own text. In Markdown, the whole-section exception **MUST NOT** end later than the end marker or the first heading with the same or fewer `#` characters, whichever comes first. The exception **MUST NOT** remove that heading or the text after it, such as a section that an adopter added before the end marker. A line in a fenced code block or an HTML block is not a heading. Renderers start some HTML blocks differently: for example, cmark-gfm 0.29.0.gfm.3 starts a declaration block only at `<!` and an ASCII uppercase letter, and it starts a type 6 block at a `source` tag but not at a `search` tag. So code **MUST** read the section with the HTML block rules of each renderer that shows the file, such as the supported builds of cmark-gfm and markdown-it and the CommonMark 0.31.2 rules, and **MUST NOT** end the section after the first heading that any of them shows. A conservative whole-section search **MAY** end earlier at a candidate line that a renderer does not show as a heading. A candidate line is a line after the section start that the code's heading grammar accepts as a same-or-higher-level heading under at least one block reading that it uses. Code **MUST** keep that line and all text after it. For every end before the end marker, the warning **MUST** give the line number in the file before the change and state that the line and later text stay. Tests **MUST** show that the conservative search does not move the end later than a same-or-higher-level heading that any supported renderer shows; an earlier candidate is not proof of an actual rendered heading. A renderer that a selected mode requires **MUST NOT** report "nothing to change" silently when it cannot find its text. When the start of the section is present but its end marker is not, the renderer **MUST** end the section at a text that it owns, end it at a boundary that the file format defines, or stop with an error that names the file. A format boundary, such as the next section heading of any name or the end of an enclosing YAML list, is allowed only when the renderer keeps every line in the span that it does not own and the span holds no heading of another section. A renderer **MUST NOT** use the heading of an optional section that an adopter can remove as the only end of its own section. When the whole section is missing, for example because an adopter removed it on purpose, the code **MAY** continue and **MUST** log a warning that names the file.
 
 ### Regular Expressions
 
