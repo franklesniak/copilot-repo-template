@@ -1,13 +1,13 @@
 <!-- markdownlint-disable MD013 -->
 # Repository Copilot Instructions (Repo-Wide Constitution)
 
-**Version:** 1.6.20260923.0
+**Version:** 1.6.20261129.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-09-23
+- **Last Updated:** 2026-11-29
 - **Scope:** Repo-wide canonical instructions ("constitution") that govern all changes in this repository. This file is the authoritative source of truth for repository rules; all language-specific instruction files and agent entry points defer to it.
 <!-- template-sync: begin markdown-reference-only -->
 - **Related:** [Documentation Writing Style](instructions/docs.instructions.md)
@@ -456,6 +456,8 @@ Agents MUST use this self-contained Simplified Technical English subset for sele
 For example, replace “Apply the previously discussed fix” with “Set `persist-credentials: false` on the checkout in `.github/workflows/precommit-ci.yml`.” Then state the reason, test result, and acceptance condition. These are selected-action writing requirements; structural contract checks do not prove arbitrary prose conforms to a language standard.
 
 ### Safe PR-head placement
+
+A push of a task-owned working branch that is also the PR head branch is ordinary placement, not direct PR-head placement. A working branch is task-owned when the PR head is in the same repository and the current task created the branch or the owner explicitly named it as the task's working branch. Ordinary placement needs no separate branch-placement grant. The existing outgoing-commit audit, required-check, and remote-readback rules still apply. Direct PR-head placement is every other update of a PR head branch: commits from a different working branch, or a push to a PR head branch that the task does not own. Branch-placement authority in platform rules applies only to direct PR-head placement.
 
 When direct PR-head placement is already authorized, agents MUST apply this procedure before each Git or API update. It adds safety checks, not authority. Keep the retained platform's content, placement, branch-protection, signing, CI, and fallback rules.
 

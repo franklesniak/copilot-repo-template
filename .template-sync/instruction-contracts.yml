@@ -263,9 +263,12 @@ instruction_contracts:
           - This checkpoint governs only authorization to change protected-file content. It does not
             expand any existing loop-scoped authorization for direct PR-head placement, which continues
             to govern only where an authorized commit lands.
-          - 'The goal is for the change to become visible on the PR (i.e., reachable from the PR''s
-            head ref). If the agent''s current development branch is not the PR head branch, the following
-            rules determine how and when that visibility is achieved:'
+          - >-
+            The goal is for the change to become visible on the PR (i.e., reachable from the PR's
+            head ref). When the development branch is a task-owned PR head branch, as defined in
+            [Safe PR-head placement](.github/copilot-instructions.md#safe-pr-head-placement), the
+            step-7 push is the placement and needs no separate grant. Otherwise, the following
+            rules determine how and when that visibility is achieved:
           - '- **Outside an active automated review loop:** Cross-branch integration onto the PR head
             is a manual owner action. The agent **MUST NOT** push directly to the PR head branch.
             Instead, the agent **MUST** state in its step-6 reply which branch the commit will be
@@ -491,7 +494,7 @@ instruction_contracts:
             owner instruction forbids the push.
           - Outside an active loop, or for any work not driven by the documented loop steps, the generic
             session-level branch-scoping rule continues to apply unchanged and the agent **MUST NOT**
-            push directly to the PR head branch (see "Handling Code Review Comments" step 7, "Outside
+            use direct PR-head placement (see "Handling Code Review Comments" step 7, "Outside
             an active automated review loop").
           - '**Push mechanism.** When all five direct PR-head placement preconditions above are satisfied,
             the agent **SHOULD** first attempt direct `git push` to the PR head branch. If the direct
@@ -944,10 +947,15 @@ instruction_contracts:
             to the active Codex session.'
           - '- If authorization is declined, record the decision and resolve or leave the review thread
             according to step 9.'
-          - 'This checkpoint governs only authorization to change protected-file content. It does
+          - >-
+            This checkpoint governs only authorization to change protected-file content. It does
             not expand any existing authorization for direct PR-head placement, which continues to
             govern only where an authorized commit lands. To make the fix visible on the PR (i.e.,
-            reachable from the PR''s head ref), choose the appropriate placement strategy:'
+            reachable from the PR's head ref), first compare the working branch with the PR head
+            branch. When the working branch is a task-owned PR head branch, as defined in [Safe
+            PR-head placement](.github/copilot-instructions.md#safe-pr-head-placement), the step-7
+            push is the placement and needs no separate grant. Otherwise, choose the appropriate
+            placement strategy:
           - '- **Default — push to the working branch only.** Cross-branch integration onto the PR
             head is a manual owner action. State in the step-6 reply which branch the commit will
             be pushed to and whether a merge or cherry-pick will be required to make it visible on
@@ -993,9 +1001,9 @@ instruction_contracts:
           - 4. **Place fixes and reconcile input.** Re-request both services after a new head only
             after all intended fixes are reachable from the PR head and older in-flight requests are
             reconciled. If fixes exist only on the working branch, use step 7's placement rules and
-            report the resulting PR-head SHAs. Without direct-head authority, pause for owner integration.
-            Material description changes invalidate affected reviews; status-only updates do not justify
-            another request.
+            report the resulting PR-head SHAs. When placement needs direct-head authority and that
+            authority is absent, pause for owner integration. Material description changes invalidate
+            affected reviews; status-only updates do not justify another request.
           - 5. **Complete the gate.** Verify both attributable clean reviews on the final unchanged
             input, all earlier finding dispositions, successful required CI, and any required independent
             checks. Report the actual remaining limitation when a gate is incomplete. Review completion
@@ -1373,6 +1381,16 @@ instruction_contracts:
       - heading: '### Safe PR-head placement'
         next_heading: '### Protected authority and deferral'
         required_paragraphs:
+          - >-
+            A push of a task-owned working branch that is also the PR head branch is ordinary
+            placement, not direct PR-head placement. A working branch is task-owned when the PR
+            head is in the same repository and the current task created the branch or the owner
+            explicitly named it as the task's working branch. Ordinary placement needs no separate
+            branch-placement grant. The existing outgoing-commit audit, required-check, and
+            remote-readback rules still apply. Direct PR-head placement is every other update of a
+            PR head branch: commits from a different working branch, or a push to a PR head branch
+            that the task does not own. Branch-placement authority in platform rules applies only
+            to direct PR-head placement.
           - >-
             When direct PR-head placement is already authorized, agents MUST apply this procedure before each
             Git or API update. It adds safety checks, not authority. Keep the retained platform's content,
