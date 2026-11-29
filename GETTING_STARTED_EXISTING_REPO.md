@@ -1814,7 +1814,7 @@ If your project doesn't have a `.pre-commit-config.yaml`:
    ```yaml
    # Remove this section if not using Python
    - repo: https://github.com/psf/black
-     rev: 26.5.1
+     rev: 26.10.1
      hooks:
        - id: black
          args: [--line-length=100]
@@ -1935,7 +1935,7 @@ If your project already uses pre-commit:
 
 ```yaml
 - repo: https://github.com/psf/black
-  rev: 26.5.1
+  rev: 26.10.1
   hooks:
     - id: black
       args: [--line-length=88]  # Change from 100 to 88 (Black's default)
