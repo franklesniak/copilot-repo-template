@@ -433,6 +433,347 @@ def test_azure_security_reporting_renders_security_md_without_github_urls(
 
 
 @pytest.mark.upstream_template_only
+@pytest.mark.parametrize("marker", ["### What to Include", "### Local reporting checklist", None])
+@pytest.mark.parametrize(
+    ("reporting_mode", "guidance"),
+    [
+        pytest.param(None, b"using one of the following methods:", id="implicit"),
+        pytest.param("contact-only", b"using the contact method below.", id="selected"),
+    ],
+)
+def test_security_report_owned_body_preserves_adopter_tail(
+    tmp_path: Path, caplog: Any, marker: str | None, reporting_mode: str | None, guidance: bytes
+) -> None:
+    """Implicit and selected rendering keep the note immediately after known text."""
+    template = (REPO_ROOT / "SECURITY.md").read_bytes()
+    boundary = template.index(b"\n### What to Include\n")
+    tail = b"\nAdopter notes beyond the owned reporting section.\n\n"
+    if marker is not None:
+        tail += f"{marker}\n\nKeep the local checklist.\n".encode()
+    path = tmp_path / "SECURITY.md"
+    original = template[:boundary] + tail
+    path.write_bytes(original)
+    context = placeholder_helper.build_replacement_context(
+        repository="synthetic/reference",
+        security_reporting_mode=reporting_mode,
+        security_contact="ops@example.invalid",
+    )
+
+    placeholder_helper.replace_placeholders(repo_root=tmp_path, context=context)
+    first = path.read_bytes()
+
+    assert first != original
+    assert first.endswith(tail)
+    rendered_body = first.removesuffix(tail)
+    assert guidance in rendered_body
+    assert b"- Contact: ops@example.invalid" in rendered_body
+    assert not caplog.records
+    placeholder_helper.replace_placeholders(repo_root=tmp_path, context=context)
+    assert path.read_bytes() == first
+    assert not caplog.records
+
+
+@pytest.mark.upstream_template_only
+def test_security_report_exact_custom_body_has_repeatable_ownership(tmp_path: Path) -> None:
+    """A proven own body survives nested quotes and unowned reference definitions."""
+    template = (REPO_ROOT / "SECURITY.md").read_bytes()
+    boundary = template.index(b"\n### What to Include\n")
+    tail = b"\n## Local links\n\n[adopter-note]: notes.md\n"
+    path = tmp_path / "SECURITY.md"
+    path.write_bytes(template[:boundary] + tail)
+    contact_section = "### Local contact\n\n> > Contact the service desk.\n"
+    context = placeholder_helper.build_replacement_context(
+        repository="synthetic/reference",
+        security_reporting_mode="contact-only",
+        security_contact_section=contact_section,
+    )
+
+    placeholder_helper.replace_placeholders(repo_root=tmp_path, context=context)
+    rendered = path.read_bytes()
+
+    assert rendered.endswith(tail)
+    assert contact_section.encode() in rendered
+    placeholder_helper.replace_placeholders(repo_root=tmp_path, context=context)
+    assert path.read_bytes() == rendered
+
+
+@pytest.mark.upstream_template_only
+@pytest.mark.parametrize(
+    ("discarded", "retained"),
+    [
+        pytest.param(b"\n", None, id="shipped-supported-versions-table"),
+        pytest.param(
+            b"\n", b"  ## Local release notes\n\nKeep this section.\n\n", id="indented-atx"
+        ),
+        pytest.param(
+            b"\n",
+            b"Local release\nnotes\n------------------\n\nKeep this section.\n\n",
+            id="multiline-setext",
+        ),
+        pytest.param(
+            b"\n### Local example\n\nSeparate ordinary prose.\n\n",
+            b"## Local release notes\n\n",
+            id="lower-heading-and-prose",
+        ),
+        pytest.param(
+            b"\n~~~md\n## Example heading\n~~~\n\n",
+            b"## Local release notes\n\n",
+            id="fenced-heading",
+        ),
+        pytest.param(
+            b"\n<!--\n## Example heading\n-->\n\n",
+            b"## Local release notes\n\n",
+            id="html-comment",
+        ),
+        pytest.param(
+            b"\n<div>\n## Example heading\n</div>\n\n",
+            b"## Local release notes\n\n",
+            id="html-div",
+        ),
+        # The recorded executable comparisons used cmark-gfm 0.29.0.gfm.13
+        # (cmarkgfm wheel 2025.10.22) and markdown-it 15.0.1 and 15.0.2.
+        # CommonMark 0.31.2 supplies the specification reading. The historical
+        # cmark-gfm 0.29.0.gfm.3 comparison used its scanner source.
+        pytest.param(
+            b"<source>\n",
+            b"## Local release notes\n\n## Next section\n\n",
+            id="source-after-paragraph",
+        ),
+        pytest.param(
+            b"<search>\n",
+            b"## Local release notes\n\n## Next section\n\n",
+            id="search-after-paragraph",
+        ),
+        pytest.param(
+            b"\n<!a example\n",
+            b"## Local release notes\n>\n\n## Next section\n\n",
+            id="lowercase-declaration",
+        ),
+        pytest.param(
+            b"\n<!A example\n## Example heading\n>\n\n",
+            b"## Local release notes\n\n",
+            id="uppercase-declaration",
+        ),
+        # Reading type 7 tags as ordinary text finds a candidate before the first
+        # heading shown by the recorded renderers.
+        pytest.param(
+            b"\n<span>\n",
+            b"## Candidate heading\n\n## Next section\n\n",
+            id="span-candidate",
+        ),
+    ],
+)
+def test_security_report_unknown_body_preserves_live_tail(
+    tmp_path: Path, caplog: Any, discarded: bytes, retained: bytes | None
+) -> None:
+    """Selected rendering keeps the earlier heading or candidate and all later bytes."""
+    template = (REPO_ROOT / "SECURITY.md").read_bytes()
+    marker = b"### What to Include\n"
+    marker_start = template.index(marker)
+    supported_start = template.index(b"## Supported Versions\n")
+    if retained is None:
+        # Move the shipped table and its surrounding prose ahead of the marker.
+        retained = template[supported_start:] + b"\n"
+    tail = retained + template[marker_start:supported_start]
+
+    path = tmp_path / "SECURITY.md"
+    path.write_bytes(template)
+    context = placeholder_helper.build_replacement_context(
+        repository="synthetic/reference",
+        security_reporting_mode="contact-only",
+        security_contact="ops@example.invalid",
+    )
+
+    placeholder_helper.replace_placeholders(repo_root=tmp_path, context=context)
+    rendered_template = path.read_bytes()
+    expected_body = rendered_template[: rendered_template.index(marker)]
+    assert not caplog.records
+
+    prefix = b"# Security Policy\n\n## Reporting a Vulnerability\n\nUnrecognized local body.\n"
+    prefix += discarded
+    endpoint_row = prefix.count(b"\n") + 1
+    path.write_bytes(prefix + tail)
+
+    placeholder_helper.replace_placeholders(repo_root=tmp_path, context=context)
+    first = path.read_bytes()
+
+    assert first == expected_body + tail
+    assert len(caplog.records) == 1
+    warning = caplog.records[0]
+    assert warning.levelname == "WARNING"
+    message = warning.getMessage()
+    assert "SECURITY.md" in message
+    assert "replaced unrecognized reporting text" in message
+    assert f"Original line {endpoint_row} and all later text stay." in message
+    caplog.clear()
+    placeholder_helper.replace_placeholders(repo_root=tmp_path, context=context)
+    assert path.read_bytes() == first
+    assert not caplog.records
+
+
+@pytest.mark.parametrize("final_marker", ["", "\n~~~markdown\n### What to Include\n~~~\n"])
+def test_security_report_unknown_body_without_live_end_cannot_write(
+    tmp_path: Path, final_marker: str
+) -> None:
+    """An unrelated live heading or a fenced example never supplies the fixed end."""
+    content = (
+        "# Security Policy\n\n## Reporting a Vulnerability\n\nUnknown local body.\n"
+        "\n## Supported Versions\n\nKeep this section.\n" + final_marker
+    )
+    security_path = tmp_path / "SECURITY.md"
+    security_path.write_bytes(content.encode())
+    conduct_path = tmp_path / "CODE_OF_CONDUCT.md"
+    conduct = b"To report a possible violation, contact us via: [INSERT CONTACT METHOD]\n"
+    conduct_path.write_bytes(conduct)
+    context = placeholder_helper.build_replacement_context(
+        repository="synthetic/reference",
+        security_reporting_mode="contact-only",
+        security_contact="ops@example.invalid",
+        conduct_contact="conduct@example.invalid",
+    )
+
+    with pytest.raises(placeholder_helper.PlaceholderError, match="SECURITY[.]md"):
+        placeholder_helper.replace_placeholders(repo_root=tmp_path, context=context)
+
+    assert security_path.read_bytes() == content.encode()
+    assert conduct_path.read_bytes() == conduct
+
+
+@pytest.mark.parametrize("reporting_mode", ["both", "contact-only"])
+def test_selected_security_report_missing_heading_preserves_unowned_file(
+    tmp_path: Path, caplog: Any, reporting_mode: str
+) -> None:
+    """A selected rendering does not rewrite placeholders in an unowned document."""
+    path = tmp_path / "SECURITY.md"
+    document = b"# Handbook\n\nExample: [security contact email]\n"
+    path.write_bytes(document)
+    context = placeholder_helper.build_replacement_context(
+        repository="synthetic/reference",
+        security_contact="ops@example.invalid",
+        security_reporting_mode=reporting_mode,
+    )
+
+    records = placeholder_helper.replace_placeholders(repo_root=tmp_path, context=context)
+
+    assert records == ()
+    assert document == path.read_bytes()
+    assert "SECURITY.md" in caplog.text and "section was not found" in caplog.text
+    assert placeholder_helper.scan_repository(tmp_path, repository="synthetic/reference")
+
+
+@pytest.mark.upstream_template_only
+def test_known_security_report_with_separate_live_duplicate_refuses_update(tmp_path: Path) -> None:
+    """A verified first body cannot select the intended section when another live start exists."""
+    template = (REPO_ROOT / "SECURITY.md").read_bytes()
+    original = (
+        template + b"\n## Reporting a Vulnerability\n\nAnother independently written section.\n"
+    )
+    path = tmp_path / "SECURITY.md"
+    path.write_bytes(original)
+    context = placeholder_helper.build_replacement_context(
+        repository="synthetic/reference",
+        security_contact="ops@example.invalid",
+        security_reporting_mode="contact-only",
+    )
+
+    with pytest.raises(placeholder_helper.PlaceholderError, match="multiple live"):
+        placeholder_helper.replace_placeholders(repo_root=tmp_path, context=context)
+
+    assert original == path.read_bytes()
+
+
+@pytest.mark.parametrize("line_ending", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_security_report_fallback_preserves_zero_padded_list_heading(
+    tmp_path: Path, caplog: Any, line_ending: str
+) -> None:
+    """A decimal start value of one can interrupt a paragraph even with leading zeros."""
+    prefix = "## Reporting a Vulnerability\n\nLocal paragraph.\n"
+    tail = "01. ## Contact notes\n\nKeep my instructions.\n\n### What to Include\n"
+    path = tmp_path / "SECURITY.md"
+    path.write_bytes((prefix + tail).replace("\n", line_ending).encode())
+    context = placeholder_helper.build_replacement_context(
+        repository="synthetic/reference",
+        security_contact="ops@example.invalid",
+        security_reporting_mode="contact-only",
+    )
+
+    placeholder_helper.replace_placeholders(repo_root=tmp_path, context=context)
+    rendered = path.read_bytes()
+
+    assert rendered.endswith(tail.replace("\n", line_ending).encode())
+    assert b"Local paragraph." not in rendered
+    assert "line 4 and all later text stay" in caplog.text
+
+
+def test_security_report_empty_body_warns_without_inverted_range(
+    tmp_path: Path, caplog: Any
+) -> None:
+    """An adjacent fixed marker means the selected reporting section contains no body lines."""
+    path = tmp_path / "SECURITY.md"
+    path.write_bytes(b"## Reporting a Vulnerability\n### What to Include\n")
+    context = placeholder_helper.build_replacement_context(
+        repository="synthetic/reference",
+        security_contact="ops@example.invalid",
+        security_reporting_mode="contact-only",
+    )
+
+    placeholder_helper.replace_placeholders(repo_root=tmp_path, context=context)
+
+    assert b"using the contact method below." in path.read_bytes()
+    assert "filled the empty reporting section" in caplog.text
+
+
+@pytest.mark.upstream_template_only
+def test_security_report_mixed_old_and_local_content_is_not_owned(tmp_path: Path) -> None:
+    """Changing contact settings does not authorize removing nearby adopter paragraphs."""
+    path = tmp_path / "SECURITY.md"
+    path.write_bytes((REPO_ROOT / "SECURITY.md").read_bytes())
+    initial = placeholder_helper.build_replacement_context(
+        repository="synthetic/reference",
+        security_contact="old@example.invalid",
+        security_reporting_mode="contact-only",
+    )
+    placeholder_helper.replace_placeholders(repo_root=tmp_path, context=initial)
+    modified = (
+        path.read_bytes()
+        .replace(
+            b"## Reporting a Vulnerability\n\n",
+            b"## Reporting a Vulnerability\n\nOpen weekdays.\n\n",
+            1,
+        )
+        .replace(
+            b"- Contact: old@example.invalid\n",
+            b"- Contact: old@example.invalid\n\nKeep this local handoff note.\n",
+            1,
+        )
+    )
+    path.write_bytes(modified)
+    current = placeholder_helper.build_replacement_context(
+        repository="synthetic/reference",
+        security_contact="new@example.invalid",
+        security_reporting_mode="contact-only",
+    )
+
+    with pytest.raises(placeholder_helper.PlaceholderError, match="known material"):
+        placeholder_helper.replace_placeholders(repo_root=tmp_path, context=current)
+
+    assert path.read_bytes() == modified
+
+
+def test_implicit_reporting_does_not_use_unknown_body_fallback(tmp_path: Path) -> None:
+    """Generic placeholder replacement cannot authorize replacing whole local sections."""
+    path = tmp_path / "SECURITY.md"
+    local = b"## Reporting a Vulnerability\n\nLocal intake procedure.\n\n### What to Include\n"
+    path.write_bytes(local)
+    context = placeholder_helper.build_replacement_context(
+        repository="synthetic/reference", security_contact="ops@example.invalid"
+    )
+
+    assert placeholder_helper.replace_placeholders(repo_root=tmp_path, context=context) == ()
+    assert path.read_bytes() == local
+
+
+@pytest.mark.upstream_template_only
 def test_azure_only_baseline_docs_do_not_leave_github_placeholders(tmp_path: Path) -> None:
     """Azure-only rendering removes GitHub OWNER/REPO placeholders from baseline docs."""
     for relative_path in ("CONTRIBUTING.md", "SECURITY.md", "CODE_OF_CONDUCT.md"):
@@ -461,6 +802,193 @@ def test_azure_only_baseline_docs_do_not_leave_github_placeholders(tmp_path: Pat
             marker
         )
     assert placeholder_helper.scan_repository(tmp_path) == ()
+
+
+@pytest.mark.parametrize(
+    ("source", "expected_count"),
+    [
+        ("# Contributing\n\n## License\n\nAdopter text stays.\n", 0),
+        ("# Contributing\n\n" + RAW_CONTRIBUTING_CLONE_BLOCK + "\n## License\n", 1),
+        ("# Contributing\n\n~~~\n## Questions or Issues?\n~~~\n", 0),
+    ],
+    ids=["missing-section", "missing-after-clone", "fenced-heading-only"],
+)
+def test_azure_provider_docs_warn_when_questions_cannot_render(
+    tmp_path: Path,
+    caplog: Any,
+    source: str,
+    expected_count: int,
+) -> None:
+    """The Azure provider warns about Questions even when an optional renderer worked."""
+    path = tmp_path / "CONTRIBUTING.md"
+    path.write_bytes(source.encode("utf-8"))
+    context = placeholder_helper.build_replacement_context(
+        host_provider="azure-devops-services",
+        azure_devops_organization="contoso",
+        azure_devops_project="Platform",
+        azure_devops_repository="downstream-template",
+    )
+
+    records = placeholder_helper.replace_placeholders(repo_root=tmp_path, context=context)
+
+    assert sum(record.count for record in records) == expected_count
+    assert len(caplog.records) == 1
+    assert caplog.records[0].levelname == "WARNING"
+    assert "CONTRIBUTING.md" in caplog.text
+    assert "Questions or Issues?" in caplog.text
+    assert "required Questions or Issues? heading is missing" in caplog.text
+    if expected_count:
+        assert "https://dev.azure.com/contoso/Platform/_git/downstream-template" in read_file(path)
+    else:
+        assert read_file(path) == source
+
+
+@pytest.mark.upstream_template_only
+@pytest.mark.parametrize("line_ending", ["\n", "\r\n"], ids=["lf", "crlf"])
+@pytest.mark.parametrize("tail_heading", ["## License", "## Local Terms"])
+def test_azure_questions_preserve_local_text_after_owned_endpoint(
+    tmp_path: Path, caplog: Any, line_ending: str, tail_heading: str
+) -> None:
+    """An adopter's paragraph and later headings survive the selected rewrite."""
+    template = read_file(REPO_ROOT / "CONTRIBUTING.md")
+    start = template.index("## Questions or Issues?")
+    end = template.index("\n## License", start)
+    owned = template[start:end]
+    fence = "```"
+    decoy = f"# Contributing\n\n{fence}markdown\n{owned}{fence}\n\n"
+    tail = (
+        "\nLocal escalation note.\n\n## Internal Support\n\n"
+        f"Keep this runbook.\n\n{tail_heading}\n\nLocal terms.\n"
+    )
+    path = tmp_path / "CONTRIBUTING.md"
+    path.write_bytes((decoy + owned + tail).replace("\n", line_ending).encode())
+    context = placeholder_helper.build_replacement_context(
+        host_provider="azure-devops-services",
+        azure_devops_organization="contoso",
+        azure_devops_project="Platform",
+        azure_devops_repository="downstream-template",
+    )
+
+    records = placeholder_helper.replace_placeholders(repo_root=tmp_path, context=context)
+
+    first = path.read_bytes()
+    assert sum(record.count for record in records) == 1
+    assert first.startswith(decoy.replace("\n", line_ending).encode())
+    assert first.endswith(tail.replace("\n", line_ending).encode())
+    assert first.count(b"Azure Boards intake policy:") == 1
+    assert placeholder_helper.replace_placeholders(repo_root=tmp_path, context=context) == ()
+    assert path.read_bytes() == first
+    assert not caplog.records
+
+
+@pytest.mark.parametrize("later_heading", ["## License", "## Local Terms", ""])
+def test_azure_questions_refuse_unowned_text_before_any_write(
+    tmp_path: Path, later_heading: str
+) -> None:
+    """Neither the old marker nor an adopter heading proves an unknown endpoint."""
+    source = (
+        "# Contributing\n\n"
+        + RAW_CONTRIBUTING_CLONE_BLOCK
+        + f"\n## Questions or Issues?\n\nLocal intake process.\n\n{later_heading}\n"
+    )
+    path = tmp_path / "CONTRIBUTING.md"
+    path.write_bytes(source.encode())
+    context = placeholder_helper.build_replacement_context(
+        host_provider="azure-devops-services",
+        azure_devops_organization="contoso",
+        azure_devops_project="Platform",
+        azure_devops_repository="downstream-template",
+    )
+
+    with pytest.raises(placeholder_helper.PlaceholderError, match=r"CONTRIBUTING\.md.*owned"):
+        placeholder_helper.replace_placeholders(repo_root=tmp_path, context=context)
+
+    assert path.read_bytes() == source.encode()
+
+
+@pytest.mark.upstream_template_only
+@pytest.mark.parametrize("literal_opener", ["~~~", "<!--"])
+@pytest.mark.parametrize(
+    ("prefix", "reason"),
+    [
+        ("- - # item\nplain\n  {opener}\n", "outdent"),
+        ("> ---\n    > x\n<i>\n{opener}\n\n", "block quote"),
+    ],
+    ids=["nested-outdent", "indented-quote"],
+)
+def test_azure_questions_refuse_literal_after_ambiguous_container(
+    tmp_path: Path, literal_opener: str, prefix: str, reason: str
+) -> None:
+    """Uncertain list and quote boundaries can hide a literal block opener."""
+    template = read_file(REPO_ROOT / "CONTRIBUTING.md")
+    start = template.index("## Questions or Issues?")
+    end = template.index("\n## License", start)
+    source = prefix.format(opener=literal_opener) + template[start:end]
+    path = tmp_path / "CONTRIBUTING.md"
+    path.write_bytes(source.encode())
+    context = placeholder_helper.build_replacement_context(
+        host_provider="azure-devops-services",
+        azure_devops_organization="contoso",
+        azure_devops_project="Platform",
+        azure_devops_repository="downstream-template",
+    )
+
+    with pytest.raises(placeholder_helper.PlaceholderError, match=rf"CONTRIBUTING\.md.*{reason}"):
+        placeholder_helper.replace_placeholders(repo_root=tmp_path, context=context)
+
+    assert path.read_bytes() == source.encode()
+
+
+@pytest.mark.upstream_template_only
+def test_azure_provider_docs_healthy_repeat_has_no_questions_warning(
+    tmp_path: Path,
+    caplog: Any,
+) -> None:
+    """Azure provider reruns skip both optional renderers and preserve the document."""
+    path = tmp_path / "CONTRIBUTING.md"
+    shutil.copyfile(REPO_ROOT / path.name, path)
+    context = placeholder_helper.build_replacement_context(
+        host_provider="azure-devops-services",
+        azure_devops_organization="contoso",
+        azure_devops_project="Platform",
+        azure_devops_repository="downstream-template",
+    )
+
+    placeholder_helper.replace_placeholders(repo_root=tmp_path, context=context)
+    rendered = read_file(path)
+    assert "Azure Boards intake policy:" in rendered
+    assert "TEMPLATE DESIGN DECISION: Placeholder Strategy" not in rendered
+    assert "https://dev.azure.com/contoso/Platform/_git/downstream-template" in rendered
+    assert placeholder_helper.replace_contributing_placeholder_strategy_comment(
+        rendered, context
+    ) == (rendered, 0)
+    assert placeholder_helper.replace_contributing_clone_block(rendered, context) == (rendered, 0)
+    placeholder_helper.replace_placeholders(repo_root=tmp_path, context=context)
+
+    assert read_file(path) == rendered
+    assert not caplog.records
+
+
+@pytest.mark.parametrize("host_provider", ["github", "dual"])
+def test_non_azure_only_provider_docs_do_not_require_azure_questions(
+    tmp_path: Path,
+    caplog: Any,
+    host_provider: str,
+) -> None:
+    """GitHub and dual provider selections leave Azure-only Questions inactive."""
+    path = write_file(tmp_path / "CONTRIBUTING.md", "# Contributing\n")
+    context = placeholder_helper.build_replacement_context(
+        repository="synthetic/downstream-template",
+        host_provider=host_provider,
+        security_reporting_mode="github-private-only",
+        azure_devops_organization="contoso" if host_provider == "dual" else None,
+        azure_devops_project="Platform" if host_provider == "dual" else None,
+        azure_devops_repository="downstream-template" if host_provider == "dual" else None,
+    )
+
+    assert placeholder_helper.replace_placeholders(repo_root=tmp_path, context=context) == ()
+    assert read_file(path) == "# Contributing\n"
+    assert not caplog.records
 
 
 @pytest.mark.upstream_template_only
@@ -1452,6 +1980,560 @@ def test_security_reporting_modes_render_consistent_surfaces(
         assert "private vulnerability reporting" in combined_security_surfaces
 
 
+CHOOSER_SECURITY_HEADING = (
+    "  # =============================================================================\n"
+    "  # SECURITY LINK CONFIGURATION\n"
+    "  # =============================================================================\n"
+    "  # CUSTOMIZE: Replace `OWNER/REPO` with your org/repo name.\n"
+    "  # GHES users must also replace github.com with their GHES host.\n"
+)
+
+
+def old_chooser_security_entry(repo_url: str, mode: str) -> str:
+    """Reproduce either managed chooser block emitted before all modes used SECURITY.md."""
+    if mode == "contact-only":
+        return (
+            CHOOSER_SECURITY_HEADING
+            + "  # Security reports are handled through SECURITY.md in this mode.\n"
+            "  # Keep this link pointed at the policy file unless you intentionally\n"
+            "  # replace it with a validated external contact URL.\n"
+            "  - name: Security Vulnerabilities\n"
+            f"    url: {repo_url}/blob/HEAD/SECURITY.md\n"
+            "    about: Report security issues using the private contact instructions in "
+            "SECURITY.md. Do not open a public issue.\n"
+        )
+    return (
+        CHOOSER_SECURITY_HEADING
+        + "  # Private vulnerability reporting must be enabled in GitHub settings\n"
+        "  # before this direct advisory-reporting URL can receive reports.\n"
+        "  - name: Security Vulnerabilities\n"
+        f"    url: {repo_url}/security/advisories/new\n"
+        "    about: Report security issues privately. Maintainers must enable private "
+        "vulnerability reporting before relying on this link.\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("previous_mode", "old_repository", "eol", "next_heading"),
+    [
+        pytest.param(
+            "both",
+            "https://github.com/OWNER/REPO",
+            "\n",
+            "  # DISCUSSIONS LINK (OPTIONAL)\n",
+            id="shipped-advisory-link",
+        ),
+        pytest.param(
+            "contact-only",
+            "https://git.example.invalid/team/tool",
+            "\r\n",
+            "",
+            id="configured-contact-link-without-discussions",
+        ),
+    ],
+)
+def test_selected_chooser_security_migrates_only_managed_entry(
+    tmp_path: Path, previous_mode: str, old_repository: str, eol: str, next_heading: str
+) -> None:
+    """Real legacy blocks migrate without owning other fields or list entries."""
+    relative = ".github/ISSUE_TEMPLATE/config.yml"
+    prefix = "# Stay in place.\nblank_issues_enabled: false\ncontact_links:\n"
+    tail = (
+        "    local_details:\n"
+        "      checked:\n"
+        "        severity: optional\n"
+        "\n"
+        "  # Add this local link to keep the old chooser useful.\n"
+        "  - name: Team handbook\n"
+        "    url: https://example.invalid/handbook\n"
+        "    about: Use the adopter handbook.\n"
+        "\n" + next_heading + "# Separate top-level setting follows.\n"
+        "local_message: Keep this too.\n"
+    )
+    legacy = old_chooser_security_entry(old_repository, previous_mode)
+    if "OWNER/REPO" not in old_repository:
+        legacy = legacy.replace("OWNER/REPO", "team/tool")
+    original = (prefix + legacy + tail).replace("\n", eol)
+    config = tmp_path / relative
+    config.parent.mkdir(parents=True)
+    config.write_bytes(original.encode())
+    context = build_context(
+        repository="team/tool",
+        github_host="git.example.invalid",
+        security_reporting_mode="contact-only",
+    )
+
+    proposed = placeholder_helper.replace_placeholders(tmp_path, context, dry_run=True)
+    assert proposed
+    assert config.read_bytes() == original.encode()
+    placeholder_helper.replace_placeholders(tmp_path, context)
+
+    first = config.read_bytes()
+    assert first.startswith(prefix.replace("\n", eol).encode())
+    assert first.endswith(tail.replace("\n", eol).encode())
+    if eol == "\r\n":
+        assert b"\n" not in first.replace(b"\r\n", b"")
+    chooser = as_mapping(load_yaml(config), "chooser must stay a YAML mapping")
+    security = security_contact_link(chooser)
+    assert security["url"] == "https://git.example.invalid/team/tool/blob/HEAD/SECURITY.md"
+    assert security["about"] == (
+        "Report security issues privately using the instructions in SECURITY.md. "
+        "Do not open a public issue."
+    )
+    assert security["local_details"] == {"checked": {"severity": "optional"}}
+    assert chooser["local_message"] == "Keep this too."
+    assert not placeholder_helper.replace_placeholders(tmp_path, context)
+    assert config.read_bytes() == first
+
+
+@pytest.mark.upstream_template_only
+@pytest.mark.parametrize("selection", ["security", "discussions", "implicit-security"])
+def test_selected_chooser_preserves_local_placeholder_literals(
+    tmp_path: Path, selection: str
+) -> None:
+    """Selected rewrites expand managed links and preserve token-bearing local YAML."""
+    relative = ".github/ISSUE_TEMPLATE/config.yml"
+    source = read_file(REPO_ROOT / relative)
+    banner = "# IMPORTANT: contact_links URLs MUST be absolute URLs"
+    local_banner = "# This local note keeps the literal OWNER/REPO.\n" * 16
+    assert source.count(banner) == 1
+    source = source.replace(banner, local_banner + banner)
+    security_about = (
+        "    about: Report security issues privately using the instructions in SECURITY.md. "
+        "Do not open a public issue.\n"
+    )
+    nested = "    local_details:\n      keep_literal: OWNER/REPO\n"
+    assert source.count(security_about) == 1
+    source = source.replace(security_about, security_about + nested)
+    local = (
+        "\n  # Keep OWNER/REPO in the adopter's examples.\n"
+        "  - name: Team handbook\n"
+        "    url: https://example.invalid/OWNER/REPO\n"
+        "    about: The literal is OWNER/REPO.\n"
+        "local_reference: OWNER/REPO\n"
+        "local_example: |\n"
+        "  - name: Security Vulnerabilities\n"
+        "    url: https://github.com/OWNER/REPO/blob/HEAD/SECURITY.md\n"
+    )
+    config = tmp_path / relative
+    config.parent.mkdir(parents=True)
+    original = (source + local).replace("\n", "\r\n").encode()
+    config.write_bytes(original)
+    selected: dict[str, str] = {}
+    if selection == "security":
+        selected["security_reporting_mode"] = "contact-only"
+    elif selection == "discussions":
+        selected["discussions_policy"] = "enabled"
+    context = build_context(repository="octo/widget", **selected)
+
+    assert placeholder_helper.replace_placeholders(tmp_path, context, dry_run=True)
+    assert config.read_bytes() == original
+    assert placeholder_helper.replace_placeholders(tmp_path, context)
+    first = config.read_bytes()
+    assert first.endswith(local.replace("\n", "\r\n").encode())
+    assert nested.replace("\n", "\r\n").encode() in first
+    assert local_banner.replace("\n", "\r\n").encode() in first
+    assert b"# You MUST replace octo/widget with your actual org/repo" in first
+    parsed = as_mapping(load_yaml(config), "chooser must stay a YAML mapping")
+    assert (
+        security_contact_link(parsed)["url"]
+        == "https://github.com/octo/widget/blob/HEAD/SECURITY.md"
+    )
+    assert b"https://github.com/octo/widget/blob/HEAD/CONTRIBUTING.md" in first
+    if selection == "discussions":
+        assert contact_link_by_name(parsed, "Questions & Discussions")["url"] == (
+            "https://github.com/octo/widget/discussions"
+        )
+    else:
+        assert b"#   url: https://github.com/octo/widget/discussions" in first
+    assert not placeholder_helper.replace_placeholders(tmp_path, context)
+    assert config.read_bytes() == first
+
+
+@pytest.mark.parametrize(
+    "local",
+    [
+        pytest.param(
+            "  - name: Security Vulnerabilities\n"
+            "    url: https://github.com/OWNER/REPO/blob/HEAD/SECURITY.md\n"
+            "    about: This local example explains how to configure a different project.\n"
+            "    local_details: {keep: OWNER/REPO}\n",
+            id="customized-lookalike",
+        ),
+        pytest.param(
+            "  - name: Security Vulnerabilities\n"
+            "    about: A local block scalar at the end of the file.\n"
+            "    url: |\n"
+            "      https://example.invalid/OWNER/REPO\n",
+            id="block-scalar-at-eof",
+        ),
+    ],
+)
+def test_selected_chooser_scopes_complete_template_entries(tmp_path: Path, local: str) -> None:
+    """A complete stock entry can be updated without claiming local lookalikes."""
+    stock = (
+        "contact_links:\n"
+        "  - name: 📝 Contributing Guide\n"
+        "    url: https://github.com/OWNER/REPO/blob/HEAD/CONTRIBUTING.md\n"
+        "    about: Read the contributing guide before opening an issue\n"
+    )
+    target = write_file(tmp_path / ".github/ISSUE_TEMPLATE/config.yml", stock + local)
+    context = build_context(security_reporting_mode="contact-only")
+    assert placeholder_helper.replace_placeholders(tmp_path, context)
+    assert read_file(target) == stock.replace("OWNER/REPO", "octo/widget") + local
+    assert not placeholder_helper.replace_placeholders(tmp_path, context)
+
+
+@pytest.mark.upstream_template_only
+def test_selected_chooser_expands_activated_stock_support(tmp_path: Path) -> None:
+    """The documented opt-in Support link still receives stock substitutions."""
+    relative = ".github/ISSUE_TEMPLATE/config.yml"
+    source = read_file(REPO_ROOT / relative)
+    stock_support = (
+        "  # - name: ❓ Support / FAQ\n"
+        "  #   url: https://github.com/OWNER/REPO#support\n"
+        "  #   about: Common questions, FAQs, and support guidance"
+    )
+    assert source.count(stock_support) == 1
+    target = write_file(
+        tmp_path / relative,
+        source.replace(stock_support, stock_support.replace("  # ", "  ")),
+    )
+    context = build_context(security_reporting_mode="contact-only")
+    assert placeholder_helper.replace_placeholders(tmp_path, context)
+    parsed = as_mapping(load_yaml(target), "chooser must stay a YAML mapping")
+    assert contact_link_by_name(parsed, "❓ Support / FAQ")["url"] == (
+        "https://github.com/octo/widget#support"
+    )
+    assert not placeholder_helper.replace_placeholders(tmp_path, context)
+
+
+def test_selected_chooser_skips_token_plan_without_a_chooser_rule(tmp_path: Path) -> None:
+    """A selected no-op does not validate a chooser structure it never rewrites."""
+    source = (
+        "contact_links: []\n"
+        "local_example: |\n"
+        "    url: https://github.com/OWNER/REPO/blob/HEAD/SECURITY.md\n"
+    )
+    target = write_file(tmp_path / ".github/ISSUE_TEMPLATE/config.yml", source)
+    before = target.read_bytes()
+    context = build_context(repository=None, security_reporting_mode="contact-only")
+    assert not placeholder_helper.replace_placeholders(tmp_path, context)
+    assert target.read_bytes() == before
+
+
+def test_selected_chooser_security_leaves_yaml_scalar_example_intact(tmp_path: Path) -> None:
+    """A managed-looking example in a different scalar is never an owned entry."""
+    example = old_chooser_security_entry("https://git.example.invalid/team/tool", "both").replace(
+        "OWNER/REPO", "team/tool"
+    )
+    source = (
+        "note: 'Example chooser block\n" + example + "'\n"
+        "contact_links:\n"
+        "  # DISCUSSIONS LINK (OPTIONAL)\n"
+        "  - name: Team handbook\n"
+        "    url: https://example.invalid/handbook\n"
+        "    about: Use the adopter handbook.\n"
+    )
+    config = write_file(tmp_path / ".github/ISSUE_TEMPLATE/config.yml", source)
+    before = config.read_bytes()
+    context = build_context(
+        repository="team/tool",
+        github_host="git.example.invalid",
+        security_reporting_mode="contact-only",
+    )
+
+    assert not placeholder_helper.replace_placeholders(tmp_path, context)
+    assert config.read_bytes() == before
+
+
+def test_selected_chooser_security_refuses_partial_scalar_before_any_write(tmp_path: Path) -> None:
+    """A continued local about value is not a complete managed security field."""
+    example = old_chooser_security_entry("https://github.com/octo/widget", "both").replace(
+        "OWNER/REPO", "octo/widget"
+    )
+    config = write_file(
+        tmp_path / ".github/ISSUE_TEMPLATE/config.yml",
+        "contact_links:\n" + example + "      Continue with the local triage desk.\n",
+    )
+    conduct = write_file(
+        tmp_path / "CODE_OF_CONDUCT.md",
+        "To report a possible violation, contact us via: [INSERT CONTACT METHOD]\n",
+    )
+    original = {path: path.read_bytes() for path in (config, conduct)}
+    context = build_context(security_reporting_mode="contact-only")
+
+    with pytest.raises(
+        placeholder_helper.PlaceholderError, match="config[.]yml:.*end.*about field"
+    ):
+        placeholder_helper.replace_placeholders(tmp_path, context)
+
+    assert {path: path.read_bytes() for path in original} == original
+
+
+@pytest.mark.parametrize(
+    ("prefix", "suffix"),
+    [
+        ("saved_links: &links\n", "contact_links: *links\n"),
+        ("contact_links: !!seq &links\n", "saved_links: *links\n"),
+    ],
+)
+def test_selected_chooser_security_refuses_shared_yaml_alias(
+    tmp_path: Path, prefix: str, suffix: str
+) -> None:
+    """Updating an inherited list cannot change another field through an alias."""
+    example = old_chooser_security_entry("https://github.com/octo/widget", "both").replace(
+        "OWNER/REPO", "octo/widget"
+    )
+    config = write_file(tmp_path / ".github/ISSUE_TEMPLATE/config.yml", prefix + example + suffix)
+    original = config.read_bytes()
+
+    with pytest.raises(placeholder_helper.PlaceholderError, match="config[.]yml:.*YAML alias"):
+        placeholder_helper.replace_placeholders(
+            tmp_path, build_context(security_reporting_mode="contact-only")
+        )
+
+    assert config.read_bytes() == original
+
+
+@pytest.mark.upstream_template_only
+@pytest.mark.parametrize("eol", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_selected_bug_form_keeps_unowned_text_and_fields(tmp_path: Path, eol: str) -> None:
+    """Selected reporting and label rewrites keep local values and physical text."""
+    relative = ".github/ISSUE_TEMPLATE/bug_report.yml"
+    source = read_file(REPO_ROOT / relative)
+    top_notice_end = "\n\n  - type: checkboxes\n"
+    extra_notice = (
+        "\n        Consult the team's local reporting checklist.\n"
+        "      local_notice:\n"
+        "        settings:\n"
+        "          limit: 2\n"
+    )
+    severity_end = "        in GitHub settings, or review SECURITY.md.\n      options:"
+    extra_severity = (
+        "        in GitHub settings, or review SECURITY.md.\n"
+        "        Keep this local triage note after the warning.\n"
+        "      local_severity:\n"
+        "        required: false\n"
+        "      options:"
+    )
+    labels_end = "# CUSTOMIZE: Uncomment and update to specify an issue type"
+    extra_label = "# Retain this local label-policy note.\nlocal_triage:\n  notify: false\n"
+    for marker in (top_notice_end, severity_end, labels_end):
+        assert source.count(marker) == 1
+    source = source.replace(top_notice_end, extra_notice + top_notice_end[1:])
+    source = source.replace(severity_end, extra_severity)
+    source = source.replace(labels_end, extra_label + labels_end)
+    target = tmp_path / relative
+    target.parent.mkdir(parents=True)
+    original = source.replace("\n", eol).encode()
+    target.write_bytes(original)
+    context = build_context(security_reporting_mode="contact-only", issue_label_policy="omit")
+
+    assert placeholder_helper.replace_placeholders(tmp_path, context, dry_run=True)
+    assert target.read_bytes() == original
+    assert placeholder_helper.replace_placeholders(tmp_path, context)
+    actual = target.read_bytes()
+    for snippet in (extra_notice, extra_severity.split("\n", 1)[1], extra_label):
+        assert snippet.replace("\n", eol).encode() in actual
+    parsed = as_mapping(load_yaml(target), "issue form must stay a YAML mapping")
+    assert parsed["local_triage"] == {"notify": False}
+    assert "labels" not in parsed
+    assert_issue_form_shape(parsed)
+    assert b"private vulnerability reporting form" not in actual
+    placeholder_helper.replace_placeholders(tmp_path, context)
+    assert target.read_bytes() == actual
+
+
+@pytest.mark.upstream_template_only
+@pytest.mark.parametrize("next_heading", ["", "# Local assignment policy\n"])
+def test_bug_form_round_trip_without_optional_heading(
+    tmp_path: Path, next_heading: str, caplog: Any
+) -> None:
+    """Switch reporting modes and verify both exact stock output and local text."""
+    relative = ".github/ISSUE_TEMPLATE/bug_report.yml"
+    stock = read_file(REPO_ROOT / relative)
+    heading = "# CUSTOMIZE: Uncomment and update to specify an issue type (defined at the organization level).\n"
+    local = (
+        "local_settings:\n  repository: OWNER/REPO\n  url: https://github.com/OWNER/REPO/security\n"
+    )
+    assert stock.count(heading) == 1
+    target = write_file(tmp_path / relative, stock.replace(heading, local + next_heading))
+    selected = build_context(
+        security_reporting_mode="contact-only",
+        issue_label_policy="omit",
+        github_host="code.example.com",
+    )
+    assert placeholder_helper.replace_placeholders(tmp_path, selected)
+    assert local + next_heading in read_file(target)
+    assert "private reporting form" not in read_file(target)
+    assert not placeholder_helper.replace_placeholders(tmp_path, selected)
+    assert not caplog.messages
+
+    # Prior contact-only and omit output also have provable endpoints.
+    restored = build_context(
+        security_reporting_mode="both",
+        issue_label_policy="existing",
+        github_host="code.example.com",
+    )
+    assert placeholder_helper.replace_placeholders(tmp_path, restored)
+    start = stock.index("# CUSTOMIZE: Update these labels")
+    expected = (
+        stock[:start]
+        + (
+            "# CUSTOMIZE: Update these labels to match your repository's label taxonomy.\n"
+            "# Template-sync issue-label policy: existing\n"
+            "# These labels are expected to exist before this template is used.\n"
+            "labels:\n"
+            '  - "bug"\n'
+            '  - "triage"\n'
+        )
+        + stock[stock.index(heading) :]
+    )
+    expected = expected.replace(
+        "https://github.com/OWNER/REPO", "https://code.example.com/octo/widget"
+    ).replace("OWNER/REPO", "octo/widget")
+    assert read_file(target) == expected.replace(heading, local + next_heading)
+    assert not placeholder_helper.replace_placeholders(tmp_path, restored)
+    assert not caplog.messages
+
+
+@pytest.mark.upstream_template_only
+@pytest.mark.parametrize(
+    "policy_options",
+    [
+        {"issue_label_policy": "custom", "issue_labels": ("local, priority", "team/project")},
+        {
+            "issue_label_policy": "create-manual-follow-up",
+            "collaboration_policy_follow_up_status": "Create labels.\nConfirm locally.",
+        },
+    ],
+)
+def test_bug_form_reuses_previous_generated_label_source(
+    tmp_path: Path, policy_options: dict[str, Any], monkeypatch: Any
+) -> None:
+    """Standalone stock and previous output work without installing PyYAML."""
+    relative = ".github/ISSUE_TEMPLATE/bug_report.yml"
+    target = write_file(tmp_path / relative, read_file(REPO_ROOT / relative))
+    monkeypatch.setitem(sys.modules, "yaml", None)
+    context = build_context(security_reporting_mode="contact-only", **policy_options)
+    assert placeholder_helper.replace_placeholders(tmp_path, context)
+    rendered = target.read_bytes()
+    assert not placeholder_helper.replace_placeholders(tmp_path, context)
+    assert target.read_bytes() == rendered
+
+
+@pytest.mark.upstream_template_only
+@pytest.mark.parametrize(
+    ("original", "edited", "field"),
+    [
+        (
+            "        If that form is unavailable, review",
+            "        The local team maintains this reporting policy.",
+            "security notice",
+        ),
+        (
+            "via the private vulnerability reporting form after maintainers enable it",
+            "via a local channel",
+            "severity notice",
+        ),
+        (
+            "(report those using SECURITY.md or the private reporting form)",
+            "(report those to the local team)",
+            "security checkbox",
+        ),
+        ("      value: |\n", "      value: &shared_notice |\n", "value"),
+    ],
+)
+def test_bug_form_refuses_unverified_source_before_any_write(
+    tmp_path: Path, original: str, edited: str, field: str
+) -> None:
+    """An incomplete managed fragment or an anchored value has no writable span."""
+    relative = ".github/ISSUE_TEMPLATE/bug_report.yml"
+    stock = read_file(REPO_ROOT / relative)
+    assert stock.count(original) == 1
+    target = write_file(tmp_path / relative, stock.replace(original, edited))
+    conduct = write_file(
+        tmp_path / "CODE_OF_CONDUCT.md",
+        "To report a possible violation, contact us via: [INSERT CONTACT METHOD]\n",
+    )
+    before = {path: path.read_bytes() for path in (target, conduct)}
+    with pytest.raises(placeholder_helper.PlaceholderError, match=rf"bug_report[.]yml:.*{field}"):
+        placeholder_helper.replace_placeholders(
+            tmp_path, build_context(security_reporting_mode="contact-only")
+        )
+    assert {path: path.read_bytes() for path in before} == before
+
+
+@pytest.mark.upstream_template_only
+def test_bug_form_refuses_unowned_nested_labels_before_any_write(tmp_path: Path) -> None:
+    """An unknown label mapping and its nested fields survive a refused update."""
+    relative = ".github/ISSUE_TEMPLATE/bug_report.yml"
+    stock = read_file(REPO_ROOT / relative)
+    original = stock.replace(
+        "  - bug\n", "  - bug\n  - local_policy:\n      routing:\n        weight: 2\n"
+    )
+    target = write_file(tmp_path / relative, original)
+    conduct = write_file(
+        tmp_path / "CODE_OF_CONDUCT.md",
+        "To report a possible violation, contact us via: [INSERT CONTACT METHOD]\n",
+    )
+    before = {path: path.read_bytes() for path in (target, conduct)}
+    with pytest.raises(
+        placeholder_helper.PlaceholderError,
+        match="bug_report[.]yml:.*local_policy.*routing.*weight",
+    ):
+        placeholder_helper.replace_placeholders(
+            tmp_path,
+            build_context(issue_label_policy="omit", security_reporting_mode="contact-only"),
+        )
+    assert {path: path.read_bytes() for path in before} == before
+
+
+@pytest.mark.upstream_template_only
+def test_bug_form_ignores_reporting_examples_in_other_fields(tmp_path: Path) -> None:
+    """Managed-looking lines in another scalar have no effect on ownership."""
+    relative = ".github/ISSUE_TEMPLATE/bug_report.yml"
+    stock = read_file(REPO_ROOT / relative)
+    start = stock.index("        **Security Notice:**")
+    end = stock.index("\n\n", start)
+    example = "local_example: |\n" + stock[start:end] + "\n"
+    local_markdown = (
+        "  - type: markdown\n"
+        "    attributes:\n"
+        "      value: |\n"
+        "        ## Local examples\n" + stock[start:end] + "\n"
+    )
+    first_item = stock.index("  - type: markdown\n")
+    form = write_file(
+        tmp_path / relative, example + stock[:first_item] + local_markdown + stock[first_item:]
+    )
+    assert placeholder_helper.replace_placeholders(
+        tmp_path, build_context(security_reporting_mode="contact-only")
+    )
+    assert read_file(form).startswith(example)
+    assert local_markdown in read_file(form)
+    assert read_file(form).count("private vulnerability reporting form") == 2
+
+
+def test_bug_form_warns_for_missing_selected_sections(tmp_path: Path, caplog: Any) -> None:
+    """Missing managed fields produce path-specific diagnostics and keep local values."""
+    relative = ".github/ISSUE_TEMPLATE/bug_report.yml"
+    form = write_file(tmp_path / relative, "name: Local form\nlocal: OWNER/REPO\n")
+    before = form.read_bytes()
+    assert not placeholder_helper.replace_placeholders(
+        tmp_path, build_context(security_reporting_mode="contact-only", issue_label_policy="omit")
+    )
+    assert form.read_bytes() == before
+    assert len(caplog.messages) == 2
+    assert all(relative in message for message in caplog.messages)
+    assert all(
+        name in caplog.messages[0]
+        for name in ("security notice", "security checkbox", "severity notice")
+    )
+    assert "issue-label policy section" in caplog.messages[1]
+
+
 @pytest.mark.upstream_template_only
 def test_collaboration_policy_renders_labels_and_discussions(
     tmp_path: Path,
@@ -1576,6 +2658,284 @@ def test_replace_config_discussions_block_preserves_trailing_content() -> None:
     assert rendered.endswith(
         "  - name: Enterprise Support\n    url: https://github.com/OWNER/REPO/enterprise\n"
     )
+
+
+@pytest.mark.upstream_template_only
+@pytest.mark.parametrize("keep_stock_support", [False, True])
+@pytest.mark.parametrize("activate_template_link", [False, True])
+def test_discussions_policy_keeps_adopter_entries_and_repeats(
+    tmp_path: Path, keep_stock_support: bool, activate_template_link: bool
+) -> None:
+    """Updating stock notes and links neither duplicates nor drops other chooser entries."""
+    relative = ".github/ISSUE_TEMPLATE/config.yml"
+    template = (REPO_ROOT / relative).read_bytes()
+    optional_support = template.index(
+        b"  # =============================================================================\n"
+        b"  # SUPPORT / FAQ LINK (OPTIONAL)\n"
+    )
+    before_support = template[:optional_support]
+    if activate_template_link:
+        before_support = before_support.replace(
+            "  # - name: 💬 Questions & Discussions\n".encode(),
+            "  - name: 💬 Questions & Discussions\n".encode(),
+        ).replace(
+            b"  #   url: https://github.com/OWNER/REPO/discussions\n"
+            b"  #   about: Ask questions and discuss ideas (not for bug reports)\n",
+            b"    url: https://github.com/OWNER/REPO/discussions\n"
+            b"    about: Ask questions and discuss ideas (not for bug reports)\n",
+        )
+    local = (
+        b"  # Local Support / FAQ section with a retained active link.\n"
+        b"  - name: Support / FAQ\n"
+        b"    url: https://example.invalid/help\n"
+        b"    about: Get help from our support team.\n"
+        b"    local_settings:\n"
+        b"      available: true\n\n"
+    )
+    tail = b"# Independent local field.\nlocal_notice: Keep this line.\n"
+    original = before_support + local + (template[optional_support:] if keep_stock_support else b"")
+    config = tmp_path / relative
+    config.parent.mkdir(parents=True)
+    config.write_bytes((original + tail).replace(b"\n", b"\r\n"))
+    context = build_context(
+        repository="team/tool",
+        github_host="git.example.invalid",
+        discussions_policy="enabled",
+    )
+
+    assert placeholder_helper.replace_placeholders(tmp_path, context)
+    first = config.read_bytes()
+
+    discussions = contact_link_by_name(load_yaml(config), "Questions & Discussions")
+    assert discussions["url"] == "https://git.example.invalid/team/tool/discussions"
+    assert first.count(b"/discussions\r\n") == 1
+    assert b"# SUPPORT / FAQ LINK (OPTIONAL)" not in first
+    assert local.replace(b"\n", b"\r\n") in first
+    assert first.endswith(tail.replace(b"\n", b"\r\n"))
+    assert b"\n" not in first.replace(b"\r\n", b"")
+    assert not placeholder_helper.replace_placeholders(tmp_path, context)
+    assert config.read_bytes() == first
+
+
+def test_discussions_policy_replaces_prior_duplicates_then_disables(tmp_path: Path) -> None:
+    """Known generated duplicates are rewritten once across explicit policy transitions."""
+    header = (
+        "contact_links:\n"
+        "  # =============================================================================\n"
+        "  # DISCUSSIONS LINK (OPTIONAL)\n"
+        "  # =============================================================================\n"
+        "  # Template-sync Discussions policy: enabled.\n"
+    )
+    entry = (
+        "  - name: Questions & Discussions\n"
+        "    url: https://github.com/octo/widget/discussions\n"
+        "    about: Ask questions and discuss ideas (not for bug reports)\n"
+    )
+    suffix = (
+        "\n  # Team contact stays through each transition.\n"
+        "  - name: Team handbook\n"
+        "    url: https://example.invalid/guide\n"
+        "    about: Read the handbook.\n"
+    )
+    local_note = "  # Our team maintains this chooser.\n"
+    config = write_file(
+        tmp_path / ".github/ISSUE_TEMPLATE/config.yml", header + entry + local_note + entry + suffix
+    )
+    for policy, count in (("enabled", 1), ("disabled", 0)):
+        context = build_context(discussions_policy=policy)
+        assert placeholder_helper.replace_placeholders(tmp_path, context)
+        data = config.read_bytes()
+        assert data.count(b"- name: Questions & Discussions") == count
+        assert local_note.strip().encode() in data
+        assert data.endswith(suffix.replace("\n", "\r\n" if b"\r\n" in data else "\n").encode())
+        assert not placeholder_helper.replace_placeholders(tmp_path, context)
+        assert config.read_bytes() == data
+
+
+def test_discussions_policy_warns_for_missing_actual_list(tmp_path: Path, caplog: Any) -> None:
+    """A heading in another YAML list cannot authorize a chooser rewrite."""
+    source = (
+        "local_links:\n"
+        "  # =============================================================================\n"
+        "  # DISCUSSIONS LINK (OPTIONAL)\n"
+        "  # =============================================================================\n"
+        "  # Template-sync Discussions policy: disabled.\n"
+        "  - name: Team handbook\n"
+        "    url: https://example.invalid/guide\n"
+        "    about: Read the handbook.\n"
+    )
+    config = write_file(tmp_path / ".github/ISSUE_TEMPLATE/config.yml", source)
+    original = config.read_bytes()
+
+    assert not placeholder_helper.replace_placeholders(
+        tmp_path, build_context(discussions_policy="enabled")
+    )
+
+    assert config.read_bytes() == original
+    assert len(caplog.records) == 1
+    assert caplog.records[0].levelname == "WARNING"
+    assert "config.yml: required Discussions contact-link section was not found" in caplog.text
+
+
+def test_discussions_policy_refuses_custom_fields_before_any_write(tmp_path: Path) -> None:
+    """Removing a managed-shaped link cannot discard fields from its local adopter."""
+    source = (
+        "contact_links:\n"
+        "  # =============================================================================\n"
+        "  # DISCUSSIONS LINK (OPTIONAL)\n"
+        "  # =============================================================================\n"
+        "  # Template-sync Discussions policy: enabled.\n"
+        "  - name: Questions & Discussions\n"
+        "    url: https://github.com/octo/widget/discussions\n"
+        "    about: Ask questions and discuss ideas (not for bug reports)\n"
+        "    local_alert:\n"
+        "      tags: [support]\n"
+        "      groups:\n"
+        "        - recovery: local\n"
+    )
+    config = write_file(tmp_path / ".github/ISSUE_TEMPLATE/config.yml", source)
+    conduct = write_file(
+        tmp_path / "CODE_OF_CONDUCT.md",
+        "To report a possible violation, contact us via: [INSERT CONTACT METHOD]\n",
+    )
+    original = {path: path.read_bytes() for path in (config, conduct)}
+
+    with pytest.raises(
+        placeholder_helper.PlaceholderError, match="config[.]yml:.*local_alert"
+    ) as caught:
+        placeholder_helper.replace_placeholders(
+            tmp_path, build_context(discussions_policy="disabled")
+        )
+
+    for field_name in ("local_alert.tags", "local_alert.groups[0].recovery"):
+        assert field_name in str(caught.value)
+    assert {path: path.read_bytes() for path in original} == original
+
+
+@pytest.mark.parametrize(
+    "sequence",
+    [
+        " [\n  {name: Handbook, url: https://example.invalid, about: Keep this}\n]\n",
+        "\n- name: Handbook\n  url: https://example.invalid\n  about: Keep this\n",
+    ],
+    ids=["flow-list", "indentless-list"],
+)
+def test_discussions_policy_refuses_incompatible_list_shape(tmp_path: Path, sequence: str) -> None:
+    """A block-form renderer must not insert invalid YAML into another list shape."""
+    heading = (
+        "  # =============================================================================\n"
+        "  # DISCUSSIONS LINK (OPTIONAL)\n"
+        "  # =============================================================================\n"
+        "  # Template-sync Discussions policy: disabled.\n"
+    )
+    index = sequence.index("\n") + 1
+    source = "contact_links:" + sequence[:index] + heading + sequence[index:]
+    config = write_file(tmp_path / ".github/ISSUE_TEMPLATE/config.yml", source)
+    original = config.read_bytes()
+    assert as_mapping(load_yaml(config), "test fixture must be valid YAML")["contact_links"]
+
+    with pytest.raises(placeholder_helper.PlaceholderError, match="config[.]yml:.*block list"):
+        placeholder_helper.replace_placeholders(
+            tmp_path, build_context(discussions_policy="enabled")
+        )
+
+    assert config.read_bytes() == original
+
+
+def test_discussions_follow_up_keeps_a_local_note_across_policy_changes(tmp_path: Path) -> None:
+    """Only a verified generated note can remove local-looking legacy continuation rows."""
+    status = "Enable Discussions in repository settings."
+    local_note = "  #   Local triage notes: keep this sentence.\n"
+    source = (
+        "contact_links:\n"
+        "  # =============================================================================\n"
+        "  # DISCUSSIONS LINK (OPTIONAL)\n"
+        "  # =============================================================================\n"
+        "  # Template-sync Discussions policy: deferred-planned-render.\n"
+        "  # Follow-up: _TODO-repo-init.md dependent-file status remains open:\n"
+        f"  #   {status}\n"
+        f"{local_note}"
+        "  - name: Questions & Discussions\n"
+        "    url: https://github.com/octo/widget/discussions\n"
+        "    about: Ask questions and discuss ideas (not for bug reports)\n"
+        "  - name: Handbook\n"
+        "    url: https://example.invalid\n"
+        "    about: Keep this\n"
+    )
+    config = write_file(tmp_path / ".github/ISSUE_TEMPLATE/config.yml", source)
+    original = config.read_bytes()
+    disabled = build_context(discussions_policy="disabled")
+
+    with pytest.raises(placeholder_helper.PlaceholderError, match="cannot verify.*follow-up"):
+        placeholder_helper.replace_placeholders(tmp_path, disabled)
+
+    assert config.read_bytes() == original
+    deferred = build_context(
+        discussions_policy="deferred-planned-render",
+        collaboration_policy_follow_up_status=status,
+    )
+    placeholder_helper.replace_placeholders(tmp_path, deferred)
+    assert "follow-up SHA-256:" in read_file(config)
+    assert local_note in read_file(config)
+    assert not placeholder_helper.replace_placeholders(tmp_path, deferred)
+
+    placeholder_helper.replace_placeholders(tmp_path, disabled)
+    result = read_file(config)
+    assert status not in result
+    assert local_note in result
+    assert "/discussions" not in result
+    assert "- name: Handbook" in result
+
+
+@pytest.mark.upstream_template_only
+def test_standalone_chooser_updates_historical_security_and_discussions(tmp_path: Path) -> None:
+    """The copied chooser helper can migrate an ordinary file without site packages."""
+    script = _copy_standalone_placeholder_tool(tmp_path / "installed")
+    relative = ".github/ISSUE_TEMPLATE/config.yml"
+    template = (REPO_ROOT / relative).read_bytes().decode("utf-8")
+    heading = template.index(CHOOSER_SECURITY_HEADING)
+    discussions = template.index("  # DISCUSSIONS LINK (OPTIONAL)\n", heading)
+    separator = (
+        "  # =============================================================================\n"
+    )
+    start_discussions = template.rindex(separator, heading, discussions)
+    legacy = old_chooser_security_entry("https://github.com/OWNER/REPO", "both")
+    root = tmp_path / "adopter"
+    config = write_file(
+        root / relative, template[:heading] + legacy + "\n" + template[start_discussions:]
+    )
+    command = [
+        sys.executable,
+        "-S",
+        "-B",
+        "-X",
+        "utf8",
+        str(script),
+        "replace",
+        "--repo-root",
+        str(root),
+        "--repository",
+        "octo/widget",
+        "--security-reporting-mode",
+        "contact-only",
+        "--security-contact",
+        "security@example.invalid",
+        "--discussions-policy",
+        "enabled",
+    ]
+    result = subprocess.run(command, capture_output=True, text=True, check=False, encoding="utf-8")
+    assert result.returncode == 0, result.stderr
+    first = config.read_bytes()
+    assert b"https://github.com/octo/widget/blob/HEAD/SECURITY.md" in first
+    assert b"/security/advisories/new" not in first
+    assert first.count(b"https://github.com/octo/widget/discussions") == 1
+
+    repeated = subprocess.run(
+        command, capture_output=True, text=True, check=False, encoding="utf-8"
+    )
+    assert repeated.returncode == 0, repeated.stderr
+    assert not repeated.stderr
+    assert config.read_bytes() == first
 
 
 def test_collaboration_policy_validates_custom_labels_and_deferred_status() -> None:
