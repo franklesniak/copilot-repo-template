@@ -20,6 +20,8 @@ from typing import NoReturn, Protocol, TextIO, cast
 import yaml  # type: ignore[import-untyped]
 from template_sync_materialization_helpers import (
     TemplateSyncMaterializationError,
+    YamlMergeCompatibilityError,
+    load_permissive_yaml,
     parse_yaml_mapping,
 )
 
@@ -1517,7 +1519,11 @@ def load_ci_yaml_mapping(
             ),
         )
     try:
-        document = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
+        document = load_permissive_yaml(path.read_text(encoding="utf-8-sig"))
+    except YamlMergeCompatibilityError as error:
+        return None, (
+            f"{platform_name}: {relative_path}: {single_line_text(error)}; manual review is required.",
+        )
     except yaml.YAMLError:
         return None, (
             f"{platform_name}: {relative_path} is not valid YAML; manual review is required.",
