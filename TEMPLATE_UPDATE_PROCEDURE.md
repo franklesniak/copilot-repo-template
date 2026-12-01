@@ -1,7 +1,7 @@
 <!-- markdownlint-disable MD013 -->
 # Downstream Template Update Procedure
 
-**Version:** 1.3.20261201.0
+**Version:** 1.3.20261201.1
 
 ## Metadata
 
@@ -753,6 +753,7 @@ Manifest version 2 and version 3 rows MAY also use `requires_any`: the path is i
 | `.github/copilot-instructions.md` | `agent-instructions` |
 | `.github/instructions/docs.instructions.md` | `markdown`, `agent-instructions` |
 | `.github/instructions/gitattributes.instructions.md` | `baseline`, `agent-instructions` |
+| `.github/instructions/javascript.instructions.md` | `markdown`, `agent-instructions` |
 | `.github/instructions/json.instructions.md` | `json`, `agent-instructions` |
 | `.github/instructions/powershell.instructions.md` | `powershell`, `agent-instructions` |
 | `.github/instructions/python.instructions.md` | `python`, `agent-instructions` |

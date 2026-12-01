@@ -2363,9 +2363,15 @@ def test_materialized_azure_clone_setup_is_independent_of_markdown(
     assert "Git hooks are managed by pre-commit." in contributing
     assert ("### 2. Install Node.js Dependencies" in contributing) is retain_markdown
     assert ("npm ci --ignore-scripts" in contributing) is retain_markdown
+    guide_path = ".github/instructions/javascript.instructions.md"
+    readme = read_file(target_root / "README.md")
+    assert not (target_root / guide_path).exists()
+    for shared_text in (contributing, readme):
+        assert (f"`{guide_path}`" in shared_text) is retain_markdown
+        assert ("When agent instructions are retained" in shared_text) is retain_markdown
     for boundary in ("begin", "end"):
         marker = f"<!-- template-sync: {boundary} markdown-reference-only -->"
-        assert contributing.count(marker) == (2 if retain_markdown else 0)
+        assert contributing.count(marker) == (3 if retain_markdown else 0)
 
 
 @pytest.mark.parametrize("retain_yaml", [False, True])
