@@ -1616,11 +1616,21 @@ def test_host_report_preserves_marker_symlink_rejection(tmp_path: Path, escape: 
         quality_reports.build_host_setup_report(target)
 
 
-def test_ci_yaml_reports_merge_compatibility_reason(tmp_path: Path, monkeypatch: Any) -> None:
-    """A compatibility refusal supplies its own reason to the operator."""
-    monkeypatch.setattr(quality_reports.yaml, "__version__", "unverified")
+def test_ci_yaml_preserves_merges_and_reports_compatibility_errors(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Acyclic merges retain precedence and a refusal gives its own reason."""
     path = tmp_path / "workflow.yml"
-    path.write_text("jobs: {<<: {review: {}}}\n", encoding="utf-8")
+    path.write_text(
+        "<<: {<<: [{jobs: {review: {runs-on: ubuntu-latest}}}, "
+        "{jobs: {build: {runs-on: windows-latest}}}]}\n",
+        encoding="utf-8",
+    )
+    assert quality_reports.load_ci_yaml_mapping(tmp_path, path.name, platform_name="GitHub") == (
+        {"jobs": {"review": {"runs-on": "ubuntu-latest"}}},
+        (),
+    )
+    monkeypatch.setattr(quality_reports.yaml, "__version__", "unverified")
     document, notes = quality_reports.load_ci_yaml_mapping(
         tmp_path, path.name, platform_name="GitHub"
     )

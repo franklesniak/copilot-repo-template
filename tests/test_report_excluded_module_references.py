@@ -1184,18 +1184,23 @@ def test_reporter_definition_context_preserves_native_findings_and_embedded_yaml
 def test_excluded_report_surfaces_yaml_compatibility_errors(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
-    """Job discovery and the required Dependabot check expose compatibility failures."""
+    """Job discovery and Dependabot retain acyclic merges and expose refusals."""
     monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
     reporter = importlib.import_module("report_excluded_module_references")
-    monkeypatch.setattr(reporter.yaml, "__version__", "unverified")
     workflow = "workflow.yml"
-    (tmp_path / workflow).write_text("jobs: {<<: {review: {}}}\n", encoding="utf-8")
-    with pytest.raises(reporter.ReportError, match="(?s)workflow.yml.*unsupported PyYAML"):
-        reporter.workflow_jobs(tmp_path, workflow)
+    (tmp_path / workflow).write_text(
+        "<<: {<<: [{jobs: {review: {runs-on: ubuntu-latest}}}, "
+        "{jobs: {build: {runs-on: windows-latest}}}]}\n",
+        encoding="utf-8",
+    )
+    assert reporter.workflow_jobs(tmp_path, workflow) == ("review",)
     dependabot = ".github/dependabot.yml"
     path = tmp_path / dependabot
     path.parent.mkdir()
-    path.write_text("updates: [{<<: {package-ecosystem: npm}}]\n", encoding="utf-8")
+    path.write_text(
+        "updates: [{<<: [{package-ecosystem: npm}, {package-ecosystem: pip}]}]\n",
+        encoding="utf-8",
+    )
     state = reporter.ReportState(
         "fixture",
         frozenset({"markdown"}),
@@ -1208,6 +1213,12 @@ def test_excluded_report_surfaces_yaml_compatibility_errors(
         frozenset({dependabot}),
         (dependabot,),
     )
+    assert [finding.rule_id for finding in reporter.dependabot_findings(tmp_path, state)] == [
+        "dependabot-ecosystem.stale"
+    ]
+    monkeypatch.setattr(reporter.yaml, "__version__", "unverified")
+    with pytest.raises(reporter.ReportError, match="(?s)workflow.yml.*unsupported PyYAML"):
+        reporter.workflow_jobs(tmp_path, workflow)
     with pytest.raises(reporter.ReportError, match="(?s)dependabot.yml.*unsupported PyYAML"):
         reporter.dependabot_findings(tmp_path, state)
     path.write_text("[", encoding="utf-8")

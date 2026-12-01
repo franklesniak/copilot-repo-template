@@ -15,7 +15,7 @@ import os
 import re
 import shlex
 import sys
-from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from heapq import merge
 from operator import itemgetter
@@ -2903,11 +2903,12 @@ class _YamlMergeAdmission:
                     self._ordered_contexts[node.start_mark] = context
                 pending.extend(reversed(node.value))
             elif isinstance(node, nodes.MappingNode):
-                sources: list[tuple[Any, Any]] = []
+                directives: list[tuple[Any, Any]] = []
                 own: list[tuple[Any, Any]] = []
-                has_merge = False
-                for key, value in node.value:
+                # The stack visits sibling nodes in source order.
+                for key, value in reversed(node.value):
                     pending.extend((value, key))
+                for key, value in node.value:
                     if key.tag != _YAML_MERGE_TAG:
                         own.append((key, value))
                         continue
@@ -2919,30 +2920,32 @@ class _YamlMergeAdmission:
                             f"YAML merge input uses unsupported PyYAML {runtime}; "
                             f"install the verified {_YAML_604} runtime or use explicit mappings",
                         )
-                    has_merge = True
-                    if isinstance(value, nodes.MappingNode):
-                        sources.append((value, key.start_mark))
-                    elif isinstance(value, nodes.SequenceNode):
-                        # A malformed source remains a native constructor error.
-                        # Sequence sources are projected in legacy insertion order.
-                        sources.extend(
-                            (source, key.start_mark)
-                            for source in reversed(value.value)
-                            if isinstance(source, nodes.MappingNode)
-                        )
-                if has_merge:
-                    self._merge_plans[node] = (own, sources)
+                    directives.append((value, key.start_mark))
+                if directives:
+                    self._merge_plans[node] = (own, directives)
 
         self._reject_recursive_merges()
+
+    def _merge_sources(self, directives: list[tuple[Any, Any]]) -> Iterator[tuple[Any, Any]]:
+        # Retain one plan entry per directive. A source sequence may be shared.
+        nodes = self._yaml.nodes
+        for value, mark in directives:
+            if isinstance(value, nodes.MappingNode):
+                yield value, mark
+            elif isinstance(value, nodes.SequenceNode):
+                # Stock flattening reports malformed sources. Use legacy insertion order here.
+                for source in reversed(value.value):
+                    if isinstance(source, nodes.MappingNode):
+                        yield source, mark
 
     def _reject_recursive_merges(self) -> None:
         active: set[Any] = set()
         checked: set[Any] = set()
-        for start, (_, sources) in self._merge_plans.items():
+        for start, (_, directives) in self._merge_plans.items():
             if start in checked:
                 continue
             active.add(start)
-            stack = [(start, iter(sources))]
+            stack = [(start, self._merge_sources(directives))]
             while stack:
                 owner, remaining = stack[-1]
                 edge = next(remaining, None)
@@ -2960,7 +2963,7 @@ class _YamlMergeAdmission:
                     )
                 if source not in checked and source in self._merge_plans:
                     active.add(source)
-                    stack.append((source, iter(self._merge_plans[source][1])))
+                    stack.append((source, self._merge_sources(self._merge_plans[source][1])))
 
     def get_single_data(self) -> Any:
         # Replace the stock introduction to construction, preserving its call depth.
@@ -3003,22 +3006,22 @@ class _Yaml604MergeLoader(_YamlMergeAdmission):
     def _install_merge_projection(self, root: Any) -> None:
         # The released constructor already walked this subtree successfully.
         # Restore the bounded legacy ordering bottom-up without recursion.
-        stack = [(root, iter(self._merge_plans[root][1]))]
+        stack = [(root, self._merge_sources(self._merge_plans[root][1]))]
         while stack:
             node, remaining = stack[-1]
             edge = next(remaining, None)
             if edge is not None:
                 source, _ = edge
                 if source in self._merge_plans:
-                    stack.append((source, iter(self._merge_plans[source][1])))
+                    stack.append((source, self._merge_sources(self._merge_plans[source][1])))
                 continue
 
-            own, sources = self._merge_plans.pop(node)
+            own, directives = self._merge_plans.pop(node)
             first: dict[tuple[Any, Any], tuple[int, tuple[Any, Any]]] = {}
             last: dict[tuple[Any, Any], tuple[int, tuple[Any, Any]]] = {}
             position = 0
             logical = len(own)
-            for source, _ in sources:
+            for source, _ in self._merge_sources(directives):
                 count, _ = self._item_counts.get(
                     source.start_mark, (len(source.value), len(source.value))
                 )

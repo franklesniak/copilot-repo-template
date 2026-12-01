@@ -1901,6 +1901,7 @@ def test_yaml_readers_preserve_merge_alias_and_scalar_key_semantics(
         "override: &override {<<: *base, key: explicit}\n"
         "reuse: {<<: *override}\n"
         "sequence: {<<: [*base, *other]}\n"
+        "nested: {<<: {<<: {1: number, '1': text}}}\n"
         "literal: {'<<': literal, =: equals}\n",
     )
     if reader == "classification":
@@ -1910,6 +1911,7 @@ def test_yaml_readers_preserve_merge_alias_and_scalar_key_semantics(
     assert result["override"] == {"key": "explicit"}
     assert result["reuse"] == {"key": "explicit"}
     assert result["sequence"] == {"key": "inherited", "extra": True}
+    assert list(result["nested"].items()) == [(1, "number"), ("1", "text")]
     assert result["literal"] == {"<<": "literal", "=": "equals"}
 
 
