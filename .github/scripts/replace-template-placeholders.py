@@ -3243,10 +3243,16 @@ def bug_form_fields(source: list[str]) -> dict[BugFieldPath, BugFormField]:
                 ) from error
             if not isinstance(parsed, str):
                 raise PlaceholderError(f"{BUG_FORM}: unsupported YAML field {path}.")
+            if path[-1] in {"type", "id"}:
+                value = parsed
+        elif value.startswith("'"):
+            quoted = re.fullmatch(r"'((?:[^']|'')*)'(?:[ \t]+#.*)?", value)
+            if not quoted:
+                raise PlaceholderError(f"{BUG_FORM}: unsupported quoted YAML field {path}.")
+            if path[-1] in {"type", "id"}:
+                value = quoted[1].replace("''", "'")
         elif value != value.lstrip() or not (
-            is_simple_yaml_value(value)
-            or re.fullmatch(r"'(?:[^']|'')*'(?:[ \t]+#.*)?", value)
-            or (value.startswith("[") and is_bug_form_flow_list(value))
+            is_simple_yaml_value(value) or (value.startswith("[") and is_bug_form_flow_list(value))
         ):
             raise PlaceholderError(
                 f"{BUG_FORM}: unsupported YAML value for {path} at line {row + 1}."
@@ -3256,20 +3262,28 @@ def bug_form_fields(source: list[str]) -> dict[BugFieldPath, BugFormField]:
     return fields
 
 
-def composed_bug_form_fields(text: str, row_count: int) -> dict[BugFieldPath, BugFormField] | None:
+def composed_bug_form_fields(
+    text: str, row_count: int
+) -> tuple[dict[BugFieldPath, BugFormField], list[range]] | None:
     """Read ordinary YAML node positions when the standalone layout is insufficient."""
     try:
         yaml_module = importlib.import_module("yaml")
     except ImportError:
         return None
+    scalar_rows: list[range] = []
     try:
-        events = yaml_module.parse(text, Loader=yaml_module.SafeLoader)
-        if any(
-            getattr(event, "anchor", None) is not None or getattr(event, "tag", None) is not None
-            for event in events
-        ):
-            # Shared nodes and explicitly typed values cannot establish exclusive source ownership.
-            return None
+        for event in yaml_module.parse(text, Loader=yaml_module.SafeLoader):
+            if (
+                getattr(event, "anchor", None) is not None
+                or getattr(event, "tag", None) is not None
+            ):
+                # Shared or explicitly typed nodes cannot establish exclusive source ownership.
+                return None
+            if isinstance(event, yaml_module.ScalarEvent):
+                start = event.start_mark.line
+                end = event.end_mark
+                if end.line > start:
+                    scalar_rows.append(range(start, min(row_count, end.line + bool(end.column))))
         document = yaml_module.compose(text, Loader=yaml_module.SafeLoader)
     except (yaml_module.YAMLError, RecursionError):
         return None
@@ -3305,10 +3319,12 @@ def composed_bug_form_fields(text: str, row_count: int) -> dict[BugFieldPath, Bu
                     value = child.value
             fields[path] = BugFormField(start, stop, value)
             pending.append((path, child))
-    return fields
+    return fields, scalar_rows
 
 
-def bug_form_source(text: str) -> tuple[list[str], list[str], dict[BugFieldPath, BugFormField]]:
+def bug_form_source(
+    text: str,
+) -> tuple[list[str], list[str], dict[BugFieldPath, BugFormField], list[range]]:
     """Keep exact source rows while locating fields through either YAML reader."""
     if re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u2028\u2029\ufeff]|\r(?!\n)", text):
         raise PlaceholderError(f"{BUG_FORM}: unsupported YAML source character or line break.")
@@ -3317,11 +3333,18 @@ def bug_form_source(text: str) -> tuple[list[str], list[str], dict[BugFieldPath,
     try:
         fields = bug_form_fields(source)
     except PlaceholderError:
-        fallback_fields = composed_bug_form_fields(text, len(source))
-        if fallback_fields is None:
+        composed = composed_bug_form_fields(text, len(source))
+        if composed is None:
             raise
-        fields = fallback_fields
-    return lines, source, fields
+        fields, scalar_rows = composed
+    else:
+        # The simple reader only spans multiple rows for block scalars.
+        scalar_rows = [
+            range(field.start, field.stop)
+            for field in fields.values()
+            if field.stop > field.start + 1
+        ]
+    return lines, source, fields, scalar_rows
 
 
 def bug_form_splice(lines: list[str], start: int, stop: int, replacement: str) -> None:
@@ -3373,7 +3396,7 @@ def replace_bug_report_notices(text: str, context: ReplacementContext) -> tuple[
     """Replace exact source fragments only in their corresponding issue-form fields."""
     if is_legacy_bug_url_list(text, context):
         return text, 0
-    lines, source, fields = bug_form_source(text)
+    lines, source, fields, _ = bug_form_source(text)
     first_body = min(
         (p[1] for p in fields if p[0] == "body" and len(p) > 1 and isinstance(p[1], int)),
         default=-1,
@@ -3709,14 +3732,21 @@ BUG_LABEL_STOCK = (
 
 def replace_bug_report_label_block(text: str, context: ReplacementContext) -> tuple[str, int]:
     """Verify the complete managed labels source without consuming its neighbors."""
-    lines, source, fields = bug_form_source(text)
-    starts = [row for row, line in enumerate(source) if line == BUG_LABEL_HEADER]
+    lines, source, fields, scalar_rows = bug_form_source(text)
+    starts = [
+        row
+        for row, line in enumerate(source)
+        if line == BUG_LABEL_HEADER and not any(row in span for span in scalar_rows)
+    ]
     if not starts:
         LOGGER.warning("%s: required issue-label policy section was not found.", BUG_FORM)
         return text, 0
     if len(starts) != 1:
         raise PlaceholderError(f"{BUG_FORM}: multiple issue-label section headers.")
     start = starts[0]
+    labels = fields.get(("labels",))
+    labels_start = labels.start if labels else None
+    label_fields = [field for path, field in fields.items() if path[0] == "labels"]
     variants = [BUG_LABEL_STOCK]
     for policy in ISSUE_LABEL_POLICIES:
         if policy == "custom" and not context.issue_labels:
@@ -3735,8 +3765,29 @@ def replace_bug_report_label_block(text: str, context: ReplacementContext) -> tu
         stop = start + len(rows)
         if source[start:stop] != rows:
             continue
-        label_fields = [field for path, field in fields.items() if path[0] == "labels"]
-        if all(start <= field.start < stop for field in label_fields):
+        expected_labels_start = start + rows.index("labels:") if "labels:" in rows else None
+        if expected_labels_start is None:
+            following = next(
+                (
+                    row
+                    for row in range(stop, len(source))
+                    if source[row].strip() and not source[row].lstrip(" \t").startswith("#")
+                ),
+                None,
+            )
+            if (
+                following is not None
+                and source[following] != "..."
+                and not any(
+                    len(path) == 1 and field.start == following for path, field in fields.items()
+                )
+            ):
+                break
+        if (
+            expected_labels_start == labels_start
+            and not any(span.start < stop and start < span.stop for span in scalar_rows)
+            and all(start <= field.start < stop for field in label_fields)
+        ):
             replacement = bug_form_source_variants(build_bug_report_label_block(context), context)[
                 -1
             ].removesuffix("\n")

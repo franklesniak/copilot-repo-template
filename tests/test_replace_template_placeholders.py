@@ -2647,6 +2647,87 @@ def test_bug_form_refuses_unverified_source_before_any_write(
 
 
 @pytest.mark.upstream_template_only
+@pytest.mark.parametrize(
+    "local_notes",
+    [
+        'local_notes: ["First line\n  a continuation"]',
+        '? "First line\n  a continuation"\n: local note',
+    ],
+    ids=["flow-value", "mapping-key"],
+)
+def test_bug_form_tracks_scalar_rows_outside_owned_fields(local_notes: str) -> None:
+    """Scalar ranges include continuations without absorbing the next top-level field."""
+    source = local_notes + "\nlabels:\n  - bug\n"
+    _, _, fields, scalar_rows = placeholder_helper.bug_form_source(source)
+    assert any(1 in span for span in scalar_rows)
+    assert not any(fields[("labels",)].start in span for span in scalar_rows)
+
+
+@pytest.mark.upstream_template_only
+@pytest.mark.parametrize("has_managed_labels", [True, False], ids=["managed", "unmanaged"])
+def test_bug_form_ignores_label_header_in_description(
+    tmp_path: Path, caplog: Any, has_managed_labels: bool
+) -> None:
+    """A description may quote the header without giving the writer ownership of its rows."""
+    relative = ".github/ISSUE_TEMPLATE/bug_report.yml"
+    stock = read_file(REPO_ROOT / relative)
+    header = placeholder_helper.BUG_LABEL_HEADER
+    description = f'description: "Local label instructions.\n{header}\nSee our contributor guide."'
+    source = stock.replace("description: Report a bug or unexpected behavior", description, 1)
+    if not has_managed_labels:
+        source = source.replace(placeholder_helper.BUG_LABEL_STOCK, "# Labels are set locally.")
+    path = write_file(tmp_path / relative, source)
+    original = load_yaml(path)
+    assert isinstance(original, dict)
+    assert header in original["description"]
+    context = placeholder_helper.build_replacement_context(issue_label_policy="omit")
+
+    rendered, applied = placeholder_helper.replace_bug_report_label_block(source, context)
+
+    assert description in rendered
+    if has_managed_labels:
+        assert applied == 1
+        assert "Labels intentionally omitted for downstream policy" in rendered
+        assert not caplog.records
+        restored_context = placeholder_helper.build_replacement_context(
+            issue_label_policy="existing"
+        )
+        restored, applied = placeholder_helper.replace_bug_report_label_block(
+            rendered, restored_context
+        )
+        assert applied == 1
+        assert description in restored
+        restored_form = load_yaml(write_file(path, restored))
+        assert isinstance(restored_form, dict)
+        assert restored_form["description"] == original["description"]
+        assert restored_form["labels"] == ["bug", "triage"]
+    else:
+        assert applied == 0
+        assert rendered == source
+        assert f"{relative}: required issue-label policy section was not found" in caplog.text
+
+
+@pytest.mark.upstream_template_only
+def test_bug_form_requires_root_boundary_for_commented_labels(tmp_path: Path) -> None:
+    """The label-policy comment between local list items does not authorize a root insertion."""
+    relative = ".github/ISSUE_TEMPLATE/bug_report.yml"
+    stock = read_file(REPO_ROOT / relative)
+    omit = placeholder_helper.build_replacement_context(issue_label_policy="omit")
+    existing = placeholder_helper.build_replacement_context(issue_label_policy="existing")
+    comment = placeholder_helper.build_bug_report_label_block(omit)
+    local = "local_notes:\n  - First note\n" + comment + "  - Second note"
+    source = stock.replace(placeholder_helper.BUG_LABEL_STOCK, local)
+    path = write_file(tmp_path / relative, source)
+    form = load_yaml(path)
+    assert isinstance(form, dict)
+    assert form["local_notes"] == ["First note", "Second note"]
+    before = path.read_bytes()
+    with pytest.raises(placeholder_helper.PlaceholderError, match="bug_report[.]yml:.*issue-label"):
+        placeholder_helper.replace_placeholders(tmp_path, existing)
+    assert path.read_bytes() == before
+
+
+@pytest.mark.upstream_template_only
 def test_bug_form_refuses_unowned_nested_labels_before_any_write(tmp_path: Path) -> None:
     """An unknown label mapping and its nested fields survive a refused update."""
     relative = ".github/ISSUE_TEMPLATE/bug_report.yml"
@@ -2771,6 +2852,39 @@ def test_bug_form_keeps_mixed_notice_ownership(tmp_path: Path, caplog: Any) -> N
     rendered, _ = placeholder_helper.replace_bug_report_notices(source, build_context())
     assert complete + partial in rendered
     assert "security notice" in caplog.text
+
+
+@pytest.mark.upstream_template_only
+@pytest.mark.parametrize("quote", ["'", '"'])
+@pytest.mark.parametrize("indentless", [False, True], ids=["standalone", "composed"])
+def test_bug_form_matches_quoted_notice_selectors(
+    tmp_path: Path, caplog: Any, quote: str, indentless: bool
+) -> None:
+    """Both readers use the quoted identifier values while preserving the physical rows."""
+    relative = ".github/ISSUE_TEMPLATE/bug_report.yml"
+    source = read_file(REPO_ROOT / relative)
+    for key, value in (("type", "markdown"), ("id", "severity")):
+        source = source.replace(f"{key}: {value}\n", f"{key}: {quote}{value}{quote}\n", 1)
+    if indentless:
+        prefix, body = source.split("\nbody:\n", 1)
+        source = (
+            prefix
+            + "\nbody:\n"
+            + "".join(row.removeprefix("  ") for row in body.splitlines(keepends=True))
+        )
+    path = write_file(tmp_path / relative, source)
+    context = build_context(security_reporting_mode="contact-only")
+
+    assert placeholder_helper.replace_placeholders(tmp_path, context)
+    rendered = read_file(path)
+    assert f"type: {quote}markdown{quote}" in rendered
+    assert f"id: {quote}severity{quote}" in rendered
+    assert "private contact instructions in" in rendered
+    assert "using the contact instructions in SECURITY.md." in rendered
+    assert "OWNER/REPO" not in rendered
+    assert not placeholder_helper.replace_placeholders(tmp_path, context)
+    assert read_file(path) == rendered
+    assert not caplog.records
 
 
 @pytest.mark.upstream_template_only
