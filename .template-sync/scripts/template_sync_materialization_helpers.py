@@ -154,6 +154,7 @@ YAML_SUFFIXES = frozenset({".yml", ".yaml"})
 # blocks and the single-module ``*-reference-only`` documentation blocks.
 INLINE_BLOCK_MODULES = {
     "powershell-only": frozenset({"powershell"}),
+    "agent-instructions-reference-only": frozenset({"agent-instructions"}),
     "instruction-enforcement-only": frozenset({"agent-instructions", "instruction-enforcement"}),
     "instruction-enforcement-reference-only": frozenset(
         {"agent-instructions", "instruction-enforcement"}
