@@ -3791,10 +3791,25 @@ def replace_bug_report_label_block(text: str, context: ReplacementContext) -> tu
             replacement = bug_form_source_variants(build_bug_report_label_block(context), context)[
                 -1
             ].removesuffix("\n")
-            if rows == replacement.splitlines():
+            replacement_rows = replacement.splitlines()
+            if rows == replacement_rows:
                 return text, 0
             bug_form_splice(lines, start, stop, replacement)
-            return "".join(lines), 1
+            rendered = "".join(lines)
+            if expected_labels_start is None and "labels:" in replacement_rows:
+                try:
+                    _, _, restored_fields, _ = bug_form_source(rendered)
+                except PlaceholderError as error:
+                    raise PlaceholderError(
+                        f"{BUG_FORM}: cannot restore the issue-label block at the YAML root."
+                    ) from error
+                restored_labels = restored_fields.get(("labels",))
+                restored_row = start + replacement_rows.index("labels:")
+                if restored_labels is None or restored_labels.start != restored_row:
+                    raise PlaceholderError(
+                        f"{BUG_FORM}: cannot verify the restored issue-label block at the YAML root."
+                    )
+            return rendered, 1
         break
     names = sorted(
         {str(key) for path in fields if path[0] == "labels" for key in path if isinstance(key, str)}

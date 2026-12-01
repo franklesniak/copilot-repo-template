@@ -2728,6 +2728,81 @@ def test_bug_form_requires_root_boundary_for_commented_labels(tmp_path: Path) ->
 
 
 @pytest.mark.upstream_template_only
+@pytest.mark.parametrize("position", ["before-field", "at-end", "before-document-end"])
+def test_bug_form_refuses_label_restore_at_indented_yaml_root(
+    tmp_path: Path, position: str
+) -> None:
+    """A root-level comment cannot justify adding a zero-indented field to an indented root."""
+    relative = ".github/ISSUE_TEMPLATE/bug_report.yml"
+    stock = read_file(REPO_ROOT / relative)
+    omit = placeholder_helper.build_replacement_context(issue_label_policy="omit")
+    existing = placeholder_helper.build_replacement_context(issue_label_policy="existing")
+    comment = placeholder_helper.build_bug_report_label_block(omit)
+    before, after = stock.split(placeholder_helper.BUG_LABEL_STOCK)
+    indented_before = "".join("  " + line for line in before.splitlines(keepends=True))
+    indented_after = "".join("  " + line for line in after.splitlines(keepends=True))
+    if position == "before-field":
+        source = indented_before + comment + indented_after
+    else:
+        source = indented_before + indented_after + "\n" + comment
+        if position == "before-document-end":
+            source += "...\n"
+    path = write_file(tmp_path / relative, source)
+    form = load_yaml(path)
+    assert isinstance(form, dict)
+    assert "labels" not in form
+    unchanged = path.read_bytes()
+    with pytest.raises(placeholder_helper.PlaceholderError, match="bug_report[.]yml:.*issue-label"):
+        placeholder_helper.replace_placeholders(tmp_path, existing)
+    assert path.read_bytes() == unchanged
+
+
+@pytest.mark.upstream_template_only
+def test_bug_form_refuses_label_restore_outside_flow_root(tmp_path: Path) -> None:
+    """Block labels cannot be appended to a complete flow-style form."""
+    omit = placeholder_helper.build_replacement_context(issue_label_policy="omit")
+    existing = placeholder_helper.build_replacement_context(issue_label_policy="existing")
+    source = "{name: Local form, description: Local notes}\n"
+    source += placeholder_helper.build_bug_report_label_block(omit)
+    form = write_file(tmp_path / ".github/ISSUE_TEMPLATE/bug_report.yml", source)
+    assert load_yaml(form) == {"name": "Local form", "description": "Local notes"}
+    original = form.read_bytes()
+
+    with pytest.raises(placeholder_helper.PlaceholderError, match="bug_report[.]yml:.*issue-label"):
+        placeholder_helper.replace_placeholders(tmp_path, existing)
+
+    assert form.read_bytes() == original
+
+
+@pytest.mark.upstream_template_only
+def test_label_policy_with_repository_requires_security_mode_before_writes(
+    tmp_path: Path, capsys: Any
+) -> None:
+    """The CLI rejects a partial decision before changing the selected form."""
+    relative = ".github/ISSUE_TEMPLATE/bug_report.yml"
+    form = write_file(tmp_path / relative, read_file(REPO_ROOT / relative))
+    original = form.read_bytes()
+    result = placeholder_helper.main(
+        [
+            "replace",
+            "--repo-root",
+            str(tmp_path),
+            "--repository",
+            "test/example",
+            "--issue-label-policy",
+            "omit",
+        ]
+    )
+
+    assert result == 1
+    assert (
+        "Either --security-reporting-mode or --security-contact is required"
+        in capsys.readouterr().err
+    )
+    assert form.read_bytes() == original
+
+
+@pytest.mark.upstream_template_only
 def test_bug_form_refuses_unowned_nested_labels_before_any_write(tmp_path: Path) -> None:
     """An unknown label mapping and its nested fields survive a refused update."""
     relative = ".github/ISSUE_TEMPLATE/bug_report.yml"
