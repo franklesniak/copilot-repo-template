@@ -12,38 +12,30 @@
  *   Lint specific files:  node .github/scripts/lint-nested-markdown.js file1.md file2.md
  *
  * When file arguments are provided, only those files are linted (useful for pre-commit hooks).
- * When no arguments are provided, all .md and .mdc files are scanned via glob.
+ * Without arguments, scan tracked and nonignored untracked .md and .mdc files.
  * Both absolute and relative paths are supported; relative paths are resolved from cwd.
  */
 
 const fs = require('fs');
 const path = require('path');
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
 
 // Repository root is two levels up from this script's location in .github/scripts/
 const REPO_ROOT = path.resolve(__dirname, '../..');
 
-const MARKDOWN_GLOB = '**/*.{md,mdc}';
+const runGit = promisify(execFile);
+const MARKDOWN_PATHSPECS = ['*.md', '*.mdc'];
+// Preserve the case-insensitive discovery used on Windows and macOS.
+const CASE_INSENSITIVE_DISCOVERY = process.platform === 'win32' || process.platform === 'darwin';
 // Per-file budgets bound repeated parsing and linting of overlapping nested bodies.
 const MAX_MARKDOWN_BYTES = 1024 * 1024;
 const MAX_NESTING_DEPTH = 64;
 const MAX_EXTRACTED_BLOCKS = 1024;
 const MAX_TOTAL_EXTRACTED_BYTES = 8 * 1024 * 1024;
-const MARKDOWN_IGNORE = [
-    'node_modules/**',
-    '**/node_modules/**',
-    '.git/**',
-    '**/.git/**',
-    '.venv/**',
-    '**/.venv/**',
-    '.pytest_cache/**',
-    '**/.pytest_cache/**',
-    '.mypy_cache/**',
-    '**/.mypy_cache/**',
-    '.ruff_cache/**',
-    '**/.ruff_cache/**',
-    '__pycache__/**',
-    '**/__pycache__/**'
-];
+const EXCLUDED_DIRECTORIES = new Set([
+    'node_modules', '.git', '.venv', '.pytest_cache', '.mypy_cache', '.ruff_cache', '__pycache__'
+]);
 
 /**
  * Load the external packages required by the nested-Markdown linter.
@@ -53,11 +45,10 @@ const MARKDOWN_IGNORE = [
  */
 function loadRuntimeDependencies(moduleLoader = require, repoRoot = REPO_ROOT) {
     try {
-        const { glob } = moduleLoader('glob');
         const MarkdownIt = moduleLoader('markdown-it');
         const { lint } = moduleLoader('markdownlint/promise');
         const jsoncParser = moduleLoader('jsonc-parser');
-        return { glob, MarkdownIt, lint, jsoncParser };
+        return { MarkdownIt, lint, jsoncParser };
     } catch (error) {
         if (error.code !== 'MODULE_NOT_FOUND') {
             throw error;
@@ -70,7 +61,7 @@ function loadRuntimeDependencies(moduleLoader = require, repoRoot = REPO_ROOT) {
     }
 }
 
-const { glob, MarkdownIt, lint, jsoncParser } = loadRuntimeDependencies();
+const { MarkdownIt, lint, jsoncParser } = loadRuntimeDependencies();
 
 // Initialize markdown-it parser
 const md = new MarkdownIt();
@@ -136,20 +127,70 @@ function validateMarkdownInput(repoRoot, filePath, fileSystem = fs) {
 /**
  * Discover and validate Markdown inputs below a repository root.
  * @param {string} repoRoot - Repository root
- * @param {Function} globFunction - Glob adapter used by deterministic tests
+ * @param {Function} gitCommand - Git subprocess adapter used by deterministic tests
  * @param {object} fileSystem - File-system adapter used by deterministic tests
  * @returns {Promise<string[]>} Canonical validated input paths
  */
-async function findMarkdownFiles(repoRoot = REPO_ROOT, globFunction = glob, fileSystem = fs) {
-    const files = await globFunction(MARKDOWN_GLOB, {
-        ignore: MARKDOWN_IGNORE,
-        cwd: repoRoot,
-        dot: true,
-        absolute: true,
-        follow: false,
-        nodir: true
-    });
-    return files.map((file) => validateMarkdownInput(repoRoot, file, fileSystem));
+async function findMarkdownFiles(repoRoot = REPO_ROOT, gitCommand = runGit, fileSystem = fs) {
+    let candidates;
+    try {
+        const options = { cwd: repoRoot, encoding: 'buffer', windowsHide: true };
+        const { stdout: version } = await gitCommand('git', ['--version'], options);
+        const parts = /^git version (\d{1,9})\.(\d{1,9})(?:[.\s]|$)/.exec(version.toString('utf8').trim());
+        const major = Number(parts?.[1]);
+        const minor = Number(parts?.[2]);
+        const modernGit = major > 2 || (major === 2 && minor >= 36);
+        // Older Git needs an empty override to suppress the configured monitor.
+        const value = modernGit ? 'false' : '';
+        const prefix = ['-c', `core.fsmonitor=${value}`];
+        const { stdout: configured } = await gitCommand('git', [
+            ...prefix, 'config', '-z', '--get', 'core.fsmonitor'
+        ], options);
+        if (!configured.equals(Buffer.from(`${value}\0`))) {
+            throw new Error('Git did not confirm the command-scoped fsmonitor setting');
+        }
+
+        const { stdout } = await gitCommand('git', [
+            ...prefix, 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--',
+            ...MARKDOWN_PATHSPECS.map((pattern) => CASE_INSENSITIVE_DISCOVERY ? ':(icase)' + pattern : pattern)
+        ], { ...options, maxBuffer: Infinity });
+        // Git writes raw, NUL-delimited paths. Preserve a literal BOM and reject undecodable paths.
+        candidates = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(stdout).split('\0');
+    } catch (error) {
+        throw new Error(`Could not discover Markdown files in ${repoRoot}: ${error.message}`, { cause: error });
+    }
+
+    const files = [];
+    for (const candidate of new Set(candidates)) {
+        if (!candidate || !canTraverseDirectories(repoRoot, candidate, fileSystem)) {
+            continue;
+        }
+
+        const file = path.join(repoRoot, candidate);
+        const metadata = fileSystem.lstatSync(file, { throwIfNoEntry: false });
+        // The index can include deleted files and gitlinks. Only scan present working-tree files.
+        if (!metadata || metadata.isDirectory()) {
+            continue;
+        }
+        files.push(validateMarkdownInput(repoRoot, file, fileSystem));
+    }
+    return files;
+}
+
+/**
+ * Keep discovery out of excluded trees and directory links, including Windows junctions.
+ */
+function canTraverseDirectories(repoRoot, candidate, fileSystem) {
+    let directory = repoRoot;
+    for (const part of candidate.split('/').slice(0, -1)) {
+        directory = path.join(directory, part);
+        const directoryName = CASE_INSENSITIVE_DISCOVERY ? part.toLowerCase() : part;
+        if (EXCLUDED_DIRECTORIES.has(directoryName) ||
+            !fileSystem.lstatSync(directory, { throwIfNoEntry: false })?.isDirectory()) {
+            return false;
+        }
+    }
+    return true;
 }
 
 /**
@@ -162,15 +203,33 @@ function loadMarkdownlintConfig(repoRoot = REPO_ROOT, fileSystem = fs, parser = 
     ];
 
     for (const configPath of configPaths) {
-        if (fileSystem.existsSync(configPath)) {
-            try {
-                const content = fileSystem.readFileSync(configPath, 'utf8');
-                // Use jsonc-parser for proper JSONC handling (supports comments in strings)
-                return parser.parse(content);
-            } catch (error) {
-                console.warn(`Warning: Could not read config file ${configPath}: ${error.message}`);
+        let content;
+        try {
+            const metadata = fileSystem.lstatSync(configPath, { throwIfNoEntry: false });
+            if (!metadata) {
                 continue;
             }
+            if (!metadata.isFile()) {
+                throw new Error('Configuration must be a non-symlink regular file');
+            }
+            content = fileSystem.readFileSync(configPath, 'utf8');
+        } catch (error) {
+            throw new Error(`Could not read config file ${configPath}: ${error.message}`, { cause: error });
+        }
+
+        try {
+            const errors = [];
+            const config = parser.parse(content, errors, { allowTrailingComma: true });
+            if (errors.length > 0) {
+                const { error, offset } = errors[0];
+                throw new Error(`${parser.printParseErrorCode(error)} at offset ${offset}`);
+            }
+            if (!config || typeof config !== 'object' || Array.isArray(config)) {
+                throw new Error('Expected a configuration object');
+            }
+            return config;
+        } catch (error) {
+            throw new Error(`Could not parse config file ${configPath}: ${error.message}`, { cause: error });
         }
     }
     return {};
@@ -363,7 +422,7 @@ async function main() {
             files = resolveFilePaths(cliArgs);
             console.log(`Linting ${files.length} specified file(s)\n`);
         } else {
-            // Find all markdown files (excluding generated/dependency directories)
+            // Discover Markdown files in the Git working tree.
             files = await findMarkdownFiles();
             console.log(`Found ${files.length} Markdown file(s) to scan\n`);
         }
