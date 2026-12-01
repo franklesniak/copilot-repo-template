@@ -391,6 +391,7 @@ The instruction files in `.github/instructions/` include version numbers in the 
 **Files to review:**
 
 - `.github/instructions/docs.instructions.md`
+- `.github/instructions/javascript.instructions.md` when retaining both Markdown and agent instructions
 - `.github/instructions/python.instructions.md`
 - `.github/instructions/powershell.instructions.md`
 - `.github/instructions/terraform.instructions.md`
