@@ -7,13 +7,13 @@ description: "Documentation standards:  contract-first, traceable, drift-resista
 
 # Documentation Writing Style
 
-**Version:** 1.6.20260923.0
+**Version:** 1.6.20261201.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-09-23
+- **Last Updated:** 2026-12-01
 - **Scope:** Defines documentation standards for Markdown (`**/*.md`) and Cursor Markdown rule (`**/*.mdc`) files in this repository, including specs, design docs, runbooks, ADRs, instruction files, and developer documentation. Does not cover code comments or inline documentation in source files.
 - **Related:** [Repository Copilot Instructions](../copilot-instructions.md)
 
@@ -183,7 +183,13 @@ This file preserves the AI review prompt used while preparing ADR-0003. The pres
 - Use **CAN** only for capability, not obligation.
 - Label assumptions explicitly as **Assumption:** and keep them testable.
 - **Scope conditional obligations.** When a normative keyword constrains an action that is itself optional, explicitly scope the obligation to when that action occurs, for example, "When a document cites sources, it MUST cite only inspectable sources." This prevents readers from misreading the requirement as mandating the optional action.
-- **State evaluation point.** When an action can change the state tested by its own condition, the rule MUST identify when and against which state the condition is evaluated. For example: "Before sending a review request, compare the current head with the recorded reviewed head. If they differ, the old clean result does not satisfy the new head's review gate." A new head is the input, an incomplete review gate is the result, and the identity mismatch explains that result.
+- **Name the evaluation state.** When an action can change the state (for example, a check result, build status, or file contents) tested by its own condition, the rule MUST explicitly identify when and against which state the condition is evaluated (for example, the pre-action state or the action's resulting state). For example: "Before sending a review request, compare the current head with the recorded reviewed head. If they differ, the old clean result does not satisfy the new head's review gate." A new head is the input, an incomplete review gate is the result, and the identity mismatch explains that result. Tense or result-oriented wording alone does not satisfy this requirement when more than one reading is plausible. If the prose contrasts candidate evaluation states, it MUST name each one and identify which one governs.
+
+  Examples:
+
+  **Non-compliant (evaluation state ambiguous):** "When an editor saves a change, the change MUST NOT leave the document invalid."
+
+  **Compliant (evaluation state named):** "When an editor saves a change, the change MUST NOT leave the document invalid after the save. The condition is evaluated against the saved result, so an invalid pre-save document does not prohibit a save that makes it valid."
 - **Cross-instruction-file normative-level alignment.** When a document restates a normative requirement that is also defined in an applicable file under `.github/instructions/*`, the document's requirement level (`MUST`, `SHOULD`, `MAY`, and their negations) MUST match the level used in the instruction file when the scope and context are the same, unless the document explicitly justifies a stricter or weaker level in prose immediately adjacent to the restatement. If the scope or context differs from the instruction file, the document SHOULD note that scope/context difference at the restatement. Implicit divergence (silently using a different level when the scope and context are the same as in the instruction file, with no adjacent justification) MUST NOT occur.
 - **Intra-document normative-level consistency.** Within a single document, the normative requirement level for the same keyword, field, rule, and scope MUST be consistent across sections. If two sections appear to attach different levels to the same item, reconcile the wording or explicitly explain why the scopes differ.
 
