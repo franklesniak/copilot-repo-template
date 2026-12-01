@@ -299,6 +299,11 @@ This template supports Python versions that are currently receiving bugfix updat
    - `.github/workflow-security-contract.yml` (the records of each changed `python-version` value, after explicit protected-file authorization)
    - `.github/ISSUE_TEMPLATE/bug_report.yml` (the runtime-version comment and placeholder)
    - `.github/instructions/python.instructions.md` (version references, after explicit protected-file authorization)
+   - `.azuredevops/pipelines/python-ci.yml` (Python version matrix and the type-check selector)
+   - `.azuredevops/pipelines/markdownlint.yml` and `.azuredevops/pipelines/instruction-contracts.yml` (default Python selectors)
+   - `GETTING_STARTED_EXISTING_REPO.md` (Python setup prerequisites)
+   - `tests/test_workflow_security_contract.py` (the version-specific substitution fixture)
+   - `pyproject.toml` and `templates/python/pyproject.toml` (development tool minimums required by the newly supported Python syntax)
 
 ---
 
