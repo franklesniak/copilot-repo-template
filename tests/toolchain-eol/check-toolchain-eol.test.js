@@ -470,7 +470,7 @@ test('CLI rejects missing, blank and option-token values before inventory or sch
         '--warning-window-days', '--as-of',
     ];
     for (const flag of flags) {
-        for (const values of [[], [''], [' \t '], ['--help'], ['-h']]) {
+        for (const values of [[], [''], [' \t '], ['--help'], ['-h'], ['--json'], ['--as-of', '2026-01-01']]) {
             const description = JSON.stringify([flag, ...values]);
             const child = runArgumentCli(repoRoot, preload, [flag, ...values]);
             const expectedValue = flag === '--azure-pipeline' ? 'a repository-relative YAML path' : 'a value';
