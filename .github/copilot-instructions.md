@@ -324,6 +324,9 @@ This repository uses modular instruction files covering both language-specific s
 <!-- template-sync: end json-reference-only -->
 - Markdown/Docs: `.github/instructions/docs.instructions.md` applies to `**/*.md` and `**/*.mdc`.
 - PowerShell: `.github/instructions/powershell.instructions.md` applies to `**/*.ps1`.
+<!-- template-sync: begin markdown-reference-only -->
+- JavaScript: `.github/instructions/javascript.instructions.md` applies to `**/*.js`, `**/*.mjs`, and `**/*.cjs` for Node.js repository check scripts and their tests.
+<!-- template-sync: end markdown-reference-only -->
 <!-- template-sync: begin python-reference-only -->
 - Python: `.github/instructions/python.instructions.md` applies to `**/*.py`.
 <!-- template-sync: end python-reference-only -->
