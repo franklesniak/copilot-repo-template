@@ -18,7 +18,7 @@ readme = "README.md"
 # Check https://devguide.python.org/versions/ for current version status.
 # Keep this range, classifiers, Black targets, mypy's lowest-supported version,
 # and the CI matrix aligned when upstream support changes.
-requires-python = ">=3.13,<3.15"
+requires-python = ">=3.14,<3.16"
 license = "MIT"
 authors = [
     { name = "Your Name", email = "your.email@example.com" }
@@ -27,8 +27,8 @@ keywords = []
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
 ]
 
 # Runtime dependencies
@@ -43,7 +43,7 @@ dev = [
     "pytest>=8.0.0",
     "pytest-cov>=4.1.0",
     "ruff>=0.9.0",
-    "black>=24.0.0",
+    "black>=26.5.1",
     "mypy>=1.8.0",
     # check-jsonschema is required by tests/test_schema_examples.py
     # (the starter that mirrors the active test in the template
@@ -57,13 +57,13 @@ dev = [
 line-length = 100
 # Keep this explicit and aligned with the supported Python version
 # window to avoid formatter/runtime mismatches and stale syntax allowances.
-target-version = ["py313", "py314"]
+target-version = ["py314", "py315"]
 
 [tool.ruff]
 line-length = 100
 # Note: Ruff automatically infers target-version from [project].requires-python
 # Only set target-version here if you need to override the inferred value.
-# If set, use the format: target-version = "py313" (single string, not a list).
+# If set, use the format: target-version = "py314" (single string, not a list).
 
 [tool.ruff.lint]
 select = ["E", "W", "F", "I", "B", "C4", "UP"]
@@ -75,7 +75,7 @@ ignore = ["E501"]  # line too long handled by black
 [tool.mypy]
 # Check against the lowest supported Python line so type checks stay compatible
 # across the support window. mypy uses a dotted version string.
-python_version = "3.13"
+python_version = "3.14"
 warn_return_any = true
 warn_unused_configs = true
 # Start permissive, tighten later as project matures
