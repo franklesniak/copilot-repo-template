@@ -1731,6 +1731,21 @@ def test_anchor_reader_keeps_literal_diagnostics_unmarked(
     ("document", "live_rows", "present"),
     [
         (
+            "## Required\n\ngarden notes <!-- hidden --> tail\n",
+            ["## Required", "", "garden notes  tail"],
+            True,
+        ),
+        (
+            "## Required\n\ngarden notes <!--\nhidden\n--> tail\n",
+            ["## Required", "", "garden notes ", "", " tail"],
+            False,
+        ),
+        (
+            "## Required\n\nBefore <!--\nhidden\n--> garden notes\n",
+            ["## Required", "", "Before ", "", " garden notes"],
+            False,
+        ),
+        (
             "## Required\n\nBefore <!-- garden notes --> after.\n",
             ["## Required", "", "Before  after."],
             False,
