@@ -2705,6 +2705,92 @@ def test_bug_form_unowned_yaml_preserved_during_security_update(
 
 
 @pytest.mark.upstream_template_only
+@pytest.mark.parametrize("style", ["indentless", "bare-item", "empty-with-note", "quoted-note"])
+def test_bug_form_preserves_valid_yaml_layout_during_notice_update(
+    tmp_path: Path, style: str
+) -> None:
+    """Supported YAML layouts retain their own comments, list entries, and indentation."""
+    relative = ".github/ISSUE_TEMPLATE/bug_report.yml"
+    stock = read_file(REPO_ROOT / relative)
+    if style == "indentless":
+        prefix, body = stock.split("\nbody:\n", 1)
+        source = (
+            prefix
+            + "\nbody:\n"
+            + "".join(line.removeprefix("  ") for line in body.splitlines(keepends=True))
+        )
+        preserved = "\n- type: markdown\n  attributes:"
+    elif style == "bare-item":
+        preserved = "  -\n    type: markdown\n"
+        source = stock.replace("  - type: markdown\n", preserved, 1)
+    elif style == "empty-with-note":
+        preserved = "local_note: # Keep this empty field"
+        source = stock.replace("\nbody:\n", f"\n{preserved}\nbody:\n", 1)
+    else:
+        preserved = 'title: "[Bug] " # Keep this local note'
+        source = stock.replace('title: "[Bug] "', preserved, 1)
+    path = write_file(tmp_path / relative, source)
+    context = build_context(security_reporting_mode="contact-only")
+
+    assert placeholder_helper.replace_placeholders(tmp_path, context)
+    actual = read_file(path)
+    assert preserved in actual
+    assert "private contact instructions in" in actual
+    assert "report those using SECURITY.md)" in actual
+    assert "OWNER/REPO" not in actual
+    assert_issue_form_shape(load_yaml(path))
+    assert not placeholder_helper.replace_placeholders(tmp_path, context)
+    assert read_file(path) == actual
+
+
+@pytest.mark.upstream_template_only
+def test_bug_form_keeps_mixed_notice_ownership(tmp_path: Path, caplog: Any) -> None:
+    """A complete notice does not establish ownership of a separate partial notice."""
+    relative = ".github/ISSUE_TEMPLATE/bug_report.yml"
+    stock = read_file(REPO_ROOT / relative)
+    start = stock.index("  - type: markdown\n")
+    stop = stock.index("  - type: checkboxes\n", start)
+    complete = stock[start:stop]
+    partial = complete.replace(
+        "        If that form is unavailable, review",
+        "        The local team maintains this reporting policy.",
+    )
+    assert complete != partial
+    source = stock[:stop] + partial + stock[stop:]
+    path = write_file(tmp_path / relative, source)
+    before = path.read_bytes()
+
+    with pytest.raises(
+        placeholder_helper.PlaceholderError, match="bug_report[.]yml:.*security notice"
+    ):
+        placeholder_helper.replace_placeholders(
+            tmp_path, build_context(security_reporting_mode="contact-only")
+        )
+    assert path.read_bytes() == before
+
+    rendered, _ = placeholder_helper.replace_bug_report_notices(source, build_context())
+    assert complete + partial in rendered
+    assert "security notice" in caplog.text
+
+
+@pytest.mark.upstream_template_only
+def test_bug_form_github_private_only_repeats(tmp_path: Path, caplog: Any) -> None:
+    """The exact private-only notices remain recognized after their first render."""
+    relative = ".github/ISSUE_TEMPLATE/bug_report.yml"
+    path = write_file(tmp_path / relative, read_file(REPO_ROOT / relative))
+    context = placeholder_helper.build_replacement_context(
+        repository="octo/widget", security_reporting_mode="github-private-only"
+    )
+
+    assert placeholder_helper.replace_placeholders(tmp_path, context)
+    first = path.read_bytes()
+    assert b"https://github.com/octo/widget/security/advisories/new" in first
+    assert not placeholder_helper.replace_placeholders(tmp_path, context)
+    assert path.read_bytes() == first
+    assert not caplog.records
+
+
+@pytest.mark.upstream_template_only
 def test_bug_form_ignores_reporting_examples_in_other_fields(tmp_path: Path) -> None:
     """Managed-looking lines in another scalar have no effect on ownership."""
     relative = ".github/ISSUE_TEMPLATE/bug_report.yml"

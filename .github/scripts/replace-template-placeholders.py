@@ -3256,13 +3256,72 @@ def bug_form_fields(source: list[str]) -> dict[BugFieldPath, BugFormField]:
     return fields
 
 
+def composed_bug_form_fields(text: str, row_count: int) -> dict[BugFieldPath, BugFormField] | None:
+    """Read ordinary YAML node positions when the standalone layout is insufficient."""
+    try:
+        yaml_module = importlib.import_module("yaml")
+    except ImportError:
+        return None
+    try:
+        events = yaml_module.parse(text, Loader=yaml_module.SafeLoader)
+        if any(
+            getattr(event, "anchor", None) is not None or getattr(event, "tag", None) is not None
+            for event in events
+        ):
+            # Shared nodes and explicitly typed values cannot establish exclusive source ownership.
+            return None
+        document = yaml_module.compose(text, Loader=yaml_module.SafeLoader)
+    except (yaml_module.YAMLError, RecursionError):
+        return None
+    if not isinstance(document, yaml_module.MappingNode):
+        return None
+
+    fields: dict[BugFieldPath, BugFormField] = {}
+    pending: list[tuple[BugFieldPath, Any]] = [((), document)]
+    string_tag = "tag:yaml.org,2002:str"
+    while pending:
+        parent, node = pending.pop()
+        children: list[tuple[BugFieldPath, int, Any]] = []
+        if isinstance(node, yaml_module.MappingNode):
+            for key, child in node.value:
+                if not isinstance(key, yaml_module.ScalarNode) or key.tag != string_tag:
+                    return None
+                children.append(((*parent, key.value), key.start_mark.line, child))
+        elif isinstance(node, yaml_module.SequenceNode) and not node.flow_style:
+            children.extend(
+                ((*parent, child.start_mark.line), child.start_mark.line, child)
+                for child in node.value
+            )
+        for path, start, child in children:
+            if path in fields or not 0 <= start < row_count:
+                return None
+            end = child.end_mark
+            stop = min(row_count, max(start + 1, end.line + bool(end.column)))
+            value = ""
+            if isinstance(child, yaml_module.ScalarNode):
+                if child.style in {"|", ">"}:
+                    value = child.style
+                elif child.tag == string_tag:
+                    value = child.value
+            fields[path] = BugFormField(start, stop, value)
+            pending.append((path, child))
+    return fields
+
+
 def bug_form_source(text: str) -> tuple[list[str], list[str], dict[BugFieldPath, BugFormField]]:
-    """Keep physical line endings and reject characters outside the supported YAML grammar."""
+    """Keep exact source rows while locating fields through either YAML reader."""
     if re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u2028\u2029\ufeff]|\r(?!\n)", text):
         raise PlaceholderError(f"{BUG_FORM}: unsupported YAML source character or line break.")
     lines = text.splitlines(keepends=True)
     source = [line.rstrip("\r\n") for line in lines]
-    return lines, source, bug_form_fields(source)
+    try:
+        fields = bug_form_fields(source)
+    except PlaceholderError:
+        fallback_fields = composed_bug_form_fields(text, len(source))
+        if fallback_fields is None:
+            raise
+        fields = fallback_fields
+    return lines, source, fields
 
 
 def bug_form_splice(lines: list[str], start: int, stop: int, replacement: str) -> None:
@@ -3294,6 +3353,22 @@ def is_legacy_bug_url_list(text: str, context: ReplacementContext) -> bool:
     )
 
 
+def bug_form_variant_rows(
+    source: Sequence[str], field: BugFormField, variant: str, *, checkbox: bool
+) -> tuple[str, ...]:
+    """Project exact stock text into a verified YAML field's local indentation."""
+    if checkbox:
+        prefix = re.match(r"^[ ]*(?:- )?label: ", source[field.start])
+        return (prefix[0] + variant.partition("label: ")[2],) if prefix else ()
+    content = (row for row in source[field.start + 1 : field.stop] if row.strip(" "))
+    indent = min((len(row) - len(row.lstrip(" ")) for row in content), default=None)
+    if indent is None:
+        return ()
+    rows = variant.splitlines()
+    stock_indent = len(rows[0]) - len(rows[0].lstrip(" "))
+    return tuple(" " * indent + row[stock_indent:] if row else row for row in rows)
+
+
 def replace_bug_report_notices(text: str, context: ReplacementContext) -> tuple[str, int]:
     """Replace exact source fragments only in their corresponding issue-form fields."""
     if is_legacy_bug_url_list(text, context):
@@ -3319,8 +3394,10 @@ def replace_bug_report_notices(text: str, context: ReplacementContext) -> tuple[
             kind
             and kind.value == "markdown"
             and tail == ("attributes", "value")
-            and "        ## Thank you for reporting a bug!"
-            in source[form_field.start : form_field.stop]
+            and any(
+                row.lstrip(" ") == "## Thank you for reporting a bug!"
+                for row in source[form_field.start : form_field.stop]
+            )
         ):
             targets["security notice"].append(form_field)
         if (
@@ -3345,10 +3422,11 @@ def replace_bug_report_notices(text: str, context: ReplacementContext) -> tuple[
     edits: list[tuple[int, int, str]] = []
     body = fields.get(("body",))
     if body and context.repository:
-        cue = "  # CUSTOMIZE: Replace `OWNER/REPO` in all security URLs with your actual org/repo."
+        cue = "# CUSTOMIZE: Replace `OWNER/REPO` in all security URLs with your actual org/repo."
         for row in range(body.start + 1, first_body):
-            if source[row] == cue:
-                edits.append((row, row + 1, cue.replace("OWNER/REPO", context.repository)))
+            if source[row].lstrip(" ") == cue:
+                replacement = source[row].replace("OWNER/REPO", context.repository)
+                edits.append((row, row + 1, replacement))
     missing: list[str] = []
     for name, render in (
         ("security notice", bug_security_notice),
@@ -3362,37 +3440,50 @@ def replace_bug_report_notices(text: str, context: ReplacementContext) -> tuple[
                 render(replace(context, security_reporting_mode=mode)), context
             )
         }
-        matches: list[tuple[int, int]] = []
+        matches: list[tuple[int, int, tuple[str, ...]]] = []
+        partial = False
+        checkbox = name == "security checkbox"
+        replacement = bug_form_source_variants(render(context), context)[-1]
         for candidate in targets[name]:
-            if name != "security checkbox" and candidate.value not in BUG_BLOCK_SCALARS:
+            if not checkbox and candidate.value not in BUG_BLOCK_SCALARS:
                 continue
-            for variant in variants:
-                rows = variant.splitlines()
+            rendered = bug_form_variant_rows(source, candidate, replacement, checkbox=checkbox)
+            if not rendered:
+                continue
+            prefix = rendered[0].partition("(report those")[0]
+            owned_lines: set[str] = set()
+            owned_rows = {
+                bug_form_variant_rows(source, candidate, variant, checkbox=checkbox)
+                for variant in variants
+            }
+            previous_matches = len(matches)
+            for rows in owned_rows:
+                owned_lines.update(rows)
                 for start in range(candidate.start, candidate.stop - len(rows) + 1):
-                    if source[start : start + len(rows)] == rows:
-                        matches.append((start, start + len(rows)))
-        if not matches:
-            owned_lines = {line for variant in variants for line in variant.splitlines()}
-            prefix = render(context).splitlines()[0].partition("(report those")[0]
-            if any(
-                line in owned_lines or line.startswith(prefix)
-                for field in targets[name]
-                for line in source[field.start : field.stop]
-            ):
-                raise PlaceholderError(
-                    f"{BUG_FORM}: cannot verify the complete {name} in its YAML field."
+                    if tuple(source[start : start + len(rows)]) == rows:
+                        matches.append((start, start + len(rows), rendered))
+            if len(matches) == previous_matches:
+                partial |= any(
+                    line and (line in owned_lines or line.startswith(prefix))
+                    for line in source[candidate.start : candidate.stop]
                 )
+        if len(matches) > 1:
+            raise PlaceholderError(f"{BUG_FORM}: multiple possible matches for {name}.")
+        if partial and context.has_explicit_reporting_selection:
+            raise PlaceholderError(
+                f"{BUG_FORM}: cannot verify the complete {name} in its YAML field."
+            )
+        if partial or not matches:
             missing.append(name)
             continue
-        if len(matches) != 1:
-            raise PlaceholderError(f"{BUG_FORM}: multiple possible matches for {name}.")
-        start, stop = matches[0]
-        replacement = bug_form_source_variants(render(context), context)[-1]
-        if source[start:stop] != replacement.splitlines():
-            edits.append((start, stop, replacement))
-    if missing and context.security_reporting_mode_selected:
+        start, stop, rendered = matches[0]
+        if tuple(source[start:stop]) != rendered:
+            edits.append((start, stop, "\n".join(rendered)))
+    if missing:
         LOGGER.warning(
-            "%s: required YAML fields lack managed text for %s.", BUG_FORM, ", ".join(missing)
+            "%s: Could not verify managed YAML text for %s. Existing text was preserved.",
+            BUG_FORM,
+            ", ".join(missing),
         )
     for start, stop, replacement in sorted(edits, reverse=True):
         bug_form_splice(lines, start, stop, replacement)
