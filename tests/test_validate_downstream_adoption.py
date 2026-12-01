@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import shutil
 import subprocess
 import sys
@@ -835,6 +836,147 @@ def test_protected_guide_reference_waiver_passes_and_is_reported(
         result.stdout
     )
     assert "target_path: docs/azure-devops-support.md" in result.stdout
+
+
+TOKEN_OBLIGATION = {
+    "key": "retired-guide-token",
+    "path": "AGENTS.md",
+    "reference_kind": "prose-reference",
+    "target_modules": ["azure-pipelines"],
+    "tokens": ["retired dependency"],
+}
+
+
+@pytest.mark.parametrize(
+    ("rows", "mark_count", "newline", "expected_rows"),
+    [
+        (
+            ("```text", "retired dependency", "```", "retired dependency", "retired dependency"),
+            0,
+            "\n",
+            (4, 5),
+        ),
+        (
+            ("```text", "retired dependency", "```", "retired dependency", "retired dependency"),
+            1,
+            "\r\n",
+            (4, 5),
+        ),
+        (
+            ("```text", "retired dependency", "```", "retired dependency", "retired dependency"),
+            2,
+            "\r",
+            (2,),
+        ),
+        (("retired dependency retired dependency", "retired dependency"), 0, "\n", (1, 2)),
+        (("retired dependency retired dependency", "retired dependency"), 1, "\n", (1, 2)),
+        (
+            ("```text", "```", "\ufeffretired dependency", "retired \ufeffdependency"),
+            1,
+            "\r",
+            (3,),
+        ),
+        (("---", "note: retired dependency", "---", "retired dependency"), 1, "\n", (2, 4)),
+        (("---", "note: retired dependency", "...", "retired dependency"), 1, "\n", (2, 4)),
+    ],
+)
+def test_protected_token_core_and_report_keep_physical_rows(
+    tmp_path: Path,
+    monkeypatch: Any,
+    rows: tuple[str, ...],
+    mark_count: int,
+    newline: str,
+    expected_rows: tuple[int, ...],
+) -> None:
+    """Compare the actual alias-backed report to the core token findings."""
+    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
+    adoption = importlib.import_module("validate_downstream_adoption")
+    core = importlib.import_module("instruction_contract_core")
+    assert (
+        adoption.protected_guide_token_reference_findings is core.protected_guide_reference_findings
+    )
+
+    _write_common_downstream_repo(tmp_path)
+    contracts = _contracts()
+    contracts["protected_guide_reference_obligations"] = [TOKEN_OBLIGATION]
+    _write_yaml(tmp_path, ".template-sync/instruction-contracts.yml", contracts)
+    guide = tmp_path / "AGENTS.md"
+    original = (
+        "\ufeff" * mark_count
+        + newline.join((*rows, "## GitHub Plugin Usage", "Protected Instruction Files", ""))
+    ).encode("utf-8")
+    guide.write_bytes(original)
+    obligation = core.parse_protected_guide_reference_obligations(
+        contracts, set(MODULE_DEFINITIONS)
+    )[0]
+    findings = core.protected_guide_reference_findings(repo_root=tmp_path, obligation=obligation)
+    assert [
+        (
+            item.path,
+            item.contract_key,
+            item.reference_kind,
+            item.target,
+            item.line_number,
+            item.target_modules,
+        )
+        for item in findings
+    ] == [
+        (
+            "AGENTS.md",
+            "retired-guide-token",
+            "prose-reference",
+            "retired dependency",
+            line,
+            ("azure-pipelines",),
+        )
+        for line in expected_rows
+    ]
+
+    report = _run_validator(tmp_path, "--require-marker")
+    assert report.returncode == 1, report.stdout + report.stderr
+    prefix = "  - Protected guide reference requires owner review for excluded module(s): "
+    assert [line for line in report.stdout.splitlines() if line.startswith(prefix)] == [
+        f"{prefix}AGENTS.md:{line}: retired-guide-token: prose-reference: retired dependency "
+        "(target modules: azure-pipelines)"
+        for line in expected_rows
+    ]
+    assert guide.read_bytes() == original
+
+
+@pytest.mark.parametrize("control", ["retained-target", "waiver"])
+def test_protected_token_bom_preserves_applicability_and_waiver(
+    tmp_path: Path, control: str
+) -> None:
+    """A live token in a BOM-marked guide respects scope and a matching waiver."""
+    contracts = _contracts()
+    obligation = dict(TOKEN_OBLIGATION)
+    waived = control == "waiver"
+    if not waived:
+        obligation["target_modules"] = ["agent-instructions"]
+    contracts["protected_guide_reference_obligations"] = [obligation]
+
+    waiver = {
+        "path": "AGENTS.md",
+        "contract_key": "retired-guide-token",
+        "target_module": "azure-pipelines",
+        "reason": "Retain this exact token in the fixture guide.",
+        "authorization_basis": "Explicit fixture owner decision.",
+    }
+    _write_common_downstream_repo(
+        tmp_path, marker=_marker(protected_guide_waivers=[waiver] if waived else None)
+    )
+    _write_yaml(tmp_path, ".template-sync/instruction-contracts.yml", contracts)
+    guide = tmp_path / "AGENTS.md"
+    original = b"\xef\xbb\xbfretired dependency\r\n\r\n## GitHub Plugin Usage\r\nProtected Instruction Files\r\n"
+    guide.write_bytes(original)
+
+    result = _run_validator(tmp_path, "--require-marker")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Protected guide reference requires owner review" not in result.stdout
+    assert (
+        "Protected guide contract waiver: AGENTS.md: retired-guide-token" in result.stdout
+    ) is waived
+    assert guide.read_bytes() == original
 
 
 def test_waivers_deferred_items_and_commands_are_reported(tmp_path: Path) -> None:
