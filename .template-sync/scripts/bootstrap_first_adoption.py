@@ -755,6 +755,8 @@ def matches_generated_single_row(path: str, detail: str, response: tuple[object,
     if decision in PROTECTED_LEDGER_DECISIONS:
         return response == PENDING_RESPONSE
     if decision.startswith(PROTECTED_MARKER_DECISION_PREFIX):
+        if path.endswith("/"):
+            return False
         actions = decision[len(PROTECTED_MARKER_DECISION_PREFIX) :].split(", ")
         if not all(action in PROTECTED_MARKER_ACTIONS for action in actions):
             return False

@@ -947,6 +947,11 @@ def test_refresh_cleans_new_marker_only_override_and_ownership_questions(tmp_pat
                 "default_decision": "DEFER",
                 "reason": "Maintain the local guide.",
             },
+            {
+                "path": ".cursor/rules/retained-local/",
+                "default_decision": "DEFER",
+                "reason": "Maintain the directory of local rules.",
+            },
         ],
         "local_path_ownership": [
             {"path": ".cursor/rules/adopter.mdc", "reason": "Maintain the local rule."},
@@ -962,6 +967,7 @@ def test_refresh_cleans_new_marker_only_override_and_ownership_questions(tmp_pat
         "CLAUDE.md": "protected decision: SKIP",
         "GEMINI.md": "protected decision: TAKE",
         ".github/instructions/python.instructions.md": "local override",
+        ".cursor/rules/retained-local/": "local override",
         ".cursor/rules/adopter.mdc": "local ownership",
     }
     saved_records = {}
@@ -1080,6 +1086,24 @@ def test_stale_wildcard_question_with_ambiguous_resolution_is_preserved() -> Non
         answer="Recorded in the template adoption ledger.",
         evidence="Template Adoption Ledger",
         dependent_file_status="recorded",
+    )
+    result = bootstrap.merge_bootstrap_state({"decisions": []}, {"decisions": [record]})
+    assert result["decisions"] == [record]
+
+
+def test_stale_directory_question_cannot_match_a_marker_file_decision() -> None:
+    """An explicit directory key cannot carry a generated marker-file decision."""
+    path = ".cursor/rules/retained-local/"
+    record = _legacy_protected_placeholder(path)
+    record.update(
+        question=(
+            f"Does the maintainer authorize the selected action for {path}? "
+            "Ledger decision: protected decision: TAKE."
+        ),
+        status="resolved",
+        answer="Recorded in template_sync.protected_file_decisions.",
+        evidence=".template-sync/marker.yml",
+        dependent_file_status="authorized",
     )
     result = bootstrap.merge_bootstrap_state({"decisions": []}, {"decisions": [record]})
     assert result["decisions"] == [record]
