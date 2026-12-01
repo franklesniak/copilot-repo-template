@@ -1,7 +1,7 @@
 <!-- markdownlint-disable MD013 -->
 # Agent Instructions for Claude Code
 
-**Version:** 1.7.20261201.0
+**Version:** 1.7.20261201.1
 
 ## Metadata
 
@@ -124,6 +124,9 @@ During downstream template adoption and stack selection, perform non-protected c
     <!-- template-sync: begin powershell-reference-only -->
     - PowerShell: `.github/instructions/powershell.instructions.md`
     <!-- template-sync: end powershell-reference-only -->
+    <!-- template-sync: begin markdown-reference-only -->
+    - JavaScript: `.github/instructions/javascript.instructions.md`
+    <!-- template-sync: end markdown-reference-only -->
     <!-- template-sync: begin python-reference-only -->
     - Python: `.github/instructions/python.instructions.md`
     <!-- template-sync: end python-reference-only -->
