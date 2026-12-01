@@ -35,7 +35,12 @@ class PublicationUncertain(RuntimeError):
     def __init__(self, staging_name: str, *, publication_may_have_occurred: bool = True) -> None:
         self.staging_name = staging_name
         self.publication_may_have_occurred = publication_may_have_occurred
-        super().__init__(f"Publication outcome or cleanup could not be verified: {staging_name}")
+        message = (
+            "Publication outcome or cleanup could not be verified"
+            if publication_may_have_occurred
+            else "Private staging cleanup could not be verified"
+        )
+        super().__init__(f"{message}: {staging_name}")
 
 
 @dataclass(frozen=True)
@@ -194,7 +199,7 @@ def _stamp(metadata: os.stat_result) -> tuple[int, int, int]:
 
 
 def _receipt_filesystem_id(directory: int) -> int:
-    """Return the ext4 UUID-derived token from a verified directory descriptor."""
+    """Read the filesystem token after ext4 and the directory have been verified."""
     statvfs = getattr(os, "fstatvfs", None)
     if statvfs is None:
         raise UnsupportedPublication("Descriptor filesystem identity is unavailable.")
@@ -243,7 +248,7 @@ def _read_metadata(fd: int, required: tuple[tuple[str, bytes], ...] = ()) -> Fil
                 and name in required_names
             ):
                 raise UnexpectedFileMetadata(
-                    f"The required destination attribute is unavailable: {name}."
+                    f"The required file attribute is unavailable: {name}."
                 ) from error
             raise
     return FileMetadata(
@@ -585,6 +590,8 @@ def publish_file(
     A confirmed failure before publication leaves the final entry unchanged.
     PublicationUncertain gives the staging name when the publication outcome
     or cleanup needs reconciliation. Its cause retains the initiating error.
+    The exception's publication flag describes the outcome observed in this call.
+    Subsequent recovery classifies the stage and destination independently.
     """
     published_staging: str | None = None
     cleanup_staging: str | None = None
@@ -652,13 +659,13 @@ def publish_file(
                         published_staging = staging_name
                         exc.add_note(f"Unable to verify the commit boundary: {verification_error}")
                 if published_staging is None:
+                    cleanup_staging = staging_name
                     try:
                         if created is None:
-                            cleanup_staging = staging_name
-                            exc.add_note(
-                                f"Unable to verify private staging before cleanup: {staging_name}"
+                            raise UnexpectedFileMetadata(
+                                "Unable to verify private staging before cleanup."
                             )
-                        elif stage is not None and stage_verified:
+                        if stage is not None and stage_verified:
                             _clean_stage(parent, staging_name, stage, created, artifacts)
                         else:
                             if stage is not None and _identity(os.fstat(stage)) != _identity(
@@ -670,11 +677,14 @@ def publish_file(
                             _verify_entry(parent, staging_name, created)
                             os.rmdir(staging_name, dir_fd=parent)
                             os.fsync(parent)
-                    except (OSError, RuntimeError) as cleanup_error:
-                        cleanup_staging = staging_name
+                    except BaseException as cleanup_error:
+                        if not isinstance(cleanup_error, Exception):
+                            raise cleanup_error from exc
                         exc.add_note(
                             f"Staging cleanup requires attention: {staging_name}: {cleanup_error}"
                         )
+                    else:
+                        cleanup_staging = None
                 raise
     except BaseException as exc:
         reconciliation_stage = published_staging or cleanup_staging
@@ -727,8 +737,9 @@ def recover_staging(root_fd: int, target: str, staging_name: str) -> RecoverySta
     and the recorded or observed stage name on the original filesystem.
     Maintain publication trust and writer exclusion until recovery returns.
     The ext4 UUID-derived token checks consistency across device renumbering.
-    The caller verifies the original filesystem and root identity independently.
-    A missing or unverified receipt leaves its stage available for inspection.
+    A matching token can also occur on a clone. The caller verifies the
+    original filesystem and root independently. A changed token or ambiguous
+    stage requires separate inspection before any cleanup.
     NO_STAGE confirms synchronized stage absence. For that result or an
     unverifiable stage, determine the destination outcome independently.
     PUBLISHED verifies recorded identity, content, and link count. Recovery
@@ -758,6 +769,8 @@ def recover_staging(root_fd: int, target: str, staging_name: str) -> RecoverySta
                 receipt.filesystem != _receipt_filesystem_id(parent)
                 or receipt.parent_inode != parent_info.st_ino
                 or receipt.stage_inode != opened.st_ino
+                or opened.st_dev != parent_info.st_dev
+                or receipt_info.st_dev != parent_info.st_dev
                 or receipt.target != name
             ):
                 raise UnexpectedFileMetadata("The receipt does not belong to this destination.")

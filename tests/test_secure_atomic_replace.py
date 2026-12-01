@@ -533,7 +533,7 @@ def test_missing_required_attribute_reports_metadata_mismatch(
         initial.uid, initial.gid, initial.mode, (("user.expected_reference_attribute", b"value"),)
     )
     with pytest.raises(
-        publication.UnexpectedFileMetadata, match="required destination attribute"
+        publication.UnexpectedFileMetadata, match="required file attribute"
     ) as error:
         publication.publish_file(verified_test_root, target.name, b"updated", expected=expected)
     assert isinstance(error.value.__cause__, OSError)
@@ -1069,6 +1069,85 @@ def test_recovery_discards_only_recorded_unpublished_partial_bytes(
 
 
 @requires_linux
+@pytest.mark.parametrize("cleanup_interrupted", [False, True])
+def test_prepublication_cleanup_retains_stage_name_and_initiating_error(
+    tmp_path: Path,
+    verified_test_root: int,
+    monkeypatch: pytest.MonkeyPatch,
+    cleanup_interrupted: bool,
+) -> None:
+    def write(fd: int, data: memoryview) -> int:
+        if _descriptor_path(fd).name == "payload":
+            raise OSError(errno.ENOSPC, "initial payload write error")
+        return os.write(fd, data)
+
+    def cleanup(*_args: object) -> None:
+        if cleanup_interrupted:
+            raise KeyboardInterrupt
+        raise ValueError("cleanup could not finish")
+
+    monkeypatch.setattr(publication, "os", _OsView(write=write))
+    monkeypatch.setattr(publication, "_clean_stage", cleanup)
+    expected = KeyboardInterrupt if cleanup_interrupted else publication.PublicationUncertain
+    with pytest.raises(expected) as result:
+        publication.publish_file(verified_test_root, "report.txt", b"complete")
+
+    (stage,) = tmp_path.iterdir()
+    assert isinstance(result.value.__cause__, OSError)
+    assert result.value.__cause__.errno == errno.ENOSPC
+    if isinstance(result.value, publication.PublicationUncertain):
+        assert result.value.publication_may_have_occurred is False
+        assert result.value.staging_name == stage.name
+        assert "Private staging cleanup" in str(result.value)
+    else:
+        assert any(stage.name in note for note in result.value.__notes__)
+
+
+@requires_linux
+@pytest.mark.parametrize("stage_removed", [False, True])
+def test_recovery_after_interrupted_prepublication_cleanup(
+    tmp_path: Path,
+    verified_test_root: int,
+    monkeypatch: pytest.MonkeyPatch,
+    stage_removed: bool,
+) -> None:
+    failed_write = False
+
+    def write(fd: int, data: memoryview) -> int:
+        nonlocal failed_write
+        if _descriptor_path(fd).name == "payload":
+            failed_write = True
+            raise OSError(errno.ENOSPC, "initial payload write error")
+        return os.write(fd, data)
+
+    def sync(fd: int) -> None:
+        path = _descriptor_path(fd)
+        if failed_write and (
+            (stage_removed and path == tmp_path and not list(tmp_path.iterdir()))
+            or (not stage_removed and path.parent == tmp_path and not (path / "payload").exists())
+        ):
+            raise OSError(errno.EIO, "cleanup synchronization failed")
+        os.fsync(fd)
+
+    with monkeypatch.context() as context:
+        context.setattr(publication, "os", _OsView(write=write, fsync=sync))
+        with pytest.raises(publication.PublicationUncertain) as result:
+            publication.publish_file(verified_test_root, "report.txt", b"complete")
+    assert result.value.publication_may_have_occurred is False
+    stage = tmp_path / result.value.staging_name
+    target = tmp_path / "report.txt"
+    assert not target.exists()
+    if stage_removed:
+        assert not stage.exists()
+        expected = publication.RecoveryStatus.NO_STAGE
+    else:
+        assert {path.name for path in stage.iterdir()} == {"receipt.json"}
+        expected = publication.RecoveryStatus.UNPUBLISHED
+    assert publication.recover_staging(verified_test_root, target.name, stage.name) is expected
+    assert not list(tmp_path.iterdir())
+
+
+@requires_linux
 def test_failed_publication_preserves_stage_with_unrecorded_entry(
     tmp_path: Path, verified_test_root: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1121,21 +1200,43 @@ def test_unavailable_filesystem_token_refuses_before_allocating_stage(
 
 
 @requires_linux
+@pytest.mark.parametrize("entry", ["target", "payload", "stage", "receipt"])
 def test_recovery_preserves_evidence_for_inconsistent_live_device(
-    tmp_path: Path, verified_test_root: int, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, verified_test_root: int, monkeypatch: pytest.MonkeyPatch, entry: str
 ) -> None:
     target = tmp_path / "report.txt"
     stage = _leave_published_stage(target, verified_test_root, monkeypatch, None)
     find_entry = publication._find_entry
+    verify_stage = publication._verify_stage
+    read_receipt = publication._read_receipt
 
     def observe(directory: int, name: str) -> os.stat_result | None:
         actual = find_entry(directory, name)
-        if name == target.name and actual is not None:
+        if name == (target.name if entry == "target" else "payload") and actual is not None:
             return _with_renumbered_device(actual)
         return actual
 
-    monkeypatch.setattr(publication, "_find_entry", observe)
-    with pytest.raises(publication.UnexpectedFileMetadata, match="different filesystem"):
+    def stage_observation(
+        parent: int,
+        name: str,
+        fd: int,
+        observed: os.stat_result,
+    ) -> os.stat_result:
+        return _with_renumbered_device(verify_stage(parent, name, fd, observed))
+
+    def receipt_observation(fd: int) -> tuple[publication._Receipt, os.stat_result]:
+        receipt, observed = read_receipt(fd)
+        return receipt, _with_renumbered_device(observed)
+
+    message = "receipt does not belong"
+    if entry == "stage":
+        monkeypatch.setattr(publication, "_verify_stage", stage_observation)
+    elif entry == "receipt":
+        monkeypatch.setattr(publication, "_read_receipt", receipt_observation)
+    else:
+        monkeypatch.setattr(publication, "_find_entry", observe)
+        message = "different filesystem" if entry == "target" else "payload differs"
+    with pytest.raises(publication.UnexpectedFileMetadata, match=message):
         publication.recover_staging(verified_test_root, target.name, stage.name)
     assert sorted(p.name for p in stage.iterdir()) == ["payload", "receipt.json"]
     assert target.read_bytes() == b"complete"
