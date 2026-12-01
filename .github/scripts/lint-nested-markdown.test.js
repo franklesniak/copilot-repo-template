@@ -82,7 +82,9 @@ function makeIsolatedCliRepository(t, prefix) {
 }
 
 function git(root, ...args) {
-    const result = spawnSync('git', args, { cwd: root, encoding: 'utf8', timeout: 30000 });
+    const result = spawnSync('git', args, {
+        cwd: root, encoding: 'utf8', timeout: 30000, env: linter.gitDiscoveryEnvironment()
+    });
     assert.ifError(result.error);
     assert.equal(result.status, 0, result.stderr);
 }
@@ -97,7 +99,11 @@ function runCli(isolated, args = [], cwd = isolated.root) {
     const result = spawnSync(process.execPath, [isolated.executable, ...args], {
         cwd,
         encoding: 'utf8',
-        env: { ...process.env, NODE_PATH: path.join(repoRoot, 'node_modules') },
+        env: {
+            ...linter.gitDiscoveryEnvironment(),
+            GIT_CEILING_DIRECTORIES: path.dirname(isolated.root),
+            NODE_PATH: path.join(repoRoot, 'node_modules')
+        },
         timeout: 30000
     });
     assert.ifError(result.error);
@@ -691,6 +697,44 @@ test('every injected discovery result passes through the input boundary', async 
         ['-c', 'core.fsmonitor=false', 'config', '-z', '--get', 'core.fsmonitor'],
         ['-c', 'core.fsmonitor=false', 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--']
     ]);
+});
+
+test('Git discovery uses its own worktree and pathspec settings', async () => {
+    const keep = {
+        PATH: 'fixture Git path',
+        GIT_CONFIG_GLOBAL: 'fixture global config',
+        GIT_CONFIG_SYSTEM: 'fixture system config',
+        GIT_CONFIG_NOSYSTEM: '1'
+    };
+    const directoryKey = process.platform === 'win32' ? 'Git_Dir' : 'GIT_DIR';
+    const environment = {
+        ...keep,
+        [directoryKey]: 'fixture repository override',
+        GIT_WORK_TREE: 'fixture worktree override',
+        GIT_INDEX_FILE: 'fixture index override',
+        GIT_CONFIG_COUNT: '1',
+        GIT_CONFIG_KEY_0: 'core.excludesFile',
+        GIT_CONFIG_VALUE_0: 'fixture invocation config',
+        GIT_LITERAL_PATHSPECS: '1',
+        GIT_GLOB_PATHSPECS: '1',
+        GIT_NOGLOB_PATHSPECS: '1',
+        GIT_ICASE_PATHSPECS: '1'
+    };
+    const original = { ...environment };
+    const commands = [];
+    const gitCommand = async (command, args, options) => {
+        assert.equal(command, 'git');
+        assert.equal(options.cwd, repoRoot);
+        assert.deepEqual(options.env, keep);
+        commands.push(args);
+        if (args[0] === '--version') {
+            return { stdout: Buffer.from('git version 2.56.1\n') };
+        }
+        return { stdout: Buffer.from(args[2] === 'config' ? 'false\0' : '') };
+    };
+    assert.deepEqual(await linter.findMarkdownFiles(repoRoot, gitCommand, fs, environment), []);
+    assert.equal(commands.length, 3);
+    assert.deepEqual(environment, original);
 });
 
 test('older Git discovery stops before the index when its fsmonitor override is unconfirmed', async () => {

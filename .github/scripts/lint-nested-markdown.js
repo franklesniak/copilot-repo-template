@@ -26,6 +26,13 @@ const REPO_ROOT = path.resolve(__dirname, '../..');
 
 const runGit = promisify(execFile);
 const MARKDOWN_PATHSPECS = ['*.md', '*.mdc'];
+// These invocation-local settings can select another inventory or change the pathspecs.
+const GIT_INVENTORY_OVERRIDES = new Set([
+    'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_IMPLICIT_WORK_TREE', 'GIT_INDEX_FILE',
+    'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_PREFIX',
+    'GIT_CONFIG', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_PARAMETERS',
+    'GIT_LITERAL_PATHSPECS', 'GIT_GLOB_PATHSPECS', 'GIT_NOGLOB_PATHSPECS', 'GIT_ICASE_PATHSPECS'
+]);
 // Preserve the case-insensitive discovery used on Windows and macOS.
 const CASE_INSENSITIVE_DISCOVERY = process.platform === 'win32' || process.platform === 'darwin';
 // Per-file budgets bound repeated parsing and linting of overlapping nested bodies.
@@ -125,16 +132,31 @@ function validateMarkdownInput(repoRoot, filePath, fileSystem = fs) {
 }
 
 /**
+ * Keep normal Git config files while discarding an enclosing invocation's inventory overrides.
+ */
+function gitDiscoveryEnvironment(environment = process.env) {
+    return Object.fromEntries(Object.entries(environment).filter(([name]) => {
+        const key = process.platform === 'win32' ? name.toUpperCase() : name;
+        return !GIT_INVENTORY_OVERRIDES.has(key) && !/^GIT_CONFIG_(?:KEY|VALUE)_\d+$/.test(key);
+    }));
+}
+
+/**
  * Discover and validate Markdown inputs below a repository root.
  * @param {string} repoRoot - Repository root
  * @param {Function} gitCommand - Git subprocess adapter used by deterministic tests
  * @param {object} fileSystem - File-system adapter used by deterministic tests
+ * @param {object} environment - Parent environment used to derive Git subprocess options
  * @returns {Promise<string[]>} Canonical validated input paths
  */
-async function findMarkdownFiles(repoRoot = REPO_ROOT, gitCommand = runGit, fileSystem = fs) {
+async function findMarkdownFiles(
+    repoRoot = REPO_ROOT, gitCommand = runGit, fileSystem = fs, environment = process.env
+) {
     let candidates;
     try {
-        const options = { cwd: repoRoot, encoding: 'buffer', windowsHide: true };
+        const options = {
+            cwd: repoRoot, encoding: 'buffer', windowsHide: true, env: gitDiscoveryEnvironment(environment)
+        };
         const { stdout: version } = await gitCommand('git', ['--version'], options);
         const parts = /^git version (\d{1,9})\.(\d{1,9})(?:[.\s]|$)/.exec(version.toString('utf8').trim());
         const major = Number(parts?.[1]);
@@ -495,6 +517,7 @@ module.exports = {
     extractMarkdownFences,
     extractMarkdownFencesRecursive,
     findMarkdownFiles,
+    gitDiscoveryEnvironment,
     lintMarkdownContent,
     loadMarkdownlintConfig,
     loadRuntimeDependencies,
