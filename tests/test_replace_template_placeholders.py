@@ -763,7 +763,11 @@ def test_security_report_mixed_old_and_local_content_is_not_owned(tmp_path: Path
 def test_implicit_reporting_does_not_use_unknown_body_fallback(tmp_path: Path) -> None:
     """Generic placeholder replacement cannot authorize replacing whole local sections."""
     path = tmp_path / "SECURITY.md"
-    local = b"## Reporting a Vulnerability\n\nLocal intake procedure.\n\n### What to Include\n"
+    local = (
+        b"## Reporting a Vulnerability\n\n"
+        b"Local intake procedure documents [security contact email] as an example.\n\n"
+        b"### What to Include\n"
+    )
     path.write_bytes(local)
     context = placeholder_helper.build_replacement_context(
         repository="synthetic/reference", security_contact="ops@example.invalid"
@@ -937,6 +941,62 @@ def test_azure_questions_refuse_literal_after_ambiguous_container(
         placeholder_helper.replace_placeholders(repo_root=tmp_path, context=context)
 
     assert path.read_bytes() == source.encode()
+
+
+@pytest.mark.upstream_template_only
+@pytest.mark.parametrize("customized", [False, True])
+@pytest.mark.parametrize("line_end", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_azure_strategy_comment_preserves_adopter_text(customized: bool, line_end: str) -> None:
+    """Only the shipped strategy comment can be removed from the document prolog."""
+    template = read_file(REPO_ROOT / "CONTRIBUTING.md")
+    start = template.index("<!--\nTEMPLATE DESIGN DECISION: Placeholder Strategy")
+    end = template.index("\n-->", start) + len("\n-->")
+    prefix = template[:start]
+    strategy = template[start:end]
+    if customized:
+        strategy = strategy.removesuffix("\n-->") + "\nLocal transition note.\n-->"
+    tail = "An adjacent local paragraph stays.\n\n<!-- Independent local note. -->\n\n"
+    source = (prefix + strategy + "\n" + tail).replace("\n", line_end)
+    context = placeholder_helper.build_replacement_context(
+        host_provider="azure-devops-services",
+        azure_devops_organization="contoso",
+        azure_devops_project="Platform",
+        azure_devops_repository="downstream-template",
+    )
+
+    rendered, count = placeholder_helper.replace_contributing_placeholder_strategy_comment(
+        source, context
+    )
+
+    assert (rendered, count) == (
+        (source, 0) if customized else ((prefix + tail).replace("\n", line_end), 1)
+    )
+    assert placeholder_helper.replace_contributing_placeholder_strategy_comment(
+        rendered, context
+    ) == (rendered, 0)
+
+
+@pytest.mark.upstream_template_only
+def test_azure_strategy_comment_keeps_ambiguous_duplicate(tmp_path: Path) -> None:
+    """An adjacent duplicate must not disappear one comment per adoption pass."""
+    template = read_file(REPO_ROOT / "CONTRIBUTING.md")
+    start = template.index("<!--\nTEMPLATE DESIGN DECISION: Placeholder Strategy")
+    end = template.index("\n-->\n\n", start) + len("\n-->\n\n")
+    source = template[:end] + template[start:end] + template[end:]
+    path = tmp_path / "CONTRIBUTING.md"
+    path.write_bytes(source.encode())
+    context = placeholder_helper.build_replacement_context(
+        host_provider="azure-devops-services",
+        azure_devops_organization="contoso",
+        azure_devops_project="Platform",
+        azure_devops_repository="downstream-template",
+    )
+
+    placeholder_helper.replace_placeholders(repo_root=tmp_path, context=context)
+    first = path.read_bytes()
+    assert first.count(b"TEMPLATE DESIGN DECISION: Placeholder Strategy") == 2
+    assert not placeholder_helper.replace_placeholders(repo_root=tmp_path, context=context)
+    assert path.read_bytes() == first
 
 
 @pytest.mark.upstream_template_only
@@ -2717,7 +2777,10 @@ def test_discussions_policy_keeps_adopter_entries_and_repeats(
     assert config.read_bytes() == first
 
 
-def test_discussions_policy_replaces_prior_duplicates_then_disables(tmp_path: Path) -> None:
+@pytest.mark.parametrize("with_local_entry", [False, True])
+def test_discussions_policy_replaces_prior_duplicates_then_disables(
+    tmp_path: Path, with_local_entry: bool
+) -> None:
     """Known generated duplicates are rewritten once across explicit policy transitions."""
     header = (
         "contact_links:\n"
@@ -2738,8 +2801,17 @@ def test_discussions_policy_replaces_prior_duplicates_then_disables(tmp_path: Pa
         "    about: Read the handbook.\n"
     )
     local_note = "  # Our team maintains this chooser.\n"
+    local_entry = (
+        "  - name: Incident handbook\n"
+        "    url: https://example.invalid/incident\n"
+        "    local_settings:\n"
+        "      contact: maintainer\n"
+        if with_local_entry
+        else ""
+    )
     config = write_file(
-        tmp_path / ".github/ISSUE_TEMPLATE/config.yml", header + entry + local_note + entry + suffix
+        tmp_path / ".github/ISSUE_TEMPLATE/config.yml",
+        header + local_entry + entry + local_note + entry + suffix,
     )
     for policy, count in (("enabled", 1), ("disabled", 0)):
         context = build_context(discussions_policy=policy)
@@ -2747,6 +2819,10 @@ def test_discussions_policy_replaces_prior_duplicates_then_disables(tmp_path: Pa
         data = config.read_bytes()
         assert data.count(b"- name: Questions & Discussions") == count
         assert local_note.strip().encode() in data
+        if with_local_entry:
+            local = contact_link_by_name(load_yaml(config), "Incident handbook")
+            assert local["local_settings"] == {"contact": "maintainer"}
+            assert local_entry.replace("\n", "\r\n" if b"\r\n" in data else "\n").encode() in data
         assert data.endswith(suffix.replace("\n", "\r\n" if b"\r\n" in data else "\n").encode())
         assert not placeholder_helper.replace_placeholders(tmp_path, context)
         assert config.read_bytes() == data

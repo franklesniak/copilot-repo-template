@@ -1823,20 +1823,46 @@ def build_azure_devops_security_reporting_section(context: ReplacementContext) -
     )
 
 
+CONTRIBUTING_STRATEGY_COMMENT = (
+    "<!--\n"
+    "TEMPLATE DESIGN DECISION: Placeholder Strategy\n\n"
+    "This file uses OWNER/REPO placeholders (not generic <your-repo> syntax) because:\n"
+    "- Enables bulk find-and-replace for template adopters (single operation)\n"
+    "- CI automation can verify all placeholders are replaced (.github/workflows/check-placeholders.yml)\n"
+    "- Results in working, copy-pastable commands after replacement\n"
+    "- Consistent with issue templates and other template files\n\n"
+    "Alternative considered: Generic angle-bracket syntax like <your-repository-clone-url>\n"
+    "Rejected because: Harder to replace in bulk, produces non-working commands,\n"
+    "inconsistent with other files that require real values (CI configs, package.json)\n\n"
+    "See README.md Template Setup Checklist for adoption instructions.\n"
+    "See [OPTIONAL_CONFIGURATIONS.md](https://github.com/franklesniak/copilot-repo-template/"
+    "blob/HEAD/OPTIONAL_CONFIGURATIONS.md) for detailed customization guidance.\n"
+    "-->"
+)
+
+
 def replace_contributing_placeholder_strategy_comment(
     text: str,
     _context: ReplacementContext,
 ) -> tuple[str, int]:
-    """Remove the GitHub placeholder design note from Azure-only contributing docs."""
-    start_marker = "<!--\nTEMPLATE DESIGN DECISION: Placeholder Strategy"
-    start = text.find(start_marker)
-    if start == -1:
+    """Remove the shipped GitHub strategy note at the start of Azure-only docs."""
+    title = re.match(r"#[ \t]+[^\r\n]+(?:\r?\n){2,}", text)
+    start = title.end() if title else 0
+    end = match_owned_markdown_rows(text, start, CONTRIBUTING_STRATEGY_COMMENT)
+    if end is None:
         return text, 0
-    end = text.find("-->\n\n", start)
-    if end == -1:
+    if text.startswith("\r\n", end):
+        end += 2
+    elif text.startswith("\n", end):
+        end += 1
+    remaining = text[end:]
+    # Removing one apparent copy must not expose another one on the next run.
+    duplicate = match_owned_markdown_rows(
+        remaining.lstrip("\r\n"), 0, CONTRIBUTING_STRATEGY_COMMENT
+    )
+    if duplicate is not None:
         return text, 0
-    end += len("-->\n\n")
-    return f"{text[:start]}{text[end:]}", 1
+    return text[:start] + remaining, 1
 
 
 def replace_contributing_clone_block(
@@ -2573,15 +2599,15 @@ def splice_owned_markdown(
 def replace_security_reporting_section(
     text: str,
     context: ReplacementContext,
-) -> tuple[str, tuple[int, int] | None]:
-    """Render the owned report and identify its output span for scoped substitutions."""
+) -> tuple[str, tuple[int, int] | None, bool]:
+    """Return rendered text, its owned span, and whether a local section was kept."""
     heading = "## Reporting a Vulnerability"
     end_heading = "### What to Include"
     lines = _physical_lines(text)
     literal_rows = [row for row, source in enumerate(lines, 1) if source == heading]
     if not literal_rows:
         LOGGER.warning("SECURITY.md: required Reporting a Vulnerability section was not found.")
-        return text, None
+        return text, None, False
 
     offsets = [0] + [match.end() for match in re.finditer(r"\r\n|\r|\n", text)]
     known_bodies = known_security_reporting_bodies(context)
@@ -2600,7 +2626,10 @@ def replace_security_reporting_section(
         ):
             # Complete owned text supplies its own endpoint. Later Markdown,
             # including a custom contact body, is unnecessary for this proof.
-            return splice_owned_markdown(text, first_start, end, offsets[first_row], replacement)
+            updated, span = splice_owned_markdown(
+                text, first_start, end, offsets[first_row], replacement
+            )
+            return updated, span, False
         agreed, live, boundaries = reporting_heading_inventory(lines)
     except UncertainMarkdown as error:
         raise PlaceholderError(
@@ -2610,7 +2639,7 @@ def replace_security_reporting_section(
     starts = sorted(row for row, level in live if level == 2 and lines[row - 1] == heading)
     if not starts:
         LOGGER.warning("SECURITY.md: required Reporting a Vulnerability section was not found.")
-        return text, None
+        return text, None, False
 
     start_row = starts[0]
     if (start_row, 2) not in agreed:
@@ -2626,7 +2655,7 @@ def replace_security_reporting_section(
             LOGGER.warning(
                 "SECURITY.md: kept unrecognized reporting text without an explicit reporting selection."
             )
-            return text, None
+            return text, None, True
         markers = [
             row
             for row, level in agreed
@@ -2657,7 +2686,8 @@ def replace_security_reporting_section(
             warning += f" Original line {end_row} and all later text stay."
         LOGGER.warning(warning)
 
-    return splice_owned_markdown(text, start, owned_end, next_row, replacement)
+    updated, span = splice_owned_markdown(text, start, owned_end, next_row, replacement)
+    return updated, span, False
 
 
 ISSUE_CHOOSER_CONFIG = ".github/ISSUE_TEMPLATE/config.yml"
@@ -3231,10 +3261,10 @@ def replace_bug_report_notices(text: str, context: ReplacementContext) -> tuple[
 def render_security_reporting_mode(
     file_texts: dict[str, str],
     context: ReplacementContext,
-) -> tuple[tuple[ReplacementRecord, ...], tuple[int, int] | None]:
-    """Render selected reporting surfaces and return the owned SECURITY.md span."""
+) -> tuple[tuple[ReplacementRecord, ...], tuple[int, int] | None, bool]:
+    """Return reporting records, the owned span, and whether local Markdown was kept."""
     if context.security_reporting_mode is None and context.azure_devops is None:
-        return (), None
+        return (), None, False
     renderers: dict[str, tuple[Callable[[str, ReplacementContext], tuple[str, int]], ...]] = {}
     rule_name = (
         f"security reporting mode {context.security_reporting_mode}"
@@ -3243,8 +3273,9 @@ def render_security_reporting_mode(
     )
     records: list[ReplacementRecord] = []
     security_span = None
+    kept_local_section = False
     if "SECURITY.md" in file_texts:
-        updated, security_span = replace_security_reporting_section(
+        updated, security_span, kept_local_section = replace_security_reporting_section(
             file_texts["SECURITY.md"], context
         )
         if security_span is not None:
@@ -3270,7 +3301,7 @@ def render_security_reporting_mode(
                     count=replacement_count,
                 )
             )
-    return tuple(records), security_span
+    return tuple(records), security_span, kept_local_section
 
 
 def render_azure_devops_provider_neutral_docs(
@@ -3794,7 +3825,7 @@ def config_discussions_notes_end(
 def config_discussions_entries(
     source: Sequence[str], layout: ConfigContactList, start: int, context: ReplacementContext
 ) -> list[tuple[int, int]]:
-    """Find complete active Discussions entries without consuming intervening comments."""
+    """Find complete Discussions entries without consuming other entries or comments."""
     manual = CONFIG_DISCUSSIONS_ENTRY.replace(
         "Questions & Discussions", "💬 Questions & Discussions"
     )
@@ -3804,13 +3835,11 @@ def config_discussions_entries(
     stop = start
     while stop < layout.end_row:
         line = source[stop]
-        if stop in layout.multiline_rows or line == CONFIG_SECTION_RULE:
+        if line == CONFIG_SECTION_RULE and stop not in layout.multiline_rows:
             break
-        if not line.strip() or line.lstrip(" ").startswith("#"):
+        if stop in layout.multiline_rows or line not in names or stop not in layout.fields_by_row:
             stop += 1
             continue
-        if line not in names or stop not in layout.fields_by_row:
-            break
         fields = layout.fields_by_row[stop]
         match = match_config_source(source, layout, stop, names[source[stop]], context)
         expected = (("name", stop), ("url", stop + 1), ("about", stop + 2))
@@ -4233,7 +4262,9 @@ def replace_placeholders(
 
     validate_context_against_retained_files(file_texts, context)
     records.extend(render_conduct_contact_sentence(file_texts, context))
-    rendered_security, security_span = render_security_reporting_mode(file_texts, context)
+    rendered_security, security_span, kept_local_security = render_security_reporting_mode(
+        file_texts, context
+    )
     records.extend(rendered_security)
     records.extend(render_azure_devops_provider_neutral_docs(file_texts, context))
     records.extend(render_azure_devops_pr_template(file_texts, context))
@@ -4273,7 +4304,7 @@ def replace_placeholders(
             if (
                 relative_path == "SECURITY.md"
                 and security_span is None
-                and context.has_explicit_reporting_selection
+                and (context.has_explicit_reporting_selection or kept_local_security)
             ):
                 continue
             if relative_path == "SECURITY.md" and security_span is not None:
