@@ -330,7 +330,7 @@ repos:
         always_run: true
         additional_dependencies:
           - jsonschema>=4.18.0
-          - PyYAML>=6.0.3
+          - PyYAML==6.0.4
       - id: validate-instruction-contracts-downstream
         name: Validate downstream instruction contracts
         entry: >-
@@ -341,7 +341,7 @@ repos:
         always_run: true
         additional_dependencies:
           - jsonschema>=4.18.0
-          - PyYAML>=6.0.3
+          - PyYAML==6.0.4
   # template-sync: end template-sync-support-only
 
   # template-sync: begin github-platform-only

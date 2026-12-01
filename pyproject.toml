@@ -51,7 +51,7 @@ dev = [
     "ruff>=0.15.10",
     "jsonschema>=4.18.0",
     "types-jsonschema>=4.26.0.20260518",
-    "PyYAML>=6.0.3",
+    "PyYAML==6.0.4",
     # yamllint backs the generated-YAML assertions in
     # tests/test_materialize_downstream_adoption.py (the marker and full
     # adoption surfaces); without it those assertions skip instead of running
@@ -67,7 +67,7 @@ dev = [
     # pre-commit hook, which runs at the check-jsonschema `rev` pinned in
     # .pre-commit-config.yaml. This pin and that `rev` are updated by separate
     # Dependabot ecosystems (pip and pre-commit) and do not need to match.
-    "check-jsonschema==0.38.2",
+    "check-jsonschema==0.39.0",
 ]
 
 [tool.setuptools.packages.find]
