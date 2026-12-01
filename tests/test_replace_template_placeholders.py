@@ -778,6 +778,56 @@ def test_implicit_reporting_does_not_use_unknown_body_fallback(tmp_path: Path) -
 
 
 @pytest.mark.upstream_template_only
+@pytest.mark.parametrize("mode", [None, "contact-only"])
+def test_security_report_accepts_stock_body_with_expanded_urls(
+    tmp_path: Path, mode: str | None
+) -> None:
+    """Earlier repository substitutions do not obscure an otherwise exact stock body."""
+    template = (REPO_ROOT / "SECURITY.md").read_bytes()
+    repository_url = b"https://git.example.invalid/team/tool"
+    prior = template.replace(b"https://github.com/OWNER/REPO", repository_url)
+    end = prior.index(b"### What to Include")
+    path = tmp_path / "SECURITY.md"
+    path.write_bytes(prior)
+    context = placeholder_helper.build_replacement_context(
+        repository="team/tool",
+        github_host="git.example.invalid",
+        security_contact="ops@example.invalid",
+        security_reporting_mode=mode,
+    )
+
+    assert placeholder_helper.replace_placeholders(tmp_path, context)
+    rendered = path.read_bytes()
+    assert b"- Contact: ops@example.invalid" in rendered
+    assert rendered.endswith(prior[end:])
+    placeholder_helper.replace_placeholders(tmp_path, context)
+    assert path.read_bytes() == rendered
+
+
+def test_security_report_refuses_earlier_disputed_end_marker(tmp_path: Path) -> None:
+    """An agreed second marker cannot authorize removing an earlier rendered one."""
+    source = (
+        b"## Reporting a Vulnerability\n\n"
+        b"Local introduction.\n<search>\n"
+        b"### What to Include\nKeep the first checklist.\n\n"
+        b"### What to Include\nKeep the second checklist.\n"
+    )
+    path = tmp_path / "SECURITY.md"
+    path.write_bytes(source)
+    conduct = write_file(tmp_path / "CODE_OF_CONDUCT.md", "Contact: [INSERT CONTACT METHOD]\n")
+    before = {file: file.read_bytes() for file in (path, conduct)}
+
+    with pytest.raises(
+        placeholder_helper.PlaceholderError, match=r"SECURITY\.md:.*first What to Include heading"
+    ):
+        placeholder_helper.replace_placeholders(
+            tmp_path, build_context(security_reporting_mode="contact-only")
+        )
+
+    assert {file: file.read_bytes() for file in before} == before
+
+
+@pytest.mark.upstream_template_only
 def test_azure_only_baseline_docs_do_not_leave_github_placeholders(tmp_path: Path) -> None:
     """Azure-only rendering removes GitHub OWNER/REPO placeholders from baseline docs."""
     for relative_path in ("CONTRIBUTING.md", "SECURITY.md", "CODE_OF_CONDUCT.md"):
@@ -2073,6 +2123,77 @@ def old_chooser_security_entry(repo_url: str, mode: str) -> str:
     )
 
 
+def test_selected_chooser_security_reports_missing_managed_entry(
+    tmp_path: Path, caplog: Any
+) -> None:
+    """A selected security policy reports an unowned chooser without editing it."""
+    local = "blank_issues_enabled: false\n"
+    path = write_file(tmp_path / ".github/ISSUE_TEMPLATE/config.yml", local)
+    original = path.read_bytes()
+
+    assert not placeholder_helper.replace_placeholders(
+        tmp_path, build_context(security_reporting_mode="contact-only")
+    )
+    assert path.read_bytes() == original
+    assert "config.yml" in caplog.text and "managed security link" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "format_url", ["{url}", "'{url}'", "{url} # local note", "|-\n      {url}"]
+)
+@pytest.mark.parametrize("with_owned_link", [False, True])
+def test_selected_chooser_security_refuses_partly_owned_direct_link(
+    tmp_path: Path, format_url: str, with_owned_link: bool
+) -> None:
+    """A customized historical direct link cannot silently satisfy contact-only mode."""
+    legacy = old_chooser_security_entry("https://github.com/octo/widget", "both")
+    url = "https://github.com/octo/widget/security/advisories/new"
+    offset = legacy.index("    url:")
+    source = "contact_links:\n"
+    if with_owned_link:
+        source += old_chooser_security_entry("https://github.com/OWNER/REPO", "contact-only")
+    source += legacy[:offset] + "    about: Our local guidance.\n"
+    source += "    url: " + format_url.format(url=url) + "\n"
+    path = write_file(tmp_path / ".github/ISSUE_TEMPLATE/config.yml", source)
+    original = path.read_bytes()
+
+    with pytest.raises(
+        placeholder_helper.PlaceholderError, match=r"config\.yml:.*customized.*security link"
+    ):
+        placeholder_helper.replace_placeholders(
+            tmp_path, build_context(security_reporting_mode="contact-only")
+        )
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("current_shape", ["block", "inline", "alias", "merge"])
+def test_selected_chooser_security_refuses_migration_with_managed_current_link(
+    tmp_path: Path, current_shape: str
+) -> None:
+    """Migrating a legacy entry must not introduce a duplicate live security link."""
+    legacy = old_chooser_security_entry("https://github.com/OWNER/REPO", "both")
+    fields = (
+        "{name: Security Vulnerabilities, "
+        "url: 'https://github.com/octo/widget/blob/HEAD/SECURITY.md', about: Local guidance.}"
+    )
+    sources = {
+        "block": "contact_links:\n" + placeholder_helper.CONFIG_SECURITY_CURRENT,
+        "inline": f"contact_links:\n  - {fields}",
+        "alias": f"local: &current {fields}\ncontact_links:\n  - *current",
+        "merge": f"local: &current {fields}\ncontact_links:\n  - <<: *current",
+    }
+    source = sources[current_shape] + "\n\n" + legacy
+    path = write_file(tmp_path / ".github/ISSUE_TEMPLATE/config.yml", source)
+    original = path.read_bytes()
+
+    detail = "YAML merge" if current_shape == "merge" else "multiple managed security links"
+    with pytest.raises(placeholder_helper.PlaceholderError, match=rf"config\.yml:.*{detail}"):
+        placeholder_helper.replace_placeholders(
+            tmp_path, build_context(security_reporting_mode="contact-only")
+        )
+    assert path.read_bytes() == original
+
+
 @pytest.mark.parametrize(
     ("previous_mode", "old_repository", "eol", "next_heading"),
     [
@@ -2548,6 +2669,39 @@ def test_bug_form_refuses_unowned_nested_labels_before_any_write(tmp_path: Path)
             build_context(issue_label_policy="omit", security_reporting_mode="contact-only"),
         )
     assert {path: path.read_bytes() for path in before} == before
+
+
+@pytest.mark.upstream_template_only
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("  # - triage  # ACTION ITEM:", "  - triage  # ACTION ITEM:"),
+        ("labels:\n  - bug", 'labels: ["bug"]'),
+        ("labels:\n  - bug", "labels: [bug]"),
+        ("name: 🐛 Bug Report", "name: '🐛 Bug Report'"),
+        (
+            "# =============================================================================\n# BUG REPORT TEMPLATE",
+            "---\n# =============================================================================\n# BUG REPORT TEMPLATE",
+        ),
+    ],
+    ids=["inline-comment", "json-list", "yaml-list", "single-quoted-name", "document-start"],
+)
+def test_bug_form_unowned_yaml_preserved_during_security_update(
+    tmp_path: Path, old: str, new: str
+) -> None:
+    """Ordinary YAML outside the security fields survives notice replacement."""
+    relative = ".github/ISSUE_TEMPLATE/bug_report.yml"
+    stock = read_file(REPO_ROOT / relative)
+    assert old in stock
+    path = write_file(tmp_path / relative, stock.replace(old, new, 1))
+    context = build_context(security_reporting_mode="contact-only")
+
+    assert placeholder_helper.replace_placeholders(tmp_path, context)
+    rendered = read_file(path)
+    assert new in rendered
+    assert "private contact instructions in" in rendered
+    assert not placeholder_helper.replace_placeholders(tmp_path, context)
+    assert read_file(path) == rendered
 
 
 @pytest.mark.upstream_template_only

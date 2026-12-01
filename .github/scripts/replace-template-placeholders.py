@@ -2486,7 +2486,13 @@ def known_security_reporting_bodies(context: ReplacementContext) -> set[str]:
         security_contact=None,
         security_contact_section=None,
     )
-    known = {security_reporting_body(template), security_reporting_body(context)}
+    stock = security_reporting_body(template)
+    known = {stock, security_reporting_body(context)}
+    repository_only = replace(template, security_reporting_mode=None)
+    for rule in build_replacement_rules(repository_only):
+        if "SECURITY.md" in rule.paths:
+            stock, _ = rule.replace(stock)
+    known.add(stock)
     contact_sections = [context.security_contact_section]
     if context.security_contact is not None and context.security_contact_section is not None:
         contact_sections.append(None)
@@ -2658,7 +2664,7 @@ def replace_security_reporting_section(
             return text, None, True
         markers = [
             row
-            for row, level in agreed
+            for row, level in live
             if level == 3 and row > start_row and lines[row - 1] == end_heading
         ]
         if not markers:
@@ -2666,6 +2672,11 @@ def replace_security_reporting_section(
                 "SECURITY.md: unknown reporting text has no live What to Include heading."
             )
         marker = min(markers)
+        if (marker, 3) not in agreed:
+            raise PlaceholderError(
+                "SECURITY.md: Markdown readings disagree on the first What to Include heading "
+                f"at line {marker}."
+            )
         earlier = (row for row, level in boundaries if start_row < row < marker and level <= 2)
         end_row = min(earlier, default=marker)
         owned_end = offsets[end_row - 1]
@@ -2735,12 +2746,23 @@ def config_link_source_variants(value: str, context: ReplacementContext) -> tupl
 
 
 @dataclass(frozen=True)
+class ConfigContactIdentity:
+    """Fields identifying one occurrence in the chooser list."""
+
+    row: int
+    keys: tuple[str, ...]
+    values: tuple[tuple[str, str], ...]
+    has_merge_key: bool = False
+
+
+@dataclass(frozen=True)
 class ConfigContactList:
     """Source locations for a top-level chooser list and its entry fields."""
 
     first_row: int
     end_row: int
     fields_by_row: Mapping[int, Sequence[tuple[str, int]]]
+    identities: tuple[ConfigContactIdentity, ...]
     multiline_rows: frozenset[int] = frozenset()
     unknown_fields_by_row: Mapping[int, tuple[str, ...]] = field(default_factory=dict)
 
@@ -2796,7 +2818,19 @@ def flat_config_contact_list(source: Sequence[str]) -> tuple[bool, ConfigContact
 
     if first_row is None:
         return True, None
-    return True, ConfigContactList(first_row, end_row, fields_by_row)
+    identities = tuple(
+        ConfigContactIdentity(
+            row,
+            tuple(key for key, _ in fields),
+            tuple(
+                (key, source[field_row].partition(": ")[2].strip())
+                for key, field_row in fields
+                if key in {"name", "url"}
+            ),
+        )
+        for row, fields in fields_by_row.items()
+    )
+    return True, ConfigContactList(first_row, end_row, fields_by_row, identities)
 
 
 def chooser_yaml_key(key: Any, yaml_module: Any) -> str:
@@ -2859,7 +2893,7 @@ def config_contact_list(text: str, source: Sequence[str]) -> ConfigContactList |
     if not contact_fields:
         return None
     key, links = contact_fields[0]
-    if not isinstance(links, yaml_module.SequenceNode):
+    if not isinstance(links, yaml_module.SequenceNode) or not links.value:
         return None
     marker_indices = {document.start_mark.index, links.start_mark.index}
     events = tuple(yaml_module.parse(text, Loader=yaml_module.SafeLoader))
@@ -2904,6 +2938,26 @@ def config_contact_list(text: str, source: Sequence[str]) -> ConfigContactList |
         )
         for entry in entries
     }
+    identities = tuple(
+        ConfigContactIdentity(
+            int(entry.start_mark.line),
+            tuple(chooser_yaml_key(key, yaml_module) for key, _ in entry.value),
+            tuple(
+                (key.value, value.value.strip())
+                for key, value in entry.value
+                if isinstance(key, yaml_module.ScalarNode)
+                and key.value in {"name", "url"}
+                and isinstance(value, yaml_module.ScalarNode)
+                and value.tag == "tag:yaml.org,2002:str"
+            ),
+            any(
+                isinstance(key, yaml_module.ScalarNode) and key.tag == "tag:yaml.org,2002:merge"
+                for key, _ in entry.value
+            ),
+        )
+        for entry in links.value
+        if isinstance(entry, yaml_module.MappingNode)
+    )
     discussions_name = CONFIG_DISCUSSIONS_ENTRY.split("\n", 1)[0]
     discussions_rows = {
         discussions_name,
@@ -2914,7 +2968,59 @@ def config_contact_list(text: str, source: Sequence[str]) -> ConfigContactList |
         for entry in entries
         if source[entry.start_mark.line] in discussions_rows
     }
-    return ConfigContactList(first, end, fields_by_row, multiline, unknown_fields)
+    return ConfigContactList(first, end, fields_by_row, identities, multiline, unknown_fields)
+
+
+def check_selected_chooser_security_link(
+    layout: ConfigContactList | None,
+    context: ReplacementContext,
+    migrated_rows: set[int],
+) -> None:
+    """Check unmigrated entries for a current, ambiguous, or missing managed link."""
+    current = {
+        variant.splitlines()[-2].removeprefix("    url: ")
+        for variant in config_link_source_variants(CONFIG_SECURITY_CURRENT, context)
+    }
+    legacy_direct = {
+        variant.splitlines()[-2].removeprefix("    url: ")
+        for variant in config_link_source_variants(CONFIG_SECURITY_LEGACY[1], context)
+    }
+    name = CONFIG_SECURITY_CURRENT.splitlines()[-3].removeprefix("  - name: ")
+    if layout is not None:
+        managed_count = len(migrated_rows)
+        remaining = migrated_rows.copy()
+        for identity in layout.identities:
+            if identity.row in remaining:
+                remaining.remove(identity.row)
+                continue
+            if identity.has_merge_key:
+                raise PlaceholderError(
+                    f"{ISSUE_CHOOSER_CONFIG}: cannot verify security link identity through "
+                    f"a YAML merge on line {identity.row + 1}."
+                )
+            if ("name", name) not in identity.values:
+                continue
+            urls = {value for key, value in identity.values if key == "url"}
+            if legacy_direct.intersection(urls):
+                raise PlaceholderError(
+                    f"{ISSUE_CHOOSER_CONFIG}: cannot replace a customized legacy security link "
+                    f"on line {identity.row + 1}."
+                )
+            if current.intersection(urls):
+                if identity.keys.count("name") != 1 or identity.keys.count("url") != 1:
+                    raise PlaceholderError(
+                        f"{ISSUE_CHOOSER_CONFIG}: managed security link has ambiguous URL fields."
+                    )
+                managed_count += 1
+        if managed_count > 1:
+            raise PlaceholderError(
+                f"{ISSUE_CHOOSER_CONFIG}: found multiple managed security links."
+            )
+        if managed_count:
+            return
+    LOGGER.warning(
+        "%s: selected reporting mode found no managed security link.", ISSUE_CHOOSER_CONFIG
+    )
 
 
 def replace_config_security_block(
@@ -2936,11 +3042,13 @@ def replace_config_security_block(
         for block in candidates
         if source[start : start + len(block)] == block
     ]
-    if not possible:
+    if not possible and not context.security_reporting_mode_selected:
         return text, 0
 
     layout = config_contact_list(text, source)
     if layout is None:
+        if context.security_reporting_mode_selected:
+            check_selected_chooser_security_link(layout, context, set())
         return text, 0
     owned: list[tuple[int, int]] = []
     for start, stop in possible:
@@ -2961,6 +3069,8 @@ def replace_config_security_block(
         owned.append((start, stop))
     if len(owned) > 1:
         raise PlaceholderError(f"{ISSUE_CHOOSER_CONFIG}: found multiple managed security links.")
+    if context.security_reporting_mode_selected:
+        check_selected_chooser_security_link(layout, context, {stop - 3 for _, stop in owned})
     if not owned:
         return text, 0
 
@@ -3032,15 +3142,40 @@ class BugFormField:
     value: str
 
 
+def is_bug_form_flow_list(value: str) -> bool:
+    """Recognize a complete one-line list of strings without interpreting its contents."""
+    try:
+        items = json.loads(value)
+    except ValueError:
+        try:
+            yaml_module = importlib.import_module("yaml")
+        except ImportError:
+            return False
+        try:
+            node = yaml_module.compose(value, Loader=yaml_module.SafeLoader)
+        except yaml_module.YAMLError:
+            return False
+        return isinstance(node, yaml_module.SequenceNode) and all(
+            isinstance(item, yaml_module.ScalarNode) and item.tag == "tag:yaml.org,2002:str"
+            for item in node.value
+        )
+    return isinstance(items, list) and all(isinstance(item, str) for item in items)
+
+
 def bug_form_fields(source: list[str]) -> dict[BugFieldPath, BugFormField]:
     """Index the form's simple block YAML and refuse ambiguous syntax before editing."""
     fields: dict[BugFieldPath, BugFormField] = {}
     parents: dict[int, BugFieldPath] = {0: ()}
     containers: dict[BugFieldPath, type] = {(): str}
+    document_start_seen = False
     row = 0
     while row < len(source):
         line = source[row]
         if not line.strip(" ") or line.lstrip(" ").startswith("#"):
+            row += 1
+            continue
+        if line == "---" and not fields and not document_start_seen:
+            document_start_seen = True
             row += 1
             continue
         content = line.lstrip(" ")
@@ -3078,6 +3213,8 @@ def bug_form_fields(source: list[str]) -> dict[BugFieldPath, BugFormField]:
             )
         if path in fields:
             raise PlaceholderError(f"{BUG_FORM}: duplicate YAML field {path}.")
+        if not value.startswith(("'", '"', "[", "{")):
+            value = re.split(r"[ \t]+#", value, maxsplit=1)[0].rstrip(" \t")
         stop = row + 1
         if not value:
             parents[indent + 2] = path
@@ -3106,7 +3243,11 @@ def bug_form_fields(source: list[str]) -> dict[BugFieldPath, BugFormField]:
                 ) from error
             if not isinstance(parsed, str):
                 raise PlaceholderError(f"{BUG_FORM}: unsupported YAML field {path}.")
-        elif value != value.lstrip() or not is_simple_yaml_value(value):
+        elif value != value.lstrip() or not (
+            is_simple_yaml_value(value)
+            or re.fullmatch(r"'(?:[^']|'')*'(?:[ \t]+#.*)?", value)
+            or (value.startswith("[") and is_bug_form_flow_list(value))
+        ):
             raise PlaceholderError(
                 f"{BUG_FORM}: unsupported YAML value for {path} at line {row + 1}."
             )
