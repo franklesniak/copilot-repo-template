@@ -7,13 +7,13 @@ description: "Python coding standards:  portability-first by default, modern-adv
 
 # Python Writing Style
 
-**Version:** 1.10.20260910.0
+**Version:** 1.10.20261201.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-09-10
+- **Last Updated:** 2026-12-01
 - **Scope:** Defines Python coding standards for all Python files in this repository, including modules, scripts, tests, and tooling. Covers style, structure, error handling, testing, and documentation requirements.
 - **Related:** [Repository Copilot Instructions](../copilot-instructions.md)
 
@@ -528,6 +528,8 @@ result = _run_tool(...)
 assert result.returncode == 0, result.stderr
 assert "python" in result.stdout  # Does not prove "python" is under "Excluded modules".
 ```
+
+- For two checks intended to apply the same reading to the same construct in the same files, such as Markdown item labels or YAML keys, both **MUST** consume the result of one shared reader, such as a helper function both callers import, or a test **MUST** run both retained readers on the same inputs and compare the recognized items and refusals they are meant to share. Cover supported boundary forms and refused forms. Verify those results against expectations derived independently from the governing rule. Document the different question or model that justifies any intentional difference. A disagreement between checks that claim the same reading still requires investigation. Follow any narrower rule that allows copying only when importing is impossible.
 
 ### External Tool Configuration Isolation
 
