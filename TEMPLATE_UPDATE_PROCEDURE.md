@@ -1,13 +1,13 @@
 <!-- markdownlint-disable MD013 -->
 # Downstream Template Update Procedure
 
-**Version:** 1.3.20260929.0
+**Version:** 1.3.20261201.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-09-29
+- **Last Updated:** 2026-12-01
 - **Scope:** Defines the selective review procedure for downstream repositories that were created from, or adopted files from, this template repository. Covers manual and agent-assisted syncs from later upstream template changes, first-adoption preflight state, the first-adoption bootstrap command, the read-only first-adoption preflight/questionnaire mode, raw first-adoption state reporting, first-adoption quality-debt reports and suppressions, the adoption difficulties journal, one-shot first-adoption materialization, shell-safe first-adoption args files, package identity and collaboration-policy materialization, first-adoption structural convention assessment, first-adoption working-tree validation and doctor diagnostics, downstream local path ownership records, the human-readable view of the template sync manifest, required/recommended/deferred structural-change classification, protected-file decision records, the marker-aware retained-state validation helper command, the excluded-module cleanup report, the sync candidate table generator, post-adoption issue drafting, the generated adoption ledger review artifact, and the concise adoption summary for PR descriptions. Does not define an automated ongoing upstream sync tool.
 - **Related:** [Optional Configurations](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/OPTIONAL_CONFIGURATIONS.md), [Getting Started for New Repositories](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/GETTING_STARTED_NEW_REPO.md), [Getting Started for Existing Repositories](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/GETTING_STARTED_EXISTING_REPO.md), [Repository Copilot Instructions](.github/copilot-instructions.md)
 
@@ -94,7 +94,7 @@ When `.template-sync/scripts/bootstrap_first_adoption.py`, `.template-sync/scrip
 python .template-sync/scripts/bootstrap_first_adoption.py
 ```
 
-The default bootstrap mode is read-only. It prints proposed `_TODO-repo-init.md`, `_ADOPTION-DIFFICULTIES.md`, and optional draft `.template-sync/marker.yml` content, reuses the existing preflight protected-file authorization questions, reports raw first-adoption state, names intended operations and protocol-preservation constraints, and surfaces a runnable validation plan from `.template-sync/scripts/run_first_adoption_checks.py`.
+The default bootstrap mode is read-only. It prints proposed `_TODO-repo-init.md`, `_ADOPTION-DIFFICULTIES.md`, and optional draft `.template-sync/marker.yml` content, reports raw first-adoption state, names intended operations and protocol-preservation constraints, and surfaces a runnable validation plan from `.template-sync/scripts/run_first_adoption_checks.py`. It combines preflight ledger rows for the same protected path into one authorization question. For a single row, the stored question names the decision. The report shows the row's mode and reason.
 
 After reviewing the report, use write mode only to create missing bootstrap-owned files:
 
@@ -103,6 +103,14 @@ python .template-sync/scripts/bootstrap_first_adoption.py --write
 ```
 
 Write mode is idempotent. It creates `_TODO-repo-init.md` when absent, creates `_ADOPTION-DIFFICULTIES.md` when absent, and preserves existing checklist, journal, and marker content. Use `--update-existing-todo-state` only to insert or refresh the bootstrap-owned structured state block in an existing checklist while preserving free-form Markdown notes outside that block. Use `--write-draft-marker` only to create a missing validated draft marker; existing marker content is never overwritten.
+
+The hidden checklist block contains one JSON object. Use the JSON integer `1` for `schema_version` and a unique name for each field within its object. If a block has two fields named `answer` in the same object, the command reports the duplicate and leaves the checklist intact. Correct the duplicate before retrying.
+
+Refresh preserves maintainer answers and annotations, including custom fields at the top level and on decisions. `asked_and_deferred` and `unavailable_manual_review_required` keep the recorded response and leave the decision unresolved. To resume automatic evaluation, set its status to `not_yet_asked`. The command updates eligible generated responses and empty answer placeholders from the current marker and ledger. For example, if the marker records an empty module list, the module answer becomes `Recorded modules: []`. A maintainer answer survives the reset.
+
+A protected path resolves automatically only when every ledger row for that path records that a maintainer decision is unnecessary. An exact marker authorization records an authorized status. When the ledger alone resolves the question, the response records that source. The materializer still requires its independent per-path write authorization for protected changes. Refresh removes an obsolete protected decision only when the whole record matches a generated form and carries no maintainer annotations or extensions.
+
+The report lists retained obsolete protected decisions separately. A legacy single-row or ordered multi-row question may contain free-form text that came from the ledger or from a maintainer edit. Refresh keeps those records when it cannot distinguish the two. It also keeps records when the same generated question could have more than one response. Review the retained records and remove those you no longer need.
 
 Use `--include-github-metadata` only after the maintainer explicitly opts in to read-only GitHub metadata discovery through the `gh` CLI. Without that opt-in, GitHub-only settings remain manual-review items in the generated report.
 
