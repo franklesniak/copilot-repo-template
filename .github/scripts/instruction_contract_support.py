@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from heapq import merge
 from operator import itemgetter
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import yaml  # type: ignore[import-untyped]
 
@@ -218,13 +218,19 @@ class _YamlMergeAdmission:
     _yaml_version: str | None
     _merged: bool = False
 
-    def _merge_error(self, owner: Any, mark: Any, message: str) -> Exception:
-        class MarkedMergeError(
-            self._yaml.constructor.ConstructorError, YamlMergeCompatibilityError
-        ):
-            pass
+    if TYPE_CHECKING:
+        # The other base of the assembled loader supplies these methods.
+        def get_single_node(self) -> Any: ...
+        def construct_document(self, node: Any) -> Any: ...
+        def flatten_mapping(self, node: Any) -> None: ...
 
-        return MarkedMergeError("while constructing a mapping", owner.start_mark, message, mark)
+    def _merge_error(self, owner: Any, mark: Any, message: str) -> Exception:
+        error_type: type[Exception] = type(
+            "MarkedMergeError",
+            (self._yaml.constructor.ConstructorError, YamlMergeCompatibilityError),
+            {},
+        )
+        return error_type("while constructing a mapping", owner.start_mark, message, mark)
 
     def _prepare_merges(self, root: Any) -> None:
         nodes = self._yaml.nodes
