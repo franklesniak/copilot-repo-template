@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import os
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import yaml  # type: ignore[import-untyped]
@@ -21,6 +24,7 @@ VALID_MARKER_EXAMPLE_PATHS = tuple(
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import template_sync_materialization_helpers as helpers  # noqa: E402
 from template_sync_materialization_helpers import (  # noqa: E402
     EMBEDDED_MARKDOWN_FENCE_CONTEXT,
     MARKDOWN_FENCE_CONTEXT,
@@ -1115,6 +1119,63 @@ def test_text_versus_byte_only_classification_preserves_bytes(tmp_path: Path) ->
     assert byte_classification.is_byte_only
     assert byte_classification.bytes_content == invalid_bytes
     assert byte_classification.text is None
+
+
+@pytest.mark.parametrize(
+    "raw_path",
+    [
+        "docs/a.md.",
+        "docs/a.md ",
+        "docs/a.md...",
+        "docs/NUL",
+        "docs/NUL.txt",
+        "docs/nUl.TXT",
+        "a:b",
+        "docs/a.md:s",
+        "docs/a:b",
+        "docs./a.md",
+        "docs /a.md",
+    ],
+)
+@pytest.mark.parametrize("access", [resolve_safe_repository_target_path, classify_repository_file])
+def test_windows_reserved_components_fail_before_filesystem_access(
+    tmp_path: Path,
+    monkeypatch: Any,
+    raw_path: str,
+    access: Callable[[Path, str], object],
+) -> None:
+    """Reject reserved components before path joins or filesystem checks."""
+    if os.name != "nt":
+        monkeypatch.setattr(helpers, "os", SimpleNamespace(name="nt"))
+
+    def unexpected_filesystem_check(_root: Path, _path: str) -> bool:
+        raise AssertionError("A Windows-reserved path reached filesystem inspection.")
+
+    monkeypatch.setattr(helpers, "path_has_symlink_component", unexpected_filesystem_check)
+
+    with pytest.raises(RepositoryPathError, match="Windows-reserved path components") as error:
+        access(tmp_path, raw_path)
+
+    assert str(error.value).endswith(repr(raw_path))
+
+
+@pytest.mark.parametrize("name", ["a.md", "a.b.md"])
+def test_regular_path_names_resolve_and_classify(tmp_path: Path, name: str) -> None:
+    """Ordinary names with extensions and inner periods work on every host."""
+    target = tmp_path / name
+    target.write_bytes(b"content\n")
+    assert resolve_safe_repository_target_path(tmp_path, name) == target
+    assert classify_repository_file(tmp_path, name).bytes_content == b"content\n"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows reserves these filename endings.")
+@pytest.mark.parametrize("name", ["a.md.", "a.md "])
+def test_posix_path_keeps_final_period_or_space(tmp_path: Path, name: str) -> None:
+    """Keep native POSIX filename semantics at the filesystem boundary."""
+    target = tmp_path / name
+    target.write_bytes(b"content\n")
+    assert resolve_safe_repository_target_path(tmp_path, name) == target
+    assert classify_repository_file(tmp_path, name).relative_path == name
 
 
 def test_path_safety_rejects_traversal_absolute_backslash_and_symlink(
