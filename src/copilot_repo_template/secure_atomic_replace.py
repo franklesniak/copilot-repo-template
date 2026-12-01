@@ -32,8 +32,9 @@ class UnexpectedFileMetadata(RuntimeError):
 class PublicationUncertain(RuntimeError):
     """Publication, persistence, or private cleanup requires reconciliation."""
 
-    def __init__(self, staging_name: str) -> None:
+    def __init__(self, staging_name: str, *, publication_may_have_occurred: bool = True) -> None:
         self.staging_name = staging_name
+        self.publication_may_have_occurred = publication_may_have_occurred
         super().__init__(f"Publication outcome or cleanup could not be verified: {staging_name}")
 
 
@@ -48,7 +49,7 @@ class FileMetadata:
 
 
 class RecoveryStatus(StrEnum):
-    """The observed identity and content outcome of a recorded publication."""
+    """Outcome of a recorded publication or synchronized absence of its stage."""
 
     NO_STAGE = "no-stage"
     UNPUBLISHED = "unpublished"
@@ -63,11 +64,12 @@ _RECEIPT_LIMIT = 4096
 
 @dataclass(frozen=True)
 class _Receipt:
-    parent: tuple[int, int]
-    stage: tuple[int, int]
+    filesystem: int
+    parent_inode: int
+    stage_inode: int
     target: str
-    original: tuple[int, int, int] | None
-    payload: tuple[int, int]
+    original: tuple[int, int] | None
+    payload_inode: int
     size: int
     digest: str
 
@@ -191,6 +193,20 @@ def _stamp(metadata: os.stat_result) -> tuple[int, int, int]:
     return metadata.st_dev, metadata.st_ino, metadata.st_ctime_ns
 
 
+def _receipt_filesystem_id(directory: int) -> int:
+    """Return the ext4 UUID-derived token from a verified directory descriptor."""
+    statvfs = getattr(os, "fstatvfs", None)
+    if statvfs is None:
+        raise UnsupportedPublication("Descriptor filesystem identity is unavailable.")
+    try:
+        token = getattr(statvfs(directory), "f_fsid", None)
+    except OSError as error:
+        raise UnsupportedPublication("Descriptor filesystem identity could not be read.") from error
+    if type(token) is not int or token == 0:
+        raise UnsupportedPublication("A nonzero descriptor filesystem identity is required.")
+    return token
+
+
 def _find_entry(directory: int, name: str) -> os.stat_result | None:
     try:
         return os.stat(name, dir_fd=directory, follow_symlinks=False)
@@ -214,9 +230,25 @@ def _read_metadata(fd: int, required: tuple[tuple[str, bytes], ...] = ()) -> Fil
     if list_attributes is None or read_attribute is None:
         raise UnsupportedPublication("Descriptor extended-attribute inspection is unavailable.")
     current = os.fstat(fd)
-    names = set(list_attributes(fd)) | {name for name, _ in required}
-    attributes = tuple((name, read_attribute(fd, name)) for name in sorted(names))
-    return FileMetadata(current.st_uid, current.st_gid, stat.S_IMODE(current.st_mode), attributes)
+    required_names = {name for name, _ in required}
+    names = set(list_attributes(fd)) | required_names
+    attributes = []
+    for name in sorted(names):
+        try:
+            attributes.append((name, read_attribute(fd, name)))
+        except OSError as error:
+            if (
+                error.errno is not None
+                and error.errno == getattr(errno, "ENODATA", None)
+                and name in required_names
+            ):
+                raise UnexpectedFileMetadata(
+                    f"The required destination attribute is unavailable: {name}."
+                ) from error
+            raise
+    return FileMetadata(
+        current.st_uid, current.st_gid, stat.S_IMODE(current.st_mode), tuple(attributes)
+    )
 
 
 def _inspection_flags() -> int:
@@ -303,12 +335,13 @@ def _persist_receipt(
 ) -> None:
     data = json.dumps(
         {
-            "version": 1,
-            "parent": receipt.parent,
-            "stage": receipt.stage,
+            "version": 2,
+            "filesystem": receipt.filesystem,
+            "parent_inode": receipt.parent_inode,
+            "stage_inode": receipt.stage_inode,
             "target": receipt.target,
             "original": receipt.original,
-            "payload": receipt.payload,
+            "payload_inode": receipt.payload_inode,
             "size": receipt.size,
             "digest": receipt.digest,
         },
@@ -366,9 +399,25 @@ def _parse_receipt(data: bytes) -> _Receipt:
     if (
         not isinstance(raw, dict)
         or set(raw)
-        != {"version", "parent", "stage", "target", "original", "payload", "size", "digest"}
+        != {
+            "version",
+            "filesystem",
+            "parent_inode",
+            "stage_inode",
+            "target",
+            "original",
+            "payload_inode",
+            "size",
+            "digest",
+        }
         or type(raw["version"]) is not int
-        or raw["version"] != 1
+        or raw["version"] != 2
+        or type(raw["filesystem"]) is not int
+        or raw["filesystem"] == 0
+        or any(
+            type(raw[key]) is not int or raw[key] <= 0
+            for key in ("parent_inode", "stage_inode", "payload_inode")
+        )
         or not isinstance(raw["target"], str)
         or type(raw["size"]) is not int
         or raw["size"] < 0
@@ -376,16 +425,16 @@ def _parse_receipt(data: bytes) -> _Receipt:
         or not re.fullmatch(r"[0-9a-f]{64}", raw["digest"])
     ):
         raise UnexpectedFileMetadata("The transaction receipt has an invalid format.")
-    parent = _receipt_numbers(raw["parent"], 2)
-    stage = _receipt_numbers(raw["stage"], 2)
-    payload = _receipt_numbers(raw["payload"], 2)
-    prior = None if raw["original"] is None else _receipt_numbers(raw["original"], 3)
+    prior = None if raw["original"] is None else _receipt_numbers(raw["original"], 2)
+    if prior is not None and prior[0] <= 0:
+        raise UnexpectedFileMetadata("The transaction receipt has an invalid original inode.")
     return _Receipt(
-        (parent[0], parent[1]),
-        (stage[0], stage[1]),
+        raw["filesystem"],
+        raw["parent_inode"],
+        raw["stage_inode"],
         raw["target"],
-        None if prior is None else (prior[0], prior[1], prior[2]),
-        (payload[0], payload[1]),
+        None if prior is None else (prior[0], prior[1]),
+        raw["payload_inode"],
         raw["size"],
         raw["digest"],
     )
@@ -420,6 +469,7 @@ def _prepare_file(
     parent: int,
     name: str,
     original: os.stat_result | None,
+    filesystem: int,
     artifacts: dict[str, tuple[int, int]],
 ) -> os.stat_result:
     no_follow = int(getattr(os, "O_NOFOLLOW", 0))
@@ -445,11 +495,12 @@ def _prepare_file(
             parent,
             stage,
             _Receipt(
-                _identity(os.fstat(parent)),
-                _identity(os.fstat(stage)),
+                filesystem,
+                os.fstat(parent).st_ino,
+                os.fstat(stage).st_ino,
                 name,
-                None if original is None else _stamp(original),
-                _identity(before),
+                None if original is None else (original.st_ino, original.st_ctime_ns),
+                before.st_ino,
                 len(data),
                 hashlib.sha256(data).hexdigest(),
             ),
@@ -528,12 +579,15 @@ def publish_file(
     able to change metadata or link count through another handle. The process
     must be able to verify all applicable security metadata.
 
-    A synchronous failure before publication leaves the final entry unchanged.
-    A failure after publication, or at an unverified publication boundary,
-    carries the staging name for recovery diagnostics. Synchronous failures
-    with either outcome raise PublicationUncertain.
+    Replacement requires the original metadata, including any privilege
+    attributes. The new file omits set-ID bits and file capabilities.
+
+    A confirmed failure before publication leaves the final entry unchanged.
+    PublicationUncertain gives the staging name when the publication outcome
+    or cleanup needs reconciliation. Its cause retains the initiating error.
     """
     published_staging: str | None = None
+    cleanup_staging: str | None = None
     try:
         with _open_local_parent(root_fd, target) as (parent, name), ExitStack() as operands:
             if expected is None and _find_entry(parent, name) is not None:
@@ -545,6 +599,7 @@ def publish_file(
                 if expected is None
                 else operands.enter_context(_expected_destination(parent, name, expected))
             )
+            filesystem = _receipt_filesystem_id(parent)
             staging_name = _STAGE_PREFIX + secrets.token_hex(16)
             os.mkdir(staging_name, 0o700, dir_fd=parent)
             created = None
@@ -568,6 +623,7 @@ def publish_file(
                     parent=parent,
                     name=name,
                     original=original,
+                    filesystem=filesystem,
                     artifacts=artifacts,
                 )
                 _verify_entry(parent, staging_name, opened)
@@ -598,6 +654,7 @@ def publish_file(
                 if published_staging is None:
                     try:
                         if created is None:
+                            cleanup_staging = staging_name
                             exc.add_note(
                                 f"Unable to verify private staging before cleanup: {staging_name}"
                             )
@@ -614,15 +671,23 @@ def publish_file(
                             os.rmdir(staging_name, dir_fd=parent)
                             os.fsync(parent)
                     except (OSError, RuntimeError) as cleanup_error:
+                        cleanup_staging = staging_name
                         exc.add_note(
                             f"Staging cleanup requires attention: {staging_name}: {cleanup_error}"
                         )
                 raise
     except BaseException as exc:
-        if published_staging is not None:
+        reconciliation_stage = published_staging or cleanup_staging
+        if reconciliation_stage is not None:
             if isinstance(exc, Exception):
-                raise PublicationUncertain(published_staging) from exc
-            exc.add_note(f"Reconcile the publication before cleanup: {published_staging}")
+                raise PublicationUncertain(
+                    reconciliation_stage,
+                    publication_may_have_occurred=published_staging is not None,
+                ) from exc
+            if published_staging is not None:
+                exc.add_note(f"Reconcile the publication before cleanup: {published_staging}")
+            else:
+                exc.add_note(f"Reconcile the private stage before cleanup: {reconciliation_stage}")
         raise
 
 
@@ -659,10 +724,13 @@ def recover_staging(root_fd: int, target: str, staging_name: str) -> RecoverySta
     """Reconcile one private staging directory under exclusive recovery ownership.
 
     The caller supplies the independently verified root, the same destination,
-    and the recorded or observed stage name. Maintain the publication trust
-    and writer exclusion until recovery returns. An ambiguous or unverifiable
-    stage stays available for inspection. This includes any empty leftover
-    directory whose receipt was never durable or has already been removed.
+    and the recorded or observed stage name on the original filesystem.
+    Maintain publication trust and writer exclusion until recovery returns.
+    The ext4 UUID-derived token checks consistency across device renumbering.
+    The caller verifies the original filesystem and root identity independently.
+    A missing or unverified receipt leaves its stage available for inspection.
+    NO_STAGE confirms synchronized stage absence. For that result or an
+    unverifiable stage, determine the destination outcome independently.
     PUBLISHED verifies recorded identity, content, and link count. Recovery
     leaves the target and its current security metadata untouched.
     """
@@ -685,22 +753,28 @@ def recover_staging(root_fd: int, target: str, staging_name: str) -> RecoverySta
                 raise UnexpectedFileMetadata(
                     "The private stage has no transaction receipt."
                 ) from exc
+            parent_info = os.fstat(parent)
             if (
-                receipt.parent != _identity(os.fstat(parent))
-                or receipt.stage != _identity(opened)
+                receipt.filesystem != _receipt_filesystem_id(parent)
+                or receipt.parent_inode != parent_info.st_ino
+                or receipt.stage_inode != opened.st_ino
                 or receipt.target != name
             ):
                 raise UnexpectedFileMetadata("The receipt does not belong to this destination.")
 
             staged = _find_entry(stage, _PAYLOAD)
             if staged is not None and (
-                not stat.S_ISREG(staged.st_mode) or _identity(staged) != receipt.payload
+                not stat.S_ISREG(staged.st_mode)
+                or staged.st_dev != parent_info.st_dev
+                or staged.st_ino != receipt.payload_inode
             ):
                 raise UnexpectedFileMetadata(
                     "The remaining private payload differs from the receipt."
                 )
             current = _find_entry(parent, name)
-            if current is not None and _identity(current) == receipt.payload:
+            if current is not None and current.st_dev != parent_info.st_dev:
+                raise UnexpectedFileMetadata("The destination is on a different filesystem.")
+            if current is not None and current.st_ino == receipt.payload_inode:
                 links = 1 if staged is None else 2
                 if current.st_nlink != links or (staged is not None and staged.st_nlink != links):
                     raise UnexpectedFileMetadata("The published operand has unverified aliases.")
@@ -714,17 +788,14 @@ def recover_staging(root_fd: int, target: str, staging_name: str) -> RecoverySta
                     raise UnexpectedFileMetadata(
                         "The original operand has unverified type or links."
                     )
-                original = None if current is None else _stamp(current)
+                original = None if current is None else (current.st_ino, current.st_ctime_ns)
                 if original != receipt.original or (staged is not None and staged.st_nlink != 1):
                     raise UnexpectedFileMetadata(
                         "The transaction publication outcome is ambiguous."
                     )
                 result = RecoveryStatus.UNPUBLISHED
-            _clean_stage(
-                parent,
-                staging_name,
-                stage,
-                opened,
-                {_PAYLOAD: receipt.payload, _RECEIPT: _identity(receipt_info)},
-            )
+            artifacts = {_RECEIPT: _identity(receipt_info)}
+            if staged is not None:
+                artifacts[_PAYLOAD] = _identity(staged)
+            _clean_stage(parent, staging_name, stage, opened, artifacts)
             return result

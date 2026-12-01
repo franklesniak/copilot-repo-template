@@ -296,9 +296,9 @@ def test_replacement_restores_a_native_supplementary_group(
 
 
 @requires_linux
-@pytest.mark.parametrize("owner_matches", [True, False])
+@pytest.mark.parametrize("mismatch", [None, "uid", "gid"])
 def test_ownership_adapter_requires_both_uid_and_gid_readback(
-    tmp_path: Path, verified_test_root: int, monkeypatch: pytest.MonkeyPatch, owner_matches: bool
+    tmp_path: Path, verified_test_root: int, monkeypatch: pytest.MonkeyPatch, mismatch: str | None
 ) -> None:
     target = tmp_path / "report.txt"
     target.write_bytes(b"original")
@@ -315,7 +315,10 @@ def test_ownership_adapter_requires_both_uid_and_gid_readback(
         if operand.name == "payload" and assigned:
             uid, gid = assigned[-1]
             return publication.FileMetadata(
-                uid if owner_matches else actual.uid, gid, actual.mode, actual.attributes
+                actual.uid if mismatch == "uid" else uid,
+                actual.gid if mismatch == "gid" else gid,
+                actual.mode,
+                actual.attributes,
             )
         return actual
 
@@ -323,11 +326,11 @@ def test_ownership_adapter_requires_both_uid_and_gid_readback(
         assert _descriptor_path(fd).name == "payload"
         assigned.append((uid, gid))
 
-    # Test the owner mismatch at the descriptor boundary. The native group
-    # test provides syscall evidence without elevating the process here.
+    # Test UID and GID readback independently at the descriptor boundary.
+    # The native group test provides syscall evidence without elevation.
     monkeypatch.setattr(publication, "os", _OsView(fchown=assign))
     monkeypatch.setattr(publication, "_read_metadata", observe)
-    if owner_matches:
+    if mismatch is None:
         publication.publish_file(verified_test_root, target.name, b"updated", expected=expected)
         assert target.read_bytes() == b"updated"
     else:
@@ -519,6 +522,27 @@ def test_mismatched_expected_metadata_leaves_only_original(
 
 
 @requires_linux
+def test_missing_required_attribute_reports_metadata_mismatch(
+    tmp_path: Path,
+    verified_test_root: int,
+) -> None:
+    target = tmp_path / "report.txt"
+    target.write_bytes(b"original")
+    initial = _metadata_for(target)
+    expected = publication.FileMetadata(
+        initial.uid, initial.gid, initial.mode, (("user.expected_reference_attribute", b"value"),)
+    )
+    with pytest.raises(
+        publication.UnexpectedFileMetadata, match="required destination attribute"
+    ) as error:
+        publication.publish_file(verified_test_root, target.name, b"updated", expected=expected)
+    assert isinstance(error.value.__cause__, OSError)
+    assert error.value.__cause__.errno == errno.ENODATA
+    assert list(tmp_path.iterdir()) == [target]
+    assert target.read_bytes() == b"original"
+
+
+@requires_linux
 def test_replacement_holds_original_and_staged_inodes_until_commit(
     tmp_path: Path, verified_test_root: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -702,21 +726,27 @@ def test_inconsistent_identity_observation_refuses_publication(
         _OsView(fstat=observe_descriptor, stat=observe_entry, fsync=sync, replace=blocked_replace),
     )
     monkeypatch.setattr(publication, "_read_metadata", capture_metadata)
-    with pytest.raises(
-        (publication.UnexpectedFileMetadata, publication.UntrustedPublicationDirectory)
-    ):
+    original_errors = (
+        publication.UnexpectedFileMetadata,
+        publication.UntrustedPublicationDirectory,
+    )
+    with pytest.raises((*original_errors, publication.PublicationUncertain)) as error:
         publication.publish_file(verified_test_root, target.name, b"updated", expected=expected)
     assert changed
     assert target.read_bytes() == b"original"
     assert target.stat().st_ino == original_inode
     stages = list(tmp_path.glob(".atomic-publication-*"))
-    if boundary == "staging-directory":
-        assert len(stages) == 1
-        assert not list(stages[0].iterdir())
-    elif boundary == "staged-payload":
-        assert len(stages) == 1
-        assert {entry.name for entry in stages[0].iterdir()} == {"payload", "receipt.json"}
+    if boundary in {"staging-directory", "staged-payload"}:
+        assert isinstance(error.value, publication.PublicationUncertain)
+        assert isinstance(error.value.__cause__, original_errors)
+        assert error.value.publication_may_have_occurred is False
+        assert stages == [tmp_path / error.value.staging_name]
+        entries = {entry.name for entry in stages[0].iterdir()}
+        assert entries == (
+            set() if boundary == "staging-directory" else {"payload", "receipt.json"}
+        )
     else:
+        assert isinstance(error.value, original_errors)
         assert not stages
 
 
@@ -926,13 +956,47 @@ def _leave_published_stage(
         context.setattr(publication, "os", _OsView(fsync=sync))
         with pytest.raises(publication.PublicationUncertain) as error:
             publication.publish_file(root, target.name, b"complete", expected=expected)
+    assert error.value.publication_may_have_occurred is True
     return target.parent / error.value.staging_name
+
+
+def _with_renumbered_device(info: os.stat_result) -> os.stat_result:
+    return cast(
+        os.stat_result,
+        SimpleNamespace(
+            st_dev=info.st_dev + 1,
+            st_ino=info.st_ino,
+            st_uid=info.st_uid,
+            st_gid=info.st_gid,
+            st_mode=info.st_mode,
+            st_size=info.st_size,
+            st_nlink=info.st_nlink,
+            st_ctime_ns=info.st_ctime_ns,
+        ),
+    )
+
+
+def _renumbered_device() -> _OsView:
+    def fstat(fd: int) -> os.stat_result:
+        return _with_renumbered_device(os.fstat(fd))
+
+    def stat_entry(path: str, *, dir_fd: int, follow_symlinks: bool) -> os.stat_result:
+        return _with_renumbered_device(
+            os.stat(path, dir_fd=dir_fd, follow_symlinks=follow_symlinks)
+        )
+
+    return _OsView(fstat=fstat, stat=stat_entry)
 
 
 @requires_linux
 @pytest.mark.parametrize("replacing", [False, True])
+@pytest.mark.parametrize("renumbered", [False, True])
 def test_recovery_cleans_published_stage_and_keeps_the_payload(
-    tmp_path: Path, verified_test_root: int, monkeypatch: pytest.MonkeyPatch, replacing: bool
+    tmp_path: Path,
+    verified_test_root: int,
+    monkeypatch: pytest.MonkeyPatch,
+    replacing: bool,
+    renumbered: bool,
 ) -> None:
     target = tmp_path / "report.txt"
     expected = None
@@ -943,6 +1007,8 @@ def test_recovery_cleans_published_stage_and_keeps_the_payload(
     assert (stage / "receipt.json").is_file()
     assert (stage / "payload").exists() is not replacing
     assert target.read_bytes() == b"complete"
+    if renumbered:
+        monkeypatch.setattr(publication, "os", _renumbered_device())
     assert (
         publication.recover_staging(verified_test_root, target.name, stage.name)
         is publication.RecoveryStatus.PUBLISHED
@@ -957,8 +1023,9 @@ def test_recovery_cleans_published_stage_and_keeps_the_payload(
 
 
 @requires_linux
+@pytest.mark.parametrize("renumbered", [False, True])
 def test_recovery_discards_only_recorded_unpublished_partial_bytes(
-    tmp_path: Path, verified_test_root: int, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, verified_test_root: int, monkeypatch: pytest.MonkeyPatch, renumbered: bool
 ) -> None:
     target = tmp_path / "report.txt"
     target.write_bytes(b"original")
@@ -980,14 +1047,19 @@ def test_recovery_discards_only_recorded_unpublished_partial_bytes(
     with monkeypatch.context() as context:
         context.setattr(publication, "os", _OsView(write=write))
         context.setattr(publication, "_clean_stage", cleanup_unavailable)
-        with pytest.raises(OSError, match="partial staged write"):
+        with pytest.raises(publication.PublicationUncertain) as error:
             publication.publish_file(
                 verified_test_root, target.name, b"complete", expected=expected
             )
-    (stage,) = list(tmp_path.glob(".atomic-publication-*"))
+    assert error.value.publication_may_have_occurred is False
+    assert isinstance(error.value.__cause__, OSError)
+    assert error.value.__cause__.errno == errno.ENOSPC
+    stage = tmp_path / error.value.staging_name
     assert (stage / "receipt.json").is_file()
     assert (stage / "payload").read_bytes() == b"c"
     assert target.read_bytes() == b"original"
+    if renumbered:
+        monkeypatch.setattr(publication, "os", _renumbered_device())
     assert (
         publication.recover_staging(verified_test_root, target.name, stage.name)
         is publication.RecoveryStatus.UNPUBLISHED
@@ -1012,13 +1084,61 @@ def test_failed_publication_preserves_stage_with_unrecorded_entry(
         return os.write(fd, data)
 
     monkeypatch.setattr(publication, "os", _OsView(write=write))
-    with pytest.raises(OSError, match="first staged write error") as error:
+    with pytest.raises(publication.PublicationUncertain) as error:
         publication.publish_file(verified_test_root, target.name, b"complete", expected=expected)
-    (stage,) = list(tmp_path.glob(".atomic-publication-*"))
-    assert any("unrecorded entries" in note for note in error.value.__notes__)
+    stage = tmp_path / error.value.staging_name
+    assert error.value.publication_may_have_occurred is False
+    assert isinstance(error.value.__cause__, OSError)
+    assert error.value.__cause__.errno == errno.ENOSPC
+    assert any("unrecorded entries" in note for note in error.value.__cause__.__notes__)
     assert {entry.name for entry in stage.iterdir()} == {"payload", "receipt.json", "unrecorded"}
     assert (stage / "unrecorded").read_bytes() == b"private evidence"
     assert target.read_bytes() == b"original"
+
+
+@requires_linux
+def test_recovery_preserves_evidence_for_a_different_filesystem_token(
+    tmp_path: Path, verified_test_root: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "report.txt"
+    stage = _leave_published_stage(target, verified_test_root, monkeypatch, None)
+    token = publication._receipt_filesystem_id(verified_test_root)
+    monkeypatch.setattr(publication, "_receipt_filesystem_id", lambda _fd: token + 1)
+    with pytest.raises(publication.UnexpectedFileMetadata, match="receipt does not belong"):
+        publication.recover_staging(verified_test_root, target.name, stage.name)
+    assert sorted(p.name for p in stage.iterdir()) == ["payload", "receipt.json"]
+    assert target.read_bytes() == b"complete"
+
+
+@requires_linux
+def test_unavailable_filesystem_token_refuses_before_allocating_stage(
+    tmp_path: Path, verified_test_root: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(publication, "os", _OsView(fstatvfs=lambda _fd: SimpleNamespace(f_fsid=0)))
+    with pytest.raises(publication.UnsupportedPublication, match="nonzero"):
+        publication.publish_file(verified_test_root, "report.txt", b"complete")
+    assert not list(tmp_path.iterdir())
+
+
+@requires_linux
+def test_recovery_preserves_evidence_for_inconsistent_live_device(
+    tmp_path: Path, verified_test_root: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "report.txt"
+    stage = _leave_published_stage(target, verified_test_root, monkeypatch, None)
+    find_entry = publication._find_entry
+
+    def observe(directory: int, name: str) -> os.stat_result | None:
+        actual = find_entry(directory, name)
+        if name == target.name and actual is not None:
+            return _with_renumbered_device(actual)
+        return actual
+
+    monkeypatch.setattr(publication, "_find_entry", observe)
+    with pytest.raises(publication.UnexpectedFileMetadata, match="different filesystem"):
+        publication.recover_staging(verified_test_root, target.name, stage.name)
+    assert sorted(p.name for p in stage.iterdir()) == ["payload", "receipt.json"]
+    assert target.read_bytes() == b"complete"
 
 
 @requires_linux
