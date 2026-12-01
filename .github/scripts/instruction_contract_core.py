@@ -1699,21 +1699,27 @@ def decode_git_output(output: bytes, purpose: str) -> str:
 
 def git_inventory_safe_prefix(repo_root: Path) -> list[str]:
     """Prevent repository-configured fsmonitor callbacks before reading the index."""
-    version_text = decode_git_output(run_bounded_git(repo_root, ["--version"]), "version")
-    match = re.match(r"^git version ([0-9]+)\.([0-9]+)", version_text.strip())
-    if match is not None and tuple(map(int, match.groups())) >= (2, 36):
-        return ["-c", "core.fsmonitor=false"]
-    # Git <=2.35.1 treats even 'false' as a hook pathname, not a Boolean.
-    # NUL termination distinguishes a configured empty value from an absent key.
-    configured = run_bounded_git(
-        repo_root, ["config", "-z", "--get-all", "core.fsmonitor"], allowed_returncodes=(0, 1)
+    version_output = run_bounded_git(repo_root, ["--version"]).strip()
+    match = re.match(rb"^git version ([0-9]{1,9})\.([0-9]{1,9})(?:[.\s]|$)", version_output)
+    modern = match is not None and tuple(map(int, match.groups())) >= (2, 36)
+    # Older Git needs an explicitly empty override instead of a Boolean.
+    value = "false" if modern else ""
+    prefix = ["-c", f"core.fsmonitor={value}"]
+    preflight_error = (
+        "Git inventory could not verify the command-scoped core.fsmonitor override. "
+        "Check the Git executable and repository configuration, or use a current Git release."
     )
-    if configured:
-        raise InstructionContractValidationError(
-            "Safe Git inventory requires Git detected as >=2.36 or an unconfigured "
-            "core.fsmonitor setting for the validation root."
+    try:
+        configured = run_bounded_git(
+            repo_root, [*prefix, "config", "-z", "--get", "core.fsmonitor"]
         )
-    return []
+    except InstructionContractValidationError as error:
+        raise InstructionContractValidationError(preflight_error) from error
+
+    # Preserve the distinction between a present empty value and no value.
+    if configured != value.encode("ascii") + b"\0":
+        raise InstructionContractValidationError(preflight_error)
+    return prefix
 
 
 def tracked_claude_local_memory(
