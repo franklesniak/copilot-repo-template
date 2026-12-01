@@ -2185,8 +2185,8 @@ def test_upstream_style_guide_provenance_relation_and_pruning(
         ),
         "terraform": (
             "franklesniak/TerraformStyleGuide",
-            "71202772d69689ffc0336bd3532e711b27e633bf",
-            "e81f68e38b49eebdb9669eb406c918f64f0e35fd",
+            "757059637ad94854c31d64eca35436a0c36c9a1c",
+            "df24a7ec737ee085e8880d55a0e7fc7cfaaf8489",
         ),
     }
     for language, tokens in expected_tokens.items():

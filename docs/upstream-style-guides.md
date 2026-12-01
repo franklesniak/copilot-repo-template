@@ -25,10 +25,10 @@ Template maintainers refresh these snapshots. Downstream owners normally review 
 ## Terraform
 
 - **Source repository:** [franklesniak/TerraformStyleGuide](https://github.com/franklesniak/TerraformStyleGuide).
-- **Source commit:** `71202772d69689ffc0336bd3532e711b27e633bf`.
-- **Imported consumer path:** [`terraform.instructions.md`](https://github.com/franklesniak/TerraformStyleGuide/blob/71202772d69689ffc0336bd3532e711b27e633bf/terraform.instructions.md).
-- **Imported consumer Git blob:** `e81f68e38b49eebdb9669eb406c918f64f0e35fd`.
-- **Generated status:** Upstream generates the consumer from normative `STYLE_GUIDE.md`; see its [source-ownership instructions](https://github.com/franklesniak/TerraformStyleGuide/blob/71202772d69689ffc0336bd3532e711b27e633bf/AGENTS.md).
+- **Source commit:** `757059637ad94854c31d64eca35436a0c36c9a1c`.
+- **Imported consumer path:** [`terraform.instructions.md`](https://github.com/franklesniak/TerraformStyleGuide/blob/757059637ad94854c31d64eca35436a0c36c9a1c/terraform.instructions.md).
+- **Imported consumer Git blob:** `df24a7ec737ee085e8880d55a0e7fc7cfaaf8489`.
+- **Generated status:** Upstream generates the consumer from normative `STYLE_GUIDE.md`; see its [source-ownership instructions](https://github.com/franklesniak/TerraformStyleGuide/blob/757059637ad94854c31d64eca35436a0c36c9a1c/AGENTS.md).
 - **Destination:** [`.github/instructions/terraform.instructions.md`](../.github/instructions/terraform.instructions.md).
 - **Deliberate local content differences:** None at import. The destination is a protected vendored snapshot, not a locally generated file.
 
