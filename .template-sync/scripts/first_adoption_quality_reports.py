@@ -500,7 +500,7 @@ def run_capture(
     env: Mapping[str, str] | None = None,
     input: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """Run a command and return both streams as display text."""
+    """Return escaped child streams for display. Use raw bytes for structured decoding."""
     result = _run_capture_bytes(command, repo_root, env=env, input=input)
     return subprocess.CompletedProcess(
         result.args,
@@ -2488,7 +2488,7 @@ try {
         structured_stdout = output.decode("utf-8") if isinstance(output, bytes) else output
         result_data = json.loads(structured_stdout)
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
-        diagnostic = _display_capture_text(result.stderr).strip()
+        diagnostic = _display_capture_text(result.stderr or "").strip()
         if result.returncode != 0:
             diagnostic = (
                 diagnostic

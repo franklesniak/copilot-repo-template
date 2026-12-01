@@ -5,7 +5,6 @@ from __future__ import annotations
 import importlib
 import io
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -456,10 +455,14 @@ def test_capture_renders_diagnostics_and_preserves_native_stdin(tmp_path: Path) 
         (sys.executable, "-c", child, stdout.hex(), stderr.hex()), tmp_path, input=stdin
     )
 
-    wire_hex = stdin.replace("\n", os.linesep).encode("utf-8").hex()
+    expected_stdin = (
+        b"caf\xc3\xa9\r\nsecond\r\r\nthird\rfourth"
+        if sys.platform == "win32"
+        else b"caf\xc3\xa9\nsecond\r\nthird\rfourth"
+    )
     assert result.returncode == 7
     visible = r"\x84\x94\x81"
-    assert result.stdout == f"{wire_hex}\nentrée {visible}\nnext\nlast"
+    assert result.stdout == f"{expected_stdin.hex()}\nentrée {visible}\nnext\nlast"
     assert result.stderr == f"avant {visible} après\n"
 
 
@@ -509,6 +512,41 @@ def test_git_capture_preserves_machine_record_bytes(tmp_path: Path, monkeypatch:
     args = ("ls-files", "-z")
     assert quality_reports.git_capture_bytes(tmp_path, args) == raw_record
     assert quality_reports.git_capture(tmp_path, args) == record
+
+
+def test_git_text_capture_rejects_non_utf8_records(tmp_path: Path, monkeypatch: Any) -> None:
+    """Malformed input fails before the machine record reaches a text consumer."""
+    _patch_report_child(monkeypatch, "git", stdout=b"notes/\xff.md\0")
+    with pytest.raises(
+        quality_reports.FirstAdoptionQualityError, match="not valid UTF-8"
+    ) as caught:
+        quality_reports.git_capture(tmp_path, ("ls-files", "-z"))
+    assert isinstance(caught.value.__cause__, UnicodeDecodeError)
+
+
+@pytest.mark.parametrize("stream", ["stderr", "stdout"])
+def test_git_capture_preserves_failed_child_diagnostics(
+    tmp_path: Path, monkeypatch: Any, stream: str
+) -> None:
+    """A failed command prefers stderr and accepts stdout as its diagnostic fallback."""
+    diagnostic = b"child diagnostic \x84"
+    stdout = diagnostic if stream == "stdout" else b"secondary diagnostic"
+    stderr = diagnostic if stream == "stderr" else b""
+    _patch_report_child(monkeypatch, "git", stdout=stdout, stderr=stderr, status=1)
+    with pytest.raises(quality_reports.FirstAdoptionQualityError) as caught:
+        quality_reports.git_capture_bytes(tmp_path, ("ls-files", "-z"))
+    assert str(caught.value) == r"Unable to inspect repository with git: child diagnostic \x84"
+
+
+def test_git_capture_reports_launch_failure(tmp_path: Path, monkeypatch: Any) -> None:
+    """An unavailable Git child reaches the existing domain error boundary."""
+
+    def unavailable(*args: object, **kwargs: object) -> None:
+        raise FileNotFoundError("synthetic Git launcher unavailable")
+
+    monkeypatch.setattr(quality_reports.subprocess, "run", unavailable)
+    with pytest.raises(quality_reports.FirstAdoptionQualityError, match="Unable to run.*git"):
+        quality_reports.git_capture_bytes(tmp_path, ("ls-files", "-z"))
 
 
 def test_markdownlint_output_parser_records_rule_and_file_counts() -> None:
@@ -1254,7 +1292,7 @@ def test_powershell_report_non_json_stdout_is_fatal(
         input: str | None = None,
     ) -> subprocess.CompletedProcess[str]:
         del env, input, repo_root
-        return subprocess.CompletedProcess(command, 0, stdout="not json", stderr="")
+        return subprocess.CompletedProcess(command, 0, stdout="not json")
 
     with pytest.raises(quality_reports.FirstAdoptionQualityError, match="non-JSON"):
         quality_reports.build_powershell_report(tmp_path, runner=fake_runner)
