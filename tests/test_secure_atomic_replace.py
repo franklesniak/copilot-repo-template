@@ -1140,13 +1140,21 @@ def test_recovery_after_interrupted_prepublication_cleanup(
         with pytest.raises(expected_error) as result:
             publication.publish_file(verified_test_root, "report.txt", b"complete")
     assert stage_name is not None
-    assert isinstance(result.value.__cause__, OSError)
-    assert result.value.__cause__.errno == errno.ENOSPC
+    cause = result.value.__cause__
+    assert isinstance(cause, OSError)
+    assert cause.errno == errno.ENOSPC
     if isinstance(result.value, publication.PublicationUncertain):
         assert result.value.publication_may_have_occurred is False
         assert result.value.staging_name == stage_name
+        diagnostic = f"Staging cleanup requires attention: {stage_name}: OSError: "
+        assert any(
+            note.startswith(diagnostic) and note.endswith("cleanup synchronization failed")
+            for note in getattr(cause, "__notes__", [])
+        )
     else:
-        assert any(stage_name in note for note in result.value.__notes__)
+        assert f"Reconcile the private stage before cleanup: {stage_name}" in getattr(
+            result.value, "__notes__", []
+        )
     stage = tmp_path / stage_name
     target = tmp_path / "report.txt"
     assert not target.exists()

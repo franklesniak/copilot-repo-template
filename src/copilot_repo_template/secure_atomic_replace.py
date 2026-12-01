@@ -592,9 +592,10 @@ def publish_file(
     or cleanup needs reconciliation. Its cause retains the initiating error.
     The exception's publication flag describes the outcome observed in this call.
     Subsequent recovery classifies the stage and destination independently.
-    An interruption while cleaning up after a prepublication failure retains
-    its type, with the initiating error as its cause and the staging name in
-    its exception notes for recovery.
+    If cleanup after a prepublication failure raises a KeyboardInterrupt or
+    another BaseException outside Exception, the interruption retains its
+    original type. Its cause is the initiating error and its own exception
+    notes identify the staging name.
     """
     published_staging: str | None = None
     cleanup_staging: str | None = None
@@ -743,8 +744,9 @@ def recover_staging(root_fd: int, target: str, staging_name: str) -> RecoverySta
     The ext4 UUID-derived token checks consistency across device renumbering.
     A matching token can also occur on a clone. The caller verifies the
     original filesystem and root independently. A changed token or ambiguous
-    stage requires separate inspection before any cleanup. A missing or
-    unverified receipt leaves its stage available for inspection.
+    stage requires separate inspection before any cleanup. If the transaction
+    receipt inside the supplied stage is missing or cannot be verified,
+    recovery raises before deleting any stage entries.
     NO_STAGE confirms synchronized stage absence. For that result or an
     unverifiable stage, determine the destination outcome independently.
     PUBLISHED verifies recorded identity, content, and link count. Recovery
