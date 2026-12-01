@@ -6436,14 +6436,67 @@ def test_git_inventory_legacy_fsmonitor_gate(
 @pytest.mark.parametrize(
     ("version", "value"), [(b"unrecognized", ""), (b"git version 2.36.0", "false")]
 )
-@pytest.mark.parametrize("reply", [None, b"", b"unexpected\0", b"false\0\0"])
+@pytest.mark.parametrize(
+    "failure",
+    ["error", "missing", "unexpected", "extra-null", "wrong-mode", "unterminated", "newline"],
+)
 def test_git_inventory_failed_preflight_stops_before_index(
-    tmp_path: Path, monkeypatch: Any, version: bytes, value: str, reply: bytes | None
+    tmp_path: Path, monkeypatch: Any, version: bytes, value: str, failure: str
 ) -> None:
     """Missing, incorrect, or unreadable raw configuration stops all inventory."""
     validator = _git_inventory_module(monkeypatch)
     (tmp_path / ".git").mkdir()
     query = ["-c", f"core.fsmonitor={value}", "config", "-z", "--get", "core.fsmonitor"]
+    calls: list[list[str]] = []
+    replies = {
+        "missing": b"",
+        "unexpected": b"unexpected\0",
+        "extra-null": value.encode("ascii") + b"\0\0",
+        "wrong-mode": b"\0" if value == "false" else b"false\0",
+        "unterminated": b"false",
+        "newline": b"false\n",
+    }
+
+    def runner(root: Path, args: list[str], **kwargs: Any) -> bytes:
+        assert root == tmp_path
+        calls.append(args)
+        if args == ["--version"]:
+            return version
+        assert args == query
+        assert kwargs == {"include_stderr_diagnostic": False}
+        if failure == "error":
+            raise validator.InstructionContractValidationError("synthetic config read failure")
+        return replies[failure]
+
+    monkeypatch.setattr(validator, "run_bounded_git", runner)
+    with pytest.raises(
+        validator.InstructionContractValidationError,
+        match=r"verify the command-scoped core\.fsmonitor override.*current Git release",
+    ) as caught:
+        validator.tracked_claude_local_memory(tmp_path)
+    assert calls == [["--version"], query]
+    if failure == "error":
+        assert str(caught.value).endswith("synthetic config read failure")
+
+
+@pytest.mark.parametrize(
+    ("version", "expected_value", "raw_config"),
+    [
+        (b"git version 2.35.9", "", b"\0"),
+        (b"git version 2.36", "false", b"false\0"),
+        (b"git version 3.0.0", "false", b"false\0"),
+        (b"git version 2.56.1.windows.2", "false", b"false\0"),
+        (b"git version 2.39.5 (Apple Git-154)", "false", b"false\0"),
+        (b"git version 2.36rc0", "", b"\0"),
+    ],
+)
+def test_git_inventory_version_selection_at_boundary(
+    tmp_path: Path, monkeypatch: Any, version: bytes, expected_value: str, raw_config: bytes
+) -> None:
+    """Pin override selection for the boundary, release families, and vendor versions."""
+    validator = _git_inventory_module(monkeypatch)
+    expected = ["-c", f"core.fsmonitor={expected_value}"]
+    query = [*expected, "config", "-z", "--get", "core.fsmonitor"]
     calls: list[list[str]] = []
 
     def runner(root: Path, args: list[str], **kwargs: Any) -> bytes:
@@ -6452,17 +6505,43 @@ def test_git_inventory_failed_preflight_stops_before_index(
         if args == ["--version"]:
             return version
         assert args == query
-        if reply is None:
-            raise validator.InstructionContractValidationError("synthetic config read failure")
-        return reply
+        assert kwargs == {"include_stderr_diagnostic": False}
+        return raw_config
 
     monkeypatch.setattr(validator, "run_bounded_git", runner)
+    assert validator.git_inventory_safe_prefix(tmp_path) == expected
+    assert calls == [["--version"], query]
+
+
+def test_git_inventory_version_error_stops_before_preflight(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """An unavailable version query stops before configuration or index access."""
+    validator = _git_inventory_module(monkeypatch)
+    (tmp_path / ".git").mkdir()
+
+    def runner(root: Path, args: list[str], **_kwargs: Any) -> bytes:
+        assert root == tmp_path
+        assert args == ["--version"]
+        raise validator.InstructionContractValidationError("synthetic version query failure")
+
+    monkeypatch.setattr(validator, "run_bounded_git", runner)
+    with pytest.raises(validator.InstructionContractValidationError, match="version query failure"):
+        validator.tracked_claude_local_memory(tmp_path)
+
+
+def test_git_inventory_preflight_error_can_omit_raw_stderr(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """A failed Git configuration operation can expose its exit code without stderr."""
+    validator = _git_inventory_module(monkeypatch)
     with pytest.raises(
         validator.InstructionContractValidationError,
-        match=r"verify the command-scoped core\.fsmonitor override.*current Git release",
+        match=r"^Git inventory failed with exit code [1-9][0-9]*\.$",
     ):
-        validator.tracked_claude_local_memory(tmp_path)
-    assert calls == [["--version"], query]
+        validator.run_bounded_git(
+            tmp_path, ["config", "--invalid-preflight-test-option"], include_stderr_diagnostic=False
+        )
 
 
 @pytest.mark.parametrize(

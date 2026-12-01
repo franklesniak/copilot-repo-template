@@ -1582,7 +1582,11 @@ def os_error_diagnostic(error: OSError) -> str:
 
 
 def run_bounded_git(
-    repo_root: Path, arguments: list[str], *, allowed_returncodes: tuple[int, ...] = (0,)
+    repo_root: Path,
+    arguments: list[str],
+    *,
+    allowed_returncodes: tuple[int, ...] = (0,),
+    include_stderr_diagnostic: bool = True,
 ) -> bytes:
     """Run one shell-free Git query with bounded captured output."""
     try:
@@ -1672,15 +1676,16 @@ def run_bounded_git(
             "Git inventory output exceeded the one-mebibyte per-stream limit."
         )
     if process.returncode not in allowed_returncodes:
-        try:
-            detail = bytes(stderr).decode("utf-8", errors="strict").strip()
-        except UnicodeDecodeError as error:
-            raise InstructionContractValidationError(
-                "Git inventory failed and emitted non-UTF-8 diagnostics."
-            ) from error
-        if detail:
-            detail = detail.splitlines()[-1][:500]
-            raise InstructionContractValidationError(f"Git inventory failed: {detail}")
+        if include_stderr_diagnostic:
+            try:
+                detail = bytes(stderr).decode("utf-8", errors="strict").strip()
+            except UnicodeDecodeError as error:
+                raise InstructionContractValidationError(
+                    "Git inventory failed and emitted non-UTF-8 diagnostics."
+                ) from error
+            if detail:
+                detail = detail.splitlines()[-1][:500]
+                raise InstructionContractValidationError(f"Git inventory failed: {detail}")
         raise InstructionContractValidationError(
             f"Git inventory failed with exit code {process.returncode}."
         )
@@ -1711,10 +1716,12 @@ def git_inventory_safe_prefix(repo_root: Path) -> list[str]:
     )
     try:
         configured = run_bounded_git(
-            repo_root, [*prefix, "config", "-z", "--get", "core.fsmonitor"]
+            repo_root,
+            [*prefix, "config", "-z", "--get", "core.fsmonitor"],
+            include_stderr_diagnostic=False,
         )
     except InstructionContractValidationError as error:
-        raise InstructionContractValidationError(preflight_error) from error
+        raise InstructionContractValidationError(f"{preflight_error} {error}") from error
 
     # Preserve the distinction between a present empty value and no value.
     if configured != value.encode("ascii") + b"\0":
