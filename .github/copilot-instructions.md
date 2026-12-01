@@ -1,7 +1,7 @@
 <!-- markdownlint-disable MD013 -->
 # Repository Copilot Instructions (Repo-Wide Constitution)
 
-**Version:** 1.6.20261201.0
+**Version:** 1.6.20261201.1
 
 ## Metadata
 
@@ -187,10 +187,12 @@ This repository includes an optional pre-commit fix-preview workflow (`.github/w
 **How it works:**
 
 - Triggers only on `push` events to `copilot/**` branches
-- Only runs when the pusher is `copilot-swe-agent[bot]`; this filter scopes the feature and is not a trust boundary
+- Only runs when `github.actor` is `Copilot`, the actor login of the Copilot coding agent (its Git author name `copilot-swe-agent[bot]` never matches); this filter scopes the feature and is not a trust boundary
 - Configures the capture code to reject tracked patches over 8 MiB and status output over 1 MiB, and retains the untrusted preview with run/head information for three days
 - Lists untracked outputs separately; reproduce those outputs locally instead of assuming the patch includes them
 - Retains the native pre-commit exit and reports hook failure after capturing the preview
+
+On GitHub.com, `Copilot` is the actor recorded in the inspected push runs. On a rerun, `github.actor` still identifies the original event actor, and `github.triggering_actor` identifies the rerun initiator. The Git author field is separate. When repository settings require workflow approval, a user with write access reviews the pending run and approves it separately.
 
 **Important notes:**
 

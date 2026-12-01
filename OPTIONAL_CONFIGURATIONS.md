@@ -3055,7 +3055,7 @@ The template includes an optional workflow that automatically runs pre-commit ho
 
 This workflow:
 
-- Triggers only on `copilot/**` branches when pushed by `copilot-swe-agent[bot]`
+- Triggers on pushes to `copilot/**`. The preview job checks `github.actor == 'Copilot'` on GitHub.com. The condition uses the original event actor on a rerun. Git records `copilot-swe-agent[bot]` as the author name in the observed runs, and GitHub records the rerun initiator separately.
 - Runs pre-commit hooks with auto-fix enabled
 - Uses read-only permissions and does not persist checkout credentials into candidate hook execution
 - Configures capture checks for an 8 MiB tracked-file patch and 1 MiB status output, with run/head information and three-day retention
@@ -3063,6 +3063,8 @@ This workflow:
 - Reports hook failure after generating the preview; an artifact is not evidence that validation passed
 
 Hooks and capture share a runner. A hook can affect later executable resolution or shared files, so the capture limits and provenance are candidate-produced checks, not independent guarantees against hostile hooks. Treat the artifact as untrusted proposed data. Review it or rerun pre-commit locally before applying changes. Do not feed it automatically to privileged automation. The ordinary aggregate pre-commit workflow remains the required gate for the final commit.
+
+GitHub requires approval by a user with repository write access by default for Copilot cloud agent pull-request workflows. Repositories can configure automatic execution. The actor condition selects the feature route, and the repository's approval and trust controls still apply.
 
 ### When to Keep This Workflow
 
