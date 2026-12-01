@@ -1105,36 +1105,49 @@ def test_prepublication_cleanup_retains_stage_name_and_initiating_error(
 
 @requires_linux
 @pytest.mark.parametrize("stage_removed", [False, True])
+@pytest.mark.parametrize("cleanup_interrupted", [False, True])
 def test_recovery_after_interrupted_prepublication_cleanup(
     tmp_path: Path,
     verified_test_root: int,
     monkeypatch: pytest.MonkeyPatch,
     stage_removed: bool,
+    cleanup_interrupted: bool,
 ) -> None:
-    failed_write = False
+    stage_name: str | None = None
 
     def write(fd: int, data: memoryview) -> int:
-        nonlocal failed_write
-        if _descriptor_path(fd).name == "payload":
-            failed_write = True
+        nonlocal stage_name
+        path = _descriptor_path(fd)
+        if path.name == "payload":
+            stage_name = path.parent.name
             raise OSError(errno.ENOSPC, "initial payload write error")
         return os.write(fd, data)
 
     def sync(fd: int) -> None:
         path = _descriptor_path(fd)
-        if failed_write and (
+        if stage_name is not None and (
             (stage_removed and path == tmp_path and not list(tmp_path.iterdir()))
             or (not stage_removed and path.parent == tmp_path and not (path / "payload").exists())
         ):
+            if cleanup_interrupted:
+                raise KeyboardInterrupt
             raise OSError(errno.EIO, "cleanup synchronization failed")
         os.fsync(fd)
 
+    expected_error = KeyboardInterrupt if cleanup_interrupted else publication.PublicationUncertain
     with monkeypatch.context() as context:
         context.setattr(publication, "os", _OsView(write=write, fsync=sync))
-        with pytest.raises(publication.PublicationUncertain) as result:
+        with pytest.raises(expected_error) as result:
             publication.publish_file(verified_test_root, "report.txt", b"complete")
-    assert result.value.publication_may_have_occurred is False
-    stage = tmp_path / result.value.staging_name
+    assert stage_name is not None
+    assert isinstance(result.value.__cause__, OSError)
+    assert result.value.__cause__.errno == errno.ENOSPC
+    if isinstance(result.value, publication.PublicationUncertain):
+        assert result.value.publication_may_have_occurred is False
+        assert result.value.staging_name == stage_name
+    else:
+        assert any(stage_name in note for note in result.value.__notes__)
+    stage = tmp_path / stage_name
     target = tmp_path / "report.txt"
     assert not target.exists()
     if stage_removed:
