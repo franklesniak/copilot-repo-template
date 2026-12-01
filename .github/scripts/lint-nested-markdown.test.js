@@ -259,12 +259,32 @@ test('CLI fails when the selected config contains syntax errors', (t) => {
     assert.ok(preferredResult.stderr.includes(preferred), preferredResult.stderr);
     assert.doesNotMatch(preferredResult.stdout, /Linting 1 specified file/);
 
+    fs.writeFileSync(preferred, '// The selected configuration has no object.\n');
+    const commentsOnlyResult = runCli(isolated, ['input.md']);
+    assert.equal(commentsOnlyResult.status, 1, commentsOnlyResult.stdout + commentsOnlyResult.stderr);
+    assert.match(commentsOnlyResult.stderr, /Could not parse config file/);
+    assert.ok(commentsOnlyResult.stderr.includes(preferred), commentsOnlyResult.stderr);
+
     fs.unlinkSync(preferred);
     fs.writeFileSync(fallback, '{ "default": }\n');
     const fallbackResult = runCli(isolated, ['input.md']);
     assert.equal(fallbackResult.status, 1, fallbackResult.stdout + fallbackResult.stderr);
     assert.match(fallbackResult.stderr, /Could not parse config file/);
     assert.ok(fallbackResult.stderr.includes(fallback), fallbackResult.stderr);
+});
+
+test('CLI requires a Git work tree only for automatic discovery', (t) => {
+    const isolated = makeIsolatedCliRepository(t, 'nested-markdown-without-git-');
+    writeFile(isolated.root, 'input.md', nestedDocument(1, '# Heading\n'));
+
+    const noGit = runCli(isolated);
+    assert.equal(noGit.status, 1, noGit.stdout + noGit.stderr);
+    assert.match(noGit.stderr, /Could not discover Markdown files in/);
+    assert.ok(noGit.stderr.includes(isolated.root), noGit.stderr);
+
+    const explicit = runCli(isolated, ['input.md']);
+    assert.equal(explicit.status, 0, explicit.stdout + explicit.stderr);
+    assert.match(explicit.stdout, /Total nested Markdown blocks found: 1/);
 });
 
 test('recursive extraction preserves nested Markdown fence depth', () => {
