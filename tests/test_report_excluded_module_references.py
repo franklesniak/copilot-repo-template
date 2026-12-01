@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import shutil
 import subprocess
 import sys
@@ -1178,3 +1179,36 @@ def test_reporter_definition_context_preserves_native_findings_and_embedded_yaml
         assert len(links) == 1, links
         assert f"{relative_path}:{line_number} |" in links[0]
         assert "templates/json/example.json" in links[0]
+
+
+def test_excluded_report_surfaces_yaml_compatibility_errors(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Job discovery and the required Dependabot check expose compatibility failures."""
+    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
+    reporter = importlib.import_module("report_excluded_module_references")
+    monkeypatch.setattr(reporter.yaml, "__version__", "unverified")
+    workflow = "workflow.yml"
+    (tmp_path / workflow).write_text("jobs: {<<: {review: {}}}\n", encoding="utf-8")
+    with pytest.raises(reporter.ReportError, match="(?s)workflow.yml.*unsupported PyYAML"):
+        reporter.workflow_jobs(tmp_path, workflow)
+    dependabot = ".github/dependabot.yml"
+    path = tmp_path / dependabot
+    path.parent.mkdir()
+    path.write_text("updates: [{<<: {package-ecosystem: npm}}]\n", encoding="utf-8")
+    state = reporter.ReportState(
+        "fixture",
+        frozenset({"markdown"}),
+        (),
+        frozenset(),
+        frozenset({"markdown"}),
+        (),
+        (),
+        (),
+        frozenset({dependabot}),
+        (dependabot,),
+    )
+    with pytest.raises(reporter.ReportError, match="(?s)dependabot.yml.*unsupported PyYAML"):
+        reporter.dependabot_findings(tmp_path, state)
+    path.write_text("[", encoding="utf-8")
+    assert reporter.dependabot_findings(tmp_path, state) == ()

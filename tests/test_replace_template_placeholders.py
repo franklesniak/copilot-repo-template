@@ -1952,7 +1952,7 @@ def test_native_placeholder_duplicate_yaml_guard(tmp_path: Path, source: str, mu
     script = _copy_standalone_placeholder_tool(tmp_path / "installed")
     if mutate:
         text = read_file(script)
-        guard = "return yaml_module.load(text, Loader=UniqueKeySafeLoader)"
+        guard = "return _load_yaml_with_merge_compatibility(text, yaml_module, UniqueKeySafeLoader)"
         assert text.count(guard) == 1
         write_file(script, text.replace(guard, "return yaml_module.safe_load(text)"))
     target = tmp_path / "target"
@@ -2374,3 +2374,22 @@ def test_placeholder_bootstrap_preserves_import_errors_and_clean_cli_failure(
     assert "REFERENCE_RETRIEVALS=[]" in mutant.stdout
     assert "Traceback" in mutant.stderr
     assert "https://schema.invalid/private" in mutant.stderr
+
+
+@pytest.mark.parametrize("reader", ["classification", "args"])
+def test_standalone_yaml_reader_marks_unverified_merge_runtime(
+    tmp_path: Path, monkeypatch: Any, reader: str
+) -> None:
+    """Both lazy readers keep literal keys and give an actionable version error."""
+    monkeypatch.setattr(yaml, "__version__", "unverified")
+    literal = write_file(tmp_path / "literal.yml", "key: {'<<': literal}\n")
+    merged = write_file(tmp_path / "merged.yml", "key: {<<: {label: ordinary}}\n")
+
+    def read(path: Path) -> object:
+        if reader == "classification":
+            return placeholder_helper.load_yaml_mapping(path, "operator.yml")
+        return placeholder_helper.load_yaml_args_file(path)
+
+    assert read(literal) == {"key": {"<<": "literal"}}
+    with pytest.raises(placeholder_helper.PlaceholderError, match="unsupported PyYAML"):
+        read(merged)

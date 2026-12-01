@@ -226,7 +226,7 @@ def test_standalone_duplicate_guard_and_restoration_mutant(tmp_path: Path, case:
 
     path = tmp_path / RUNTIME[1]
     original = path.read_text(encoding="utf-8")
-    guarded = "yaml.load(text, Loader=UniqueKeySafeLoader)"
+    guarded = "_load_yaml_with_merge_compatibility(text, yaml, UniqueKeySafeLoader)"
     assert original.count(guarded) == 1
     path.write_text(original.replace(guarded, "yaml.safe_load(text)"), encoding="utf-8")
     mutant = run_profile(tmp_path)
@@ -428,7 +428,7 @@ def test_materializer_args_loader_restoration_mutant(tmp_path: Path, file_format
     omitted = "[agent-instructions, github-actions]"
     if file_format == "yaml":
         text = f"included_modules: {retained}\nincluded_modules: {omitted}\n"
-        guarded = "yaml.load(text, Loader=UniqueKeySafeLoader)"
+        guarded = "_load_yaml_with_merge_compatibility(text, yaml, UniqueKeySafeLoader)"
         restored = "yaml.safe_load(text)"
     else:
         text = (
@@ -486,3 +486,72 @@ def test_caller_resolved_external_mapping_preserves_loading_and_guards(
         loader(source, marker_root)
     assert source.name in str(caught.value)
     assert str(tmp_path) not in str(caught.value)
+
+
+def test_merge_preserves_typed_keys_and_overridden_value_errors() -> None:
+    """Check distinct typed keys and diagnostics on overwritten values."""
+    result = support.parse_yaml_mapping(
+        "a: &a {1: number, '1': text}\nsettings: {<<: *a}\n", "policy.yml"
+    )
+    assert list(result["settings"].items()) == [(1, "number"), ("1", "text")]
+    with pytest.raises(support.TemplateSyncMaterializationError, match="!unknown") as caught:
+        support.parse_yaml_mapping(
+            "settings: {<<: [{label: final}, {label: !unknown ignored}]}\n", "policy.yml"
+        )
+    native = caught.value.__cause__
+    assert isinstance(native, yaml.constructor.ConstructorError)
+    assert native.problem_mark is not None
+    assert native.problem_mark.column == 40
+
+
+def test_merge_dependency_diagnostic_marks_abstract_graph_edge() -> None:
+    """Check the guard without giving recursive YAML to a loader."""
+
+    class Vertex:
+        def __init__(self, mark: Any) -> None:
+            self.start_mark = mark
+
+    first = yaml.error.Mark("fixture", 0, 0, 0, "", 0)
+    second = yaml.error.Mark("fixture", 0, 1, 1, "", 0)
+    owner, dependency = Vertex(first), Vertex(second)
+    reader = support._Yaml604MergeLoader()
+    reader._yaml = yaml
+    reader._merge_plans = {
+        owner: ([], [(dependency, first)]),
+        dependency: ([], [(owner, second)]),
+    }
+    with pytest.raises(
+        support.YamlMergeCompatibilityError, match="recursive YAML merges"
+    ) as caught:
+        reader._reject_recursive_merges()
+    assert isinstance(caught.value, yaml.constructor.ConstructorError)
+    assert caught.value.problem_mark is second
+
+
+@pytest.mark.parametrize("read_error", [OSError, KeyError])
+def test_unreadable_yaml_version_preserves_parse_error_precedence(
+    read_error: type[Exception],
+) -> None:
+    """One failed version read is an unknown runtime only for semantic merges."""
+
+    class UnreadableVersion:
+        reads = 0
+
+        def __getattr__(self, name: str) -> Any:
+            if name == "__version__":
+                self.reads += 1
+                raise read_error("unavailable")
+            return getattr(yaml, name)
+
+    module = UnreadableVersion()
+    load = support._load_yaml_with_merge_compatibility
+    assert load("key: {'<<': literal}", module, support.UniqueKeySafeLoader) == {
+        "key": {"<<": "literal"}
+    }
+    assert module.reads == 1
+    with pytest.raises(yaml.YAMLError, match="expected"):
+        load("[", module, support.UniqueKeySafeLoader)
+    assert module.reads == 2
+    with pytest.raises(support.YamlMergeCompatibilityError, match="PyYAML unknown"):
+        load("key: {<<: {name: plain}}", module, support.UniqueKeySafeLoader)
+    assert module.reads == 3

@@ -1580,7 +1580,7 @@ def test_host_report_duplicate_guard_removal_restores_false_no_tasks(
     script = _copy_installed_host_report(installed)
     support = installed / ".github/scripts/instruction_contract_support.py"
     source = support.read_text(encoding="utf-8")
-    guard = "yaml.load(text, Loader=UniqueKeySafeLoader)"
+    guard = "_load_yaml_with_merge_compatibility(text, yaml, UniqueKeySafeLoader)"
     assert source.count(guard) == 1
     support.write_text(source.replace(guard, "yaml.safe_load(text)"), encoding="utf-8")
     target = tmp_path / "target"
@@ -1614,3 +1614,21 @@ def test_host_report_preserves_marker_symlink_rejection(tmp_path: Path, escape: 
     (target / ".template-sync/marker.yml").symlink_to(destination)
     with pytest.raises(quality_reports.FirstAdoptionQualityError, match="escapes|regular file"):
         quality_reports.build_host_setup_report(target)
+
+
+def test_ci_yaml_reports_merge_compatibility_reason(tmp_path: Path, monkeypatch: Any) -> None:
+    """A compatibility refusal supplies its own reason to the operator."""
+    monkeypatch.setattr(quality_reports.yaml, "__version__", "unverified")
+    path = tmp_path / "workflow.yml"
+    path.write_text("jobs: {<<: {review: {}}}\n", encoding="utf-8")
+    document, notes = quality_reports.load_ci_yaml_mapping(
+        tmp_path, path.name, platform_name="GitHub"
+    )
+    assert document is None
+    assert len(notes) == 1
+    assert "unsupported PyYAML" in notes[0] and "manual review" in notes[0]
+    path.write_text("[", encoding="utf-8")
+    assert quality_reports.load_ci_yaml_mapping(tmp_path, path.name, platform_name="GitHub") == (
+        None,
+        ("GitHub: workflow.yml is not valid YAML; manual review is required.",),
+    )
