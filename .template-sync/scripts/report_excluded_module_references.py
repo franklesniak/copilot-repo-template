@@ -37,6 +37,7 @@ from template_sync_materialization_helpers import (  # noqa: E402
     PathRelation,
     ProtectedFileDecision,
     TemplateSyncMaterializationError,
+    YamlMergeCompatibilityError,
     collect_live_inline_block_spans,
     fence_context_for_path,
     git_present_paths,
@@ -48,6 +49,7 @@ from template_sync_materialization_helpers import (  # noqa: E402
     iter_safe_repository_files,
     live_inline_marker_lines,
     load_json_mapping,
+    load_permissive_yaml,
     load_validated_marker_decision_data,
     load_yaml_mapping,
     manifest_pattern_matches_path,
@@ -477,7 +479,9 @@ def load_yaml_file(repo_root: Path, relative_path: str) -> dict[str, object] | N
     if not path.is_file():
         return None
     try:
-        parsed: object = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
+        parsed: object = load_permissive_yaml(path.read_text(encoding="utf-8-sig"))
+    except YamlMergeCompatibilityError as error:
+        raise ReportError(f"Cannot verify {relative_path}: {error}") from error
     except (OSError, yaml.YAMLError):
         return None
     return cast(dict[str, object], parsed) if isinstance(parsed, dict) else None
