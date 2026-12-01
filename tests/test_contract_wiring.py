@@ -294,3 +294,33 @@ def test_excluded_parent_contract_does_not_require_missing_guide(
     fixtures._write_yaml(tmp_path, ".template-sync/marker.yml", fixtures._marker(modules))
     result = fixtures._run_validator(tmp_path, "--mode", "downstream", "--require-marker")
     assert result.returncode == (1 if retained else 0), result.stdout + result.stderr
+
+
+def test_temporary_yaml_fix_and_selectors_move_together() -> None:
+    """Check exact dev/hook selectors and both self-contained loader implementations."""
+    import tomllib
+
+    support = (ROOT / ".github/scripts/instruction_contract_support.py").read_text(encoding="utf-8")
+    standalone = (ROOT / ".github/scripts/replace-template-placeholders.py").read_text(
+        encoding="utf-8"
+    )
+    start = "# BEGIN TEMPORARY PYYAML 6.0.4 COMPATIBILITY"
+    end = "# END TEMPORARY PYYAML 6.0.4 COMPATIBILITY"
+    assert support.split(start)[1].split(end)[0] == standalone.split(start)[1].split(end)[0]
+    assert "_load_yaml_with_merge_compatibility(text, yaml, UniqueKeySafeLoader)" in support
+    assert "_load_yaml_with_merge_compatibility(text, yaml, yaml.SafeLoader)" in support
+    assert (
+        "_load_yaml_with_merge_compatibility(text, yaml_module, UniqueKeySafeLoader)" in standalone
+    )
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    dev = project["optional-dependencies"]["dev"]
+    assert [dep for dep in dev if dep.lower().startswith("pyyaml")] == ["PyYAML==6.0.4"]
+    config = read_yaml(".pre-commit-config.yaml")
+    for name in (
+        "validate-instruction-contracts-upstream",
+        "validate-instruction-contracts-downstream",
+    ):
+        dependencies = assert_hook(config, name)["additional_dependencies"]
+        assert [dep for dep in dependencies if dep.lower().startswith("pyyaml")] == [
+            "PyYAML==6.0.4"
+        ]
