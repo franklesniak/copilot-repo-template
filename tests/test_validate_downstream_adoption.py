@@ -847,6 +847,19 @@ TOKEN_OBLIGATION = {
 }
 
 
+def _token_frontmatter_rows(terminator: str) -> tuple[str, ...]:
+    """Put a repeated token in metadata, a fenced example, and live prose."""
+    return (
+        "---",
+        "note: retired dependency",
+        terminator,
+        "```text",
+        "retired dependency",
+        "```",
+        "retired dependency retired dependency",
+    )
+
+
 @pytest.mark.parametrize(
     ("rows", "mark_count", "newline", "expected_rows"),
     [
@@ -876,8 +889,10 @@ TOKEN_OBLIGATION = {
             "\r",
             (3,),
         ),
-        (("---", "note: retired dependency", "---", "retired dependency"), 1, "\n", (2, 4)),
-        (("---", "note: retired dependency", "...", "retired dependency"), 1, "\n", (2, 4)),
+        (_token_frontmatter_rows("---"), 0, "\n", (2, 7)),
+        (_token_frontmatter_rows("---"), 1, "\n", (2, 7)),
+        (_token_frontmatter_rows("..."), 0, "\n", (2, 7)),
+        (_token_frontmatter_rows("..."), 1, "\n", (2, 7)),
     ],
 )
 def test_protected_token_core_and_report_keep_physical_rows(
@@ -897,14 +912,27 @@ def test_protected_token_core_and_report_keep_physical_rows(
     )
 
     _write_common_downstream_repo(tmp_path)
-    contracts = _contracts()
-    contracts["protected_guide_reference_obligations"] = [TOKEN_OBLIGATION]
+    # Register an independent guide for required-anchor validation so an
+    # unrelated anchor cannot make the token report return a failure.
+    manifest = _manifest()
+    manifest["template_manifest"]["path_mappings"].append(
+        {"pattern": "GEMINI.md", "requires_all": ["agent-instructions"]}
+    )
+    _write_yaml(tmp_path, ".template-sync/manifest.yml", manifest)
+    _write_text(tmp_path, "GEMINI.md", "## Required fixture heading\n")
+    contracts = {
+        "instruction_contracts": [
+            {
+                "path": "GEMINI.md",
+                "requires_modules": ["agent-instructions"],
+                "required_headings": ["## Required fixture heading"],
+            }
+        ],
+        "protected_guide_reference_obligations": [TOKEN_OBLIGATION],
+    }
     _write_yaml(tmp_path, ".template-sync/instruction-contracts.yml", contracts)
     guide = tmp_path / "AGENTS.md"
-    original = (
-        "\ufeff" * mark_count
-        + newline.join((*rows, "## GitHub Plugin Usage", "Protected Instruction Files", ""))
-    ).encode("utf-8")
+    original = ("\ufeff" * mark_count + newline.join((*rows, ""))).encode("utf-8")
     guide.write_bytes(original)
     obligation = core.parse_protected_guide_reference_obligations(
         contracts, set(MODULE_DEFINITIONS)
@@ -935,11 +963,17 @@ def test_protected_token_core_and_report_keep_physical_rows(
     report = _run_validator(tmp_path, "--require-marker")
     assert report.returncode == 1, report.stdout + report.stderr
     prefix = "  - Protected guide reference requires owner review for excluded module(s): "
-    assert [line for line in report.stdout.splitlines() if line.startswith(prefix)] == [
+    expected_failures = [
         f"{prefix}AGENTS.md:{line}: retired-guide-token: prose-reference: retired dependency "
         "(target modules: azure-pipelines)"
         for line in expected_rows
     ]
+    assert [line for line in report.stdout.splitlines() if line.startswith(prefix)] == (
+        expected_failures
+    )
+    assert _section_entries(report.stdout, "Failures") == {
+        line.removeprefix("  - ") for line in expected_failures
+    }
     assert guide.read_bytes() == original
 
 
@@ -967,7 +1001,10 @@ def test_protected_token_bom_preserves_applicability_and_waiver(
     )
     _write_yaml(tmp_path, ".template-sync/instruction-contracts.yml", contracts)
     guide = tmp_path / "AGENTS.md"
-    original = b"\xef\xbb\xbfretired dependency\r\n\r\n## GitHub Plugin Usage\r\nProtected Instruction Files\r\n"
+    original = (
+        b"\xef\xbb\xbfretired dependency\r\n\r\n"
+        b"## GitHub Plugin Usage\r\nProtected Instruction Files\r\n"
+    )
     guide.write_bytes(original)
 
     result = _run_validator(tmp_path, "--require-marker")
