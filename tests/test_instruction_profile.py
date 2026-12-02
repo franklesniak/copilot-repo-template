@@ -2239,15 +2239,45 @@ def check_retained_protection(target: Path, relative: str, required: set[str]) -
     assert "Implied consent is not enough;" in paragraph, relative
 
 
+def check_missing_protected_path(
+    target: Path, relative: str, required: set[str], path: str
+) -> None:
+    """Remove one name, verify the targeted failure, and restore the input bytes."""
+    platform = target / relative
+    before = platform.read_bytes()
+    text = platform.read_text(encoding="utf-8")
+    section = protected_file_section(text)
+    name = f"`{path}`"
+    assert path in required
+    assert section.count(name) == 1
+    try:
+        broken = section.replace(name, "", 1)
+        write(target, relative, text.replace(section, broken, 1))
+        message = re.escape(f"{relative}: missing protected paths {path}")
+        with pytest.raises(AssertionError, match=f"(?m)^{message}$"):
+            check_retained_protection(target, relative, required)
+    finally:
+        platform.write_bytes(before)
+    assert platform.read_bytes() == before
+    check_retained_protection(target, relative, required)
+
+
 @pytest.mark.parametrize(
     ("excluded", "mode"),
     [
         (set(), "marker"),
         ({"github-actions"}, "marker"),
+        ({"agent-cursor"}, "marker"),
         ({"template-sync-support"}, "standalone"),
         ({"template-sync-support", "agent-codex"}, "standalone"),
     ],
-    ids=["marker", "marker-no-github-actions", "standalone", "standalone-no-codex"],
+    ids=[
+        "marker",
+        "marker-no-github-actions",
+        "marker-no-cursor",
+        "standalone",
+        "standalone-no-codex",
+    ],
 )
 def test_retained_agent_protection_lists(tmp_path: Path, excluded: set[str], mode: str) -> None:
     """Retained platform protection follows the adopted canonical list."""
@@ -2285,7 +2315,13 @@ def test_retained_agent_protection_lists(tmp_path: Path, excluded: set[str], mod
         if line.startswith("- ")
         for path in re.findall(r"`([^`]+)`", line)
     }
-    assert bool(required)
+    assert {
+        ".github/instruction-profile.yml",
+        ".github/instruction-contracts.yml",
+        "schemas/instruction-contracts.schema.json",
+        "schemas/instruction-profile.schema.json",
+    } <= required
+    assert sync_catalog in required
     assert (workflow_contract in required) == has_workflow_contract
     if mode == "standalone":
         required.discard(sync_catalog)
@@ -2296,21 +2332,10 @@ def test_retained_agent_protection_lists(tmp_path: Path, excluded: set[str], mod
         if not platform.is_file():
             continue
         check_retained_protection(target, relative, required)
-        if not has_workflow_contract:
-            continue
-        intact = platform.read_text(encoding="utf-8")
-        section = protected_file_section(intact)
-        assert section.count(f"`{workflow_contract}`") == 1
-        broken = section.replace(f"`{workflow_contract}`", "", 1)
-        try:
-            write(target, relative, intact.replace(section, broken, 1))
-            message = re.escape(f"{relative}: missing protected paths {workflow_contract}")
-            with pytest.raises(AssertionError, match=message):
-                check_retained_protection(target, relative, required)
-        finally:
-            write(target, relative, intact)
-        check_retained_protection(target, relative, required)
-
+        missing = workflow_contract if has_workflow_contract else ".github/instruction-profile.yml"
+        check_missing_protected_path(target, relative, required, missing)
+        if module == "agent-cursor" and mode == "marker":
+            check_missing_protected_path(target, relative, required, sync_catalog)
     if has_workflow_contract:
         workflow = subprocess.run(
             [
