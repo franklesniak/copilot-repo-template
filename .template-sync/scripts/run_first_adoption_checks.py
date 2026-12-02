@@ -491,7 +491,7 @@ def command_succeeds(
             stderr=subprocess.DEVNULL,
             timeout=timeout_seconds,
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except OSError, subprocess.TimeoutExpired:
         return False
     return result.returncode == 0
 
