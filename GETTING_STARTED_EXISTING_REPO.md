@@ -1492,6 +1492,7 @@ description: "Python coding standards for this repository"
 | --- | --- | --- |
 | `gitattributes.instructions.md` | `.gitattributes` rules for byte-exact text artifacts | All projects |
 | `docs.instructions.md` | Markdown/documentation standards | All projects |
+| `.github/instructions/javascript.instructions.md` | Node.js repository check scripts and their tests | Projects retaining both Markdown and agent instructions |
 | `python.instructions.md` | Python coding standards | Python projects |
 | `powershell.instructions.md` | PowerShell coding standards | PowerShell projects |
 | `terraform.instructions.md` | Terraform coding standards | Terraform/IaC projects |
