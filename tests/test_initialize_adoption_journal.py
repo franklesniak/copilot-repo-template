@@ -117,7 +117,7 @@ def test_symlinked_journal_path_is_rejected(tmp_path: Path) -> None:
     journal = tmp_path / "_ADOPTION-DIFFICULTIES.md"
     try:
         journal.symlink_to(target)
-    except (OSError, NotImplementedError):
+    except OSError, NotImplementedError:
         pytest.skip("Filesystem does not support symlink creation")
 
     with pytest.raises(initialize_adoption_journal.AdoptionJournalError):

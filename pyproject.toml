@@ -22,7 +22,7 @@ readme = "README.md"
 # Check https://devguide.python.org/versions/ for current version status.
 # Keep this range, classifiers, Black targets, mypy's lowest-supported version,
 # and the CI matrix aligned when upstream support changes.
-requires-python = ">=3.13,<3.15"
+requires-python = ">=3.14,<3.16"
 license = "MIT"
 authors = [
     { name = "Frank Lesniak" }
@@ -31,8 +31,8 @@ keywords = ["template", "copilot", "github"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
 ]
 
 # Runtime dependencies
@@ -77,12 +77,12 @@ where = ["src"]
 line-length = 100
 # Keep this explicit and aligned with the active Python support window
 # to avoid formatter/runtime mismatches and stale syntax allowances.
-target-version = ["py313", "py314"]
+target-version = ["py314", "py315"]
 
 [tool.mypy]
 # Check against the lowest supported Python line so type checks stay compatible
 # across the support window. mypy uses a dotted version string.
-python_version = "3.13"
+python_version = "3.14"
 mypy_path = "$MYPY_CONFIG_FILE_DIR/src,$MYPY_CONFIG_FILE_DIR/.template-sync/scripts,$MYPY_CONFIG_FILE_DIR/.github/scripts"
 explicit_package_bases = true
 warn_return_any = true
