@@ -742,7 +742,7 @@ def test_guard_removal_is_detected_by_negative_oracle(tmp_path: Path) -> None:
         ("runs-on: ubuntu-latest", "runs-on: self-hosted"),
         ("runs-on: ubuntu-latest", "runs-on: ubuntu-latest\n    container: attacker/image"),
         ("actions/checkout@", "attacker/checkout@"),
-        ("python-version: '3.13'", "python-version: '2.7'"),
+        ("python-version: '3.14'", "python-version: '2.7'"),
     ],
 )
 def test_execution_surface_substitution_fails(tmp_path: Path, before: str, after: str) -> None:

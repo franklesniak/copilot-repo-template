@@ -194,7 +194,7 @@ def collect_empty_directory_trees(repo_root: Path) -> tuple[str, ...]:
             if child.is_dir():
                 try:
                     child.resolve().relative_to(root)
-                except (OSError, ValueError):
+                except OSError, ValueError:
                     has_entry = True
                     all_children_empty = False
                     continue
