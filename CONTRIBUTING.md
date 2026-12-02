@@ -22,11 +22,11 @@ Thank you for your interest in contributing. This document describes the retaine
 <!-- template-sync: begin python-reference-only -->
 ## Python Version Requirements
 
-Contributors and maintainers working with Python project code must use a Python version that is **currently receiving bugfixes** from the Python core team. This template currently supports Python 3.13 and 3.14.
+Contributors and maintainers working with Python project code must use a Python version that is **currently receiving bugfixes** from the Python core team. This template currently supports Python 3.14 and 3.15.
 
 This project requires a Python version that is currently in "bugfix" status according to the Python core team. See the [Python Developer's Guide - Versions](https://devguide.python.org/versions/) page for current version status.
 
-As of May 2026, this repository's active Python support window is Python 3.13 through Python 3.14. The root `pyproject.toml`, Python CI matrix, Black target versions, and contributor guidance should move together when the upstream bugfix window changes.
+As of November 2026, this repository's active Python support window is Python 3.14 through Python 3.15. The root `pyproject.toml`, Python CI matrix, Black target versions, and contributor guidance should move together when the upstream bugfix window changes.
 
 Check the [Python Developer's Guide - Versions](https://devguide.python.org/versions/) page annually, typically around October when new Python versions are released. See [Reviewing Python Version Requirements](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/TEMPLATE_MAINTENANCE.md#reviewing-python-version-requirements) for the maintainer checklist of files to update in sync.
 
@@ -265,6 +265,9 @@ CI is a safety net, not a substitute for local checks.
 
 This repository includes coding standards for retained languages and data file formats:
 
+<!-- template-sync: begin markdown-reference-only -->
+- **JavaScript:** When agent instructions are retained, apply `.github/instructions/javascript.instructions.md` in code review and use script-specific `node:test` cases to verify the behavior under review.
+<!-- template-sync: end markdown-reference-only -->
 - **Markdown/Documentation:** [`.github/instructions/docs.instructions.md`](.github/instructions/docs.instructions.md)
 - **PowerShell:** [`.github/instructions/powershell.instructions.md`](.github/instructions/powershell.instructions.md)
 - **Git attributes:** [`.github/instructions/gitattributes.instructions.md`](.github/instructions/gitattributes.instructions.md)
@@ -281,7 +284,7 @@ This repository includes coding standards for retained languages and data file f
 - **YAML:** [`.github/instructions/yaml.instructions.md`](.github/instructions/yaml.instructions.md)
 <!-- template-sync: end yaml-reference-only -->
 
-These standards apply to all contributions in the retained file families and are enforced by the repository's pre-commit hooks and CI workflows.
+These standards apply to contributions in the retained file families. Pre-commit hooks and CI workflows check the requirements for which the repository has automated checks.
 
 ### Template Taxonomy Updates
 

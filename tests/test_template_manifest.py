@@ -329,13 +329,14 @@ CLAUDE_HOOK_TERRAFORM_TOKENS = (
 )
 REFERENCE_ONLY_INLINE_BLOCK_COUNTS = {
     "markdown-reference-only": {
-        "CONTRIBUTING.md": 2,
-        ".github/copilot-instructions.md": 2,
-        ".cursor/rules/repository-instructions.mdc": 3,
-        ".hermes.md": 3,
-        "AGENTS.md": 3,
-        "CLAUDE.md": 3,
-        "GEMINI.md": 3,
+        "CONTRIBUTING.md": 3,
+        ".github/copilot-instructions.md": 3,
+        ".cursor/rules/repository-instructions.mdc": 4,
+        ".hermes.md": 4,
+        "AGENTS.md": 4,
+        "CLAUDE.md": 4,
+        "GEMINI.md": 4,
+        "README.md": 1,
     },
     "powershell-reference-only": {
         ".github/copilot-instructions.md": 3,
@@ -523,6 +524,7 @@ REFERENCE_ONLY_FORBIDDEN_ENTRY_POINT_TOKENS = {
     "markdown-reference-only": (
         "Documentation Writing Style",
         "docs.instructions.md",
+        "javascript.instructions.md",
         "npm run lint:md",
     ),
     "powershell-reference-only": (
@@ -3379,6 +3381,54 @@ def test_reference_only_pruning_removes_entry_point_optional_stack_references() 
             stripped_text = _strip_reference_only_inline_blocks(relative_path, marker_name)
             for forbidden_token in forbidden_tokens:
                 assert forbidden_token not in stripped_text, f"{relative_path}: {forbidden_token}"
+
+
+@pytest.mark.parametrize("retain_markdown", [False, True])
+@pytest.mark.parametrize("retain_agent_instructions", [False, True])
+def test_javascript_guide_and_modular_references_follow_module_selection(
+    retain_markdown: bool,
+    retain_agent_instructions: bool,
+) -> None:
+    """Own the guide jointly and keep only valid conditional references."""
+    guide_path = ".github/instructions/javascript.instructions.md"
+    assert (REPO_ROOT / guide_path).is_file()
+    mapping = _path_mapping_by_pattern()[guide_path]
+    assert _relation_modules(mapping, "requires_all") == ("markdown", "agent-instructions")
+    assert not _relation_modules(mapping, "requires_any")
+
+    included_modules = {"baseline"}
+    if retain_markdown:
+        included_modules.add("markdown")
+    if retain_agent_instructions:
+        included_modules.update(
+            {
+                "agent-instructions",
+                "agent-claude",
+                "agent-codex",
+                "agent-cursor",
+                "agent-gemini",
+                "agent-hermes",
+            }
+        )
+    state = _excluded_module_report_state(included_modules)
+    guide_relation = selected_relation_for_path(guide_path, state.mappings)
+    assert guide_relation is not None
+    assert guide_relation.is_retained_by(included_modules) is (
+        retain_markdown and retain_agent_instructions
+    )
+
+    entry_points = (".github/copilot-instructions.md", *PROTECTED_ENTRY_POINT_REFERENCE_PATHS)
+    for relative_path in (*entry_points, "README.md", "CONTRIBUTING.md"):
+        relation = selected_relation_for_path(relative_path, state.mappings)
+        assert relation is not None
+        if not relation.is_retained_by(included_modules):
+            assert relative_path in entry_points and not retain_agent_instructions
+            continue
+        text = _strip_inline_blocks_for_modules(relative_path, included_modules)
+        assert text.count(guide_path) == int(retain_markdown), relative_path
+        if relative_path not in entry_points and retain_markdown:
+            assert f"`{guide_path}`" in text, relative_path
+            assert "When agent instructions are retained" in text, relative_path
 
 
 def test_reference_only_pruning_preserves_platform_protocol_headings() -> None:
