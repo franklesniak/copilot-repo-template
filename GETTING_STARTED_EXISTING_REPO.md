@@ -159,7 +159,7 @@ The tools you need depend on which features you plan to adopt:
 git --version
 
 # Check Python version (if adopting Python features or pre-commit)
-# Python 3.13 or 3.14 is required by this template's pre-commit hooks and CI workflows
+# Python 3.14 or 3.15 is required by this template's pre-commit hooks and CI workflows
 python --version
 
 # Check pip version (if adopting Python features or pre-commit)
@@ -176,7 +176,7 @@ node --version
 git --version
 
 # Check Python version (if adopting Python features or pre-commit)
-# Python 3.13 or 3.14 is required by this template's pre-commit hooks and CI workflows
+# Python 3.14 or 3.15 is required by this template's pre-commit hooks and CI workflows
 python3 --version
 
 # Check pip version (if adopting Python features or pre-commit)
@@ -1492,6 +1492,7 @@ description: "Python coding standards for this repository"
 | --- | --- | --- |
 | `gitattributes.instructions.md` | `.gitattributes` rules for byte-exact text artifacts | All projects |
 | `docs.instructions.md` | Markdown/documentation standards | All projects |
+| `.github/instructions/javascript.instructions.md` | Node.js repository check scripts and their tests | Projects retaining both Markdown and agent instructions |
 | `python.instructions.md` | Python coding standards | Python projects |
 | `powershell.instructions.md` | PowerShell coding standards | PowerShell projects |
 | `terraform.instructions.md` | Terraform coding standards | Terraform/IaC projects |
@@ -1671,7 +1672,7 @@ Pre-commit hooks run automated checks before each commit, catching issues early 
 
 **Prerequisites:**
 
-- Python installed (3.13 or 3.14)
+- Python installed (3.14 or 3.15)
 - pre-commit installed (see installation steps below; pipx installs make `pre-commit` available via PATH, pip installs require module invocation)
 - HashiCorp Terraform and TFLint installed if you keep the Terraform hooks
 
@@ -2742,7 +2743,7 @@ Instead, update your existing README to document any new development requirement
 ### Prerequisites
 
 - Node.js 22+ (for markdown linting)
-- Python 3.13 or 3.14 (for pre-commit hooks)
+- Python 3.14 or 3.15 (for pre-commit hooks)
 - PowerShell (for PSScriptAnalyzer)
 
 ### Setup
