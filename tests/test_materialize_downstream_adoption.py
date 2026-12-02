@@ -2467,17 +2467,22 @@ def test_materialized_no_baseline_profile_rejects_removed_json_baseline_guards(
 
 
 @pytest.mark.upstream_template_only
-@pytest.mark.parametrize("include_json", [True, False], ids=["json-present", "json-omitted"])
+@pytest.mark.parametrize(
+    "data_modules",
+    [
+        pytest.param(("json", "yaml"), id="json-before-yaml"),
+        pytest.param(("yaml", "json"), id="yaml-before-json"),
+        pytest.param(("yaml",), id="json-omitted"),
+    ],
+)
 def test_materialized_json_yaml_guides_retain_local_navigation(
-    tmp_path: Path, include_json: bool
+    tmp_path: Path, data_modules: tuple[str, ...]
 ) -> None:
     """The materialized YAML guide links only to retained companion guides."""
-    modules: tuple[str, ...] = ("baseline", "agent-instructions", "yaml")
-    if include_json:
-        modules += ("json",)
+    include_json = "json" in data_modules
     target_root = materialize_module_fixture(
         tmp_path,
-        modules,
+        ("baseline", "agent-instructions", *data_modules),
         authorize_protected_files=True,
     )
     json_guide_path = target_root / ".github/instructions/json.instructions.md"
@@ -2493,7 +2498,12 @@ def test_materialized_json_yaml_guides_retain_local_navigation(
         return
 
     json_guide = read_file(json_guide_path)
-    assert "[JSON Writing Style](./json.instructions.md)" in yaml_guide
+    assert yaml_guide.count("json-reference-only") == 2
+    assert (
+        "<!-- template-sync: begin json-reference-only -->\n"
+        "- **Related JSON guidance:** [JSON Writing Style](./json.instructions.md)\n"
+        "<!-- template-sync: end json-reference-only -->"
+    ) in yaml_guide
     assert "[YAML Writing Style](./yaml.instructions.md)" in json_guide
     assert json_guide.count("[`.gitattributes` Rules](./gitattributes.instructions.md)") == 3
     assert "Files **MUST** end with a single newline" in json_guide
