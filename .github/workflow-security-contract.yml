@@ -81,7 +81,7 @@ workflows:
             action: actions/checkout
           - name: Set up Python
             with:
-              python-version: '3.13'
+              python-version: '3.14'
             action: actions/setup-python
           - name: Install validator dependencies
             run_sha256: a789f19adf728f77afad280f08cbc2c77514d08e85ec1dfa3d8bfb22a486e165
@@ -324,7 +324,7 @@ workflows:
             if: "${{\n  github.repository == 'franklesniak/copilot-repo-template' ||\n  (hashFiles('pyproject.toml') != ''\
               \ &&\n  hashFiles('tests/test_materialize_downstream_adoption.py') != '')\n}}"
             with:
-              python-version: '3.13'
+              python-version: '3.14'
               cache: pip
             action: actions/setup-python
           - name: Install Python dependencies
@@ -530,7 +530,7 @@ workflows:
             action: actions/checkout
           - name: Setup Python
             with:
-              python-version: '3.13'
+              python-version: '3.14'
               cache: pip
             action: actions/setup-python
           - name: Install dependencies
@@ -555,8 +555,8 @@ workflows:
                 - windows-latest
                 - macos-latest
               python-version:
-                - '3.13'
                 - '3.14'
+                - '3.15'
         steps:
           - name: Checkout repository
             with:
@@ -767,7 +767,7 @@ workflows:
             action: actions/checkout
           - name: Set up Python
             with:
-              python-version: '3.13'
+              python-version: '3.14'
             action: actions/setup-python
           - name: Install validator dependencies
             run_sha256: a789f19adf728f77afad280f08cbc2c77514d08e85ec1dfa3d8bfb22a486e165
