@@ -1527,12 +1527,14 @@ Remove YAML only if you remove every YAML-dependent surface:
 Set up Markdown if you use it:
 
 - Read `.github/instructions/docs.instructions.md` before editing Markdown files.
+- When retaining both Markdown and agent instructions, read `.github/instructions/javascript.instructions.md` before changing Node.js repository check scripts or their tests.
 - Keep `.github/workflows/markdownlint.yml` for Markdown linting CI.
 - Keep `.markdownlint.jsonc`, the Markdown linting scripts in `package.json`, and `templates/markdown/`.
 
 Remove Markdown only if your repository deliberately has no Markdown docs:
 
 - Delete `.github/instructions/docs.instructions.md`.
+- If your starting point retains both Markdown and agent instructions, obtain protected-file authorization before deleting `.github/instructions/javascript.instructions.md`.
 - Delete `.github/workflows/markdownlint.yml`.
 - Delete `.markdownlint.jsonc`.
 - Delete `templates/markdown/`.
@@ -2227,6 +2229,7 @@ If you removed both Python and PowerShell, remove the entire Testing Tools secti
 Review the files in `.github/instructions/` and remove or modify any that don't apply to your project:
 
 - `docs.instructions.md` - Documentation standards (keep for all projects)
+- `.github/instructions/javascript.instructions.md` covers Node.js repository check scripts and their tests when both Markdown and agent instructions are retained.
 - `gitattributes.instructions.md` - `.gitattributes` standards (keep if you retain `.gitattributes`)
 - `json.instructions.md` - JSON/JSONC standards (remove only if you truly have no JSON/JSONC files)
 - `powershell.instructions.md` - PowerShell standards (remove if not using PowerShell)
