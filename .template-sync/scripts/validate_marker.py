@@ -423,7 +423,7 @@ def unrecorded_local_path_findings(
         candidate = repo_root / relative_path
         try:
             candidate.resolve().relative_to(repo_root_resolved)
-        except (OSError, ValueError):
+        except OSError, ValueError:
             unsafe_paths.add(relative_path)
             continue
         if not candidate.is_file():

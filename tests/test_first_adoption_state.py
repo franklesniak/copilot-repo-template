@@ -201,7 +201,7 @@ def test_marker_evidence_matches_missing_state_for_symlinked_marker(tmp_path: Pa
     target.write_text("marker: true\n", encoding="utf-8")
     try:
         marker_path.symlink_to(target)
-    except (OSError, NotImplementedError):
+    except OSError, NotImplementedError:
         pytest.skip("Filesystem does not support symlink creation")
 
     evidence = first_adoption_state.marker_evidence_entries(marker_path, tmp_path)
