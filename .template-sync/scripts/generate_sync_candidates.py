@@ -1776,7 +1776,7 @@ def iter_repo_files(repo_root: Path) -> tuple[Path, ...]:
                 continue
             try:
                 child_dir.resolve().relative_to(trusted_root)
-            except (OSError, ValueError):
+            except OSError, ValueError:
                 continue
             kept_dirs.append(dirname)
         dirnames[:] = kept_dirs
@@ -1787,7 +1787,7 @@ def iter_repo_files(repo_root: Path) -> tuple[Path, ...]:
                 continue
             try:
                 child_file.resolve().relative_to(trusted_root)
-            except (OSError, ValueError):
+            except OSError, ValueError:
                 continue
             discovered.append(child_file)
     return tuple(sorted(discovered))
@@ -1816,7 +1816,7 @@ def list_directory_files(
     directory = repo_root / relative_dir
     try:
         directory.resolve().relative_to(trusted_root)
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return ()
     if not directory.is_dir():
         return ()
@@ -1829,7 +1829,7 @@ def list_directory_files(
             continue
         try:
             child.resolve().relative_to(trusted_root)
-        except (OSError, ValueError):
+        except OSError, ValueError:
             continue
         paths.append(child.relative_to(repo_root).as_posix())
     return tuple(paths)

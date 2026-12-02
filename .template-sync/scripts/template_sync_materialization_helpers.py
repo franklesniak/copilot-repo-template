@@ -1690,7 +1690,7 @@ def iter_safe_repository_files(
                 continue
             try:
                 file_path.resolve().relative_to(root)
-            except (OSError, ValueError):
+            except OSError, ValueError:
                 skipped_symlinks.append(relative_path)
                 continue
             discovered.append(relative_path)
@@ -1747,7 +1747,7 @@ def repository_path_exists(repo_root: Path, relative_path: str) -> bool:
     path = repo_root / relative_path
     try:
         path.resolve().relative_to(repo_root.resolve())
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return False
     return path.exists()
 
