@@ -28,6 +28,184 @@ policy = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(policy)
 
 
+CI_WORKFLOW_JOBS = {
+    "check-placeholders": {"check-placeholders"},
+    "instruction-contracts": {"validate"},
+    "workflow-security": {"validate"},
+    "data-ci": {"data-file-linting"},
+    "markdownlint": {"markdownlint"},
+    "powershell-ci": {"powershell-lint", "test"},
+    "precommit-ci": {"pre-commit"},
+    "python-ci": {"type-check", "test"},
+    "terraform-ci": {"format", "lint", "test", "validate"},
+}
+UNFILTERED_PR_WORKFLOWS = {"check-placeholders", "instruction-contracts", "workflow-security"}
+CI_WITHOUT_DISPATCH = {"markdownlint", "powershell-ci"}
+EVENT_COMPARISON = re.compile(r"github\.event_name == '([^']+)'")
+GROUP_FORMAT = re.compile(r"format\('([^']*)'((?:, github\.[a-z_]+)*)\)")
+
+
+def ci_workflow(root: Path, name: str) -> dict[str, Any]:
+    """Use the policy consumer's YAML scalar rules when reading a workflow."""
+    return cast(
+        dict[str, Any], policy.parse_yaml(policy.read_text(root, f".github/workflows/{name}.yml"))
+    )
+
+
+def selected_event(events: dict[str, Any], event: str, ref: str) -> bool:
+    """Model the preserved branch filters independently of job conditions."""
+    if event not in events:
+        return False
+    if event == "workflow_dispatch" or events[event] is None:
+        return True
+    if event == "push" and ref.startswith("refs/tags/"):
+        return False
+    branch = ref.removeprefix("refs/heads/")
+    patterns = events[event]["branches"]
+    return branch in patterns or "**" in patterns
+
+
+def evaluates_true(expression: str | bool, event: str) -> bool:
+    """Evaluate the literal or event comparison used by these controls."""
+    if isinstance(expression, bool):
+        return expression
+    compare = EVENT_COMPARISON.fullmatch(expression.removeprefix("${{").removesuffix("}}").strip())
+    assert compare is not None, expression
+    return event.casefold() == compare[1].casefold()
+
+
+def workflow_group(group: str, event: str, workflow: str, ref: str, run_id: str) -> str:
+    """Evaluate the conditional format expression for a supplied run context."""
+    predicate, alternatives = group.removeprefix("${{").removesuffix("}}").strip().split(" && ")
+    when_true, when_false = alternatives.split(" || ")
+    selected = when_true if evaluates_true(predicate, event) else when_false
+    parsed = GROUP_FORMAT.fullmatch(selected)
+    assert parsed is not None, selected
+    context = {"workflow": workflow, "ref": ref, "run_id": run_id, "event_name": event}
+    args = [context[item.removeprefix("github.")] for item in parsed[2].split(", ")[1:]]
+    return parsed[1].format(*args)
+
+
+def assert_ci_scheduling(workflow: dict[str, Any]) -> None:
+    """Check event selection, grouping and cancellation as separate controls."""
+    events = workflow["on"]
+    assert not selected_event(events, "push", "refs/heads/topic"), "topic push still selects a run"
+    assert not selected_event(events, "push", "refs/tags/main"), "tag push still selects a run"
+    assert selected_event(events, "push", "refs/heads/main"), "default-branch push missing"
+    assert selected_event(events, "pull_request", "refs/heads/main"), "qualifying PR run missing"
+    assert selected_event(
+        events, "pull_request", "refs/heads/release"
+    ), "PR base branch was narrowed"
+    assert events["push"] == {"branches": ["main"]}, "push filter differs"
+    assert "concurrency" in workflow, "workflow concurrency missing"
+    rule = workflow["concurrency"]
+    assert evaluates_true(rule["cancel-in-progress"], "pull_request"), "PR cancellation disabled"
+    assert not evaluates_true(rule["cancel-in-progress"], "push"), "push cancels a run"
+    assert not evaluates_true(
+        rule["cancel-in-progress"], "workflow_dispatch"
+    ), "dispatch cancels a run"
+
+    name = workflow["name"]
+    rule_group = rule["group"]
+    pr = workflow_group(rule_group, "pull_request", name, "refs/pull/17/merge", "50")
+    assert pr == workflow_group(rule_group, "pull_request", name, "refs/pull/17/merge", "51")
+    other_pr = workflow_group(rule_group, "pull_request", name, "refs/pull/18/merge", "52")
+    other_workflow = workflow_group(
+        rule_group, "pull_request", "Another check", "refs/pull/17/merge", "53"
+    )
+    assert pr.casefold() != other_pr.casefold(), "different PRs share a group"
+    assert pr.casefold() != other_workflow.casefold(), "different workflows share a group"
+    assert pr == f"{name}-pr-refs/pull/17/merge"
+    push = workflow_group(rule_group, "push", name, "refs/heads/main", "54")
+    later_push = workflow_group(rule_group, "push", name, "refs/heads/main", "55")
+    dispatch = workflow_group(rule_group, "workflow_dispatch", name, "refs/heads/main", "56")
+    assert (push, later_push, dispatch) == tuple(f"{name}-run-{run_id}" for run_id in (54, 55, 56))
+    assert len({group.casefold() for group in (pr, push, later_push, dispatch)}) == 4
+
+
+@pytest.mark.parametrize("name", CI_WORKFLOW_JOBS)
+def test_ci_workflow_selects_runs_before_job_evaluation(name: str) -> None:
+    """Actual workflow controls preserve the source check and input identities."""
+    workflow = ci_workflow(ROOT, name)
+    assert_ci_scheduling(workflow)
+    events = workflow["on"]
+    expected_pr = None if name in UNFILTERED_PR_WORKFLOWS else {"branches": ["**"]}
+    assert events["pull_request"] == expected_pr
+    has_dispatch = name not in CI_WITHOUT_DISPATCH
+    assert selected_event(events, "workflow_dispatch", "refs/heads/topic") == has_dispatch
+    assert set(events) == {"push", "pull_request"} | (
+        {"workflow_dispatch"} if has_dispatch else set()
+    )
+    if name == "python-ci":
+        assert events["workflow_dispatch"] == {
+            "inputs": {
+                "run_slow_tests": {
+                    "description": "Run slow template tests in addition to the default non-slow suite.",
+                    "required": False,
+                    "default": False,
+                    "type": "boolean",
+                }
+            }
+        }
+    elif has_dispatch:
+        assert events["workflow_dispatch"] is None
+    assert set(workflow["jobs"]) == CI_WORKFLOW_JOBS[name]
+    reviewed = policy.load_contract(ROOT)["workflows"][f".github/workflows/{name}.yml"]
+    assert policy.describe_workflow(workflow) == reviewed
+
+
+@pytest.mark.parametrize(
+    ("change", "diagnostic"),
+    [
+        ("all-branches", "topic push still selects a run"),
+        ("no-concurrency", "workflow concurrency missing"),
+        ("cancel-all", "push cancels a run"),
+        ("no-workflow-id", "different workflows share a group"),
+        ("no-pr-id", "different PRs share a group"),
+        ("job-filter", "topic push still selects a run"),
+    ],
+)
+def test_ci_scheduling_semantic_negatives(change: str, diagnostic: str) -> None:
+    """Reject each independent regression after reading real workflow data."""
+    workflow = ci_workflow(ROOT, "workflow-security")
+    assert_ci_scheduling(workflow)
+    if change == "all-branches":
+        workflow["on"]["push"]["branches"] = ["**"]
+    elif change == "no-concurrency":
+        del workflow["concurrency"]
+    elif change == "cancel-all":
+        workflow["concurrency"]["cancel-in-progress"] = True
+    elif change == "no-workflow-id":
+        workflow["concurrency"]["group"] = workflow["concurrency"]["group"].replace(
+            "format('{0}-pr-{1}', github.workflow, github.ref)", "format('pr-{0}', github.ref)"
+        )
+    elif change == "no-pr-id":
+        workflow["concurrency"]["group"] = workflow["concurrency"]["group"].replace(
+            "format('{0}-pr-{1}', github.workflow, github.ref)", "format('{0}-pr', github.workflow)"
+        )
+    else:
+        workflow["on"]["push"] = None
+        workflow["jobs"]["validate"]["if"] = "github.ref == 'refs/heads/main'"
+    with pytest.raises(AssertionError, match=re.escape(diagnostic)):
+        assert_ci_scheduling(workflow)
+
+
+def test_retained_workflows_use_separate_pr_groups() -> None:
+    """Check repository-wide case-insensitive group separation for the same PR."""
+    groups = set()
+    for name in CI_WORKFLOW_JOBS:
+        actual = ci_workflow(ROOT, name)
+        group = workflow_group(
+            actual["concurrency"]["group"],
+            "pull_request",
+            actual["name"],
+            "refs/pull/17/merge",
+            "50",
+        )
+        groups.add(group.casefold())
+    assert len(groups) == len(CI_WORKFLOW_JOBS)
+
+
 def copy_policy(root: Path) -> dict[str, Any]:
     """Copy the real policy surface, including copyable documentation examples."""
     contract = policy.load_contract(ROOT)
@@ -389,9 +567,9 @@ def test_descriptor_guard_removal(tmp_path: Path, guard: str) -> None:
 def test_concurrency_controls_require_review(tmp_path: Path, scope: str, change: str) -> None:
     """Both concurrency scopes preserve reviewed scheduling and detect every drift form."""
     contract = copy_policy(tmp_path)
-    path = ".github/workflows/workflow-security.yml"
+    path = ".github/workflows/copilot-setup-steps.yml"
     document = policy.parse_yaml(policy.read_text(tmp_path, path))
-    target = document if scope == "workflow" else document["jobs"]["validate"]
+    target = document if scope == "workflow" else document["jobs"]["copilot-setup-steps"]
     if change != "add":
         target["concurrency"] = {"group": "required", "cancel-in-progress": False}
     # Review only the isolated fixture descriptor; do not rewrite executable annotations.
@@ -422,7 +600,7 @@ def test_concurrency_controls_require_review(tmp_path: Path, scope: str, change:
 
 def test_existing_concurrency_cancellation_change_is_rejected(tmp_path: Path) -> None:
     """The current auto-fix control and absent controls retain their distinct semantics."""
-    copy_policy(tmp_path)
+    contract = copy_policy(tmp_path)
     path = tmp_path / ".github/workflows/auto-fix-precommit.yml"
     text = path.read_text(encoding="utf-8")
     expected = {"group": "auto-fix-precommit-${{ github.ref }}", "cancel-in-progress": False}
@@ -433,11 +611,11 @@ def test_existing_concurrency_cancellation_change_is_rejected(tmp_path: Path) ->
     )
     with pytest.raises(policy.PolicyError, match="execution controls"):
         policy.validate_repository(tmp_path)
-    other = policy.validate_workflow(
-        policy.read_text(ROOT, ".github/workflows/workflow-security.yml")
-    )
+    setup = ".github/workflows/copilot-setup-steps.yml"
+    other = policy.validate_workflow(policy.read_text(tmp_path, setup))
+    assert other == contract["workflows"][setup]
     assert "concurrency" not in other
-    assert "concurrency" not in other["jobs"]["validate"]["controls"]
+    assert "concurrency" not in other["jobs"]["copilot-setup-steps"]["controls"]
 
 
 @pytest.mark.parametrize("change", ["rename", "delete", "add", "matrix", "fallback"])

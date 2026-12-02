@@ -6,7 +6,7 @@
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-09-29
+- **Last Updated:** 2026-12-02
 - **Scope:** Durable design-decision record for this repository template, including rationale for GitHub configuration, instruction files, validation policy, template structure, maintenance conventions, and the documentation-tier inventory below.
 - **Related:** [Repository Copilot Instructions](copilot-instructions.md), [upstream Documentation Writing Style](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/instructions/docs.instructions.md)
 
@@ -914,6 +914,16 @@ The template ships with minimal package.json configuration (no repository field,
 
 ## CI Workflow Configuration
 
+### Design Decision: Default-branch pushes and PR cancellation
+
+This policy applies to the retained workflows for placeholder checks, instruction contracts, workflow security, data files, Markdown, PowerShell, aggregate pre-commit, Python, and Terraform. A qualifying pull request (PR) update selects the PR workflow. Any existing PR branch filter matches the base branch. A push selects these workflows only on the adopted default branch. A push to a non-default branch selects no push run, whether or not that branch has an open PR. A tag push selects no run because the push filter names only a branch. Workflows that already offer manual dispatch keep those triggers and inputs.
+
+Each workflow groups PR runs by workflow name and PR ref. A newer run can cancel a running or pending predecessor in the same group. Other workflows and PRs have separate groups. Cancellation can take time, and a newer pending run can replace an intermediate one. Each default-branch push and manual dispatch has its own workflow and run-ID group with cancellation disabled. If the default branch itself is the head of a qualifying same-repository PR into another base branch, a push can select both events. The run groups keep the push and PR runs separate.
+
+An adopter whose default branch differs from `main` must change the push branch filter in each retained workflow. Adopt both the workflow and its reviewed workflow-security contract. Keep applicable adoption markers and local tests until you verify equivalent event selection, cancellation, and check behavior in the adopted repository. The template policy describes the retained, adopted controls. Local workflows follow their own event rules.
+
+[GitHub Actions workflow syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax)
+
 ### Design Decision: Dedicated Data-File CI Workflow (`data-ci.yml`)
 
 The repository ships a dedicated `.github/workflows/data-ci.yml` workflow that runs JSON, YAML, and GitHub Actions workflow validation as a first-class CI gate, alongside the aggregate pre-commit gate (`precommit-ci.yml`) and the per-language workflows (`python-ci.yml`, `powershell-ci.yml`, `terraform-ci.yml`, and `markdownlint.yml`).
@@ -928,7 +938,7 @@ The repository ships a dedicated `.github/workflows/data-ci.yml` workflow that r
 
 **Trade-off accepted:** The duplication between `precommit-ci.yml` and `data-ci.yml` is intentional. The previous decision to keep aggregate pre-commit enforcement in `python-ci.yml` was reversed because excluding the `python` module deleted the aggregate gate for downstream repositories with no Python project source. The accepted topology keeps data-file visibility while moving shared hook enforcement to a baseline workflow.
 
-**Distinction from `auto-fix-precommit.yml`:** `data-ci.yml` is a contract enforcement gate that runs on all PRs and pushes. `.github/workflows/auto-fix-precommit.yml` is an optional read-only fix-preview workflow scoped to Copilot-agent pushes on `copilot/**` branches. Candidate hooks receive no repository write credential, and checkout credentials do not persist. The workflow wrapper publishes an explicitly untrusted patch/status artifact, preserves hook failures, and does not commit or push. The capture code checks 8 MiB patch and 1 MiB status limits plus event-head identity, but hooks and capture share a runner. These candidate-produced checks do not independently guarantee uploaded size, integrity, or provenance against hostile hooks. The agent or owner must review and apply or reproduce fixes locally. This retains useful fix generation while avoiding privileged execution of proposed hooks. A new trusted privileged publisher would require a separate artifact and write trust boundary. The aggregate pre-commit workflow remains the required final-head enforcement.
+**Distinction from `auto-fix-precommit.yml`:** `data-ci.yml` is a contract enforcement gate for qualifying PRs, default-branch pushes, and manual dispatch. `.github/workflows/auto-fix-precommit.yml` is an optional read-only fix-preview workflow scoped to Copilot-agent pushes on `copilot/**` branches. Candidate hooks receive no repository write credential, and checkout credentials do not persist. The workflow wrapper publishes an explicitly untrusted patch/status artifact, preserves hook failures, and does not commit or push. The capture code checks 8 MiB patch and 1 MiB status limits plus event-head identity, but hooks and capture share a runner. These candidate-produced checks do not independently guarantee uploaded size, integrity, or provenance against hostile hooks. The agent or owner must review and apply or reproduce fixes locally. This retains useful fix generation while avoiding privileged execution of proposed hooks. A new trusted privileged publisher would require a separate artifact and write trust boundary. The aggregate pre-commit workflow remains the required final-head enforcement.
 
 **Schema validation steps:** `data-ci.yml` invokes schema-backed validation by alias rather than by the aggregate `check-jsonschema` or `check-metaschema` hook IDs. Schema-owned aliases validate the worked-example schema fixtures, template-sync marker fixtures, and project-owned schemas against their declared Draft 2020-12 metaschemas inside `schema-only` inline blocks. Joint schema plus template-sync-support aliases validate `.template-sync/manifest.yml` and `.template-sync/marker.yml` inside `schema-template-sync-support-only` inline blocks. The GitHub-platform-owned `validate-dependabot-config` alias validates `.github/dependabot.yml` against `vendor.dependabot` in its own standalone step. This alias-based model preserves current validation when modules are retained while allowing downstream repositories to strip `schema` or `template-sync-support` blocks without leaving CI steps that invoke missing hooks or unrelated module-owned validation.
 
@@ -1006,7 +1016,7 @@ Non-blocking type checking (adopter default):
 
 ### Design Decision: Placeholder Check Workflow Behavior
 
-The placeholder check workflow (`.github/workflows/check-placeholders.yml`) runs automatically in all repositories created from this template. It does NOT run in the template repository itself.
+The placeholder check workflow (`.github/workflows/check-placeholders.yml`) checks qualifying PRs, default-branch pushes, and manual dispatch in adopted repositories. Its job skips in the template repository.
 
 **Implementation:**
 
@@ -1016,8 +1026,7 @@ if: github.repository != 'franklesniak/copilot-repo-template'
 
 **This means:**
 
-- ✅ Zero configuration required for adopters
-- ✅ Workflow activates automatically on first push/PR
+- ✅ The job runs on the first qualifying PR or default-branch push in an adopted repository.
 - ✅ Template maintainers don't get spurious failures
 
 **Historical Context:**

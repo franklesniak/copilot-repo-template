@@ -58,8 +58,16 @@ workflows:
             shell: pwsh
             run_sha256: 1bc2e8aee62dfcc8333c1912c9ead1b047891c879dfc1ed0de93a36376831640
   .github/workflows/instruction-contracts.yml:
+    concurrency:
+      group: >-
+        ${{ github.event_name == 'pull_request'
+        && format('{0}-pr-{1}', github.workflow, github.ref)
+        || format('{0}-run-{1}', github.workflow, github.run_id) }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     events:
-      push: null
+      push:
+        branches:
+          - main
       pull_request: null
       workflow_dispatch: null
     permissions:
@@ -165,8 +173,16 @@ workflows:
             if: ${{ !cancelled() && steps.hooks.outcome == 'failure' }}
             run_sha256: ed3783be593491be6511f963ec29a422e74ed8d891b2570a61f5ba78e825c4e7
   .github/workflows/check-placeholders.yml:
+    concurrency:
+      group: >-
+        ${{ github.event_name == 'pull_request'
+        && format('{0}-pr-{1}', github.workflow, github.ref)
+        || format('{0}-run-{1}', github.workflow, github.run_id) }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     events:
-      push: null
+      push:
+        branches:
+          - main
       pull_request: null
       workflow_dispatch: null
     permissions:
@@ -195,10 +211,16 @@ workflows:
           - name: Additional placeholder patterns check
             run_sha256: 5e492cafcf48f5914ac0165a660209fe204bbf3750e28f1431884c0ae33b60a1
   .github/workflows/data-ci.yml:
+    concurrency:
+      group: >-
+        ${{ github.event_name == 'pull_request'
+        && format('{0}-pr-{1}', github.workflow, github.ref)
+        || format('{0}-run-{1}', github.workflow, github.run_id) }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     events:
       push:
         branches:
-          - '**'
+          - main
       pull_request:
         branches:
           - '**'
@@ -290,10 +312,16 @@ workflows:
           - name: Run validate-instruction-profile
             run_sha256: 0b61c9436dc5a3fb2951a83b61ed0dde27714c6735264718945017d8ff7a41af
   .github/workflows/markdownlint.yml:
+    concurrency:
+      group: >-
+        ${{ github.event_name == 'pull_request'
+        && format('{0}-pr-{1}', github.workflow, github.ref)
+        || format('{0}-run-{1}', github.workflow, github.run_id) }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     events:
       push:
         branches:
-          - '**'
+          - main
       pull_request:
         branches:
           - '**'
@@ -373,10 +401,16 @@ workflows:
               == 'failure' || steps.test-nested.outcome == 'failure' || steps.test-toolchain.outcome == 'failure'
             run_sha256: 3207fda8e828274127545fc578655eeb4bd26981854e2c24d853da65cdab0a55
   .github/workflows/powershell-ci.yml:
+    concurrency:
+      group: >-
+        ${{ github.event_name == 'pull_request'
+        && format('{0}-pr-{1}', github.workflow, github.ref)
+        || format('{0}-run-{1}', github.workflow, github.run_id) }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     events:
       push:
         branches:
-          - '**'
+          - main
       pull_request:
         branches:
           - '**'
@@ -436,10 +470,16 @@ workflows:
             if: steps.find-tests.outputs.found != 'true'
             run_sha256: 4a372ac175a15d7196eb999e0c8e5179fd52c9eb6b0252eec73db86dcf2e2544
   .github/workflows/precommit-ci.yml:
+    concurrency:
+      group: >-
+        ${{ github.event_name == 'pull_request'
+        && format('{0}-pr-{1}', github.workflow, github.ref)
+        || format('{0}-run-{1}', github.workflow, github.run_id) }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     events:
       push:
         branches:
-          - '**'
+          - main
       pull_request:
         branches:
           - '**'
@@ -493,10 +533,16 @@ workflows:
           - name: Run pre-commit hooks
             run_sha256: 9c50397b2dff987d3cb136ca3719d90de28d06c817843f12b46675c840fc9f4c
   .github/workflows/python-ci.yml:
+    concurrency:
+      group: >-
+        ${{ github.event_name == 'pull_request'
+        && format('{0}-pr-{1}', github.workflow, github.ref)
+        || format('{0}-run-{1}', github.workflow, github.run_id) }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     events:
       push:
         branches:
-          - '**'
+          - main
       pull_request:
         branches:
           - '**'
@@ -576,10 +622,16 @@ workflows:
             shell: bash
             run_sha256: 13cfe73984a4b9c37fa950846f52e717a065081870dbd85e3ab921154f1e2f95
   .github/workflows/terraform-ci.yml:
+    concurrency:
+      group: >-
+        ${{ github.event_name == 'pull_request'
+        && format('{0}-pr-{1}', github.workflow, github.ref)
+        || format('{0}-run-{1}', github.workflow, github.run_id) }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     events:
       push:
         branches:
-          - '**'
+          - main
       pull_request:
         branches:
           - '**'
@@ -744,8 +796,16 @@ workflows:
               WARNING_WINDOW_DAYS: ${{ inputs['warning-window-days'] || env.TOOLCHAIN_EOL_WARNING_DAYS }}
             run_sha256: 2c611b71bcfddadc495811fa341a3c1c8818f3f0276e8495018cefb34b449e8a
   .github/workflows/workflow-security.yml:
+    concurrency:
+      group: >-
+        ${{ github.event_name == 'pull_request'
+        && format('{0}-pr-{1}', github.workflow, github.ref)
+        || format('{0}-run-{1}', github.workflow, github.run_id) }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     events:
-      push: null
+      push:
+        branches:
+          - main
       pull_request: null
       workflow_dispatch: null
     permissions:

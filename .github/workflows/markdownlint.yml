@@ -7,15 +7,23 @@
 # Purpose: Enforce Markdown formatting, nested Markdown linting,
 # offline repository-local link validation, and the toolchain-EOL regression
 # test across the repository
-# Runs on: push and pull_request events
+# Runs on: qualifying pull requests and pushes to main.
+# A new PR run can cancel an older run for the same workflow and PR.
 
 name: Markdown and Toolchain Checks
 
 on:
   push:
-    branches: ["**"]
+    branches: ["main"]
   pull_request:
     branches: ["**"]
+
+concurrency:
+  group: >-
+    ${{ github.event_name == 'pull_request'
+    && format('{0}-pr-{1}', github.workflow, github.ref)
+    || format('{0}-run-{1}', github.workflow, github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
