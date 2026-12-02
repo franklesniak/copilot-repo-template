@@ -265,6 +265,9 @@ CI is a safety net, not a substitute for local checks.
 
 This repository includes coding standards for retained languages and data file formats:
 
+<!-- template-sync: begin markdown-reference-only -->
+- **JavaScript:** When agent instructions are retained, apply `.github/instructions/javascript.instructions.md` in code review and use script-specific `node:test` cases to verify the behavior under review.
+<!-- template-sync: end markdown-reference-only -->
 - **Markdown/Documentation:** [`.github/instructions/docs.instructions.md`](.github/instructions/docs.instructions.md)
 - **PowerShell:** [`.github/instructions/powershell.instructions.md`](.github/instructions/powershell.instructions.md)
 - **Git attributes:** [`.github/instructions/gitattributes.instructions.md`](.github/instructions/gitattributes.instructions.md)
@@ -281,7 +284,7 @@ This repository includes coding standards for retained languages and data file f
 - **YAML:** [`.github/instructions/yaml.instructions.md`](.github/instructions/yaml.instructions.md)
 <!-- template-sync: end yaml-reference-only -->
 
-These standards apply to all contributions in the retained file families and are enforced by the repository's pre-commit hooks and CI workflows.
+These standards apply to contributions in the retained file families. Pre-commit hooks and CI workflows check the requirements for which the repository has automated checks.
 
 ### Template Taxonomy Updates
 
