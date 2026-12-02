@@ -149,6 +149,9 @@ Optional module-owned surfaces include:
 
 ### Language Support
 
+<!-- template-sync: begin markdown-reference-only -->
+- **JavaScript:** When agent instructions are retained, `.github/instructions/javascript.instructions.md` covers Node.js repository check scripts and their tests.
+<!-- template-sync: end markdown-reference-only -->
 - **Markdown/Docs:** [`.github/instructions/docs.instructions.md`](.github/instructions/docs.instructions.md), `**/*.md`, and `.github/workflows/markdownlint.yml`.
 - **PowerShell:** [`.github/instructions/powershell.instructions.md`](.github/instructions/powershell.instructions.md), `**/*.ps1`, and `.github/workflows/powershell-ci.yml`.
 <!-- template-sync: begin json-reference-only -->
