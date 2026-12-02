@@ -7,7 +7,7 @@ description: "Documentation standards:  contract-first, traceable, drift-resista
 
 # Documentation Writing Style
 
-**Version:** 1.6.20261202.0
+**Version:** 1.7.20261202.0
 
 ## Metadata
 
@@ -16,6 +16,10 @@ description: "Documentation standards:  contract-first, traceable, drift-resista
 - **Last Updated:** 2026-12-02
 - **Scope:** Defines documentation standards for Markdown (`**/*.md`) and Cursor Markdown rule (`**/*.mdc`) files in this repository, including specs, design docs, runbooks, ADRs, instruction files, and developer documentation. Does not cover code comments or inline documentation in source files.
 - **Related:** [Repository Copilot Instructions](../copilot-instructions.md)
+
+> **Note:** The key words `MUST`, `MUST NOT`, `REQUIRED`, `SHALL`, `SHALL NOT`, `SHOULD`, `SHOULD NOT`, `RECOMMENDED`, `NOT RECOMMENDED`, `MAY`, and `OPTIONAL` have their [BCP 14](https://www.rfc-editor.org/info/bcp14/) meanings ([RFC 2119](https://www.rfc-editor.org/rfc/rfc2119) and [RFC 8174](https://www.rfc-editor.org/rfc/rfc8174)) when, and only when, used operatively in all capitals in this document. As an application of [Examples](#examples), all-capitals keywords displayed within an exemplar in this file illustrate the wording under discussion and carry no requirement of this file.
+
+Clause 25 of [ISO/IEC Directives Part 2](https://www.iso.org/sites/directives/current/part2/index.xhtml) (2021 ninth edition) treats examples as illustrations that readers can omit and still use the document. It generally keeps requirements and other indispensable provisions outside examples. Its cited-text provision (§25.5) offers an analogue for illustrating wording that carries requirements in its original context. The [W3C Manual of Style](https://www.w3.org/guide/manual-of-style/#normative) treats examples as informative and allows an explanation when displayed requirement words lack their RFC meaning. The [OASIS Keyword Guidelines](https://www.oasis-open.org/policies-guidelines/keyword-guidelines/) distinguish informative text from operative keyword use. This guide's treatment of displayed keywords in its own exemplars is consistent with those principles.
 
 ## Purpose and Scope
 
@@ -43,7 +47,7 @@ For this template's host modules, documentation **MUST** keep GitHub as the prim
 
 - **Contract-first:** State behavior precisely.  Prefer normative language:  **MUST**, **SHOULD**, **MAY**, **MUST NOT**, **SHOULD NOT**.
 - **Deterministic and explicit:** Avoid vague words like "simple," "fast," "robust," "soon," "etc." Replace with measurable claims or concrete boundaries.
-- **Traceable:** Requirements, design decisions, and implementation details must connect via stable identifiers and links.
+- **Traceable:** Requirements, design decisions, and implementation details MUST connect via stable identifiers and links.
 - **Drift-resistant:** Docs evolve with code; no "document later" in canonical docs.
 - **Explain "why," not just "what":** Capture rationale and trade-offs so future changes can be made safely.
 
@@ -94,18 +98,18 @@ Tier 1 documents MUST use a single `Status` metadata field for the document life
 
 ### Tier 2 — Not Required
 
-The metadata header block is **NOT REQUIRED** for documents whose primary purpose is end-user onboarding, customization, community health, or shipping starter content for downstream consumers. Tier 2 documents SHOULD NOT add the metadata header block without a concrete consumer for the metadata. Tier 2 covers, for example:
+The metadata header block is not required for documents whose primary purpose is end-user onboarding, customization, community health, or shipping starter content for downstream consumers. Tier 2 documents SHOULD NOT add the metadata header block without a concrete consumer for the metadata. Tier 2 covers, for example:
 
 - Top-level community-health files such as `README.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, and `SECURITY.md`.
 - End-user onboarding, configuration, customization, and prompt/cookbook guides intended for repository consumers, whether downstream of a template or direct users of this repository.
 - PR and issue templates such as `.github/pull_request_template.md` and files under `.github/ISSUE_TEMPLATE/`.
 - Starter-content READMEs intended for downstream copy/paste, such as those matching `templates/**/README.md`, unless the README's content itself meets the Tier 1 content criteria above.
 
-> **Precedence: Tier 1 wins on content.** Content classification is primary; file location and filename are secondary. A file is Tier 1 when its content is governance, specification, instruction, ADR-style, runbook, or process documentation, even when it lives under `docs/**`, `templates/**`, or is named `README.md`. Conversely, location alone does not promote a file to Tier 1 if the content is purely end-user-oriented. When location and content disagree, the audit must record the chosen tier and rationale in prose.
+> **Precedence: Tier 1 wins on content.** Content classification is primary; file location and filename are secondary. A file is Tier 1 when its content is governance, specification, instruction, ADR-style, runbook, or process documentation, even when it lives under `docs/**`, `templates/**`, or is named `README.md`. Conversely, location alone does not promote a file to Tier 1 if the content is purely end-user-oriented. When location and content disagree, the audit MUST record the chosen tier and rationale in prose.
 >
 > Subdirectory READMEs that document files shipped for downstream copy/paste, for example `templates/**/README.md`, are Tier 2 by default; promote to Tier 1 only when the README's content itself meets the Tier 1 content criteria above, not by virtue of file length or being a long-lived document.
 >
-> Audits must cover both `.md` and `.mdc` files and must traverse hidden directories such as `.github/` and `.cursor/`. Use a command such as `find . -type d \( -name node_modules -o -name .venv -o -name .git \) -prune -o -type f \( -name '*.md' -o -name '*.mdc' \) -print` so Tier 1 files are not skipped without flooding the output with generated-directory noise (extend the `-prune` list with other generated directories such as `dist/`, `build/`, or `__pycache__/` if your working tree contains them).
+> Audits MUST cover both `.md` and `.mdc` files and traverse hidden directories such as `.github/` and `.cursor/`. Use a command such as `find . -type d \( -name node_modules -o -name .venv -o -name .git \) -prune -o -type f \( -name '*.md' -o -name '*.mdc' \) -print` so Tier 1 files are not skipped without flooding the output with generated-directory noise (extend the `-prune` list with other generated directories such as `dist/`, `build/`, or `__pycache__/` if your working tree contains them).
 
 Length and durability MAY inform classification when a new document does not obviously fit either tier, but length alone does not require the metadata header block. A long Tier 2 onboarding guide remains Tier 2; a short ADR remains Tier 1.
 
@@ -149,7 +153,7 @@ For this subsection:
 
 A non-normative historical artifact is a Markdown file committed to preserve provenance, such as a verbatim AI-assistant prompt, transcript excerpt, quoted source excerpt, or similar historical material used to produce or review another artifact. For these files, "preserved" means content-level fidelity; repository hooks can still normalize trailing whitespace and final newlines.
 
-- **Classification.** Treat a non-normative historical artifact as Tier 2, so the metadata header block is **NOT REQUIRED**, unless its current, non-quoted framing independently meets the Tier 1 criteria. Copied prompts, requirements language, review text, or source excerpts inside preserved historical content do not promote the file to Tier 1. Classify the file by its current purpose and framing, not by copied historical text.
+- **Classification.** Treat a non-normative historical artifact as Tier 2, so the metadata header block is not required, unless its current, non-quoted framing independently meets the Tier 1 criteria. Copied prompts, requirements language, review text, or source excerpts inside preserved historical content do not promote the file to Tier 1. Classify the file by its current purpose and framing, not by copied historical text.
 - **Top-of-document label.** The file MUST carry a clear top-of-document label identifying it as a non-normative historical artifact that defines no repository requirements. The H1 itself MUST include the non-normative marker; an explanatory note alone is insufficient because a `**Version:**` line or metadata header block can separate the note from the H1. When a label format shows a placeholder such as `<topic>`, the placeholder MUST stay inside a code span or fenced block so it is not parsed as raw inline HTML.
 - **Note placement.** The explanatory note MUST appear immediately after the H1, or, when the file intentionally carries the metadata header block, immediately after that block. This follows the placement model above. Markdown files SHOULD still include the repository-standard `<!-- markdownlint-disable MD013 -->` portability directive described in **Markdown Conventions**.
 - **Optional metadata.** The file SHOULD NOT carry the metadata header block without a concrete consumer for that metadata, and SHOULD NOT carry a standalone `**Version:**` line unless a concrete consumer and synchronization convention are documented. When the metadata header block is intentionally present, authors MUST follow the placement and synchronization rules above, which govern any `**Version:**` line carried alongside it. A `**Version:**` line carried without the metadata header block has no `Last Updated` field to synchronize against and instead follows the documented synchronization convention recorded for that standalone line. Authors MUST NOT invent new metadata `Status` values such as `Historical`; use only the values allowed by the Tier 1 metadata policy.
@@ -174,7 +178,7 @@ This file preserves the AI review prompt used while preparing ADR-0003. The pres
 - Use informative headings that allow skimming.
 - Prefer short paragraphs and bullet lists.
 - Use tables only when they increase clarity (avoid tables for "pretty formatting").
-- Every list of "things" should be complete or explicitly labeled as partial.
+- Every list of "things" SHOULD be complete or explicitly labeled as partial.
 
 ### Normative Language
 
@@ -212,6 +216,18 @@ Compliant (explicitly scoped pre-change reference):
 
 ### Examples
 
+An **exemplar** is content that a document presents as an example. Its role may be a compliant or canonical example, a pattern to copy, a prohibited pattern, or a non-compliant example. A label, code comment, fence in context, or surrounding prose can establish that role, regardless of the file location or label wording. A fence alone does not establish the role.
+
+Exemplars in this guide are informative. A requirement keyword displayed within one illustrates its wording and states no requirement of this file. Each other governed document retains the meaning of requirement wording under its applicable rules.
+
+The following content rules apply to exemplars in governed Markdown and Cursor Markdown rule files. An exemplar presented as compliant, canonical, or as a pattern to copy MUST satisfy every applicable normative rule governing its form, wording, or content. Sources include the containing file, this guide, and higher-priority applicable instructions. The canonical source-of-truth hierarchy determines precedence. Exemplars outside the named roles retain their existing obligations.
+
+An exemplar presented as non-compliant or as a prohibited pattern MUST identify each intentionally violated rule or teaching distinction. It SHOULD satisfy other applicable rules. If it violates another applicable rule, the accompanying explanation MUST identify and explain that additional violation. A non-compliant exemplar and its paired compliant counterpart SHOULD isolate the stated distinction.
+
+To decide genuinely uncertain applicability, first determine whether the rule governs the exemplar's form, wording, or content. Then determine whether its conditions apply when someone uses the exemplar in its stated or reasonably implied context. Both conditions establish applicability. Assess compliance afterward. Apply clear rules directly, with no separate applicability record required by this rule. Potentially applicable rules include [Normative Language](#normative-language), [Status and Tense Consistency](#status-and-tense-consistency), Markdown and shell-portability rules, and the example-only symbol rule below when its conditions apply.
+
+Aggregate coverage requirements govern the document or exemplar set. For example, the input, output, and explanation requirement and the edge-case requirement below concern coverage across the document. An individual wording exemplar can illustrate its point without separate input, output, and explanation sections or its own edge case. Apply the example-only symbol rule to each code exemplar that triggers it.
+
 - When documenting behavior, include at least one example that shows:
   - Input
   - Output
@@ -235,7 +251,7 @@ Compliant (explicitly scoped pre-change reference):
   - The per-file directive helps ensure the file is interpreted with the same expectation that long lines (URLs, code samples, single-line paragraphs, tables) are acceptable.
   - Per-file `<!-- markdownlint-disable RULE -->` directives MUST NOT contradict the configuration in `.markdownlint.jsonc`; their purpose is portability, not local override.
   - When a contributor wants an additional rule disabled, update `.markdownlint.jsonc` first. Per-file directives are only for mirroring repo-wide configuration where default enforcement would harm portability.
-- Code-fence info strings MUST contain only a single language tag (e.g., `powershell`, `text`, `json`, `bash`). Do NOT embed file paths, URLs, or other metadata in the info string (for example, `powershell name=src/Foo.ps1 url=https://...#L1-L9` is not allowed). To cite the source of a code excerpt, place a line of the form ``Source: [`relative/path` (lines <start>-<end>)](relative/path#L<start>-L<end>).`` in prose immediately above the fence (for example, ``Source: [`src/Foo.ps1` (lines 1-9)](src/Foo.ps1#L1-L9).``). This keeps the language tag standard, preserves syntax highlighting across Markdown renderers, and reinforces the existing rule to avoid raw URLs in prose.
+- Code-fence info strings MUST contain only a single language tag (e.g., `powershell`, `text`, `json`, `bash`). This excludes file paths, URLs, and other metadata (for example, `powershell name=src/Foo.ps1 url=https://...#L1-L9`). To cite the source of a code excerpt, place a line of the form ``Source: [`relative/path` (lines <start>-<end>)](relative/path#L<start>-L<end>).`` in prose immediately above the fence (for example, ``Source: [`src/Foo.ps1` (lines 1-9)](src/Foo.ps1#L1-L9).``). This keeps the language tag standard, preserves syntax highlighting across Markdown renderers, and reinforces the existing rule to avoid raw URLs in prose.
 
 #### Reproducible source citations
 
@@ -251,30 +267,30 @@ Where a claim rests on a local check, describe the check generically and reprodu
 
 When a bullet item includes a fenced code block followed by continuation prose that should render as part of the same bullet, the fence **and** the continuation prose **MUST** both be indented to the column after the bullet marker. For this repository's unordered `-` bullets, that is 2 spaces after the marker (markdownlint's MD007 default, which is not overridden in `.markdownlint.jsonc`). Within this pattern, blank lines between the bullet text, fence, and continuation prose **SHOULD** remain truly blank. Mixing an unindented fence with an indented continuation paragraph **MUST NOT** occur, because CommonMark-style renderers can end the list item at the unindented fence and then treat the continuation paragraph as a disconnected block.
 
-When no continuation prose follows the fence before the next sibling bullet or section, a fenced code block that is intended as a standalone example associated with the preceding bullet **MAY** be left at 0 indent. This preserves the existing repository convention used in standalone style-guide examples. To make the fence render as part of the bullet item, use the 2-space-indented pattern (per the MUST rule above).
+When no continuation prose follows the fence before the next sibling bullet or section, a fenced code block that is intended as a standalone example associated with the preceding bullet **MAY** be left at 0 indent. This preserves the existing repository convention used in standalone style-guide examples. To make the fence render as part of the bullet item, use the two-space indentation required above.
 
-MUST-compliant example:
+**Compliant (the fence and continuation stay in the list item)**
 
 ````markdown
-- Generate the local report.
+- Print a status line.
 
   ```bash
-  ./scripts/write-report.sh
+  printf '%s\n' 'Report ready'
   ```
 
-  The command prints the report path after it completes.
+  The command prints one line.
 ````
 
-MUST NOT example:
+**Non-compliant (the unindented fence interrupts the list item)**
 
 ````markdown
-- Generate the local report.
+- Print a status line.
 
 ```bash
-./scripts/write-report.sh
+printf '%s\n' 'Report ready'
 ```
 
-  The command prints the report path after it completes.
+  The command prints one line.
 ````
 
 Note: A renderer can end the list item at the unindented fence and render the continuation as a separate paragraph.
@@ -321,7 +337,7 @@ Determine this condition from [the template-sync manifest](https://github.com/fr
 
 When this exception applies, authors **SHOULD** choose one of these remedies based on the reference's intent:
 
-- **Existing `*-reference-only` inline block** — preferred when the reference is module-specific and should disappear with the target module. Enclose the sentence, paragraph, bullet, or table row in an appropriate existing reference-only inline block. Use only an existing registered marker family; if none fits the target module, use one of the other remedies or open a separate issue to add marker support and tests. Use `azure-devops-guide-reference-only` for links to the durable Azure DevOps Services support guide that should be retained when any Azure DevOps host module is retained and stripped only when all Azure DevOps host modules are excluded. A reference-only block is a materialization/removal boundary, not a Markdown-link safe harbor: any Markdown link inside the block must still avoid repo-relative targets that can be excluded independently of the linking file. Use an upstream-template URL or neutral wording inside the block when a link or path mention would otherwise point to an excludable target. Marker examples, when needed, must stay inline within prose or inline code; authors **MUST NOT** place registered marker begin/end lines on their own lines, even inside fenced code blocks, because the template-sync scanners treat those lines as real content-stripping boundaries without code-fence awareness.
+- **Existing `*-reference-only` inline block** — preferred when the reference is module-specific and should disappear with the target module. Enclose the sentence, paragraph, bullet, or table row in an appropriate existing reference-only inline block. Use only an existing registered marker family; if none fits the target module, use one of the other remedies or open a separate issue to add marker support and tests. Use `azure-devops-guide-reference-only` for links to the durable Azure DevOps Services support guide that should be retained when any Azure DevOps host module is retained and stripped only when all Azure DevOps host modules are excluded. Any Markdown link inside a reference-only block MUST avoid repo-relative targets that can be excluded independently of the linking file. Use an upstream-template URL or neutral wording inside the block when a link or path mention would otherwise point to an excludable target. Marker examples, when needed, MUST stay inline within prose or inline code. Authors **MUST NOT** place registered marker begin/end lines on their own lines, even inside fenced code blocks, because the template-sync scanners treat those lines as real content-stripping boundaries without code-fence awareness.
 - **Literal absolute upstream-template URL** — preferred when a durable pointer should survive downstream exclusion. Use a Markdown link with descriptive text whose target is `https://github.com/franklesniak/copilot-repo-template/blob/HEAD/<path>`. This follows the repository's upstream-template URL convention. GitHub file URLs accept identifiers that resolve to commits, including branch names, tags, and commit SHAs. Use the literal upstream-template URL, **not** `https://github.com/OWNER/REPO/blob/HEAD/<path>`: `OWNER/REPO` is substituted to the adopter's repository during adoption, so an `OWNER/REPO` link to an excluded-module file can dangle exactly like a relative link. Write the reference as `[descriptive text](URL)` rather than a bare URL.
 - **Neutral wording** — preferred when retained prose does not need a hard link. Keep the prose and describe the target generically, such as "a different module's instruction file," instead of linking a file that may be absent downstream.
 
@@ -357,13 +373,13 @@ For example, this marker is embedded in an HTML comment:
 <!-- TODO: Replace with your support contact address -->
 ```
 
-If the substitution covers only `TODO: Replace`, the resulting comment is syntactically valid but semantically incoherent:
+**Non-compliant (partial replacement leaves an incoherent comment).** The replacement changes only `TODO: Replace`, so the old instruction's leftover words contradict the new completed status.
 
 ```markdown
 <!-- Support contact configured with your support contact address -->
 ```
 
-The safer boundary is the whole comment line, so the substituted result is meaningful as a standalone construct:
+**Compliant (whole-line replacement).** Replacing the entire comment leaves a complete status statement.
 
 ```markdown
 <!-- Support contact configured -->
@@ -396,8 +412,8 @@ When writing or updating requirements in specification documents:
 
 - Each requirement SHOULD have a stable identifier (example pattern):
   - `PROJ-REQ-001`, `PROJ-REQ-002`, ...
-- Each requirement MUST be phrased as a testable statement:
-  - "The system MUST …"
+- Each requirement MUST be phrased as a testable statement. The following example also names the limit, default, and owner.
+  - "The report importer MUST reject files larger than the configured size limit before opening them. The limit defaults to 10 MiB. The import module owns this validation."
 - Each requirement MUST define required behavior, limits, defaults, and ownership without unresolved placeholder markers; see the placeholder-marker rule in [Prohibited Patterns](#prohibited-patterns).
 - Each requirement entry SHOULD include:
   - **Rationale:** why it exists
@@ -446,7 +462,7 @@ Runbooks MUST optimize for "2 a.m. usability."
 - **Escalation:** when to stop and who to contact
 - **Postmortem Notes:** what to capture for later analysis
 
-All commands in runbooks MUST be copy/paste safe and must not destroy data without an explicit warning.
+All commands in runbooks MUST be copy/paste safe and MUST NOT destroy data without an explicit warning.
 
 Placeholder text embedded **inside a fenced shell example** MUST NOT contain shell metacharacters that the target shell would interpret. In fenced `bash` examples, runbook authors MUST NOT embed backticks or `$()` command-substitution syntax inside placeholder text, including inside double-quoted strings, because a user who pastes the command before substituting the placeholder may cause the shell to attempt command substitution instead of producing a clean unresolved-placeholder error. When a placeholder needs to refer to a command name, command output, or another identifier that benefits from monospace formatting, the inline-code reference MUST be kept in the surrounding prose, not inside the placeholder string in the code fence. When practical, runbook authors SHOULD validate shell examples in a safe context with the placeholder still present and confirm they fail as literal unresolved-placeholder errors rather than attempting unintended substitution, expansion, redirection, or command execution.
 
