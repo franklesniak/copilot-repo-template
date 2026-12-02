@@ -277,7 +277,7 @@ def test_write_todo_rejects_symlinked_checklist_path(tmp_path: Path) -> None:
     todo_path = tmp_path / "_TODO-repo-init.md"
     try:
         todo_path.symlink_to(target)  # broken symlink: the target does not exist
-    except (OSError, NotImplementedError):
+    except OSError, NotImplementedError:
         pytest.skip("Filesystem does not support symlink creation")
 
     state = bootstrap.default_bootstrap_state(
@@ -424,7 +424,7 @@ def test_existing_durable_path_status_flags_symlinks(tmp_path: Path) -> None:
     try:
         linked.symlink_to(target)
         broken.symlink_to(tmp_path / "does-not-exist.yml")
-    except (OSError, NotImplementedError):
+    except OSError, NotImplementedError:
         pytest.skip("Filesystem does not support symlink creation")
 
     symlink_status = "present as a symlink (write mode will refuse it)"
@@ -439,7 +439,7 @@ def test_read_existing_todo_state_rejects_symlinked_checklist(tmp_path: Path) ->
     todo_path = tmp_path / "_TODO-repo-init.md"
     try:
         todo_path.symlink_to(tmp_path / "missing-target.md")  # broken symlink
-    except (OSError, NotImplementedError):
+    except OSError, NotImplementedError:
         pytest.skip("Filesystem does not support symlink creation")
 
     with pytest.raises(bootstrap.FirstAdoptionBootstrapError):
