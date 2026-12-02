@@ -3285,7 +3285,7 @@ def composed_bug_form_fields(
                 if end.line > start:
                     scalar_rows.append(range(start, min(row_count, end.line + bool(end.column))))
         document = yaml_module.compose(text, Loader=yaml_module.SafeLoader)
-    except (yaml_module.YAMLError, RecursionError):
+    except yaml_module.YAMLError, RecursionError:
         return None
     if not isinstance(document, yaml_module.MappingNode):
         return None
