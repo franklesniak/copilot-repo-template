@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -2217,6 +2218,113 @@ def test_valid_skipped_profile_keeps_local_bytes_and_repeated_adoption(
         assert (tmp_path / relative).read_bytes() == preserved.encode("utf-8")
         validated = run(tmp_path)
         assert validated.returncode == 0, validated.stdout + validated.stderr
+
+
+def protected_file_section(text: str) -> str:
+    """Select the governed section without inspecting examples elsewhere."""
+    return text.split("## Protected Instruction Files\n", 1)[1].split("\n## ", 1)[0]
+
+
+def check_retained_protection(target: Path, relative: str, required: set[str]) -> None:
+    """Compare the retained entry point with the applicable canonical list."""
+    paragraph = protected_file_section((target / relative).read_text(encoding="utf-8"))
+    paragraph = paragraph.strip().split("\n\n", 1)[0]
+    missing = required - set(re.findall(r"`([^`]+)`", paragraph))
+    assert not missing, f"{relative}: missing protected paths {', '.join(sorted(missing))}"
+    prefix = "../../" if relative.startswith(".cursor/") else ""
+    link = f"({prefix}.github/copilot-instructions.md#protected-instruction-files)"
+    assert link in paragraph, relative
+    assert "directly and explicitly authorized" in paragraph, relative
+    assert "specific protected-governance change in the current task." in paragraph, relative
+    assert "Implied consent is not enough;" in paragraph, relative
+
+
+@pytest.mark.parametrize(
+    ("excluded", "mode"),
+    [
+        (set(), "marker"),
+        ({"github-actions"}, "marker"),
+        ({"template-sync-support"}, "standalone"),
+        ({"template-sync-support", "agent-codex"}, "standalone"),
+    ],
+    ids=["marker", "marker-no-github-actions", "standalone", "standalone-no-codex"],
+)
+def test_retained_agent_protection_lists(tmp_path: Path, excluded: set[str], mode: str) -> None:
+    """Retained platform protection follows the adopted canonical list."""
+    from tests.test_materialize_downstream_adoption import (
+        FULL_TEMPLATE_MODULES,
+        materialize_module_fixture,
+    )
+
+    platform_paths = {
+        "agent-codex": "AGENTS.md",
+        "agent-claude": "CLAUDE.md",
+        "agent-cursor": ".cursor/rules/repository-instructions.mdc",
+        "agent-gemini": "GEMINI.md",
+        "agent-hermes": ".hermes.md",
+    }
+    workflow_contract = ".github/workflow-security-contract.yml"
+    sync_catalog = ".template-sync/instruction-contracts.yml"
+    modules = tuple(module for module in FULL_TEMPLATE_MODULES if module not in excluded)
+    target = materialize_module_fixture(tmp_path, modules, authorize_protected_files=True)
+    result = run(target)
+    assert result.returncode == 0, result.stdout + result.stderr
+    profile_doc = yaml.safe_load((target / ".github/instruction-profile.yml").read_bytes())
+    assert profile_doc["mode"] == mode
+    assert (target / sync_catalog).is_file() == (mode == "marker")
+    has_workflow_contract = "github-actions" in modules
+    assert (target / workflow_contract).is_file() == has_workflow_contract
+
+    canonical = protected_file_section(
+        (target / ".github/copilot-instructions.md").read_text(encoding="utf-8")
+    )
+    protected_list = canonical.split("Agents **MUST NOT**", 1)[0]
+    required = {
+        path
+        for line in protected_list.splitlines()
+        if line.startswith("- ")
+        for path in re.findall(r"`([^`]+)`", line)
+    }
+    assert bool(required)
+    assert (workflow_contract in required) == has_workflow_contract
+    if mode == "standalone":
+        required.discard(sync_catalog)
+
+    for module, relative in platform_paths.items():
+        platform = target / relative
+        assert platform.is_file() == (module in modules)
+        if not platform.is_file():
+            continue
+        check_retained_protection(target, relative, required)
+        if not has_workflow_contract:
+            continue
+        intact = platform.read_text(encoding="utf-8")
+        section = protected_file_section(intact)
+        assert section.count(f"`{workflow_contract}`") == 1
+        broken = section.replace(f"`{workflow_contract}`", "", 1)
+        try:
+            write(target, relative, intact.replace(section, broken, 1))
+            message = re.escape(f"{relative}: missing protected paths {workflow_contract}")
+            with pytest.raises(AssertionError, match=message):
+                check_retained_protection(target, relative, required)
+        finally:
+            write(target, relative, intact)
+        check_retained_protection(target, relative, required)
+
+    if has_workflow_contract:
+        workflow = subprocess.run(
+            [
+                sys.executable,
+                str(target / ".github/scripts/validate_workflow_security.py"),
+                "--repo-root",
+                str(target),
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        assert workflow.returncode == 0, workflow.stdout + workflow.stderr
 
 
 def test_policy_only_materialization_does_not_require_profile(tmp_path: Path) -> None:
