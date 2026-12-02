@@ -1,13 +1,13 @@
 <!-- markdownlint-disable MD013 -->
 # Agent Instructions for OpenAI Codex CLI
 
-**Version:** 1.5.20261129.0
+**Version:** 1.5.20261202.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-11-29
+- **Last Updated:** 2026-12-02
 - **Scope:** Agent-specific entry point for OpenAI Codex CLI and compatible AI coding agents operating in this repository. Mirrors a minimal inline summary of the highest-priority shared rules; `.github/copilot-instructions.md` remains the canonical source of truth.
 <!-- template-sync: begin markdown-reference-only -->
 - **Related:** [Repository Copilot Instructions](.github/copilot-instructions.md), [Documentation Writing Style](.github/instructions/docs.instructions.md)
@@ -122,6 +122,9 @@ During downstream template adoption and stack selection, perform non-protected c
     <!-- template-sync: begin powershell-reference-only -->
     - PowerShell: `.github/instructions/powershell.instructions.md`
     <!-- template-sync: end powershell-reference-only -->
+    <!-- template-sync: begin markdown-reference-only -->
+    - JavaScript: `.github/instructions/javascript.instructions.md`
+    <!-- template-sync: end markdown-reference-only -->
     <!-- template-sync: begin python-reference-only -->
     - Python: `.github/instructions/python.instructions.md`
     <!-- template-sync: end python-reference-only -->
