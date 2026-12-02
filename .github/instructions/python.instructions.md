@@ -7,13 +7,13 @@ description: "Python coding standards:  portability-first by default, modern-adv
 
 # Python Writing Style
 
-**Version:** 1.11.20261129.0
+**Version:** 1.11.20261202.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-11-29
+- **Last Updated:** 2026-12-02
 - **Scope:** Defines Python coding standards for all Python files in this repository, including modules, scripts, tests, and tooling. Covers style, structure, error handling, testing, and documentation requirements.
 - **Related:** [Repository Copilot Instructions](../copilot-instructions.md)
 
@@ -406,7 +406,7 @@ run_checks(paths)  # Identical work regardless of --mode; no fixes are ever appl
 ## Filesystem and Paths
 
 - **SHOULD** use `pathlib.Path`.
-- *Note on Python version callouts in this section:* the bullets below intentionally cite minimum Python versions for specific APIs (for example `Path.is_relative_to()` on 3.9+ and `Path.walk(...)` on 3.12+) even though this repository's own `pyproject.toml` currently sets `requires-python = ">=3.13"`. These callouts exist for **portability**, consistent with this guide's "portability-first by default" posture (see *Executive Summary*), so that downstream projects which adopt these instructions on a lower Python baseline still receive correct guidance. Projects whose own baseline is 3.13+ **MAY** simplify call sites to the 3.13+ form (for example, always using `is_relative_to(...)` and `Path.walk(follow_symlinks=False)`), but **MUST NOT** weaken the underlying symlink-rejection or containment requirements.
+- *Note on Python version callouts in this section:* the bullets below intentionally cite minimum Python versions for specific APIs (for example `Path.is_relative_to()` on 3.9+ and `Path.walk(...)` on 3.12+) even though this repository's own `pyproject.toml` currently requires Python 3.14 or 3.15. These callouts exist for **portability**, consistent with this guide's "portability-first by default" posture (see *Executive Summary*), so that downstream projects which adopt these instructions on a lower Python baseline still receive correct guidance. Projects whose own baseline is 3.13+ **MAY** simplify call sites to the 3.13+ form (for example, always using `is_relative_to(...)` and `Path.walk(follow_symlinks=False)`), but **MUST NOT** weaken the underlying symlink-rejection or containment requirements.
 - When checking whether an expected regular file is present, such as before deciding whether the file already exists for create or replacement logic or before reporting it as "present", "found", or "missing", code **SHOULD NOT** use `Path.exists()` as the success criterion. Code **SHOULD** use `Path.is_file()` or an equivalent regular-file check. `Path.exists()` remains acceptable when the intended contract is "any filesystem entry exists at this path" or as a diagnostic after an expected-file check fails.
 - When a path exists but is not the expected regular file, code **SHOULD** surface that state explicitly rather than treating the path as the expected file. Create, write, or replacement workflows **SHOULD** raise or block with an actionable error; read-only presence reporting **MAY** report the path as missing or as the wrong kind, but **SHOULD NOT** report it as the expected file.
 - In untrusted, repo-supplied, or otherwise externally influenced contexts, individual expected-file checks **MUST** keep the symlink-rejection and containment protections required by this section. Existing candidates **MUST** reject symlinks explicitly, such as `not path.is_symlink() and path.is_file()`, or use an equivalent no-follow regular-file check supported by the active Python baseline, and **MUST** verify resolved-path containment against the trusted root. For create, write, or replacement workflows where the target may not exist yet, a separate check-then-write step is insufficient on its own: callers **MUST** validate the parent and intended target path against the trusted root and perform the write through a symlink-safe, race-resistant pattern, such as an atomic, no-follow write where the platform supports it.
