@@ -880,6 +880,13 @@ def test_materialized_agent_instruction_reference_links(
 
 
 @pytest.mark.parametrize(
+    "included_modules",
+    [
+        pytest.param(("baseline",), id="instructions-omitted"),
+        pytest.param(("baseline", "agent-instructions"), id="instructions-retained"),
+    ],
+)
+@pytest.mark.parametrize(
     ("markers", "diagnostic"),
     [
         pytest.param(("end",), "Unmatched template-sync inline marker end", id="end-only"),
@@ -889,7 +896,7 @@ def test_materialized_agent_instruction_reference_links(
     ],
 )
 def test_materializer_rejects_malformed_agent_instruction_reference_blocks(
-    tmp_path: Path, markers: tuple[str, ...], diagnostic: str
+    tmp_path: Path, markers: tuple[str, ...], diagnostic: str, included_modules: tuple[str, ...]
 ) -> None:
     """Surface the existing structural errors before writing the retained file."""
     source = tmp_path / "template"
@@ -905,14 +912,10 @@ def test_materializer_rejects_malformed_agent_instruction_reference_blocks(
         source / "README.md", "# Overview\n" + "".join(marker_lines[name] for name in markers)
     )
 
-    result = run_materialize(
-        source,
-        target,
-        "--source-repo",
-        SOURCE_REPO,
-        "--included-module",
-        "baseline",
-    )
+    module_args = [
+        argument for module in included_modules for argument in ("--included-module", module)
+    ]
+    result = run_materialize(source, target, "--source-repo", SOURCE_REPO, *module_args)
 
     assert result.returncode == 1, result.stdout + result.stderr
     assert diagnostic in result.stderr
