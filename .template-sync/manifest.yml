@@ -262,6 +262,10 @@ template_manifest:
       requires_all:
         - baseline
         - agent-instructions
+    - pattern: '.github/instructions/javascript.instructions.md'
+      requires_all:
+        - markdown
+        - agent-instructions
     - pattern: '.github/instructions/json.instructions.md'
       requires_all:
         - json
