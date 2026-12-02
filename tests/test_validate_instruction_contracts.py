@@ -1343,6 +1343,31 @@ def test_required_phrase_structural_runs(
 
 
 @pytest.mark.parametrize(
+    ("underline", "required_heading"),
+    [("=====", "# garden notes"), ("---", "## garden notes")],
+    ids=["level-one", "level-two"],
+)
+def test_required_heading_does_not_treat_setext_as_atx(
+    anchor_validator: Any, tmp_path: Path, underline: str, required_heading: str
+) -> None:
+    """A setext heading supplies its phrase without satisfying an ATX requirement."""
+    document = f"garden notes\n{underline}\n"
+    headings, phrases = anchor_validator.required_anchor_inputs(document)
+    assert not anchor_validator.heading_is_present(headings, required_heading)
+    assert phrases == "garden notes\n"
+
+    _write_common_contract_repo(
+        tmp_path,
+        _contracts(required_headings=[required_heading], required_phrases=["garden notes"]),
+    )
+    _write_text(tmp_path, "CLAUDE.md", document)
+    result = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert f"CLAUDE.md: missing required heading: {required_heading}" in result.stdout
+    assert "CLAUDE.md: missing required phrase:" not in result.stdout
+
+
+@pytest.mark.parametrize(
     ("source", "required_heading", "phrase", "phrase_value"),
     [
         ('## "garden notes"', '## "garden notes"', "garden notes", '"garden notes"'),
