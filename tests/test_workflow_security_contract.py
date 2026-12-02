@@ -123,11 +123,23 @@ def assert_ci_scheduling(workflow: dict[str, Any]) -> None:
     assert len({group.casefold() for group in (pr, push, later_push, dispatch)}) == 4
 
 
+def assert_ci_job_conditions(workflow: dict[str, Any]) -> None:
+    """Allow only the existing template-repository exclusion on CI jobs."""
+    conditions = {name: job["if"] for name, job in workflow["jobs"].items() if "if" in job}
+    expected = (
+        {"check-placeholders": "github.repository != 'franklesniak/copilot-repo-template'"}
+        if workflow["name"] == "Check Placeholders"
+        else {}
+    )
+    assert conditions == expected, "CI job conditions changed"
+
+
 @pytest.mark.parametrize("name", CI_WORKFLOW_JOBS)
 def test_ci_workflow_selects_runs_before_job_evaluation(name: str) -> None:
     """Actual workflow controls preserve the source check and input identities."""
     workflow = ci_workflow(ROOT, name)
     assert_ci_scheduling(workflow)
+    assert_ci_job_conditions(workflow)
     events = workflow["on"]
     expected_pr = None if name in UNFILTERED_PR_WORKFLOWS else {"branches": ["**"]}
     assert events["pull_request"] == expected_pr
@@ -162,7 +174,6 @@ def test_ci_workflow_selects_runs_before_job_evaluation(name: str) -> None:
         ("cancel-all", "push cancels a run"),
         ("no-workflow-id", "different workflows share a group"),
         ("no-pr-id", "different PRs share a group"),
-        ("job-filter", "topic push still selects a run"),
     ],
 )
 def test_ci_scheduling_semantic_negatives(change: str, diagnostic: str) -> None:
@@ -179,15 +190,26 @@ def test_ci_scheduling_semantic_negatives(change: str, diagnostic: str) -> None:
         workflow["concurrency"]["group"] = workflow["concurrency"]["group"].replace(
             "format('{0}-pr-{1}', github.workflow, github.ref)", "format('pr-{0}', github.ref)"
         )
-    elif change == "no-pr-id":
+    else:
+        assert change == "no-pr-id"
         workflow["concurrency"]["group"] = workflow["concurrency"]["group"].replace(
             "format('{0}-pr-{1}', github.workflow, github.ref)", "format('{0}-pr', github.workflow)"
         )
-    else:
-        workflow["on"]["push"] = None
-        workflow["jobs"]["validate"]["if"] = "github.ref == 'refs/heads/main'"
     with pytest.raises(AssertionError, match=re.escape(diagnostic)):
         assert_ci_scheduling(workflow)
+
+
+def test_ci_job_skip_does_not_replace_event_filtering() -> None:
+    """Show that moving branch filtering to a job still selects a topic run."""
+    workflow = ci_workflow(ROOT, "workflow-security")
+    assert_ci_scheduling(workflow)
+    assert_ci_job_conditions(workflow)
+    workflow["on"]["push"] = None
+    workflow["jobs"]["validate"]["if"] = "github.ref == 'refs/heads/main'"
+
+    assert selected_event(workflow["on"], "push", "refs/heads/topic")
+    with pytest.raises(AssertionError, match="CI job conditions changed"):
+        assert_ci_job_conditions(workflow)
 
 
 def test_retained_workflows_use_separate_pr_groups() -> None:

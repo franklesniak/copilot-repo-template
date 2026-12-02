@@ -267,8 +267,13 @@ def test_retained_profiles_pass_without_unrelated_stacks(
             assert selected_event(adopted["on"], "push", "refs/heads/main")
             field, operator, excluded_repository = adopted["jobs"][name]["if"].split(maxsplit=2)
             assert (field, operator) == ("github.repository", "!=")
-            assert excluded_repository == "'franklesniak/copilot-repo-template'"
-            assert "example-owner/adopted-template" != excluded_repository.strip("'")
+            assert excluded_repository.startswith("'") and excluded_repository.endswith("'")
+            repositories = ("franklesniak/copilot-repo-template", "example-owner/adopted-template")
+            actual = tuple(
+                repository.casefold() != excluded_repository[1:-1].casefold()
+                for repository in repositories
+            )
+            assert actual == (False, True)
     for module, filename in [
         ("markdown", "markdownlint"),
         ("python", "python-ci"),
