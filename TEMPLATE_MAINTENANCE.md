@@ -6,7 +6,7 @@
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-09-23
+- **Last Updated:** 2026-12-01
 - **Scope:** Periodic maintenance procedures for the `franklesniak/copilot-repo-template` repository, including dependency review cadence, pre-commit hook upkeep, Terraform/TFLint version reviews, schema and worked-example reviews, template sync taxonomy upkeep, and validation steps for template-only changes. Does not cover repositories created FROM this template; consumers of the template should follow [OPTIONAL_CONFIGURATIONS.md](OPTIONAL_CONFIGURATIONS.md#ongoing-maintenance) instead.
 - **Related:** [Repository Copilot Instructions](.github/copilot-instructions.md), [Optional Configurations](OPTIONAL_CONFIGURATIONS.md), [upstream Contributing](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/CONTRIBUTING.md)
 
@@ -285,16 +285,25 @@ This template supports Python versions that are currently receiving bugfix updat
 1. Visit the [Python Developer's Guide - Versions](https://devguide.python.org/versions/) page
 2. Identify which versions are in "bugfix" status (not "security" or "end-of-life")
 3. Update the following files if the supported version window changes:
-   - `.github/workflows/python-ci.yml` (Python version matrix and any single-version setup steps)
+   - `.github/workflows/python-ci.yml` (Python version matrix, any single-version setup steps, and the "As of ..." policy comments)
    - `.github/workflows/precommit-ci.yml` (pre-commit job runtime pin)
    - `.github/workflows/data-ci.yml` (data-file CI runtime pin)
    - `.github/workflows/auto-fix-precommit.yml` (auto-fix job runtime pin)
    - Any other `.github/workflows/*.yml` step that pins `actions/setup-python` `python-version`, so the checklist stays complete as workflows change
-   - `pyproject.toml` (requires-python field)
-   - `templates/python/pyproject.toml` (requires-python field)
+   - `pyproject.toml` (`requires-python` and Python classifiers)
+   - `templates/python/pyproject.toml` (`requires-python` and Python classifiers)
    - Black `target-version` entries in the root and template `pyproject.toml` files
    - `[tool.mypy] python_version` entries when the lowest supported version changes
+   - `pyrightconfig.json` (`pythonVersion`, when the lowest supported version changes)
+   - `CONTRIBUTING.md` ("Python Version Requirements")
+   - `.github/workflow-security-contract.yml` (the records of each changed `python-version` value, after explicit protected-file authorization)
+   - `.github/ISSUE_TEMPLATE/bug_report.yml` (the runtime-version comment and placeholder)
    - `.github/instructions/python.instructions.md` (version references, after explicit protected-file authorization)
+   - `.azuredevops/pipelines/python-ci.yml` (Python version matrix and the type-check selector)
+   - `.azuredevops/pipelines/markdownlint.yml` and `.azuredevops/pipelines/instruction-contracts.yml` (default Python selectors)
+   - `GETTING_STARTED_EXISTING_REPO.md` (Python setup prerequisites)
+   - `tests/test_workflow_security_contract.py` (the version-specific substitution fixture)
+   - `pyproject.toml` and `templates/python/pyproject.toml` (development tool minimums required by the newly supported Python syntax)
 
 ---
 
@@ -382,6 +391,7 @@ The instruction files in `.github/instructions/` include version numbers in the 
 **Files to review:**
 
 - `.github/instructions/docs.instructions.md`
+- `.github/instructions/javascript.instructions.md` when retaining both Markdown and agent instructions
 - `.github/instructions/python.instructions.md`
 - `.github/instructions/powershell.instructions.md`
 - `.github/instructions/terraform.instructions.md`
