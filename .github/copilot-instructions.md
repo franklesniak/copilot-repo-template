@@ -1,13 +1,13 @@
 <!-- markdownlint-disable MD013 -->
 # Repository Copilot Instructions (Repo-Wide Constitution)
 
-**Version:** 1.6.20261201.1
+**Version:** 1.6.20261202.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-01
+- **Last Updated:** 2026-12-02
 - **Scope:** Repo-wide canonical instructions ("constitution") that govern all changes in this repository. This file is the authoritative source of truth for repository rules; all language-specific instruction files and agent entry points defer to it.
 <!-- template-sync: begin markdown-reference-only -->
 - **Related:** [Documentation Writing Style](instructions/docs.instructions.md)
@@ -19,7 +19,7 @@ These instructions are authoritative for all changes in this repository.
 
 ### CI trust-anchor quick check
 
-- **[Actions]** **[AzurePipelines]** Each trust-anchor download **MUST** use an immutable reference. The workflow or pipeline **MUST NOT** use a downloaded trust anchor unless its SHA-256 digest matches a checked-in value. The step comment and contributor documentation **MUST** describe how to review a new version and state that the immutable reference and digest change together. See [Downloaded trust anchors in CI](#downloaded-trust-anchors-in-ci) for the definition, boundary conditions, and exceptions.
+- **[Actions]** **[AzurePipelines]** A downloaded trust anchor **MUST** come from an immutable reference and match a checked-in SHA-256 digest before use, except as expressly permitted for that anchor by the signed-content exception. A qualifying signature can replace the digest check. It can replace the immutable reference only for a checksum or checksum list that supplies no trusted key or certificate. For every anchor, the step comment and contributor documentation **MUST** each describe how to review a new version. Where both the immutable reference and digest are required, each **MUST** state that those values change together. See [Downloaded trust anchors in CI](#downloaded-trust-anchors-in-ci) for the definition, boundary conditions, and exception.
 
 ## Source of Truth
 
@@ -90,9 +90,9 @@ Apply this rule to GitHub Actions workflows, Azure Pipelines, and the repository
 
 **Immutable reference and integrity check**
 
-A workflow step, pipeline step, local action, or called script that downloads a trust anchor **MUST** use an immutable reference whose content the publisher cannot change, such as a full 40-character commit SHA or a release reference whose contents the publisher cannot replace. A moving reference **MUST NOT** supply a trust anchor. Treat `HEAD`, branch names, `latest`, and movable tags or replaceable release assets as moving references.
+A workflow step, pipeline step, local action, or called script that downloads a trust anchor **MUST** use an immutable reference whose content the publisher cannot change, such as a full 40-character commit SHA or a release reference whose contents the publisher cannot replace. A moving reference **MUST NOT** supply a trust anchor unless the signed-content exception expressly permits it for that anchor. Treat `HEAD`, branch names, `latest`, and movable tags or replaceable release assets as moving references.
 
-The workflow, pipeline, or its called repository-owned code **MUST** compare the anchor's SHA-256 digest with a checked-in value. It **MUST NOT** use the anchor unless the digests match and, from comparison through use, only its own commands and code from the same repository run and the anchor remains unchanged.
+The workflow, pipeline, or its called repository-owned code **MUST** compare the anchor's SHA-256 digest with a checked-in value unless the signed-content exception replaces that comparison for the anchor. A digest comparison performed against a checked-in value to verify the anchor **MUST** match before use. From the digest comparison or signature check through use, starting with the earlier check if both are used, the workflow or pipeline **MUST** run only its own commands and code from the same repository, and the anchor **MUST** remain unchanged. A failed required check **MUST** stop use.
 
 **Data and sources in scope**
 
@@ -110,14 +110,14 @@ Downloaded programs that perform checks, including signature verifiers and langu
 
 **Signed-content exception**
 
-Signed content qualifies for this exception when all of these conditions hold.
+An in-scope signed checksum or checksum list that meets every condition below **MAY** be used without its own immutable reference or checked-in SHA-256 digest. Downloaded data used to supply an accepted key or certificate as a trusted input, including a public key, keyring, list of trusted keys, or bundle of trusted certificates **MUST** come from an immutable reference, including when the key or certificate is read from earlier signed content. For that data, meeting every condition below **MAY** replace only the checked-in SHA-256 comparison. A digest comparison performed against a checked-in value to verify the anchor **MUST** match before use, even when this exception permits omitting it. The exception applies only to the verified bytes of the individual anchor, which remains in scope for the rest of this rule.
 
-- Before any use, verify its signature with a key or certificate read from a checked-in file, a trust anchor that complies with this policy, or earlier content independently covered by this exception before the present check. Content cannot authenticate its own signature. Keys read solely from the runner image are ineligible.
-- Trust only the accepted keys or certificates in that check. Examples include `gpgv --keyring` with an absolute keyring path, `gpg` with a new, empty `--homedir` populated only with the accepted keys, and OpenSSL with the trusted certificates in `-CAfile` together with `-no-CApath` and `-no-CAstore`. Validate the certificate path whenever the check uses a certificate.
-- Confirm that the signed content corresponds to the needed release or version, for example by checking the expected file name in the signed text. Stop if any check fails. Use only the signed content.
+- Before any use, verify the signature with an accepted key or certificate read from a checked-in file, a trust anchor that met the ordinary immutable-reference and checked-in-digest requirements, or earlier signed content that independently met every applicable condition of this exception before the present check. Each earlier check **MUST** be complete before it is relied on. The chain **MUST** end at a checked-in root or a root that met the ordinary integrity requirements. No check **MAY** rely on the item it authenticates or a later step. Keys read solely from the runner image are ineligible.
+- Trust only the accepted keys or certificates in that check. Illustrative methods include `gpgv --keyring` with an absolute keyring path, `gpg` with a new, empty `--homedir` populated only with the accepted keys, or OpenSSL 3.x with the trusted certificates in `-CAfile` together with `-no-CApath` and `-no-CAstore`. Another verifier or option set **MUST** still establish the same exclusive trust. Validate the certificate path whenever the check uses a certificate.
+- Determine the release or version required by the caller from a checked-in value or an independently specified caller input, before interpreting the candidate signed content. Unauthenticated downloaded data and redirects cannot establish that expectation. Confirm that the signed content corresponds to that expectation, for example by checking a file name inside the verified signed content that distinguishes the required release. Stop if any required check fails. Use only the signed content.
 - Between the checks and use, run only the workflow's or pipeline's own commands and code from the same repository, none of which changes the signed content.
 
-A checksum list whose OpenPGP signature is verified through this chain with a compliant keyring qualifies for the exception. A downloaded unsigned checksum list supplied to verify another download is a trust anchor when its source is named by the repository.
+A checksum list whose OpenPGP signature is verified through this chain with a compliant keyring qualifies for the exception when every applicable condition holds. A qualifying immutable signed keyring may use its signature in place of its own checked-in digest, with the required review before adopting changed key material. A downloaded unsigned checksum list supplied to verify another download is a trust anchor when its source is named by the repository.
 
 **Downloads outside the anchor policy**
 
@@ -127,7 +127,7 @@ Data whose source no repository file names falls outside the rule. Examples incl
 
 **Review and update each anchor**
 
-For every anchor, both the step comment and contributor documentation **MUST** describe how to review a new version and state that the immutable reference and SHA-256 digest change together. For a keyring update, review the candidate from an exact revision in the publisher's main-branch history and compare fingerprints with the publisher's documented accepted active and previous signing keys, where applicable. Keep the step comment and contributor documentation aligned with the paired update. Obtain separate approval before adopting an active-only keyring policy.
+For every anchor, including one used under the signed-content exception, both the step comment and contributor documentation **MUST** describe how to review a new version. When an immutable reference and a checked-in SHA-256 digest are both required for that anchor, both documents **MUST** state that those values change together. For a keyring update, review the candidate from an exact revision in the publisher's main-branch history and compare fingerprints with the publisher's documented accepted active and previous signing keys, where applicable. Keep the step comment and contributor documentation aligned with each other and any required paired update. Obtain separate approval before adopting an active-only keyring policy.
 
 ## Pre-commit Discipline (CRITICAL)
 
