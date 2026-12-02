@@ -2196,7 +2196,7 @@ def analyzer_debt_records_from_gate_findings(
                     message=required_finding_string(finding, key="Message", index=index),
                 )
             )
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return None
 
     return tuple(records)

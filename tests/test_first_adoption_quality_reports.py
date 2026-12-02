@@ -1616,7 +1616,7 @@ def test_load_marker_rejects_symlinked_marker(tmp_path: Path) -> None:
     marker_path.parent.mkdir(parents=True, exist_ok=True)
     try:
         marker_path.symlink_to(tmp_path / "nonexistent-target.yml")
-    except (OSError, NotImplementedError):
+    except OSError, NotImplementedError:
         pytest.skip("Filesystem does not support symlink creation")
 
     with pytest.raises(quality_reports.FirstAdoptionQualityError, match="Expected a regular file"):
@@ -1630,7 +1630,7 @@ def test_load_ci_yaml_mapping_flags_broken_symlink(tmp_path: Path) -> None:
     ci_path.parent.mkdir(parents=True, exist_ok=True)
     try:
         ci_path.symlink_to(tmp_path / "nonexistent-target.yml")
-    except (OSError, NotImplementedError):
+    except OSError, NotImplementedError:
         pytest.skip("Filesystem does not support symlink creation")
 
     document, notes = quality_reports.load_ci_yaml_mapping(
