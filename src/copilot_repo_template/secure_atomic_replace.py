@@ -596,6 +596,8 @@ def publish_file(
     another BaseException outside Exception, the interruption retains its
     original type. Its cause is the initiating error and its own exception
     notes identify the staging name.
+    An interruption while verifying the commit outcome also retains the
+    staging name and requires reconciliation before cleanup.
     """
     published_staging: str | None = None
     cleanup_staging: str | None = None
@@ -653,6 +655,7 @@ def publish_file(
                 _clean_stage(parent, staging_name, stage, opened, artifacts)
             except BaseException as exc:
                 if commit_operands is not None and published_staging is None:
+                    published_staging = staging_name
                     stage_fd, stage_info, payload_info = commit_operands
                     try:
                         _verify_entry(parent, staging_name, stage_info)
@@ -660,8 +663,9 @@ def publish_file(
                         if original is not None:
                             _verify_entry(parent, name, original)
                     except (OSError, RuntimeError) as verification_error:
-                        published_staging = staging_name
                         exc.add_note(f"Unable to verify the commit boundary: {verification_error}")
+                    else:
+                        published_staging = None
                 if published_staging is None:
                     cleanup_staging = staging_name
                     try:

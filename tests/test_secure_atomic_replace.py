@@ -1323,6 +1323,45 @@ def test_interruption_after_native_link_keeps_recovery_evidence(
     )
 
 
+@requires_linux
+def test_interruption_while_checking_commit_outcome_keeps_recovery_evidence(
+    tmp_path: Path, verified_test_root: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "report.txt"
+    verify_entry = publication._verify_entry
+    link_error = OSError("mocked publication failure")
+    interruption = KeyboardInterrupt()
+    publication_failed = False
+
+    def fail_link(_source: str, _destination: str, **_options: Any) -> None:
+        nonlocal publication_failed
+        publication_failed = True
+        raise link_error
+
+    def interrupt_verification(parent: int, name: str, expected: os.stat_result) -> None:
+        if publication_failed:
+            raise interruption
+        verify_entry(parent, name, expected)
+
+    with monkeypatch.context() as context:
+        context.setattr(publication, "os", _OsView(link=fail_link))
+        context.setattr(publication, "_verify_entry", interrupt_verification)
+        with pytest.raises(KeyboardInterrupt) as error:
+            publication.publish_file(verified_test_root, target.name, b"complete")
+
+    (stage,) = list(tmp_path.glob(".atomic-publication-*"))
+    assert error.value is interruption
+    assert error.value.__context__ is link_error
+    assert f"Reconcile the publication before cleanup: {stage.name}" in getattr(
+        error.value, "__notes__", ()
+    )
+    assert not target.exists()
+    assert (
+        publication.recover_staging(verified_test_root, target.name, stage.name)
+        is publication.RecoveryStatus.UNPUBLISHED
+    )
+
+
 _INTERRUPTED_WORKER = """
 import os
 import stat
