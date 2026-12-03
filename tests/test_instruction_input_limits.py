@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import io
+import re
 import shutil
 import subprocess
 import sys
+from itertools import product
 from pathlib import Path
+from random import Random
 from typing import Any
 
 from tests._pytest_compat import pytest
@@ -24,6 +27,10 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import validate_instruction_contracts as validator  # noqa: E402
+from instruction_contract_support import (  # noqa: E402
+    claude_frontmatter_end,
+    prepare_claude_import_source,
+)
 from template_sync_materialization_helpers import (  # noqa: E402
     TemplateSyncMaterializationError,
     load_json_mapping,
@@ -200,6 +207,261 @@ def test_reader_bounds_the_actual_stream_request(tmp_path: Path, monkeypatch: An
     monkeypatch.setattr(Path, "open", open_stream)
     assert read_repository_text(tmp_path / "policy.md", tmp_path, maximum_bytes=128) == "small\n"
     assert requests
+
+
+@pytest.mark.parametrize(
+    ("source", "expected", "end"),
+    [
+        (
+            "---\ntitle: Meeting notes\n---\nMeeting notes.\nThe meeting starts at noon.\n",
+            "\n\n\nMeeting notes.\nThe meeting starts at noon.\n",
+            29,
+        ),
+        (
+            "Meeting notes.\nThe meeting starts at noon.\n",
+            "Meeting notes.\nThe meeting starts at noon.\n",
+            None,
+        ),
+        ("\ufeff---\n\n\n  name: Orchard\n---\nOrchard", "\n\n\n\n\nOrchard", 26),
+        ("---\u00a0\n  \n\t \n--- \t\n \nWelcome", "\n\n\n\n\nWelcome", 19),
+        ("---\n\n\n\n| notes", "---\n\n\n\n| notes", None),
+        ("---\n\n\nnotes---\n", "\n\n\n\n", 15),
+        ("---\t\n\u2028\n---", "\n\n", 10),
+        ("\ufeffNotes for the workshop.\n", "\ufeffNotes for the workshop.\n", None),
+        ("---\r\n\U0001f9e9yaml---\r\n@docs/a.md\r\n", "\n\n@docs/a.md\r\n", 15),
+        ("\ufeff\ufeff---\n---\nBody", "\ufeff\ufeff---\n---\nBody", None),
+        ("---\rk: v\r---\r@docs/a.md", "---\rk: v\r---\r@docs/a.md", None),
+        ("---\u0085\n---\n", "---\u0085\n---\n", None),
+        ("--- title\n---\nBody", "--- title\n---\nBody", None),
+        ("----\n---\nBody", "----\n---\nBody", None),
+        ("---\n----\nBody", "\n-\nBody", 7),
+    ],
+)
+def test_claude_frontmatter_full_loader_input(source: str, expected: str, end: int | None) -> None:
+    """Check complete loaded and original views, plus the independent end coordinate."""
+    loaded = prepare_claude_import_source(source)
+    assert (loaded.text, loaded.frontmatter_end) == (expected, end)
+    assert loaded.text.count("\n") == source.count("\n")
+    if end is None:
+        assert loaded.text is source
+
+
+def _claude_frontmatter_oracle() -> re.Pattern[str]:
+    """Spell out ECMAScript whitespace separately from the production character class."""
+    points = (
+        *range(0x9, 0xE),
+        0x20,
+        0xA0,
+        0x1680,
+        *range(0x2000, 0x200B),
+        0x2028,
+        0x2029,
+        0x202F,
+        0x205F,
+        0x3000,
+        0xFEFF,
+    )
+    space = "[" + re.escape("".join(map(chr, points))) + "]"
+    return re.compile(rf"^---{space}*\n[\s\S]*?---{space}*\n?")
+
+
+def test_claude_frontmatter_language_differential() -> None:
+    """Check exact spans over exhaustive mixed short sequences and fixed seeded extensions."""
+    oracle = _claude_frontmatter_oracle()
+    alphabet = (
+        "-",
+        "\n",
+        "\r",
+        " ",
+        "\t",
+        "\u00a0",
+        "\ufeff",
+        "\u2028",
+        "\u0085",
+        "\x1c",
+        "x",
+        "\U0001f9e9",
+    )
+    cases = 0
+    for length in range(7):
+        for symbols in product(alphabet, repeat=length):
+            source = "---" + "".join(symbols)
+            reference = oracle.match(source)
+            assert claude_frontmatter_end(source) == (reference.end() if reference else None)
+            cases += 1
+    assert cases == 3_257_437
+
+    rng = Random(919922)
+    controls = (*alphabet, "", "--", "---", "value", "\u2007", "\u2029")
+    matches = 0
+    for index in range(40_000):
+        opening = "".join(rng.choices(controls, k=index % 7))
+        body = "".join(rng.choices(controls, k=rng.randrange(12)))
+        close = rng.choice(("", "--", "---", "---", "text---"))
+        tail = "".join(rng.choices(controls, k=index % 5))
+        source = rng.choice(("", "\ufeff", "\ufeff\ufeff"))
+        source += rng.choice(("---", "---\n", "----\n")) + opening + "\n" + body + close + tail
+        reference = oracle.match(source.removeprefix("\ufeff"))
+        loaded = prepare_claude_import_source(source)
+        assert loaded.frontmatter_end == (reference.end() if reference else None), repr(source)
+        matches += int(reference is not None)
+    assert matches > 5_000
+
+
+def test_claude_frontmatter_match_runs_once_on_unchanged_input(monkeypatch: Any) -> None:
+    """Verify one actual call even when a leading BOM has to be preserved."""
+    import instruction_contract_support as support
+
+    raw = "\ufeff---\nNo close.\n"
+    received: list[str] = []
+
+    def record(source: str) -> int | None:
+        received.append(source)
+        return claude_frontmatter_end(source)
+
+    monkeypatch.setattr(support, "claude_frontmatter_end", record)
+    loaded = support.prepare_claude_import_source(raw)
+    assert received == ["---\nNo close.\n"]
+    assert loaded.text is raw and loaded.frontmatter_end is None
+
+
+@pytest.mark.parametrize("maximum_bytes", [None, ACCEPTED_LIMIT])
+def test_claude_frontmatter_reader_retains_source_line_endings(
+    tmp_path: Path, maximum_bytes: int | None
+) -> None:
+    """Pass actual CRLF and bare CR bytes through the bounded or unbounded reader."""
+    file = tmp_path / "CLAUDE.md"
+    bare_cr = "---\ryaml: body\r---\r@docs/a.md"
+    crlf = "---\r\nyaml: body---\r\n@docs/a.md\r\n"
+    file.write_bytes(bare_cr.encode("utf-8"))
+    original = read_repository_text(
+        file, tmp_path, maximum_bytes=maximum_bytes, preserve_newlines=True
+    )
+    assert original == bare_cr and prepare_claude_import_source(original).text == bare_cr
+    assert read_repository_text(file, tmp_path, maximum_bytes=maximum_bytes) == bare_cr.replace(
+        "\r", "\n"
+    )
+    file.write_bytes(crlf.encode("utf-8"))
+    original = read_repository_text(
+        file, tmp_path, maximum_bytes=maximum_bytes, preserve_newlines=True
+    )
+    assert original == crlf
+    assert prepare_claude_import_source(original).text == "\n\n@docs/a.md\r\n"
+
+
+def test_claude_contract_reads_original_import_source_once(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Pass original bytes to the import scanner and retain existing authoring checks."""
+    import instruction_contract_core as core
+
+    file = tmp_path / "CLAUDE.md"
+    raw = "---\rtitle: Example\r---\r\n# Required\r\nline one\rline two\r\n@docs/a.md"
+    file.write_bytes(raw.encode("utf-8"))
+    actual_reads: list[dict[str, Any]] = []
+    actual_sources: list[str] = []
+    read_text = core.read_repository_text
+    scan_imports = core.active_claude_imports
+
+    def record_read(path: Path, repo_root: Path, **options: Any) -> str:
+        actual_reads.append(options)
+        return read_text(path, repo_root, **options)
+
+    def record_source(path: str, source: str) -> tuple[core.ActiveClaudeImport, ...]:
+        actual_sources.append(source)
+        return scan_imports(path, source)
+
+    monkeypatch.setattr(core, "read_repository_text", record_read)
+    monkeypatch.setattr(core, "active_claude_imports", record_source)
+    contract = core.InstructionContract("CLAUDE.md", (), ("# Required",), ("line one\nline two",))
+    report = core.validate_contracts(
+        mode="upstream-template", repo_root=tmp_path, contracts=(contract,)
+    )
+    assert actual_reads == [{"maximum_bytes": ACCEPTED_LIMIT, "preserve_newlines": True}]
+    assert actual_sources == [raw]
+    assert not report.missing_anchors
+    assert [(entry.line, entry.target) for entry in report.active_claude_imports] == [
+        (4, "docs/a.md")
+    ]
+
+
+def test_claude_frontmatter_completes_at_the_input_limit(tmp_path: Path) -> None:
+    """Check three nonmatches, a full match, and the upper byte guard on actual files."""
+    program = """
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from instruction_contract_support import (
+    TemplateSyncMaterializationError, prepare_claude_import_source, read_repository_text,
+)
+
+root = Path(sys.argv[2])
+path = root / "CLAUDE.md"
+limit = 1_048_576
+cases = (
+    (b"---" + b" " * (limit - 3), False),
+    (b"---" + b"\\n" * (limit - 3), False),
+    (b"---\\n" + b"x" * (limit - 4), False),
+    (b"---\\n" + b"x" * (limit - 8) + b"---\\n", True),
+)
+for body, matching in cases:
+    assert len(body) == limit
+    path.write_bytes(body)
+    source = read_repository_text(path, root, maximum_bytes=limit, preserve_newlines=True)
+    loaded = prepare_claude_import_source(source)
+    assert loaded.frontmatter_end == (limit if matching else None)
+    assert loaded.text == ("\\n\\n" if matching else source)
+path.write_bytes(cases[-1][0] + b" ")
+try:
+    read_repository_text(path, root, maximum_bytes=limit, preserve_newlines=True)
+except TemplateSyncMaterializationError as err:
+    assert "CLAUDE.md exceeds the 1048576-byte input limit" in str(err)
+else:
+    raise AssertionError("oversized input reached frontmatter preprocessing")
+print("CLAUDE FRONTMATTER WORKLOADS COMPLETE")
+"""
+    scripts = SCRIPT_DIR.parents[1] / ".github" / "scripts"
+    result = subprocess.run(
+        [sys.executable, "-c", program, str(scripts), str(tmp_path)],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.splitlines() == ["CLAUDE FRONTMATTER WORKLOADS COMPLETE"]
+
+
+def test_claude_frontmatter_work_guard_rejects_uncapped_backtracking() -> None:
+    """Restore the repeated search with an equivalent regex and require a reached timeout."""
+    program = r"""
+import re
+import sys
+sys.path.insert(0, sys.argv[1])
+import instruction_contract_support as support
+
+def unbounded(source):
+    # Whitespace choice is immaterial to this ASCII work fixture.
+    matched = re.match(r"^---\s*\n[\s\S]*?---\s*\n?", source)
+    return matched.end() if matched else None
+
+if sys.argv[2] == "mutant":
+    support.claude_frontmatter_end = unbounded
+raw = "---" + "\n" * (2 ** 18)
+print("FRONTMATTER MATCH START", flush=True)
+loaded = support.prepare_claude_import_source(raw)
+assert loaded.text == raw and loaded.frontmatter_end is None
+print("FRONTMATTER MATCH COMPLETE", flush=True)
+"""
+    scripts = SCRIPT_DIR.parents[1] / ".github" / "scripts"
+    command = [sys.executable, "-c", program, str(scripts)]
+    baseline = subprocess.run([*command, "baseline"], check=False, capture_output=True, timeout=10)
+    assert baseline.returncode == 0, baseline.stdout + baseline.stderr
+    assert b"FRONTMATTER MATCH COMPLETE" in baseline.stdout
+    with pytest.raises(subprocess.TimeoutExpired) as timed_out:
+        subprocess.run([*command, "mutant"], check=False, capture_output=True, timeout=4)
+    assert b"FRONTMATTER MATCH START" in (timed_out.value.output or b"")
+    assert b"FRONTMATTER MATCH COMPLETE" not in (timed_out.value.output or b"")
 
 
 @pytest.mark.parametrize("guard", ["size", "decode", "read"])

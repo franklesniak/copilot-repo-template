@@ -5,7 +5,7 @@
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-09-23
+- **Last Updated:** 2026-12-03
 - **Scope:** Optional static instruction checks, applicability, local declarations, and migration.
 - **Related:** [Repository instructions](../.github/copilot-instructions.md)
 
@@ -54,6 +54,12 @@ Matched code spans inside an inline link label do not supply label brackets. For
 When an ordinary link label contains another live link, the inner link wins: `[outer [Guide](inner.md)](outer.md)` checks `inner.md`, while the outer destination is literal text. Image descriptions remain non-anchor text, including links inside their descriptions; an image inside a real link does not hide that enclosing link. Recognized full, collapsed and shortcut reference links also affect enclosing link activity. Genuine reference-definition destinations remain part of the target inventory even when unused, without adding duplicate targets at each reference use. Definition-shaped text cannot interrupt an open paragraph. For example, `[Guide]` immediately followed by `[Guide]: target.md` on the next line, without a blank line, supplies no definition target. Real inline links in that paragraph remain checked.
 
 Before comparing a destination with a catalog path, the checker decodes Markdown punctuation escapes and valid character references in one pass. For example, `target\.md` and `target&#46;md` both compare as `target.md`. Replacements are not decoded again, and ordinary URL percent decoding follows afterward. Reports and exception anchors keep the exact original destination spelling; equivalent rendered paths do not share an exception automatically.
+
+## Claude import reports
+
+The validator checks applicable cataloged `CLAUDE.md` files for active import references. It retains the existing findings and their original target spelling. A second pass follows the Markdown traversal used by Claude Code 2.1.268 after frontmatter removal and adds findings on previously unreported physical lines. The static check reports references without opening the referenced files.
+
+When the second pass reaches its nesting or work limit, it scans every original physical line for candidates using the same target rules. This fallback can report references inside literal examples, including fenced code.
 
 ## Local exceptions and migration
 
