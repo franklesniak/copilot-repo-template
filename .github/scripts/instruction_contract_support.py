@@ -610,9 +610,14 @@ def line_body(line: str) -> str:
     return line.rstrip("\r\n")
 
 
-def leading_policy_frontmatter_end(lines: Sequence[str]) -> int:
+def leading_policy_frontmatter_end(lines: Sequence[str], *, strip_bom: bool = False) -> int:
     """Return the exclusive bound of a complete leading YAML header."""
-    if not lines or line_body(lines[0]) != "---":
+    if not lines:
+        return 0
+    first_line = line_body(lines[0])
+    if strip_bom:
+        first_line = first_line.removeprefix("\ufeff")
+    if first_line != "---":
         return 0
     return next(
         (index + 1 for index in range(1, len(lines)) if line_body(lines[index]) == "---"),
@@ -921,7 +926,7 @@ def footnote_fence_html_end(content: str, *, paragraph: bool) -> re.Pattern[str]
     return None
 
 
-def continues_lazy_footnote_paragraph(line: str, offset: int, thematic: tuple[int, int]) -> bool:
+def continues_lazy_container_paragraph(line: str, offset: int, thematic: tuple[int, int]) -> bool:
     """Check whether the unmatched suffix starts a block at the matched ancestor."""
     content = line[offset:]
     stripped = content.lstrip(" ")
@@ -941,9 +946,9 @@ def continues_lazy_footnote_paragraph(line: str, offset: int, thematic: tuple[in
     return extend_fence_containers(line, offset, [], thematic, paragraph=False) == offset
 
 
-def footnote_fence_rows(lines: Sequence[str], *, markdown_document: bool = False) -> dict[int, str]:
-    """Return fence info by physical row, starting after a document's metadata."""
-    first_row = leading_policy_frontmatter_end(lines) if markdown_document else 0
+def footnote_fence_rows(lines: Sequence[str], *, markdown_document: bool) -> dict[int, str]:
+    """Return supplemental fence info by physical row, ignoring document metadata."""
+    first_row = leading_policy_frontmatter_end(lines, strip_bom=True) if markdown_document else 0
     body = lines[first_row:]
     if not any("[^" in line for line in body) or not any(
         "```" in line or "~~~" in line for line in body
@@ -958,7 +963,10 @@ def footnote_fence_rows(lines: Sequence[str], *, markdown_document: bool = False
     html_end: re.Pattern[str] | None = None
     paragraph = False
     for row, raw in enumerate(body, first_row):
-        line = expand_markdown_tabs(line_body(raw))
+        content = line_body(raw)
+        if markdown_document and row == 0:
+            content = content.removeprefix("\ufeff")
+        line = expand_markdown_tabs(content)
         matched, offset = match_fence_containers(
             line, containers, quote_positions, strict_positions
         )
@@ -983,12 +991,7 @@ def footnote_fence_rows(lines: Sequence[str], *, markdown_document: bool = False
             continue
         html_end = None
         thematic = markdown_thematic_suffix(line)
-        if (
-            not full
-            and paragraph
-            and len(strict_positions) > len(quote_positions)
-            and continues_lazy_footnote_paragraph(line, offset, thematic)
-        ):
+        if not full and paragraph and continues_lazy_container_paragraph(line, offset, thematic):
             continue
 
         del containers[matched:]
@@ -1040,7 +1043,11 @@ def markdown_line_states(
     fence_context: str,
     markdown_document: bool = False,
 ) -> tuple[MarkdownLineState, ...]:
-    """Classify Markdown-rendered lines as fenced-code or live content."""
+    """Classify fenced-code and live rows while retaining original text.
+
+    Document mode ignores metadata and an initial BOM for the supplemental
+    footnote scan. The ordinary fence reader retains its existing behavior.
+    """
     states: list[MarkdownLineState] = []
     active_fence: MarkdownFence | None = None
     physical = tuple(lines)

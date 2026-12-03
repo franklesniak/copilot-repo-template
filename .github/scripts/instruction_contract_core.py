@@ -1059,7 +1059,7 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
     """
     lines = markdown_lines(text.removeprefix("\ufeff") if anchor_view else text)
     frontmatter_end = leading_policy_frontmatter_end(lines)
-    footnotes = {row + frontmatter_end for row in footnote_fence_rows(lines[frontmatter_end:])}
+    footnotes = set(footnote_fence_rows(lines, markdown_document=True))
     span_ends = policy_code_span_ends(lines, footnotes)
     inline_closers, list_comment_closers = (
         policy_inline_comment_closers(lines) if anchor_view else ([], [])
@@ -2761,7 +2761,9 @@ def markdown_live_link_spans(
     lines = (
         tuple(enumerate(markdown_lines(text), 1))
         if fence_context == MARKDOWN_FENCE_CONTEXT
-        else lines_outside_markdown_fences(text, fence_context=fence_context)
+        else lines_outside_markdown_fences(
+            text, fence_context=fence_context, markdown_document=False
+        )
     )
     for line_number, line in lines:
         if line_number in code_lines:
