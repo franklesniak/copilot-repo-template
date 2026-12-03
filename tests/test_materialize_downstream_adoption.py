@@ -3203,14 +3203,21 @@ def test_source_review_fresh_read_uses_the_loaded_verifier(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
     """Fresh readback succeeds when the helper's original path is unavailable."""
-    state = importlib.import_module("source_review_state")
+    helper = tmp_path / "reviewed_helper.py"
+    shutil.copyfile(SCRIPT_DIR / "source_review_state.py", helper)
+    spec = importlib.util.spec_from_file_location("reviewed_source_state_fixture", helper)
+    assert spec is not None and spec.loader is not None
+    state = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, state)
+    spec.loader.exec_module(state)
+    helper.unlink()
+    assert not helper.exists()
+
     location = state.select_location(tmp_path)
     content = json.dumps({"schema_version": 1, "owner": state.STATE_OWNER, "tasks": {}}).encode(
         "utf-8"
     )
     location.path.write_bytes(content)
-    monkeypatch.setattr(state, "__file__", str(tmp_path / "unavailable-helper.py"))
-
     assert state.verify_fresh_state(location, content)
     assert not state.verify_fresh_state(location, content + b"\n")
     assert location.path.read_bytes() == content
