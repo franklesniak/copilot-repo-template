@@ -7,13 +7,13 @@ description: "Documentation standards:  contract-first, traceable, drift-resista
 
 # Documentation Writing Style
 
-**Version:** 1.7.20261202.0
+**Version:** 1.7.20261203.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-02
+- **Last Updated:** 2026-12-03
 - **Scope:** Defines documentation standards for Markdown (`**/*.md`) and Cursor Markdown rule (`**/*.mdc`) files in this repository, including specs, design docs, runbooks, ADRs, instruction files, and developer documentation. Does not cover code comments or inline documentation in source files.
 - **Related:** [Repository Copilot Instructions](../copilot-instructions.md)
 
@@ -47,7 +47,7 @@ For this template's host modules, documentation **MUST** keep GitHub as the prim
 
 - **Contract-first:** State behavior precisely.  Prefer normative language:  **MUST**, **SHOULD**, **MAY**, **MUST NOT**, **SHOULD NOT**.
 - **Deterministic and explicit:** Avoid vague words like "simple," "fast," "robust," "soon," "etc." Replace with measurable claims or concrete boundaries.
-- **Traceable:** Authors MUST connect related requirements, design decisions, and implementation details through stable identifiers and links across the documentation. For example, an identified design decision can link to the requirement it addresses and the module that implements it. See [Requirements Documentation Standards](#requirements-documentation-standards) for individual requirement identifiers and traceability notes.
+- **Traceable:** Authors MUST connect related requirements, design decisions, and implementation details through stable identifiers and links across the documentation. For example, an identified design decision can link to the requirement it addresses and the module that implements it. This duty governs connections across documents. The separate `SHOULD` rules govern assigning an individual requirement identifier, citing applicable requirement identifiers in a design, and including a traceability note for a high-priority requirement.
 - **Drift-resistant:** Docs evolve with code; no "document later" in canonical docs.
 - **Explain "why," not just "what":** Capture rationale and trade-offs so future changes can be made safely.
 
@@ -222,9 +222,13 @@ The BCP 14 note after Metadata and the keyword convention under [Normative Langu
 
 The following content rules apply to exemplars in governed Markdown and Cursor Markdown rule files.
 
-An exemplar presented as compliant, canonical, or as a pattern to copy MUST satisfy every applicable normative rule governing its form, wording, or content. Sources include the containing file, this guide, and higher-priority applicable instructions. The canonical source-of-truth hierarchy determines precedence. Exemplars outside the named roles retain their existing obligations.
+An exemplar presented as compliant, canonical, or as a pattern to copy MUST satisfy every applicable normative rule governing its form, wording, or content. Sources include the containing file, this guide, and higher-priority applicable instructions. The canonical source-of-truth hierarchy determines precedence.
 
-An exemplar presented as non-compliant or as a prohibited pattern MUST identify each intentionally violated rule or teaching distinction. It SHOULD satisfy other applicable rules. If it violates another applicable rule, the accompanying explanation MUST identify and explain that additional violation. A non-compliant exemplar and its paired compliant counterpart SHOULD isolate the stated distinction. The exception in [Normative Language](#normative-language) permits a clearly labeled counterexample to make its stated departures and still requires the applicable exemplar duties in this section.
+An exemplar presented as non-compliant or as a prohibited pattern MUST identify the rule, teaching axis, or explicitly named set of axes it intentionally violates. It SHOULD satisfy other applicable rules. If it violates another applicable rule, the accompanying explanation MUST identify and explain that additional violation. A non-compliant exemplar and its paired compliant counterpart SHOULD isolate the identified rule, axis, or set of axes.
+
+The counterexample exception in [Normative Language](#normative-language) permits the stated departures and leaves the exemplar duties in this section in force. Surrounding prose or a code comment can clearly label the counterexample by identifying those departures.
+
+Exemplars outside both role-based subsets retain their existing obligations.
 
 To decide genuinely uncertain applicability, first determine whether the rule governs the exemplar's form, wording, or content. Then determine whether its conditions apply when someone uses the exemplar in its stated or reasonably implied context. The rule applies only when both conditions hold. Determine applicability independently of whether the exemplar currently complies. Apply clear rules directly, with no separate applicability record required by this rule. Potentially applicable rules include [Normative Language](#normative-language), [Status and Tense Consistency](#status-and-tense-consistency), Markdown and shell-portability rules, and the example-only symbol rule below when its conditions apply.
 
