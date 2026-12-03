@@ -11056,6 +11056,22 @@ def test_claude_loaded_sections_preserve_unsupported_rows(tmp_path: Path) -> Non
     assert "missing required phrase" not in loaded.stdout
 
 
+def test_required_section_uses_matching_boundary_rows_in_both_views(anchor_validator: Any) -> None:
+    """A section needs original evidence for its start and successor."""
+    selected = "## Start\n\nKeep the note.\n\n## End\n"
+    section = anchor_validator.RequiredSection("## Start", ("Keep the note.",), (), "## End")
+
+    def failures(original: str) -> list[str]:
+        return anchor_validator.section_failures(original, (section,), required_text=selected)
+
+    assert failures(selected) == []
+    assert "section:## Start" in failures(selected.replace("## Start", "Overview"))
+    assert any(
+        failure.startswith("section:## Start:boundary:")
+        for failure in failures(selected.replace("## End", "Closing note"))
+    )
+
+
 def test_claude_loaded_sections_do_not_promote_an_original_unsupported_row(tmp_path: Path) -> None:
     """A shortened unsupported original row cannot satisfy a section heading."""
     source = (

@@ -5947,7 +5947,7 @@ def section_failures(
         # GitHub's frontmatter view may ignore the first original BOM. Keep the
         # original section grammar diagnostics independent of that eligibility.
         github_rows = iter_policy_source(text[1:]) if text.startswith("\ufeff") else original_rows
-        original_section_marks: dict[int, Literal["unsupported"] | None] = {}
+        original_section_rows: dict[int, PolicySourceRow] = {}
         github_ambiguities: set[tuple[int, str]] = set()
         for row in github_rows:
             if not row.value:
@@ -5956,7 +5956,7 @@ def section_failures(
             if row.mark == "ambiguous_html":
                 github_ambiguities.add((line, row.value))
             else:
-                original_section_marks[line] = row.mark
+                original_section_rows[line] = row
         original_ambiguities = [
             (row.line_number - original_row_offset, row.value)
             for row in original_rows
@@ -5977,11 +5977,15 @@ def section_failures(
                     # alongside the independently waivable grammar finding.
                     lines.append(row.value)
                     continue
-            if row.line_number not in original_section_marks or not row.value:
+            original_row = original_section_rows.get(row.line_number)
+            if original_row is None or not row.value:
                 lines.append("")
-            elif original_section_marks[row.line_number] == "unsupported" and row.mark is None:
-                # Keep unsupported evidence in the section body without allowing
-                # a shortened original row to become operative Markdown.
+            elif row.mark is None and (
+                original_row.mark == "unsupported"
+                or (is_policy_heading(row.value) and original_row.value != row.value)
+            ):
+                # Keep body evidence without establishing a boundary absent from
+                # the aligned original row.
                 lines.append("[unsupported original policy] " + row.value)
             else:
                 lines.append(row.value)
