@@ -2170,11 +2170,14 @@ def test_upstream_style_guide_provenance_relation_and_pruning(
 ) -> None:
     """The provenance record follows agent-plus-language ownership exactly."""
     relative_path = "docs/upstream-style-guides.md"
-    mapping = _path_mapping_by_pattern()[relative_path]
-    assert _relation_modules(mapping, "requires_all") == ("agent-instructions",)
-    assert _relation_modules(mapping, "requires_any") == ("powershell", "terraform")
-    retained = _path_mapping_matches_modules(mapping, included_modules)
-    assert retained is bool(expected_languages)
+    mappings = _path_mapping_by_pattern()
+    mapping = mappings[relative_path]
+    checker = mappings[".github/scripts/verify_vendored_style_guide.py"]
+    for entry in (mapping, checker):
+        assert _relation_modules(entry, "requires_all") == ("agent-instructions",)
+        assert _relation_modules(entry, "requires_any") == ("powershell", "terraform")
+        assert _path_mapping_matches_modules(entry, included_modules) is bool(expected_languages)
+    retained = bool(expected_languages)
     if not retained:
         return
 

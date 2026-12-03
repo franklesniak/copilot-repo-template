@@ -7133,6 +7133,8 @@ def test_materialized_upstream_style_guide_provenance_profiles(
     target = materialize_module_fixture(tmp_path, modules, authorize_protected_files=True)
     provenance = target / UPSTREAM_STYLE_GUIDES_PATH
     assert provenance.is_file() is bool(expected_languages)
+    checker = target / ".github/scripts/verify_vendored_style_guide.py"
+    assert checker.is_file() is bool(expected_languages)
     assert not (target / "TEMPLATE_MAINTENANCE.md").exists()
     assert (target / ".template-sync/marker.yml").is_file() is ("template-sync-support" in modules)
     assert (target / ".github/instructions/docs.instructions.md").is_file() is (
