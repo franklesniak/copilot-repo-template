@@ -630,13 +630,36 @@ python .template-sync/scripts/bootstrap_first_adoption.py --write
 
 Use `--update-existing-todo-state` only when you want the command to insert or refresh the bootstrap-owned structured state block inside an existing `_TODO-repo-init.md`; free-form Markdown notes outside that block are preserved. Use `--write-draft-marker` only when you intentionally want to create a missing validated draft marker. Existing marker content is never overwritten by the bootstrap command.
 
-Before writing for a public audience, identify the material you intend to share and turn needed private planning facts into repository-verifiable requirements or cite public references. Include existing and generated content, even ignored files selected for sharing. If you cannot safely express a fact, leave the material out, ask the maintainer a question safe for that audience, and keep affected work open. Continue independent authorized work.
+### Review intended public artifacts for private context
 
-Have the maintainer review the actual intended public artifacts before final validation. If the material changes, obtain a fresh review and decision for the affected content before completion. Record the maintainer's decision in `_TODO-repo-init.md`. Keep process notes in the adoption journal and omit private source details from both. A saved resolution, checkbox, or tool result cannot stand in for the current review.
+Identify the audience and everything you intend to share. Include selected existing content and new output, such as the README, code comments, tests, fixtures, contribution guidance, issue templates and drafts, and generated reports. Include examples, fenced text, and ignored files selected for sharing.
 
-If preparing the checklist by hand, add the privacy question below and start with `not_yet_asked`. Use `asked_and_deferred` for a deliberate postponement or `unavailable_manual_review_required` when available safe tools or context cannot support completion. Use `resolved` after the maintainer reviews the current artifacts and confirms that all known private dependencies were removed or safely replaced. Keep affected work open while the decision is unresolved.
+Private context includes material unsuitable for the destination and explanations that rely on sources the audience cannot access. Examples include private paths, tenant or device identifiers, customer identities or data, and unpublished roadmap, presentation, or event plans. Before writing for a public audience, turn any necessary private planning fact into a requirement readers can verify from the repository or cite a public reference they can inspect. Verify authorization and suitability for that destination before including any such material.
 
-Manual review works without helpers or scanning. If both onboarding guides are present, follow the full procedure for artifact review, recording optional scan use, and working through the examples. [Review intended public artifacts for private context](GETTING_STARTED_EXISTING_REPO.md#review-intended-public-artifacts-for-private-context)
+If a fact cannot be expressed safely, leave the material out and ask the maintainer a question safe for that audience. Name the decision needed without requesting or repeating the private source. Keep affected work open and continue independent authorized work.
+
+Have the maintainer review the actual intended public artifacts before final validation. If the material changes, obtain a fresh review and decision for the affected content before completion. Only the maintainer makes the decision. An authorized agent may record it with attribution to the maintainer. A saved resolution, checkbox, or tool result cannot stand in for the current review.
+
+If preparing the checklist by hand, use the item under **First-Adoption Privacy Review** in the example below. Record the decision by updating its visible `State` value in `_TODO-repo-init.md`. Start with `not_yet_asked`. Use `asked_and_deferred` for a deliberate postponement or `unavailable_manual_review_required` when available safe tools or context cannot support completion. Use `resolved` after the maintainer reviews the current artifacts and confirms that all known private dependencies were removed or safely replaced. Keep affected work open while the decision is unresolved. The maintainer can return the item to an unresolved state.
+
+If you adopt the helpers later, have the maintainer or an explicitly authorized agent transfer the confirmed decision to the bootstrap-owned structured record under the same key. Set `status` to the confirmed state. For `resolved`, set both `answer` and `dependent_file_status` to `reviewed`. For an unresolved state, keep `answer` empty and set `dependent_file_status` to `not_finalized`. The helpers do not infer this state from the visible text or checkbox. The structured `owner` and `evidence` fields may be empty. Confirm maintainer attribution independently and confirm that the review covers the current artifacts before finalizing.
+
+Keep process notes in the adoption journal. Record that private planning context was omitted, a neutral category when safe, the remaining public requirement, the review state, and a safe follow-up. Keep raw values, private excerpts and paths, raw scan markers, and hashes of private values out of decisions, journals, and reports. Review existing state, free text, and generated reports for the intended audience before sharing.
+
+Manual review works without helpers or scanning. If you choose a local scan, run it on the final intended artifacts before final validation and repeat affected checks after content or scan configuration changes. Record the scan separately in public-safe prose, outside the structured decision.
+
+- **performed** for a completed scan. Describe its limited scope without including raw markers.
+- **not run** if you did not run a scan.
+- **not applicable** if the scan does not fit the artifacts. Give a reason safe for the audience.
+- **incomplete** if the scan was partial or failed.
+
+The maintainer reviews the actual artifacts in every case.
+
+- **Translation.** For a fictional tile game, publish “When the tile bag is empty, skip the draw step,” and add a matching test. Omit the private planning detail.
+- **Deferral.** Leave the illustration out of the fictional fixture and ask, “Can we use an original drawing for the empty-bag fixture?” Keep the work open until the replacement and review are complete.
+- **Optional scan.** For the fictional instructions, record, “Scan not applicable because this example has no suitable marker set. The maintainer reviewed the intended text.” Review any later addition before completion.
+
+See the upstream template for more detail about the structured decision and ledger. [Review intended public artifacts for private context](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/GETTING_STARTED_EXISTING_REPO.md#review-intended-public-artifacts-for-private-context)
 
 Create `_TODO-repo-init.md` from this example and replace bracketed notes only after the maintainer confirms them:
 
@@ -707,9 +730,11 @@ These settings may be completed through the GitHub UI even when `gh` is unavaila
 - [ ] Protected-file removals authorized by maintainer: `[none, path-scoped authorization, or deferred]`
 - [ ] `.template-sync/marker.yml` protected-file decisions updated if template sync support is retained.
 
-## Unresolved Settings
+## First-Adoption Privacy Review
 
-- [ ] Has the maintainer reviewed the intended public artifacts for private context? Decision key: `privacy.private_context_quarantine`
+- [ ] Has the maintainer reviewed the intended public artifacts for private context? Decision key: `privacy.private_context_quarantine`. State: `not_yet_asked`.
+
+## Unresolved Settings
 
 Tag each unresolved item with exactly one deferral state:
 
@@ -2352,7 +2377,7 @@ For detailed guidance on branch ruleset setup, see the "Branch Ruleset Setup" se
 
 ## Validation and Testing
 
-Complete the [maintainer privacy review](#first-adoption-preflight-checklist) before final validation of affected material.
+Complete the [maintainer privacy review](#review-intended-public-artifacts-for-private-context) before final validation of affected material.
 
 Before committing your changes, validate that everything is configured correctly.
 

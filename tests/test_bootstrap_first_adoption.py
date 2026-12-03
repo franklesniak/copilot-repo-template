@@ -156,6 +156,61 @@ def _section(output: str, heading: str) -> str:
     return output[start:next_heading]
 
 
+@pytest.mark.parametrize("checked", (False, True))
+def test_documented_privacy_checkbox_does_not_add_a_ledger_row(
+    tmp_path: Path, capsys: Any, checked: bool
+) -> None:
+    """Only structured state supplies the decision, even for the copied guide line."""
+    privacy = bootstrap.first_adoption_state
+    examples = []
+    for guide in ("GETTING_STARTED_NEW_REPO.md", "GETTING_STARTED_EXISTING_REPO.md"):
+        content = (REPO_ROOT / guide).read_text(encoding="utf-8")
+        (example,) = [
+            line
+            for line in content.splitlines()
+            if line.startswith("- [ ] ") and f"`{privacy.PRIVACY_KEY}`" in line
+        ]
+        assert "State: `not_yet_asked`." in example
+        examples.append(example)
+    first, second = examples
+    assert first == second
+    item = first.replace("[ ]", "[x]", 1) if checked else first
+    _init_fixture_repo(tmp_path)
+    _write_text(
+        tmp_path, "_TODO-repo-init.md", f"# Repository Initialization Checklist\n\n{item}\n"
+    )
+
+    assert bootstrap.sync_candidates.main(["--repo-root", str(tmp_path), "--ledger-only"]) == 0
+    report = capsys.readouterr().out
+    assert report.count(privacy.PRIVACY_KEY) == 1
+    assert "Status: `not_yet_asked`." in report
+    assert "Keep affected work unfinalized" in report
+
+
+def test_bootstrap_proposes_checkpoint_for_existing_checklist_without_it(tmp_path: Path) -> None:
+    """A missing checkpoint is proposed before any explicitly scoped update."""
+    _init_fixture_repo(tmp_path)
+    privacy = bootstrap.first_adoption_state
+    surrounding = "# Repository Initialization Checklist\n\nMaintainer-owned task.\n"
+    old_state = bootstrap.state_block_text({"schema_version": 1, "decisions": []})
+    original = f"{surrounding}\n{old_state}\n"
+    _write_text(tmp_path, "_TODO-repo-init.md", original)
+    todo = tmp_path / "_TODO-repo-init.md"
+
+    preview = _run_bootstrap(tmp_path)
+    assert "Status: `not_yet_asked`." in preview
+    assert todo.read_text(encoding="utf-8") == original
+    _run_bootstrap(tmp_path, "--write")
+    assert todo.read_text(encoding="utf-8") == original
+
+    _run_bootstrap(tmp_path, "--write", "--update-existing-todo-state")
+    updated = todo.read_text(encoding="utf-8")
+    assert updated.startswith(surrounding)
+    parsed = bootstrap.find_existing_state(updated)
+    assert privacy.privacy_checkpoint(parsed.state) == privacy.default_privacy_checkpoint()
+    assert sum(record["key"] == privacy.PRIVACY_KEY for record in parsed.state["decisions"]) == 1
+
+
 @pytest.mark.parametrize(
     "status",
     (

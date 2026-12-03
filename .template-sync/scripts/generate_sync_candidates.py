@@ -1672,7 +1672,7 @@ def parse_todo_items(text: str) -> tuple[TodoItem, ...]:
         if match is None:
             continue
         item_text = match.group("text")
-        if item_text.startswith(f"`{PRIVACY_KEY}`"):
+        if f"`{PRIVACY_KEY}`" in item_text:
             continue
         items.append(
             TodoItem(

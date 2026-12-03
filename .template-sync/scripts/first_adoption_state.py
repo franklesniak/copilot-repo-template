@@ -36,8 +36,8 @@ PRIVACY_STATUS_TEXT = {
         "The maintainer must complete a manual review. Keep affected work unfinalized."
     ),
     "resolved": (
-        "The checklist records a maintainer review of the material reviewed at that time. "
-        "Confirm that the review covers the current intended public artifacts before finalizing."
+        "A saved resolution is historical. Confirm that the review covers the current intended "
+        "public artifacts and verify maintainer attribution before finalizing."
     ),
 }
 _UTC_TIMESTAMP = re.compile(

@@ -87,6 +87,18 @@ def test_privacy_state_preserves_generic_extensions() -> None:
     assert first_adoption_state.privacy_checkpoint(parsed.state)["status"] == "not_yet_asked"
 
 
+def test_privacy_resolution_preserves_optional_attribution_fields() -> None:
+    """Blank optional fields do not establish the maintainer's authorization."""
+    record = first_adoption_state.default_privacy_checkpoint()
+    record.update(status="resolved", answer="reviewed", dependent_file_status="reviewed")
+    parsed = first_adoption_state.find_bootstrap_state(_privacy_input(json.dumps([record])))
+
+    assert first_adoption_state.privacy_checkpoint(parsed.state) == record
+    report = first_adoption_state.format_privacy_checkpoint(parsed.state)
+    assert "A saved resolution is historical" in report
+    assert "verify maintainer attribution before finalizing" in report
+
+
 @pytest.mark.parametrize(
     ("stamp", "valid"),
     (

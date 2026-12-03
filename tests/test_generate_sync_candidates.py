@@ -836,6 +836,8 @@ def test_ledger_flag_appends_ledger_after_candidate_table(tmp_path: Path) -> Non
         "--range-head",
         head_sha,
         "--ledger",
+        "--write-ledger",
+        "delta-ledger.md",
     )
 
     assert result.returncode == 0, result.stderr
@@ -843,6 +845,9 @@ def test_ledger_flag_appends_ledger_after_candidate_table(tmp_path: Path) -> Non
     assert "| README.md | Modified | requires all: baseline | Retained |" in result.stdout
     assert "# Template Adoption Ledger" in result.stdout
     assert "First-Adoption Privacy Review" not in result.stdout
+    assert "First-Adoption Privacy Review" not in (tmp_path / "delta-ledger.md").read_text(
+        encoding="utf-8"
+    )
     assert result.stdout.index("# Template Sync Candidate Table") < result.stdout.index(
         "# Template Adoption Ledger"
     )
