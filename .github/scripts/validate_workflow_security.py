@@ -408,7 +408,7 @@ def example_fence_content(
 def opaque_example_lines(lines: list[str]) -> set[int]:
     """Exclude non-YAML literals without granting invalid or ended fences opacity."""
     opaque: set[int] = set()
-    footnotes = footnote_fence_rows(lines)
+    footnotes = footnote_fence_rows(lines, markdown_document=True)
     active: tuple[MarkdownFence, list[tuple[str, int]], int] | None = None
     is_opaque = False
     for number, line in enumerate(lines):

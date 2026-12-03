@@ -1930,7 +1930,9 @@ def live_inline_marker_lines(
             for line_number, line in enumerate(raw_lines, 1)
         )
     else:
-        states = markdown_line_states(raw_lines, fence_context=fence_context)
+        states = markdown_line_states(
+            raw_lines, fence_context=fence_context, markdown_document=True
+        )
 
     return tuple(
         (
@@ -2076,7 +2078,11 @@ def apply_blank_line_hygiene(
     active_fence: MarkdownFence | None = None
 
     lines = markdown_lines(text, keepends=True)
-    footnotes = footnote_fence_rows(lines) if fence_context == MARKDOWN_FENCE_CONTEXT else {}
+    footnotes = (
+        footnote_fence_rows(lines, markdown_document=True)
+        if fence_context == MARKDOWN_FENCE_CONTEXT
+        else {}
+    )
     for number, line in enumerate(lines):
         if number in footnotes:
             hygienic_lines.append(line)

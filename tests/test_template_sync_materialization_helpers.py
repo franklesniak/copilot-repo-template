@@ -540,13 +540,16 @@ def test_non_ascii_blank_hygiene_and_marker_guard_mutants() -> None:
         assert helpers.apply_blank_line_hygiene(content, max_consecutive_blank_lines=1) == content
 
 
-def test_footnote_fence_preserves_its_internal_blank_rows() -> None:
+@pytest.mark.parametrize("header", ["", "---\ndescription: |\n  <pre>\n---\n"])
+def test_footnote_fence_preserves_its_internal_blank_rows(header: str) -> None:
     """Blank-line hygiene uses the physical bounds of later footnote fences."""
     from template_sync_materialization_helpers import apply_blank_line_hygiene
 
     text = "Ref [^é].\n\n[^é]:\n    ```text\n    value\n\n\n\n    ```\n\n\n\nTail.\n"
     expected = text.replace("    ```\n\n\n\nTail.", "    ```\n\nTail.")
-    assert apply_blank_line_hygiene(text, max_consecutive_blank_lines=1) == expected
+    assert (
+        apply_blank_line_hygiene(header + text, max_consecutive_blank_lines=1) == header + expected
+    )
 
 
 def test_inline_block_removal_uses_yaml_blank_line_limit() -> None:

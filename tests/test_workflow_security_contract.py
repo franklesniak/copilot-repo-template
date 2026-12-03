@@ -28,6 +28,23 @@ policy = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(policy)
 
 
+def test_footnote_example_ignores_complete_document_frontmatter() -> None:
+    """Workflow example scanning uses body fence state and physical row numbers."""
+    lines = [
+        "---",
+        "description: |",
+        "  <pre>",
+        "---",
+        "Example [^a].",
+        "",
+        "[^a]: ~~~text",
+        "    Violet",
+        "    ~~~",
+        "Tail.",
+    ]
+    assert policy.opaque_example_lines(lines) == {6, 7, 8}
+
+
 def copy_policy(root: Path) -> dict[str, Any]:
     """Copy the real policy surface, including copyable documentation examples."""
     contract = policy.load_contract(ROOT)

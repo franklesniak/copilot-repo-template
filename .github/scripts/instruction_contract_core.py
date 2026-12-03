@@ -31,6 +31,7 @@ from instruction_contract_support import (
     consume_blockquote_prefix,
     expand_markdown_tabs,
     footnote_fence_rows,
+    leading_policy_frontmatter_end,
     lines_outside_markdown_fences,
     markdown_lines,
     markdown_thematic_suffix,
@@ -818,6 +819,7 @@ def strip_fenced_code_blocks(text: str) -> str:
         for _line_number, line in lines_outside_markdown_fences(
             text,
             fence_context=MARKDOWN_FENCE_CONTEXT,
+            markdown_document=True,
         )
     )
 
@@ -994,16 +996,6 @@ class PolicySourceRow:
     value: str | None
     mark: Literal["unsupported", "ambiguous_html"] | None = None
     boundary: Literal["atx", "frontmatter"] | None = None
-
-
-def leading_policy_frontmatter_end(lines: list[str]) -> int:
-    """Return the exclusive bound of a complete leading YAML header."""
-    if lines and lines[0] == "---":
-        return next(
-            (index + 1 for index in range(1, len(lines)) if lines[index] == "---"),
-            0,
-        )
-    return 0
 
 
 def policy_table_interrupts_inline(line: str, previous: str) -> bool:
@@ -2528,7 +2520,7 @@ def markdown_indented_code_lines(
     active_fence: MarkdownFence | None = None
     active_html_end: re.Pattern[str] | None = None
     physical = markdown_lines(text)
-    footnotes = footnote_fence_rows(physical)
+    footnotes = footnote_fence_rows(physical, markdown_document=True)
     for line_number, raw_line in enumerate(physical, 1):
         if line_number <= definition_end:
             continue
@@ -3306,7 +3298,7 @@ def protected_guide_reference_findings(
                 matches.append((line_number, target))
     else:
         for line_number, line in lines_outside_markdown_fences(
-            text, fence_context=MARKDOWN_FENCE_CONTEXT
+            text, fence_context=MARKDOWN_FENCE_CONTEXT, markdown_document=True
         ):
             matches.extend((line_number, token) for token in obligation.tokens if token in line)
     return tuple(

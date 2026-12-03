@@ -3472,7 +3472,7 @@ def test_required_heading_inside_fenced_code_block_is_not_satisfied(tmp_path: Pa
 
 @pytest.mark.parametrize("label", ["a", "é", "漢", "😀", "\0", "�"])
 def test_footnote_fence_body_uses_utf8_columns(monkeypatch: Any, label: str) -> None:
-    """Keep actual fence content out of both readers and expose later live rows."""
+    """Classify each body and following row using its inherited byte-column margin."""
     monkeypatch.syspath_prepend(str(CORE_PATH.parent))
     core = importlib.import_module("instruction_contract_core")
     support = importlib.import_module("instruction_contract_support")
@@ -3494,6 +3494,71 @@ def test_footnote_fence_body_uses_utf8_columns(monkeypatch: Any, label: str) -> 
     assert ("FENCE_BODY" in core_text) == expected_body
     assert ("FOLLOW" in core_text) != expected_body
     assert "TAIL" in core_text
+
+
+@pytest.mark.parametrize(
+    ("definition", "continuation", "prefix", "expected"),
+    [
+        ("[^a]: A note", "continued", "    ", True),
+        ("> [^a]: A note", "continued", ">     ", True),
+        ("> > [^a]: A note", "> continued", "> >     ", True),
+        ("[^a]: A note", "# Separate section", "    ", False),
+        ("[^a]: A note", "\nSeparate paragraph", "    ", False),
+        ("[^a]: A note\n    ===", "Separate paragraph", "    ", False),
+    ],
+)
+def test_lazy_footnote_fence_matches_container_continuation(
+    monkeypatch: Any, definition: str, continuation: str, prefix: str, expected: bool
+) -> None:
+    """A continuation keeps the note's container until a new block interrupts it."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    support = importlib.import_module("instruction_contract_support")
+    text = (
+        f"Example [^a].\n\n{definition}\n{continuation}\n"
+        f"{prefix}~~~text\n{prefix}[Violet](./violet.md)\n{prefix}~~~\n\nTail.\n"
+    )
+    rows = support.footnote_fence_rows(text.splitlines())
+    assert bool(rows) is expected
+    assert "Tail." in core.strip_fenced_code_blocks(text)
+    if expected:
+        assert "Violet" not in core.strip_fenced_code_blocks(text)
+        assert not list(core.markdown_link_targets_from_text(text))
+
+
+def test_complete_frontmatter_starts_a_fresh_footnote_scan(monkeypatch: Any) -> None:
+    """Metadata stays available as raw source while the body gets fresh fence state."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    support = importlib.import_module("instruction_contract_support")
+    header = "---\r\ndescription: |\r\n  <pre>\r\n"
+    body = "Example [^a].\r\n\r\n[^a]: ~~~text\r\n    Violet\r\n    ~~~\r\nTail.\r\n"
+    text = header + "---\r\n" + body
+    lines = support.markdown_lines(text, keepends=True)
+    assert set(support.footnote_fence_rows(lines, markdown_document=True)) == {6, 7, 8}
+    assert not support.footnote_fence_rows(
+        support.markdown_lines(header + body), markdown_document=True
+    )
+    remaining = dict(
+        support.lines_outside_markdown_fences(
+            text, fence_context=support.MARKDOWN_FENCE_CONTEXT, markdown_document=True
+        )
+    )
+    assert remaining[3] == "  <pre>"
+    assert remaining[10] == "Tail."
+    assert "Violet" not in core.strip_fenced_code_blocks(text)
+
+
+def test_embedded_markdown_retains_physical_tab_origin(monkeypatch: Any) -> None:
+    """Embedded YAML examples use the original raw-row fence semantics."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    support = importlib.import_module("instruction_contract_support")
+    lines = ["  - ~~~text", "   \tordinary sample", "  next paragraph"]
+    states = support.markdown_line_states(
+        lines, fence_context=support.EMBEDDED_MARKDOWN_FENCE_CONTEXT
+    )
+    assert [row.is_fenced for row in states] == [True, False, False]
+    assert [row.line for row in states] == lines
 
 
 def test_restoring_code_point_columns_misses_footnote_fence(monkeypatch: Any) -> None:

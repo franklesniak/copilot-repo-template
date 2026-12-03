@@ -37,6 +37,8 @@ EMBEDDED_LIST_MARKER_RE = re.compile(
 FENCE_CONTAINER_QUOTE = re.compile(r" {0,3}> ?")
 FENCE_CONTAINER_FOOTNOTE = re.compile(r" {0,3}\[\^[^\] \t\r\n]+\]: *")
 FENCE_CONTAINER_LIST = re.compile(rf" {{0,3}}{LIST_MARKER}(?= |$)")
+FENCE_ATX = re.compile(r" {0,3}#{1,6}(?: |$)")
+FENCE_SETEXT = re.compile(r" {0,3}(?:=+|-+) *")
 FenceContainer = tuple[Literal["quote", "list", "footnote"], int]
 FENCE_BLOCK_HTML = re.compile(
     r"</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|"
@@ -608,6 +610,16 @@ def line_body(line: str) -> str:
     return line.rstrip("\r\n")
 
 
+def leading_policy_frontmatter_end(lines: Sequence[str]) -> int:
+    """Return the exclusive bound of a complete leading YAML header."""
+    if not lines or line_body(lines[0]) != "---":
+        return 0
+    return next(
+        (index + 1 for index in range(1, len(lines)) if line_body(lines[index]) == "---"),
+        0,
+    )
+
+
 def markdown_lines(text: str, *, keepends: bool = False) -> list[str]:
     """Split only CR, LF and CRLF physical lines, preserving other characters.
 
@@ -909,10 +921,32 @@ def footnote_fence_html_end(content: str, *, paragraph: bool) -> re.Pattern[str]
     return None
 
 
-def footnote_fence_rows(lines: Sequence[str]) -> dict[int, str]:
-    """Return the fence info string for each zero-based row in a GFM footnote fence."""
-    if not any("[^" in line for line in lines) or not any(
-        "```" in line or "~~~" in line for line in lines
+def continues_lazy_footnote_paragraph(line: str, offset: int, thematic: tuple[int, int]) -> bool:
+    """Check whether the unmatched suffix starts a block at the matched ancestor."""
+    content = line[offset:]
+    stripped = content.lstrip(" ")
+    if not stripped:
+        return False
+    if len(content) - len(stripped) > 3:
+        return True
+    if (
+        FENCE_ATX.match(content)
+        or thematic[0] <= offset <= thematic[1]
+        or parse_fence_open_from_content(content, allow_arbitrary_indent=False) is not None
+        or footnote_fence_html_end(content, paragraph=False) is not None
+    ):
+        return False
+    # At the matched ancestor, the open paragraph is a descendant of an unmatched
+    # container. This allows a new block that could not interrupt a direct paragraph.
+    return extend_fence_containers(line, offset, [], thematic, paragraph=False) == offset
+
+
+def footnote_fence_rows(lines: Sequence[str], *, markdown_document: bool = False) -> dict[int, str]:
+    """Return fence info by physical row, starting after a document's metadata."""
+    first_row = leading_policy_frontmatter_end(lines) if markdown_document else 0
+    body = lines[first_row:]
+    if not any("[^" in line for line in body) or not any(
+        "```" in line or "~~~" in line for line in body
     ):
         return {}
     rows: dict[int, str] = {}
@@ -923,7 +957,7 @@ def footnote_fence_rows(lines: Sequence[str]) -> dict[int, str]:
     active_footnote = False
     html_end: re.Pattern[str] | None = None
     paragraph = False
-    for row, raw in enumerate(lines):
+    for row, raw in enumerate(body, first_row):
         line = expand_markdown_tabs(line_body(raw))
         matched, offset = match_fence_containers(
             line, containers, quote_positions, strict_positions
@@ -948,6 +982,15 @@ def footnote_fence_rows(lines: Sequence[str]) -> dict[int, str]:
                 html_end = None
             continue
         html_end = None
+        thematic = markdown_thematic_suffix(line)
+        if (
+            not full
+            and paragraph
+            and len(strict_positions) > len(quote_positions)
+            and continues_lazy_footnote_paragraph(line, offset, thematic)
+        ):
+            continue
+
         del containers[matched:]
         if not full:
             del quote_positions[bisect_left(quote_positions, matched) :]
@@ -956,7 +999,6 @@ def footnote_fence_rows(lines: Sequence[str]) -> dict[int, str]:
             paragraph = False
             continue
 
-        thematic = markdown_thematic_suffix(line)
         offset = extend_fence_containers(
             line, offset, containers, thematic, paragraph=paragraph and full
         )
@@ -982,8 +1024,9 @@ def footnote_fence_rows(lines: Sequence[str]) -> dict[int, str]:
             paragraph = False
         elif (
             content.strip(" ")
-            and not re.match(r" {0,3}#{1,6}(?: |$)", content)
+            and not FENCE_ATX.match(content)
             and not thematic[0] <= offset <= thematic[1]
+            and not (paragraph and FENCE_SETEXT.fullmatch(content))
         ):
             paragraph = paragraph or len(content) - len(content.lstrip(" ")) < 4
         else:
@@ -995,19 +1038,25 @@ def markdown_line_states(
     lines: Iterable[str],
     *,
     fence_context: str,
+    markdown_document: bool = False,
 ) -> tuple[MarkdownLineState, ...]:
     """Classify Markdown-rendered lines as fenced-code or live content."""
     states: list[MarkdownLineState] = []
     active_fence: MarkdownFence | None = None
     physical = tuple(lines)
-    footnotes = footnote_fence_rows(physical) if fence_context == MARKDOWN_FENCE_CONTEXT else {}
+    is_markdown = fence_context == MARKDOWN_FENCE_CONTEXT
+    footnotes = (
+        footnote_fence_rows(physical, markdown_document=markdown_document) if is_markdown else {}
+    )
 
     for line_number, raw_line in enumerate(physical, 1):
         if line_number - 1 in footnotes:
             states.append(MarkdownLineState(line_number, raw_line, True))
             active_fence = None
             continue
-        line = expand_markdown_tabs(line_body(raw_line))
+        line = line_body(raw_line)
+        if is_markdown:
+            line = expand_markdown_tabs(line)
         if active_fence is not None:
             content = active_fence_content(line, active_fence)
             if content is not None:
@@ -1045,6 +1094,7 @@ def lines_outside_markdown_fences(
     text: str,
     *,
     fence_context: str,
+    markdown_document: bool = False,
 ) -> tuple[tuple[int, str], ...]:
     """Return lines that are not inside Markdown fenced-code blocks."""
     return tuple(
@@ -1052,6 +1102,7 @@ def lines_outside_markdown_fences(
         for state in markdown_line_states(
             markdown_lines(text),
             fence_context=fence_context,
+            markdown_document=markdown_document,
         )
         if not state.is_fenced
     )
