@@ -1669,9 +1669,24 @@ def test_vendored_report_observes_local_candidate_independently_of_head(tmp_path
         return output.getvalue()
 
     flags = ("--retained-module", "agent-instructions", "--retained-module", "powershell")
+    pending = report()
+    assert "module selection pending" in pending
+    assert "Verified unchanged retention" not in pending
     initial = report(*flags)
     assert "Verified unchanged retention" in initial
+    assert "Matches the source pin built into this report." in initial
     assert "Excluded, destination absent, removal unverified" in initial
+
+    claimed_difference = "Retain a local addition."
+    _write_bytes(tmp_path, record, _vendored_difference(origins, claimed_difference))
+    inconsistent = report(*flags)
+    assert (
+        "Retained bytes match the import, but the recorded local difference disagrees"
+        in inconsistent
+    )
+    assert f"Recorded local difference: {claimed_difference}" in inconsistent
+    assert "Verified unchanged retention" not in inconsistent
+    _write_bytes(tmp_path, record, origins)
     _write_bytes(tmp_path, guide, source + b"\nDeliberate live change.\n")
     index = (tmp_path / ".git/index").read_bytes()
     changed = report(*flags)
@@ -1692,6 +1707,12 @@ def test_vendored_report_observes_local_candidate_independently_of_head(tmp_path
     assert "Verified unchanged retention" not in unverified
     assert (tmp_path / record).read_bytes() == changed_origin
     assert _run_git(tmp_path, "rev-parse", "HEAD") == head
+
+    (tmp_path / record).unlink()
+    without_origin = report(*flags)
+    assert "Retained, origin unverified" in without_origin
+    assert "Observed Git storage blob: 534762988c0634d34c01059c9acb310e14c24371" in without_origin
+    assert "Verified unchanged retention" not in without_origin
 
 
 VENDORED_GUIDE_PATH = ".github/instructions/powershell.instructions.md"
@@ -1793,8 +1814,9 @@ def _vendored_report(
     *,
     modules: tuple[str, ...] = VENDORED_MODULES,
     history: tuple[dict[str, Any], ...] = (),
+    corroborate_fixture: bool = True,
 ) -> str:
-    """Run the normal read-only report with an explicitly selected evidence file."""
+    """Run the read-only report with evidence reviewed by this synthetic fixture."""
     evidence.write_text(
         json.dumps(
             {
@@ -1816,6 +1838,14 @@ def _vendored_report(
             str(evidence),
             "--guide-task",
             VENDORED_TASK,
+            *(
+                (
+                    "--expected-guide-evidence-sha256",
+                    hashlib.sha256(evidence.read_bytes()).hexdigest(),
+                )
+                if corroborate_fixture
+                else ()
+            ),
         ]
     )
     output = io.StringIO()
@@ -1850,6 +1880,8 @@ def _vendored_difference(
         "wrong-policy",
         "wrong-receipt",
         "wrong-origin-difference",
+        "no-effective-difference",
+        "uncorroborated",
     ],
 )
 def test_first_vendored_fork_needs_exact_grant_policy_and_effect(
@@ -1876,6 +1908,13 @@ def test_first_vendored_fork_needs_exact_grant_policy_and_effect(
     index = (root / ".git/index").read_bytes()
     accepted = _vendored_report(root, evidence, [action])
     assert "Verified deliberate fork" in accepted and difference in accepted
+    if defect == "uncorroborated":
+        report = _vendored_report(root, evidence, [action], corroborate_fixture=False)
+        assert "Evidence records are uncorroborated" in report
+        assert "Recorded grant" in report
+        assert "Verified deliberate fork" not in report
+        assert "Unexplained drift" in report
+        return
     if defect == "policy-only":
         action.pop("grant")
     elif defect == "grant-only":
@@ -1899,6 +1938,10 @@ def test_first_vendored_fork_needs_exact_grant_policy_and_effect(
         action["decision"]["path"] = "copied/powershell.instructions.md"
     elif defect == "wrong-receipt":
         action["receipt"]["grant_id"] = "unrelated grant"
+    elif defect == "no-effective-difference":
+        action["grant"]["effective_difference"] = "None."
+        action["receipt"]["effective_difference"] = "None."
+        _write_bytes(root, VENDORED_ORIGIN_PATH, _vendored_difference(origin, "None."))
     else:
         _write_bytes(root, VENDORED_ORIGIN_PATH, _vendored_difference(origin, "Different policy."))
     origin_before = (root / VENDORED_ORIGIN_PATH).read_bytes()
@@ -1909,6 +1952,58 @@ def test_first_vendored_fork_needs_exact_grant_policy_and_effect(
     assert (root / VENDORED_ORIGIN_PATH).read_bytes() == origin_before
     assert (root / ".git/index").read_bytes() == index
     assert _run_git(root, "rev-parse", "HEAD") == head
+
+
+@pytest.mark.upstream_template_only
+@pytest.mark.parametrize(
+    ("problem", "diagnostic"),
+    [
+        ("changed-bytes", "differ from the independently supplied"),
+        ("invalid-digest", "64-digit SHA-256"),
+        ("duplicate-field", "evidence field is repeated"),
+        ("wrong-task", "does not match the current task and checkout"),
+        ("inside-checkout", "outside the inspected checkout"),
+    ],
+)
+def test_vendored_evidence_rejects_invalid_review_input(
+    tmp_path: Path, problem: str, diagnostic: str
+) -> None:
+    """A matching scope and the exact externally reviewed bytes are required."""
+    root, evidence, source, _ = _vendored_checkout(tmp_path)
+    _vendored_report(root, evidence, [])
+    reviewed = evidence.read_bytes()
+    digest = hashlib.sha256(reviewed).hexdigest()
+    task = VENDORED_TASK
+    if problem == "changed-bytes":
+        evidence.write_bytes(reviewed + b"\n")
+    elif problem == "invalid-digest":
+        digest = "short"
+    elif problem == "duplicate-field":
+        malformed = reviewed[:-1] + b', "history": []}'
+        evidence.write_bytes(malformed)
+        digest = hashlib.sha256(malformed).hexdigest()
+    elif problem == "wrong-task":
+        task = "different-task"
+    else:
+        evidence = root / "reviewed.json"
+        evidence.write_bytes(reviewed)
+    args = quality_reports.parse_args(
+        [
+            "--repo-root",
+            str(root),
+            "vendored-guides",
+            *VENDORED_MODULES,
+            "--guide-evidence",
+            str(evidence),
+            "--guide-task",
+            task,
+            "--expected-guide-evidence-sha256",
+            digest,
+        ]
+    )
+    with pytest.raises(quality_reports.FirstAdoptionQualityError, match=diagnostic):
+        quality_reports.run_report(args, stdout=io.StringIO())
+    assert (root / VENDORED_GUIDE_PATH).read_bytes() == source
 
 
 @pytest.mark.upstream_template_only
@@ -2215,6 +2310,7 @@ def test_vendored_refresh_history_establishes_later_import(tmp_path: Path) -> No
     assert "The archived outcome matches the live guide" in archived
     assert "Historical deliberate fork recorded" in archived
     assert f"Expected imported Git blob: {first_import}" in archived
+    assert "Matches the operator-corroborated archived refresh source." in archived
     assert "Current-task" not in archived
     second, second_result, second_import = install_refresh(
         "2.25.20261128.0", "2026-11-28", first_import, first_result

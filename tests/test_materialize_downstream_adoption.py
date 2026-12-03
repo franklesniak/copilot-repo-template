@@ -2583,6 +2583,14 @@ def test_materialized_template_sync_support_only_first_adoption_plan_omits_power
             "--repo-root",
             str(target_root),
             "--plan-only",
+            "--retained-module",
+            "powershell",
+            "--guide-evidence",
+            str(tmp_path / "independent.json"),
+            "--guide-task",
+            "adoption-test",
+            "--expected-guide-evidence-sha256",
+            "a" * 64,
         ],
         cwd=target_root,
         check=False,
@@ -2593,6 +2601,16 @@ def test_materialized_template_sync_support_only_first_adoption_plan_omits_power
     assert result.returncode == 0, result.stdout + result.stderr
     assert "first_adoption_quality_reports.py line-endings" in result.stdout
     assert "first_adoption_quality_reports.py path-references" in result.stdout
+    planned_report = next(
+        line
+        for line in result.stdout.splitlines()
+        if "first_adoption_quality_reports.py vendored-guides" in line
+    )
+    assert " -B " in planned_report
+    assert "--guide-evidence" in planned_report and "independent.json" in planned_report
+    assert "--guide-task adoption-test" in planned_report
+    assert f"--expected-guide-evidence-sha256 {'a' * 64}" in planned_report
+    assert "--retained-module" not in planned_report
     assert "first_adoption_quality_reports.py powershell" not in result.stdout
 
 
@@ -7198,8 +7216,9 @@ def test_materialized_upstream_style_guide_provenance_profiles(
         )
         assert initialized.returncode == 0, initialized.stderr
         snapshot = snapshot_fixture_files(target)
+        cache_directories = set(target.rglob("__pycache__"))
         result = subprocess.run(
-            [sys.executable, "-B", str(report), "vendored-guides"],
+            [sys.executable, str(report), "vendored-guides"],
             cwd=target,
             capture_output=True,
             check=False,
@@ -7211,6 +7230,7 @@ def test_materialized_upstream_style_guide_provenance_profiles(
         assert result.stdout.count("Excluded, destination absent, removal unverified") == (
             2 - len(expected_languages)
         )
+        assert set(target.rglob("__pycache__")) == cache_directories
         assert snapshot_fixture_files(target) == snapshot
 
 

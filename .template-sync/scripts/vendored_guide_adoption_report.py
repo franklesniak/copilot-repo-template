@@ -138,12 +138,16 @@ class GuideObservation:
         if self.presence != "present" or self.representation != "Git storage blob":
             return "Retained, candidate unverified"
         if self.observed == self.guide.imported_blob:
+            if self.local_difference not in NO_LOCAL_DIFFERENCE:
+                return (
+                    "Retained bytes match the import, but the recorded local difference disagrees"
+                )
             return "Verified unchanged retention"
         return "Unexplained drift, exact-path fork decision needed before further edits"
 
 
 def load_installed_verifier() -> ModuleType | None:
-    """Load the tooling installed with this report, never code from the inspected path."""
+    """Load the verifier alongside this trusted installation of the report."""
     installed_root = Path(__file__).resolve().parents[2]
     path = installed_root / VERIFIER_PATH
     if path.resolve() != path or not path.is_file():
@@ -236,10 +240,13 @@ def observe_guides(
                     verifier, git.working(verifier.ORIGIN_PATH), guide.module
                 )
                 if identity == guide.record_identity():
-                    trust, origin_evidence = (
-                        "verified",
-                        "Matches the independently reviewed source pin.",
-                    )
+                    trust = "verified"
+                    if history is not None and history.last_snapshot is not None:
+                        origin_evidence = (
+                            "Matches the operator-corroborated archived refresh source."
+                        )
+                    else:
+                        origin_evidence = "Matches the source pin built into this report."
                 else:
                     trust = "mismatch"
                     origin_evidence = (
@@ -355,8 +362,10 @@ class GuideHistory:
 
 
 def guide_histories(evidence: GuideEvidence) -> dict[str, GuideHistory]:
-    """Prove each supplied refresh in order without making its grant current."""
+    """Check the corroborated refresh chain without making its grants current."""
     histories: dict[str, GuideHistory] = {}
+    if not evidence.corroborated:
+        return histories
     for current_import in IMPORTED_GUIDES:
         guide = original_guide = current_import
         refreshes: list[ActionObservation] = []
@@ -507,7 +516,8 @@ def historical_fork(
     difference = text_value(action.receipt.get("effective_difference"))
     if (
         installed_blob is None
-        or difference is None
+        or installed_blob == original
+        or difference in NO_LOCAL_DIFFERENCE
         or difference != action.grant.get("effective_difference")
         or not applicable_grant(action, historical, original)
         or not matches_observed_action(action, historical, installed_blob)
@@ -555,9 +565,13 @@ def assess_action(
     if scoped_decision(action, evidence.checkout, guide.imported_blob, "declined"):
         return ActionObservation(
             action.action,
-            f"Declined by {action.decision['actor']} ({action.decision['reference']})",
-            "No permission applies to the declined action.",
-            f"Declined protected {action.action}.",
+            f"Recorded decline by {action.decision['actor']} ({action.decision['reference']})",
+            "The supplied decision does not grant permission.",
+            (
+                f"Declined protected {action.action}."
+                if evidence.corroborated
+                else "Decline uncorroborated."
+            ),
             False,
         )
     selected = selected_policy(action, evidence.checkout, guide.imported_blob)
@@ -579,6 +593,8 @@ def assess_action(
     elif observed.history_problem is not None:
         permission = "Current-task protected grant unverified"
         report = observed.history_problem
+    elif not evidence.corroborated:
+        report = "Supplied action records lack independently corroborated evidence."
     elif (selected is not None or not policy_required) and grant:
         if action.action == "refresh":
             effective_guide, report = verify_refresh(evidence, action, observed)
@@ -625,7 +641,8 @@ def verify_action_result(
         )
     difference = text_value(action.receipt.get("effective_difference"))
     if (
-        difference is None
+        difference in NO_LOCAL_DIFFERENCE
+        or observed.observed == observed.guide.imported_blob
         or difference != action.grant.get("effective_difference")
         or difference != observed.local_difference
     ):
@@ -717,7 +734,10 @@ def verify_refresh(
 
     old_difference = text_value(action.receipt.get("preserved_difference"))
     if before != original:
-        if not old_difference or action.grant.get("preserved_difference") != old_difference:
+        if (
+            old_difference in NO_LOCAL_DIFFERENCE
+            or action.grant.get("preserved_difference") != old_difference
+        ):
             return None, "The refreshed candidate's local difference is unverified."
         try:
             expected = replay_local_difference(candidate_git.git, original, before, new_bytes)
@@ -764,7 +784,7 @@ def read_refresh_source(
     source: Mapping[str, object],
     commit: str,
 ) -> bytes:
-    """Read the regular source file from the independently selected local checkout."""
+    """Read the expected Git object from the selected local checkout."""
     selected = source.get("checkout")
     if not isinstance(selected, str):
         raise verifier.ProvenanceError("The reviewed source checkout is missing.")
@@ -784,7 +804,9 @@ def read_refresh_source(
         f"ssh://git@github.com/{guide.repository}.git".lower().encode("ascii"),
     }
     if len(remote) != 1 or remote[0].lower() not in expected or git.commit(commit) != commit:
-        raise verifier.ProvenanceError("The selected checkout does not verify the source identity.")
+        raise verifier.ProvenanceError(
+            "Local Git origin configuration or commit differs from the source record."
+        )
     result: bytes = git.committed(guide.source_path, commit)
     return result
 

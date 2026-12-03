@@ -18,6 +18,10 @@ from pathlib import Path, PurePosixPath
 from typing import NoReturn, Protocol, TextIO, cast
 
 import yaml  # type: ignore[import-untyped]
+
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+
 from template_sync_materialization_helpers import (
     TemplateSyncMaterializationError,
     YamlMergeCompatibilityError,
@@ -2689,7 +2693,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     vendored_parser.add_argument(
         "--guide-task",
-        help="Current task identifier that must match the independent evidence file.",
+        help="Current task identifier that must match the supplied evidence file.",
+    )
+    vendored_parser.add_argument(
+        "--expected-guide-evidence-sha256",
+        help="Expected SHA-256 supplied separately by the operator who verified the evidence.",
     )
 
     markdown_parser = subparsers.add_parser(
@@ -2743,13 +2751,23 @@ def run_report(args: argparse.Namespace, *, stdout: TextIO = sys.stdout) -> int:
         return 0
 
     if args.command == "vendored-guides":
-        from vendored_guide_adoption_evidence import GuideEvidenceError, load_evidence
-        from vendored_guide_adoption_report import (
-            IMPORTED_GUIDES,
-            action_observations,
-            guide_histories,
-            observe_guides,
-        )
+        try:
+            from vendored_guide_adoption_evidence import GuideEvidenceError, load_evidence
+            from vendored_guide_adoption_report import (
+                IMPORTED_GUIDES,
+                action_observations,
+                guide_histories,
+                observe_guides,
+            )
+        except ModuleNotFoundError as error:
+            if error.name not in {
+                "vendored_guide_adoption_evidence",
+                "vendored_guide_adoption_report",
+            }:
+                raise
+            raise FirstAdoptionQualityError(
+                "Vendored guide report installation is incomplete. Restore its report and evidence helpers."
+            ) from error
 
         template_sync = load_marker_template_sync(repo_root)
         if template_sync is not None and isinstance(template_sync.get("included_modules"), list):
@@ -2764,6 +2782,10 @@ def run_report(args: argparse.Namespace, *, stdout: TextIO = sys.stdout) -> int:
         print(f"Vendored instruction guides, {selection}.", file=stdout)
         if (args.guide_evidence is None) != (args.guide_task is None):
             raise FirstAdoptionQualityError("Select both --guide-evidence and --guide-task.")
+        if args.expected_guide_evidence_sha256 is not None and args.guide_evidence is None:
+            raise FirstAdoptionQualityError(
+                "An expected guide evidence digest needs an evidence file and task."
+            )
         evidence = None
         if args.guide_evidence is not None:
             try:
@@ -2772,11 +2794,24 @@ def run_report(args: argparse.Namespace, *, stdout: TextIO = sys.stdout) -> int:
                     repo_root,
                     args.guide_task,
                     {guide.destination for guide in IMPORTED_GUIDES},
+                    expected_sha256=args.expected_guide_evidence_sha256,
                 )
             except GuideEvidenceError as error:
                 raise FirstAdoptionQualityError(
                     f"Vendored guide evidence rejected. {error}"
                 ) from error
+        if evidence is not None:
+            if evidence.corroborated:
+                print(
+                    "Evidence SHA-256 matches the operator's corroborated record. "
+                    "Actor authority and upstream attribution depend on the operator's checks.",
+                    file=stdout,
+                )
+            else:
+                print(
+                    "Evidence records are uncorroborated. Reporting local observations.",
+                    file=stdout,
+                )
         histories = guide_histories(evidence) if evidence is not None else {}
         observations = observe_guides(repo_root, modules, template_sync or {}, evidence, histories)
         actions = (
@@ -2806,7 +2841,7 @@ def run_report(args: argparse.Namespace, *, stdout: TextIO = sys.stdout) -> int:
                     file=stdout,
                 )
                 origin_evidence = (
-                    "Verified against the independently reviewed refresh source."
+                    "Local Git objects match the operator-corroborated refresh source record."
                     if refreshed is not None
                     else observation.origin_evidence
                 )
@@ -2828,6 +2863,9 @@ def run_report(args: argparse.Namespace, *, stdout: TextIO = sys.stdout) -> int:
                 print(f"    Candidate evidence: {observation.candidate_evidence}", file=stdout)
             if observation.difference_evidence is not None:
                 print(f"    Difference: {observation.difference_evidence}", file=stdout)
+            if observation.local_difference is not None:
+                recorded = single_line_text(observation.local_difference)
+                print(f"    Recorded local difference: {recorded}", file=stdout)
             if observation.protected_decision is not None:
                 print(
                     f"    Recorded protected decision: {observation.protected_decision}",

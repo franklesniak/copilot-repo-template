@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -13,6 +14,7 @@ from typing import Literal, cast
 Action = Literal["remove", "fork", "metadata-only", "refresh"]
 ACTIONS = {"remove", "fork", "metadata-only", "refresh"}
 GIT_BLOB = re.compile(r"[0-9a-f]{40}")
+SHA256 = re.compile(r"[0-9a-f]{64}")
 MAX_EVIDENCE_BYTES = 64 * 1024
 
 
@@ -40,6 +42,7 @@ class GuideEvidence:
     checkout: str
     actions: tuple[GuideAction, ...]
     history: tuple[GuideAction, ...] = ()
+    corroborated: bool = False
 
 
 def mapping(value: object, label: str) -> Mapping[str, object]:
@@ -61,8 +64,18 @@ def unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return result
 
 
-def load_evidence(path: Path, root: Path, task: str, guide_paths: Collection[str]) -> GuideEvidence:
-    """Load bounded local records for an explicitly supplied current task."""
+def load_evidence(
+    path: Path,
+    root: Path,
+    task: str,
+    guide_paths: Collection[str],
+    *,
+    expected_sha256: str | None = None,
+) -> GuideEvidence:
+    """Load bounded records and verify their bytes against an external digest when supplied."""
+    expected = expected_sha256.lower() if expected_sha256 is not None else None
+    if expected is not None and not SHA256.fullmatch(expected):
+        raise GuideEvidenceError("Expected a 64-digit SHA-256 evidence digest.")
     lexical = Path(os.path.abspath(path))
     if lexical.is_relative_to(root.resolve()):
         raise GuideEvidenceError(
@@ -75,6 +88,10 @@ def load_evidence(path: Path, root: Path, task: str, guide_paths: Collection[str
             content = stream.read(MAX_EVIDENCE_BYTES + 1)
         if len(content) > MAX_EVIDENCE_BYTES:
             raise GuideEvidenceError("The vendored guide evidence exceeds its byte limit.")
+        if expected is not None and hashlib.sha256(content).hexdigest() != expected:
+            raise GuideEvidenceError(
+                "The evidence bytes differ from the independently supplied SHA-256."
+            )
         document = mapping(
             json.loads(content, object_pairs_hook=unique_object), "vendored guide evidence"
         )
@@ -90,6 +107,7 @@ def load_evidence(path: Path, root: Path, task: str, guide_paths: Collection[str
         checkout,
         parse_actions(document.get("actions"), guide_paths),
         parse_actions(document.get("history", []), guide_paths, historical=True),
+        corroborated=expected is not None,
     )
 
 
