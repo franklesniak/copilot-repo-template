@@ -94,7 +94,7 @@ This preflight is gated to first-time adoption or missing first-adoption state. 
 
 ## Adoption Mode Opt-Ins
 
-`minimal-preservation` is the default for protected files and template-derived governance, community, process, workflow, and collaboration files. In this mode, keep upstream wording and structure; substitute placeholders, remove complete delimited sections owned by unadopted manifest modules, fix broken links, and record the applicable local overrides when the marker remains after the change.
+`minimal-preservation` is the default for protected files and template-derived governance, community, process, workflow, and collaboration files. In this mode, keep upstream wording and structure; substitute placeholders, remove complete delimited sections owned by unadopted manifest modules, fix broken links, and record the applicable local overrides when the marker remains after the change. For a stale section listed in the instruction catalog, follow the conditions in [Step 7 of the upstream template update procedure](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/TEMPLATE_UPDATE_PROCEDURE.md#step-7-review-each-candidate-file).
 
 Choose `tailored` only when the maintainer explicitly approves an edit beyond `minimal-preservation`, such as one new local rule or a broader rewrite, for a specific file or file set. Legitimate opt-ins include:
 
