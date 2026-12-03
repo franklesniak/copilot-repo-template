@@ -23,6 +23,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from instruction_profile_migration import render_instruction_profile  # noqa: E402
+from source_review_state import ReviewObservation, report_source_review  # noqa: E402
 from template_sync_materialization_helpers import (  # noqa: E402
     DEFAULT_MANIFEST_PATH,
     DEFAULT_MANIFEST_SCHEMA_PATH,
@@ -404,6 +405,7 @@ class SourceSummary:
     source_worktree_root: str | None = None
     source_not_stampable_reason: str | None = None
     accepted_reviewed_commit: str | None = None
+    source_lineage: str = ""
     reviewed_commit_source: str | None = None
     source_cross_check_note: str | None = None
     source_repository: str | None = None
@@ -763,6 +765,16 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--target-root",
         default=None,
         help="Downstream repository root that receives the staged materialization.",
+    )
+    parser.add_argument(
+        "--source-review-state-dir",
+        type=Path,
+        help="Existing operator-owned source-review state directory outside both checkouts.",
+    )
+    parser.add_argument(
+        "--write-source-review-state",
+        action="store_true",
+        help="Authorize writing source-review state and recovery data in that selected directory.",
     )
     parser.add_argument(
         "--template-repo",
@@ -3293,6 +3305,7 @@ def materialize(args: argparse.Namespace) -> Summary:
         license_preservation = resolve_license_preservation(args, target_root=target_root)
         if license_preservation is not None:
             decisions = append_license_preservation_override(decisions, license_preservation)
+        source_checkout.summary.source_lineage = decisions.source_repo
         decisions = apply_reviewed_source_assertion(args, decisions, source_checkout)
         validate_reviewed_commit_matches_source(decisions, source_checkout)
 
@@ -3407,7 +3420,28 @@ def main(argv: Sequence[str] | None = None) -> int:
         return EXIT_RUNTIME_FAILURE
 
     print_summary(summary)
-    if summary.source is not None and summary.source.cleanup_status == "failed":
+    source = summary.source
+    if source is not None and source.source_mode == "template-root":
+        observation = ReviewObservation(
+            source_root=Path(source.template_root),
+            adopter_root=Path(source.target_root),
+            source_lineage=source.source_lineage,
+            reviewed_sha=source.accepted_reviewed_commit,
+            assertion_source=source.reviewed_commit_source,
+            observed_head=source.observed_source_sha,
+            unstamped_reason=source.source_not_stampable_reason,
+            cross_check_note=source.source_cross_check_note,
+        )
+        # A computed assertion can be visible while conflicts still prevent completion.
+        source_review = report_source_review(
+            observation,
+            args.source_review_state_dir,
+            write=args.write_source_review_state,
+            completed=source.cleanup_status == "not required" and not summary.unrecorded_conflicts,
+        )
+        for line in source_review:
+            print(line)
+    if source is not None and source.cleanup_status == "failed":
         print(
             format_cleanup_failure_diagnostic(
                 CleanupFailure(
