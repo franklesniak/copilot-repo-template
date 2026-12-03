@@ -159,6 +159,21 @@ def test_standalone_runs_after_sync_owned_files_are_physically_deleted(
     assert result.returncode == 0, result.stdout + result.stderr
     assert not (tmp_path / "pyproject.toml").exists()
     assert "Mode: standalone" in result.stdout
+    if excluded == {"template-sync-support", "python"}:
+        canonical = tmp_path / ".github/copilot-instructions.md"
+        policy = canonical.read_text(encoding="utf-8")
+        limit = "Keep one batch of at most three required owner responses."
+        assert policy.count(limit) == 1
+        canonical.write_text(
+            policy.replace(limit, "Use a separate unlimited batch for each agent."),
+            encoding="utf-8",
+        )
+        weakened = run(tmp_path)
+        assert weakened.returncode == 1, weakened.stdout + weakened.stderr
+        assert (
+            "section:### Owner decisions and authorization requests:paragraph:" in weakened.stdout
+        )
+        canonical.write_text(policy, encoding="utf-8")
     agents_path = tmp_path / "AGENTS.md"
     if agents_path.exists():
         intact = agents_path.read_text(encoding="utf-8")
