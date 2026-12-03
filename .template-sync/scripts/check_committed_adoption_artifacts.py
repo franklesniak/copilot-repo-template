@@ -13,13 +13,22 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO, cast
 
+if __name__ == "__main__":
+    # The deployed checker must leave the worktree untouched even on its first run.
+    sys.dont_write_bytecode = True
+
 from materialize_downstream_adoption import (
+    GitVersion,
     MaterializationError,
     detect_git_version,
+    partial_promisor_guard_reason,
     run_source_git,
     source_fsmonitor_safety,
 )
-from template_sync_materialization_helpers import RepositoryPathError, normalize_repository_path
+from template_sync_materialization_helpers import (
+    RepositoryPathError,
+    normalize_repository_path,
+)
 
 GIT_METADATA_NAME = re.compile(r"(?:\.git|git~[0-9]+)", re.IGNORECASE)
 COMMIT_ID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", re.IGNORECASE)
@@ -185,9 +194,21 @@ def git(repo: Path, *args: str) -> bytes:
 
 def pinned_commit(repo: Path, value: str) -> str:
     """Accept only the full object ID of an available commit."""
-    if not COMMIT_ID.fullmatch(value) or git(repo, "cat-file", "-t", value).strip() != b"commit":
-        raise ArtifactCheckError("Use a full object ID for an available Git commit.")
-    return value.lower()
+    identity = value.lower()
+    if COMMIT_ID.fullmatch(identity):
+        result = run_source_git(
+            repo,
+            [
+                "--no-replace-objects",
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                f"{identity}^{{commit}}",
+            ],
+        )
+        if result.returncode == 0 and result.stdout.strip() == identity:
+            return identity
+    raise ArtifactCheckError("Use a full object ID for an available Git commit.")
 
 
 def head_commit(repo: Path) -> str | None:
@@ -247,9 +268,9 @@ def changed_paths(raw: bytes) -> dict[str, str]:
     return changes
 
 
-def staged_changes(repo: Path, head: str | None) -> dict[str, str]:
+def staged_changes(repo: Path, head: str | None, version: GitVersion | None) -> dict[str, str]:
     """Describe actual staged changes with intent-to-add entries excluded."""
-    prefix, reason = source_fsmonitor_safety(repo, detect_git_version())
+    prefix, reason = source_fsmonitor_safety(repo, version)
     if reason is not None:
         raise ArtifactCheckError(
             "Unable to inspect the index safely with the available Git configuration."
@@ -273,33 +294,77 @@ def staged_changes(repo: Path, head: str | None) -> dict[str, str]:
     )
 
 
-def index_label(changes: dict[str, str], path: str, reviewed: str, head: str) -> str:
-    """Explain both exact index changes and staged entries beneath a directory."""
+@dataclass(frozen=True)
+class IndexObservation:
+    """A staged-change description and whether the index still tracks the path."""
+
+    label: str
+    contains_path: bool
+
+
+def records_removal(change: str) -> bool:
+    """Return whether Git reports deletion or a rename away from this path."""
+    return change == "deleted" or change.startswith("renamed to ")
+
+
+def index_observation(
+    repo: Path, path: str, reviewed: str, head: str | None, head_kind: str, changes: dict[str, str]
+) -> IndexObservation:
+    """Distinguish exact deletions from surviving or newly staged descendants."""
     exact = changes.get(path)
+    descendants = [change for name, change in changes.items() if name.startswith(f"{path}/")]
+    if exact is not None and not records_removal(exact):
+        label = "staged-only addition" if exact == "added" and reviewed == "missing" else exact
+        return IndexObservation(label, True)
+    if any(not records_removal(change) for change in descendants):
+        if exact is not None:
+            return IndexObservation(f"{exact}, replacement directory staged", True)
+        label = (
+            "staged-only directory"
+            if reviewed == head_kind == "missing"
+            else "descendant changes staged"
+        )
+        return IndexObservation(label, True)
     if exact is not None:
-        return "staged-only addition" if exact == "added" and reviewed == "missing" else exact
-    if any(name.startswith(f"{path}/") for name in changes):
-        if reviewed == head == "missing":
-            return "staged-only directory"
-        return "descendant changes staged"
-    return "unchanged"
+        return IndexObservation(exact, False)
+    if not descendants:
+        return IndexObservation("unchanged", head_kind != "missing")
+    if head is not None and head_kind == "directory":
+        names = (
+            git(
+                repo,
+                "--literal-pathspecs",
+                "ls-tree",
+                "-r",
+                "--name-only",
+                "-z",
+                "--full-tree",
+                head,
+                "--",
+                path,
+            )
+            .decode("utf-8", errors="surrogateescape")
+            .split("\0")
+        )
+        still_tracked = any(name and name not in changes for name in names)
+    else:
+        still_tracked = False
+    return IndexObservation("descendant removals staged", still_tracked)
 
 
-def worktree_label(repo: Path, path: str, head: str, index: str) -> str:
-    """Distinguish ignored and untracked entries from staged changes."""
+def worktree_label(repo: Path, path: str, index: IndexObservation) -> str:
+    """Distinguish ignored or untracked copies from entries still in the index."""
     local = local_kind(repo, path)
     if local == "missing":
-        if head != "missing" and index == "unchanged":
-            return "deleted from working tree or not checked out"
+        return "deleted from working tree or not checked out" if index.contains_path else local
+    if index.contains_path:
         return local
-    if head == "missing" and index == "unchanged":
-        result = run_source_git(repo, ["check-ignore", "--no-index", "-q", "--", f"./{path}"])
-        if result.returncode == 0:
-            return f"ignored {local}"
-        if result.returncode == 1:
-            return f"untracked {local}"
-        return f"{local}, ignore status unavailable"
-    return local
+    result = run_source_git(repo, ["check-ignore", "--no-index", "-q", "--", f"./{path}"])
+    if result.returncode == 0:
+        return f"ignored {local}"
+    if result.returncode == 1:
+        return f"untracked {local}"
+    return f"{local}, ignore status unavailable"
 
 
 def outcome(expectation: Expectation, reviewed: str) -> tuple[bool, str, str]:
@@ -332,10 +397,11 @@ def report(
     comparison: str | None,
     expectations: list[Expectation],
     stream: TextIO,
+    version: GitVersion | None,
 ) -> int:
     """Report committed evidence and separate local observations for each source."""
     head = head_commit(repo)
-    staged = staged_changes(repo, head)
+    staged = staged_changes(repo, head, version)
     committed: dict[str, str] = {}
     if comparison is not None:
         committed = changed_paths(
@@ -360,7 +426,7 @@ def report(
     for row in expectations:
         reviewed_kind = tree_kind(repo, reviewed, row.path)
         head_kind = reviewed_kind if head == reviewed else tree_kind(repo, head, row.path)
-        index = index_label(staged, row.path, reviewed_kind, head_kind)
+        index = index_observation(repo, row.path, reviewed_kind, head, head_kind, staged)
         ok, status, action = outcome(row, reviewed_kind)
         all_satisfied = all_satisfied and ok
         print(f"{row.identity} [{status}] {literal_display(row.path)}", file=stream)
@@ -372,8 +438,8 @@ def report(
         if row.path in committed:
             print(f"  Committed change {committed[row.path]}", file=stream)
         print(
-            f"  Local evidence HEAD {head_kind}; index {index}; "
-            f"working tree {worktree_label(repo, row.path, head_kind, index)}",
+            f"  Local evidence HEAD {head_kind}; index {index.label}; "
+            f"working tree {worktree_label(repo, row.path, index)}",
             file=stream,
         )
         if row.disposition is not None:
@@ -412,6 +478,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         top_level = Path(git(repo, "rev-parse", "--show-toplevel").decode().strip()).resolve()
         if top_level != repo:
             raise ArtifactCheckError("Select the downstream Git worktree root.")
+        version = detect_git_version()
+        if partial_promisor_guard_reason(repo, version) is not None:
+            raise ArtifactCheckError(
+                "Unable to guarantee read-only object lookup. Use Git 2.45 or later or a complete local clone."
+            )
         reviewed = pinned_commit(repo, args.reviewed_commit)
         if args.comparison_commit is not None:
             comparison = pinned_commit(repo, args.comparison_commit)
@@ -427,7 +498,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "The expectation inventory must be a regular file inside the worktree."
                 )
             source = (repo / plan).read_text(encoding="utf-8-sig")
-        return report(repo, reviewed, comparison, parse_expectations(source), sys.stdout)
+        return report(repo, reviewed, comparison, parse_expectations(source), sys.stdout, version)
     except (ArtifactCheckError, MaterializationError, UnicodeError, OSError) as error:
         detail = (
             str(error)

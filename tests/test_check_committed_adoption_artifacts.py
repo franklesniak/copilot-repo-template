@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from runpy import run_path
 
 import pytest
 
@@ -70,6 +72,7 @@ def inspect(
     reviewed: str,
     inventory: Sequence[dict[str, object]],
     *arguments: str,
+    checker: Path = SCRIPT,
 ) -> subprocess.CompletedProcess[str]:
     """Run the real CLI and require unchanged commit, index and working files."""
     head = git(repo, "rev-parse", "HEAD")
@@ -84,7 +87,7 @@ def inspect(
     result = subprocess.run(
         [
             sys.executable,
-            str(SCRIPT),
+            str(checker),
             "--repo-root",
             str(repo),
             "--reviewed-commit",
@@ -327,3 +330,84 @@ def test_utf8_inventory_stdin_and_file(
         result = inspect(adoption_repo, head, [row], *args)
         assert result.returncode == 0, result.stderr
         assert r"Caf\u00e9 adoption notes" in result.stdout
+
+
+def test_deployed_checker_creates_no_bytecode(adoption_repo: Path) -> None:
+    """Use the documented invocation with the helper deployed inside the fixture."""
+    source = SCRIPT.parents[2]
+    for relative in (".template-sync/scripts", ".github/scripts"):
+        shutil.copytree(
+            source / relative,
+            adoption_repo / relative,
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+        )
+    deployed = adoption_repo / SCRIPT.relative_to(source)
+    head = git(adoption_repo, "rev-parse", "HEAD")
+    row = expectation("journal", "optional", JOURNAL, "Unclaimed optional output")
+    assert not list(adoption_repo.rglob("*.pyc"))
+    result = inspect(adoption_repo, head, [row], checker=deployed)
+    assert result.returncode == 0, result.stderr
+    assert not list(adoption_repo.rglob("*.pyc"))
+
+
+def test_cached_removal_and_replacement_directory(adoption_repo: Path) -> None:
+    """Explain the current index and surviving copy without changing the reviewed result."""
+    write(adoption_repo, JOURNAL, "# Synthetic journal\n")
+    git(adoption_repo, "add", "--", JOURNAL)
+    head = commit(adoption_repo, "Deliver the journal in the reviewed commit")
+    row = expectation("journal", "claimed", JOURNAL, "PR promises the journal file")
+
+    git(adoption_repo, "rm", "--cached", "--", JOURNAL)
+    retained = inspect(adoption_repo, head, [row])
+    assert retained.returncode == 0, retained.stderr
+    assert "index deleted; working tree untracked file" in retained.stdout
+    assert "Reviewed tree file" in retained.stdout
+
+    (adoption_repo / JOURNAL).unlink()
+    write(adoption_repo, f"{JOURNAL}/notes.md", "# Staged replacement directory\n")
+    git(adoption_repo, "add", "--", JOURNAL)
+    replaced = inspect(adoption_repo, head, [row])
+    assert replaced.returncode == 0, replaced.stderr
+    assert "index deleted, replacement directory staged; working tree directory" in replaced.stdout
+    assert "Reviewed tree file" in replaced.stdout
+
+
+def test_sha256_requires_canonical_full_id(tmp_path: Path) -> None:
+    """Reject SHA-256 abbreviations that happen to have the SHA-1 full width."""
+    git(tmp_path, "init", "--quiet", "--object-format=sha256")
+    git(tmp_path, "config", "user.name", "Fixture Maintainer")
+    git(tmp_path, "config", "user.email", "fixture@example.invalid")
+    git(tmp_path, "config", "commit.gpgSign", "false")
+    write(tmp_path, JOURNAL, "# Synthetic journal\n")
+    git(tmp_path, "add", "--", JOURNAL)
+    head = commit(tmp_path, "Deliver the journal")
+    assert len(head) == 64
+    row = expectation("journal", "claimed", JOURNAL, "PR promises the journal file")
+
+    result = inspect(tmp_path, head[:40], [row])
+    assert result.returncode == 2
+    assert "full object ID" in result.stderr
+    comparison = inspect(tmp_path, head, [row], "--comparison-commit", head[:40])
+    assert comparison.returncode == 2
+    assert "full object ID" in comparison.stderr
+    assert inspect(tmp_path, head, [row]).returncode == 0
+
+
+def test_older_git_guards_partial_repository_before_objects(
+    adoption_repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Apply the shared read-only object policy before resolving the requested commit."""
+    git(adoption_repo, "config", "remote.fixture.promisor", "true")
+    monkeypatch.syspath_prepend(str(SCRIPT.parent))
+    loaded = run_path(str(SCRIPT))
+    main = loaded["main"]
+    version_type = loaded["GitVersion"]
+    monkeypatch.setitem(main.__globals__, "detect_git_version", lambda: version_type(2, 44))
+    status = main(
+        ["--repo-root", str(adoption_repo), "--reviewed-commit", "a" * 40, "--expectations", "-"]
+    )
+    observed = capsys.readouterr()
+    assert status == 2 and observed.out == ""
+    assert "Unable to guarantee read-only object lookup" in observed.err
