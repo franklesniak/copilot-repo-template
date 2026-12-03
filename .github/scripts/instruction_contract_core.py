@@ -2520,9 +2520,25 @@ def markdown_indented_code_lines(
     active_fence: MarkdownFence | None = None
     active_html_end: re.Pattern[str] | None = None
     physical = markdown_lines(text)
-    footnotes = footnote_fence_rows(physical, markdown_document=True)
+    outside_openers: dict[int, tuple[support.FenceContainer, ...]] = {}
+    footnotes = footnote_fence_rows(
+        physical, markdown_document=True, outer_opening_containers=outside_openers
+    )
     for line_number, raw_line in enumerate(physical, 1):
         if line_number <= definition_end:
+            continue
+        row = line_number - 1
+        if row in footnotes:
+            if (outside := outside_openers.get(row)) is not None:
+                containers[:] = outside
+                quote_positions[:] = [
+                    index for index, (kind, _) in enumerate(outside) if kind == "quote"
+                ]
+                empty_list = None
+                active_html_end = None
+            code_lines.add(line_number)
+            active_fence = None
+            paragraph_active = False
             continue
         if active_fence is not None:
             fence_content = active_fence_content(raw_line, active_fence)
@@ -2538,10 +2554,6 @@ def markdown_indented_code_lines(
                 paragraph_active = False
                 continue
             active_fence = None
-        if line_number - 1 in footnotes:
-            code_lines.add(line_number)
-            paragraph_active = False
-            continue
         opened_fence = parse_markdown_fence_open(raw_line, MARKDOWN_FENCE_CONTEXT)
         line = expand_markdown_tabs(raw_line)
         offset = 0

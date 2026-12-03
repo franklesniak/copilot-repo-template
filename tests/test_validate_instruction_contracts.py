@@ -3571,7 +3571,7 @@ def test_adjacent_ordinary_and_footnote_fences_keep_live_rows(monkeypatch: Any) 
         "Example [^a].",
         "",
         "~~~text",
-        "Ordinary example",
+        "\tOrdinary example",
         "~~~",
         "[^a]: ~~~text",
         "    Note example",
@@ -3585,6 +3585,49 @@ def test_adjacent_ordinary_and_footnote_fences_keep_live_rows(monkeypatch: Any) 
         markdown_document=True,
     )
     assert rows == ((1, lines[0]), (2, ""), (9, ""), (10, lines[9]))
+
+
+@pytest.mark.parametrize("quote", ["", "> "], ids=["list", "quoted-list"])
+def test_footnote_fence_keeps_outside_prose_column(monkeypatch: Any, quote: str) -> None:
+    """A note fence does not lose the containing list's ordinary prose margin."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    lines = ["10. [^a]: ~~~text", "        Violet", "        ~~~", "    Ordinary paragraph."]
+    text = "\n".join(quote + line for line in lines) + "\n"
+    columns: dict[int, int] = {}
+    assert core.markdown_indented_code_lines(text, content_columns=columns) == {1, 2, 3}
+    assert columns[4] == 4 + len(quote)
+
+
+@pytest.mark.parametrize("punctuation", ["---", "***", "___"])
+def test_overindented_thematic_text_keeps_footnote_paragraph(
+    monkeypatch: Any, punctuation: str
+) -> None:
+    """Indented thematic-looking prose cannot interrupt the current paragraph."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    support = importlib.import_module("instruction_contract_support")
+    lines = [
+        "Example [^a].",
+        "",
+        "[^a]: A note.",
+        f"        {punctuation}",
+        "Continued.",
+        "    ~~~text",
+        "    Violet",
+        "    ~~~",
+        "Tail.",
+    ]
+    assert set(support.footnote_fence_rows(lines, markdown_document=True)) == {5, 6, 7}
+
+
+@pytest.mark.parametrize("blank", ["", " ", "   ", "\t"], ids=["empty", "space", "spaces", "tab"])
+def test_blank_rows_preserve_their_footnote_fence_boundaries(monkeypatch: Any, blank: str) -> None:
+    """The renderer-defined boundary differs for short spaces and empty rows."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    support = importlib.import_module("instruction_contract_support")
+    lines = ["[^a]: ~~~text", "    Before.", blank, "    Violet", "    ~~~", "Tail."]
+    expected = {0, 1} if blank in {" ", "   "} else {0, 1, 2, 3, 4}
+    assert set(support.footnote_fence_rows(lines, markdown_document=True)) == expected
 
 
 @pytest.mark.parametrize("bom", ["", "\ufeff"], ids=["plain", "bom"])
@@ -3610,6 +3653,30 @@ def test_complete_frontmatter_starts_a_fresh_footnote_scan(monkeypatch: Any, bom
     assert remaining[3] == "  <pre>"
     assert remaining[10] == "Tail."
     assert "Violet" not in core.strip_fenced_code_blocks(text)
+
+
+def test_protected_guide_reference_reader_uses_document_fences(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    """The token reader preserves the physical location of ordinary guide text."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    guide = tmp_path / "guide.md"
+    guide.write_text(
+        "---\ndescription: |\n  <pre>\n---\n\n"
+        "[^a]: ~~~text\n    Violet\n    ~~~\n\nAn orchard note.\n",
+        encoding="utf-8",
+    )
+    obligation = core.ProtectedGuideReferenceObligation(
+        key="sample",
+        path="guide.md",
+        reference_kind="literal-token",
+        target_modules=("baseline",),
+        target_path=None,
+        tokens=("Violet", "orchard"),
+    )
+    results = core.protected_guide_reference_findings(repo_root=tmp_path, obligation=obligation)
+    assert [(item.line_number, item.target) for item in results] == [(10, "orchard")]
 
 
 def test_embedded_markdown_retains_physical_tab_origin(monkeypatch: Any) -> None:
