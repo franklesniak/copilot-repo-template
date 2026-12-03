@@ -3118,6 +3118,7 @@ def test_local_source_review_state_roundtrips_with_fresh_read(
         assert f"Source cannot be stamped: {pending['unstamped_reason']!r}" in readback.stdout
 
     reviewed = observed or FULL_SHA
+    assertion_flags: tuple[str, ...]
     if assertion == "stamp":
         assertion_flags = ("--stamp-resolved-source-as-reviewed",)
     else:
@@ -3277,7 +3278,7 @@ def test_source_review_retirement_preserves_assertion_precedence(
     assert created.returncode == 0, created.stdout + created.stderr
     retained = directory / "source-review-state.json"
     before = retained.read_bytes()
-    assertion = []
+    assertion: list[str] = []
     if flags in {"explicit", "both"}:
         assertion.extend(("--last-reviewed-template-commit", FULL_SHA))
     if flags in {"stamp", "both"}:
@@ -3403,7 +3404,7 @@ def test_pending_source_review_preserves_isolated_clean_status_probe(
     calls: list[tuple[Path, tuple[str, ...], str | None]] = []
 
     def record_probe(root: Path, *, git_args_prefix: tuple[str, ...]) -> str | None:
-        reason = original_probe(root, git_args_prefix=git_args_prefix)
+        reason = cast("str | None", original_probe(root, git_args_prefix=git_args_prefix))
         calls.append((root, git_args_prefix, reason))
         return reason
 
@@ -5655,7 +5656,12 @@ def test_computed_marker_preview_uses_canonical_marker_yaml(tmp_path: Path) -> N
         {"template_sync": {"source_repo": SOURCE_REPO, "included_modules": ["baseline"]}}
     )
     expected_preview = "".join(f"  {line}\n" for line in expected_marker.rstrip("\n").splitlines())
-    assert result.stdout.split("Computed marker preview:\n", maxsplit=1)[1] == expected_preview
+    preview = result.stdout.split("Computed marker preview:\n", maxsplit=1)[1]
+    marker, boundary, source_review = preview.partition(
+        "[ ] Review the selected local template source"
+    )
+    assert marker == expected_preview
+    assert boundary and "No write attempted." in source_review
     assert not (target_root / ".template-sync" / "marker.yml").exists()
 
 
@@ -5959,6 +5965,7 @@ def test_source_review_preserves_pending_state_when_assertion_fails_validation(
     assert pending.returncode == 0, pending.stdout + pending.stderr
     retained = state / "source-review-state.json"
     before = retained.read_bytes()
+    assertion: tuple[str, ...]
     if reject_at == "mismatch":
         reviewed = "b" * 40 if sha != "b" * 40 else "a" * 40
         assertion = (

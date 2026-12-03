@@ -3445,12 +3445,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(
             format_cleanup_failure_diagnostic(
                 CleanupFailure(
-                    detail=summary.source.cleanup_failure or "cleanup failed",
-                    residual_worktree_path=Path(
-                        summary.source.temporary_checkout_path or "(unknown)"
-                    ),
-                    source_repository=Path(summary.source.source_repository or "(unknown)"),
-                    manual_cleanup_command=summary.source.manual_cleanup_command
+                    detail=source.cleanup_failure or "cleanup failed",
+                    residual_worktree_path=Path(source.temporary_checkout_path or "(unknown)"),
+                    source_repository=Path(source.source_repository or "(unknown)"),
+                    manual_cleanup_command=source.manual_cleanup_command
                     or "git worktree remove --force <temporary-checkout-path>",
                 ),
                 materialization_succeeded=True,
