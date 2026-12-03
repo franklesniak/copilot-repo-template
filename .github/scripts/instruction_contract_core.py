@@ -310,6 +310,11 @@ class TrackedClaudeLocalMemory:
 RequiredPhraseMode = Literal["structural", "rendered"]
 INSTRUCTION_PROFILE_PATH = ".github/instruction-profile.yml"
 INSTRUCTION_PROFILE_SCHEMA = "schemas/instruction-profile.schema.json"
+RENDERED_REQUIRED_PHRASE_EXPLANATION = (
+    "A required phrase counts in the structural input or in both live source rows "
+    "and rendered text within one eligible content unit with trusted source positions; "
+    "hidden metadata and excluded rows do not count."
+)
 
 
 def parse_required_phrase_mode(value: object) -> RequiredPhraseMode:
@@ -7600,11 +7605,7 @@ def print_report(report: InstructionContractReport) -> None:
             )
         if any(anchor.anchor_type == "phrase" for anchor in report.missing_anchors):
             if report.required_phrase_mode == "rendered":
-                print(
-                    "  A required phrase counts in the structural input or in both live source rows "
-                    "and rendered text within one eligible content unit with trusted source positions; "
-                    "hidden metadata and excluded rows do not count."
-                )
+                print(f"  {RENDERED_REQUIRED_PHRASE_EXPLANATION}")
             else:
                 print(
                     "  A required phrase counts only in a plain paragraph or heading line that "
