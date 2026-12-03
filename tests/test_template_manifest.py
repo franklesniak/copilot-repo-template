@@ -2177,6 +2177,19 @@ def test_upstream_style_guide_provenance_relation_and_pruning(
         assert _relation_modules(entry, "requires_all") == ("agent-instructions",)
         assert _relation_modules(entry, "requires_any") == ("powershell", "terraform")
         assert _path_mapping_matches_modules(entry, included_modules) is bool(expected_languages)
+    test_mapping = mappings["tests/test_vendored_style_guide_provenance.py"]
+    assert set(_relation_modules(test_mapping, "requires_all")) == {
+        "template-sync-support",
+        "agent-instructions",
+    }
+    assert _relation_modules(test_mapping, "requires_any") == ("powershell", "terraform")
+    assert not _path_mapping_matches_modules(
+        test_mapping, included_modules - {"template-sync-support"}
+    )
+    assert _path_mapping_matches_modules(
+        test_mapping, included_modules | {"template-sync-support"}
+    ) is bool(expected_languages)
+
     retained = bool(expected_languages)
     if not retained:
         return

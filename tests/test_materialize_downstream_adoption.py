@@ -7141,20 +7141,20 @@ def test_materialized_upstream_style_guide_provenance_profiles(
         "agent-instructions" in modules and "markdown" in modules
     )
 
+    language_tokens = {
+        "powershell": (
+            "franklesniak/PSStyleGuide",
+            "534762988c0634d34c01059c9acb310e14c24371",
+            "powershell-reference-only",
+        ),
+        "terraform": (
+            "franklesniak/TerraformStyleGuide",
+            "df24a7ec737ee085e8880d55a0e7fc7cfaaf8489",
+            "terraform-reference-only",
+        ),
+    }
     if provenance.is_file():
         text = read_file(provenance)
-        language_tokens = {
-            "powershell": (
-                "franklesniak/PSStyleGuide",
-                "534762988c0634d34c01059c9acb310e14c24371",
-                "powershell-reference-only",
-            ),
-            "terraform": (
-                "franklesniak/TerraformStyleGuide",
-                "df24a7ec737ee085e8880d55a0e7fc7cfaaf8489",
-                "terraform-reference-only",
-            ),
-        }
         for language, tokens in language_tokens.items():
             for token in tokens:
                 assert (token in text) is (language in expected_languages)
@@ -7163,6 +7163,28 @@ def test_materialized_upstream_style_guide_provenance_profiles(
     repeated = run_materialize(REPO_ROOT, target, "--decisions-file", "decisions.yml")
     assert repeated.returncode == 0, repeated.stdout + repeated.stderr
     assert snapshot_fixture_files(target) == before
+
+    verifier_test = target / "tests/test_vendored_style_guide_provenance.py"
+    assert verifier_test.is_file() is (
+        bool(expected_languages) and "template-sync-support" in modules
+    )
+    if expected_languages:
+        run_git(target, "init", "-q")
+        for language in sorted(expected_languages):
+            verified = subprocess.run(
+                [sys.executable, str(checker), language, "--repo-root", str(target)],
+                cwd=target,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            assert verified.returncode == 0, verified.stdout + verified.stderr
+            _, imported_blob, _ = language_tokens[language]
+            assert f"Candidate {imported_blob} is unchanged against import {imported_blob}." in (
+                verified.stdout
+            )
+        assert snapshot_fixture_files(target) == before
 
 
 @pytest.mark.upstream_template_only

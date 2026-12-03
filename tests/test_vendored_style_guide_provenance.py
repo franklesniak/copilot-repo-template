@@ -191,6 +191,32 @@ def test_exact_checkout_conversion_and_committed_bytes(tmp_path: Path, language:
     assert index.read_bytes() == index_bytes
     assert set(objects.rglob("*")) == entries_before
 
+    guide.write_bytes(derivative)
+    git(tmp_path, "add", "--", origin.destination)
+    git(tmp_path, "commit", "--quiet", "-m", "Store LF metadata-only derivative")
+    derivative_revision = git(tmp_path, "rev-parse", "HEAD").decode("ascii").strip()
+    assert git(tmp_path, "show", f"{derivative_revision}:{origin.destination}") == derivative
+    committed_derivative = provenance.verify(tmp_path, language, derivative_revision, True)
+    assert committed_derivative.status == "metadata-only"
+    cli = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT_DIRECTORY / "verify_vendored_style_guide.py"),
+            language,
+            "--repo-root",
+            str(tmp_path),
+            "--revision",
+            derivative_revision,
+            "--metadata-only",
+        ],
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=30,
+    )
+    assert cli.returncode == 0, cli.stdout + cli.stderr
+    assert f" is metadata-only against import {origin.imported_blob}." in cli.stdout
+
     # Deliberately insert bytes Git would have normalized in an ordinary checkout.
     committed_custom = derivative.replace(b"\n", b"\r\n", 1)
     assert committed_custom != derivative
