@@ -1670,6 +1670,38 @@ def test_rendered_fallback_uses_projected_metadata_and_original_body(
     assert b"title" not in rendered[0][:body_at]
 
 
+@pytest.mark.parametrize(
+    ("label", "expected"),
+    [("", {}), (" \t", {}), ("garden", {1: 1}), ("orchard café", {1: 1})],
+)
+def test_authoring_definition_index_requires_a_nonempty_label(
+    rendered_source_core: Any, label: str, expected: dict[int, int]
+) -> None:
+    """Index only genuine Markdown reference definitions for authoring."""
+    core = rendered_source_core
+    rows = [[(1, f'[{label}]: /garden "Orchard map"')]]
+    assert core.markdown_reference_definition_ends(rows, verify_labels=True) == expected
+
+
+@pytest.mark.parametrize("underline", ["-", "--", "---", "="])
+def test_authoring_setext_boundary_partitions_plain_text(
+    rendered_source_core: Any, underline: str
+) -> None:
+    """A heading underline separates the heading from the next paragraph."""
+    core = rendered_source_core
+    source = f"Garden notes\n{underline}\nRead the orchard map.\n"
+    setext_lines: set[int] = set()
+    hidden = core.markdown_indented_code_lines(
+        source, authoring_blocks=[], setext_lines=setext_lines
+    )
+    spans = core.markdown_live_link_spans(
+        source, core.MARKDOWN_FENCE_CONTEXT, hidden, setext_lines=setext_lines
+    )
+    assert setext_lines == {2}
+    assert spans[0] == [(1, "Garden notes")]
+    assert spans[-1] == [(3, "Read the orchard map.")]
+
+
 @pytest.mark.parametrize("metadata_line", ["note: <!--", "\x60\x60\x60", "note: \x60"])
 @pytest.mark.parametrize("ending", ["\n", "\r\n"])
 def test_rendered_metadata_cannot_activate_body_scanner_state(
