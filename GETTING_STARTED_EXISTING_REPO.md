@@ -2989,6 +2989,7 @@ Before considering adoption complete, verify:
 
 - [ ] Pre-commit runs successfully (`pre-commit run --all-files`)
 - [ ] First-adoption working-tree validation passes (`python .template-sync/scripts/run_first_adoption_checks.py`) before the first adoption commit, so untracked non-ignored files are checked
+- [ ] [Required and promised adoption artifacts are checked in the exact downstream reviewed commit](TEMPLATE_UPDATE_PROCEDURE.md#verify-first-adoption-artifacts-in-the-reviewed-commit), with committed-path results recorded separately from new-file and CI validation
 - [ ] Retained test roots, workflow roots, package scripts, and validator config paths are consistent with the adopted structure
 - [ ] Template sync marker validation passes (`python .template-sync/scripts/validate_marker.py --require-marker`) if `.template-sync/marker.yml` is adopted
 - [ ] Template sync candidate generation is available for future syncs (`python .template-sync/scripts/generate_sync_candidates.py --range-head RANGE_HEAD_SHA`) after fetching and choosing a reviewed range
