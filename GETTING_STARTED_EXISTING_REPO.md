@@ -283,7 +283,7 @@ python .template-sync/scripts/materialize_downstream_adoption.py \
   --license-source-path LICENSE.txt
 ```
 
-This preservation path copies the existing source text byte-for-byte to root `LICENSE`, suppresses the template `LICENSE`, records a `template_sync.local_overrides` `SKIP` decision for `LICENSE` when template-sync support is retained, and leaves the source file in place as a residual manual-cleanup path for the operator to review and remove later. Do not use these flags when the downstream repository already has root `LICENSE`; same-path preservation stays on the ordinary `template_sync.local_overrides` `SKIP` path.
+This preservation path copies the existing source text byte for byte to root `LICENSE`, suppresses the template `LICENSE`, and records a `template_sync.local_overrides` `SKIP` decision for `LICENSE` when template-sync support is retained. It leaves the source in place and reports it for [separate manual review](OPTIONAL_CONFIGURATIONS.md#review-a-preserved-alternate-license-before-removal). If the downstream repository already has root `LICENSE`, use the ordinary same-path `template_sync.local_overrides` `SKIP` decision.
 
 Use the existing review-artifact commands around materialization instead of broad manual source reads: `python .template-sync/scripts/generate_sync_candidates.py --ledger`, `python .template-sync/scripts/generate_sync_candidates.py --ledger-only`, and `python .template-sync/scripts/generate_sync_candidates.py --summary`.
 
@@ -1131,10 +1131,11 @@ The template includes an MIT License file with the template author's name as the
    - Confirm with the repository owner that this is the license text to preserve
    - Run the first-adoption materializer with `--preserve-existing-license --license-source-path LICENSE.txt` or the owner-approved source path
    - Review the generated root `LICENSE` and the residual source path reported by the materializer
-   - Remove the original source file only after manual owner review; the materializer does not delete it
+     - Apply the [three separate removal checks](OPTIONAL_CONFIGURATIONS.md#review-a-preserved-alternate-license-before-removal) before any optional manual removal
 
 4. **If you want a different license type:**
-   - See the [License Customization](OPTIONAL_CONFIGURATIONS.md#license-customization) section in `OPTIONAL_CONFIGURATIONS.md` for guidance on Apache 2.0, proprietary licenses, and updating all license references across your project
+   - See [License Customization](OPTIONAL_CONFIGURATIONS.md#license-customization) for the existing software-license workflow
+   - For owner-supplied content terms, complete the [content license and attribution review](OPTIONAL_CONFIGURATIONS.md#review-content-license-and-attribution-changes) before changing affected text, attribution, or metadata
 
 ### Code of Conduct
 

@@ -818,7 +818,7 @@ For GitHub Enterprise Server, add `"github_host": "github.company.com"` to the a
 
 For simple values, direct flags remain supported. CLI flags take precedence over values from `--args-file`, so you can override one field without editing the file.
 
-The helper does not edit `LICENSE`, because `Frank Lesniak` is not a pattern-based placeholder. Update that file manually with your name or organization name.
+The helper leaves `LICENSE` untouched. If you retain the template's MIT terms, update the copyright holder manually. For owner-supplied content terms, begin the [content license and attribution review](OPTIONAL_CONFIGURATIONS.md#review-content-license-and-attribution-changes) before changing any affected material.
 
 ### Option B: Exact Find and Replace Fallbacks
 
@@ -870,7 +870,7 @@ $SecurityEmail = "security@example.com"
 
 Open Terminal in your repository directory and run the commands below. Replace the placeholder values with your actual information.
 
-> **Note:** The `LICENSE` file contains the template author's name (`Frank Lesniak`) in the copyright notice. This is not a pattern-based placeholder, so you'll need to manually update it with your own name or organization. Optionally update the copyright year to the current year or your project's start year.
+> **Note:** If you keep the template's MIT terms, update the template copyright notice with your name or organization and, if applicable, the year. For owner-supplied content terms, follow the review linked above.
 
 **Step 1: Define your values** (all platforms):
 
@@ -1047,9 +1047,8 @@ If you prefer, you can open each file in a text editor and manually find and rep
    - Replace with: your repository name (e.g., `my-awesome-project`)
 
 9. **`LICENSE`:**
-   - Find: `Frank Lesniak`
-   - Replace with: your name or organization name (the copyright holder)
-   - Optionally update the copyright year to the current year or your project's start year
+   - When the owner chooses to keep the template's MIT terms, update the copyright holder and, if applicable, the year.
+   - When adopting owner-supplied terms for content, complete the [content license and attribution review](OPTIONAL_CONFIGURATIONS.md#review-content-license-and-attribution-changes) before changing the license or related notices.
 
 ### Understanding the CODEOWNERS File
 
