@@ -44,6 +44,21 @@ TESTS = {
         ],
     },
     "tests/test_instruction_rendered_reference.py": {
+        "test_rendered_fallback_uses_projected_metadata_and_original_body": [
+            "lf-dash",
+            "lf-dot",
+            "crlf-dash",
+            "crlf-dot",
+        ],
+        "test_rendered_metadata_cannot_activate_body_scanner_state": [
+            "lf-comment",
+            "lf-fence",
+            "lf-tick",
+            "crlf-comment",
+            "crlf-fence",
+            "crlf-tick",
+        ],
+        "test_rendered_html_pinned_builder_accepts_exact_fragment_limit": [""],
         "test_reference_content_units": [
             "visible-label",
             "title",
