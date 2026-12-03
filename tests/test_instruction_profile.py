@@ -66,10 +66,10 @@ def profile(root: Path, modules: list[str] | None = None) -> dict[str, Any]:
     return document
 
 
-def run(root: Path) -> subprocess.CompletedProcess[str]:
+def run(root: Path, *options: str) -> subprocess.CompletedProcess[str]:
     """Execute the deployed CLI so missing imports and native failures are visible."""
     return subprocess.run(
-        [sys.executable, str(root / RUNTIME[2]), "--repo-root", str(root)],
+        [sys.executable, str(root / RUNTIME[2]), "--repo-root", str(root), *options],
         check=False,
         capture_output=True,
         text=True,
@@ -239,6 +239,51 @@ def test_invalid_applicability_is_native_failure(tmp_path: Path, bad: str) -> No
     assert result.returncode == 1, result.stdout + result.stderr
 
 
+def test_required_phrase_mode_report_uses_only_the_canonical_profile(tmp_path: Path) -> None:
+    """Dependency provisioning can read the mode before installing optional packages."""
+    profile(tmp_path)
+    write(tmp_path, ".github/instruction-contracts.yml", "[\n")
+    result = run(tmp_path, "--print-required-phrase-mode")
+    assert (result.returncode, result.stdout, result.stderr) == (0, "structural\n", "")
+    override = run(tmp_path, "--required-phrase-mode=rendered")
+    assert override.returncode == 2
+    (tmp_path / ".github/instruction-profile.yml").unlink()
+    missing = run(tmp_path, "--print-required-phrase-mode")
+    assert missing.returncode == 1 and not missing.stdout
+    assert ".github/instruction-profile.yml" in missing.stderr
+
+
+def test_upstream_profile_rejects_competing_marker_in_active_routes(tmp_path: Path) -> None:
+    """The common dispatcher, mode probe and marker hooks reject the same conflict."""
+    profile(tmp_path)
+    write(
+        tmp_path,
+        ".github/instruction-profile.yml",
+        "version: 1\nmode: marker\ncontext: upstream-template\n",
+    )
+    write(tmp_path, ".template-sync/marker.yml", "{}\n")
+    adapter = ROOT / ".template-sync/scripts/validate_instruction_contracts.py"
+    command = [sys.executable, str(adapter), "--repo-root", str(tmp_path)]
+    for result in (
+        run(tmp_path),
+        run(tmp_path, "--print-required-phrase-mode"),
+        subprocess.run(
+            [*command, "--mode", "upstream-template", "--skip-if-marker-present"],
+            check=False,
+            capture_output=True,
+            text=True,
+        ),
+        subprocess.run(
+            [*command, "--mode", "downstream"],
+            check=False,
+            capture_output=True,
+            text=True,
+        ),
+    ):
+        assert result.returncode == 1 and not result.stdout
+        assert "upstream-template profile cannot coexist with a downstream marker" in result.stderr
+
+
 def test_marker_context_requires_missing_marker(tmp_path: Path) -> None:
     """An explicit downstream context never falls back to upstream-template."""
     profile(tmp_path)
@@ -252,6 +297,56 @@ def test_marker_context_requires_missing_marker(tmp_path: Path) -> None:
     result = run(tmp_path)
     assert result.returncode == 1, result.stdout + result.stderr
     assert "Marker is required" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("declarations", "diagnostic"),
+    [
+        (
+            "required_phrase_mode: structural\nrequired_phrase_mode: rendered\n",
+            "duplicate explicit mapping key",
+        ),
+        (
+            "<<: {required_phrase_mode: rendered}\nrequired_phrase_mode: structural\n",
+            "required_phrase_mode must be declared only at the top level",
+        ),
+    ],
+)
+def test_profile_phrase_selection_rejects_conflicting_yaml(
+    tmp_path: Path, declarations: str, diagnostic: str
+) -> None:
+    """The production profile loader rejects misplaced and duplicate declarations."""
+    profile(tmp_path)
+    path = tmp_path / ".github/instruction-profile.yml"
+    path.write_text(path.read_text(encoding="utf-8") + declarations, encoding="utf-8")
+    result = run(tmp_path)
+    assert result.returncode == 1
+    assert diagnostic in result.stderr
+
+
+def test_direct_marker_route_rejects_a_different_profile_context(tmp_path: Path) -> None:
+    """An active direct route may not replace the canonical profile's context."""
+    profile(tmp_path)
+    write(
+        tmp_path,
+        ".github/instruction-profile.yml",
+        "version: 1\nmode: marker\ncontext: downstream\n",
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / ".template-sync/scripts/validate_instruction_contracts.py"),
+            "--repo-root",
+            str(tmp_path),
+            "--mode",
+            "upstream-template",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 1
+    assert "context disagrees with the instruction profile" in result.stderr
 
 
 @pytest.mark.parametrize("change", ["delete", "weaken", "unrelated", "unsafe", "oversized"])
@@ -576,16 +671,16 @@ def run_migration_schema_control(
         assert source.count(guard) == 1
         source = source.replace(guard, "")
     if restore_prior_path_prefilter:
-        guard = '                exceptions.extend(local.get("exceptions", []))'
+        guard = '            exceptions.extend(local.get("exceptions", []))'
         assert source.count(guard) == 1
         source = source.replace(
             guard,
-            "                active_paths = {item.path for item in contracts if set(item.requires_modules) <= modules}\n"
-            '                for declaration in local.get("exceptions", []):\n'
-            '                    if declaration["path"] in active_paths:\n'
-            "                        exceptions.append(declaration)\n"
-            "                    else:\n"
-            "                        retired_exceptions.append(declaration)",
+            "            active_paths = {item.path for item in contracts if set(item.requires_modules) <= modules}\n"
+            '            for declaration in local.get("exceptions", []):\n'
+            '                if declaration["path"] in active_paths:\n'
+            "                    exceptions.append(declaration)\n"
+            "                else:\n"
+            "                    retired_exceptions.append(declaration)",
         )
     if reverse_section_precedence:
         guard = "key=lambda item: len(item.heading), reverse=True"
@@ -610,7 +705,8 @@ def run_migration_schema_control(
         f"    marker_document={marker_document!r})\n"
     )
     return subprocess.run(
-        [sys.executable, "-c", program, str(stage), str(target)],
+        [sys.executable, "-", str(stage), str(target)],
+        input=program,
         check=False,
         capture_output=True,
         text=True,

@@ -16,8 +16,8 @@ from typing import Any
 import instruction_contract_core as core
 import instruction_contract_support as support
 
-PROFILE_PATH = ".github/instruction-profile.yml"
-PROFILE_SCHEMA = "schemas/instruction-profile.schema.json"
+PROFILE_PATH = core.INSTRUCTION_PROFILE_PATH
+PROFILE_SCHEMA = core.INSTRUCTION_PROFILE_SCHEMA
 CATALOG_PATH = ".github/instruction-contracts.yml"
 CATALOG_SCHEMA = "schemas/instruction-contracts.schema.json"
 
@@ -62,6 +62,9 @@ def validate_standalone(root: Path, profile: dict[str, Any]) -> core.Instruction
         repo_root=root,
         contracts=contracts,
         included_modules=modules,
+        required_phrase_mode=core.parse_required_phrase_mode(
+            profile.get("required_phrase_mode", "structural")
+        ),
         protected_guide_section_obligations=core.parse_protected_guide_section_obligations(
             catalog, known_modules
         ),
@@ -127,13 +130,25 @@ def main(argv: list[str] | None = None) -> int:
     try:
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument("--repo-root", default=str(Path(__file__).resolve().parents[2]))
+        parser.add_argument(
+            "--print-required-phrase-mode",
+            action="store_true",
+            help="Print the validated profile's selection without evaluating contracts",
+        )
         args = parser.parse_args(argv)
         root = Path(args.repo_root).resolve()
-        profile = core.load_schema_validated_yaml(
-            support.resolve_repo_path(root, PROFILE_PATH),
-            support.resolve_repo_path(root, PROFILE_SCHEMA),
-            root,
-        )
+        profile = core.load_instruction_profile(root)
+        # Presence is a conflict check only: standalone never reads, imports or
+        # requires any sync-owned file, and works when the directory is absent.
+        if profile["mode"] == "standalone" and (root / ".template-sync/marker.yml").exists():
+            raise core.InstructionContractValidationError(
+                "Conflicting modes: remove the reviewed marker during standalone migration."
+            )
+        if args.print_required_phrase_mode:
+            print(
+                core.parse_required_phrase_mode(profile.get("required_phrase_mode", "structural"))
+            )
+            return 0
         if profile["mode"] == "marker":
             # Only the explicitly selected adapter uses sync-owned inputs.
             adapter = support.resolve_repo_path(
@@ -144,12 +159,6 @@ def main(argv: list[str] | None = None) -> int:
             if mode == "downstream":
                 command.append("--require-marker")
             return subprocess.run(command, check=False).returncode
-        # Presence is a conflict check only: standalone never reads, imports or
-        # requires any sync-owned file, and works when the directory is absent.
-        if (root / ".template-sync" / "marker.yml").exists():
-            raise core.InstructionContractValidationError(
-                "Conflicting modes: remove the reviewed marker during standalone migration."
-            )
         report = validate_standalone(root, profile)
         core.print_report(report)
         return int(report.has_failures)

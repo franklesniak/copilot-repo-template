@@ -358,6 +358,9 @@ def instruction_contract_report_items(
         protected_decisions=protected_decisions,
         waivers=waivers,
         protected_guide_waivers=protected_guide_waivers,
+        required_phrase_mode=validate_instruction_contracts.marker_required_phrase_mode(
+            validate_instruction_contracts.load_marker_instruction_profile(repo_root), "downstream"
+        ),
     )
 
     failures: list[str] = []
@@ -371,6 +374,10 @@ def instruction_contract_report_items(
             "Required downstream instruction contract anchor is missing: "
             f"{missing_anchor.path}: {missing_anchor.anchor_type}: {missing_anchor.anchor}"
         )
+    for diagnostic in report.rendered_phrase_diagnostics:
+        location = f"{diagnostic.path}: " if diagnostic.path is not None else ""
+        failures.append(f"{location}{diagnostic.message}")
+    failures.extend(finding.render() for finding in report.raw_html_findings)
     for stale_section in report.stale_protected_guide_sections:
         failures.append(
             "Protected guide section requires owner review for excluded module(s): "
@@ -942,7 +949,8 @@ def main(argv: list[str] | None = None) -> int:
 
         if not marker_path.exists():
             marker_relative_path = validate_marker.repository_relative_path(marker_path, repo_root)
-            if args.require_marker:
+            profile = validate_instruction_contracts.load_marker_instruction_profile(repo_root)
+            if args.require_marker or (profile is not None and profile["context"] == "downstream"):
                 raise DownstreamAdoptionValidationError(
                     f"Marker is required but was not found at {marker_relative_path}."
                 )
@@ -962,7 +970,11 @@ def main(argv: list[str] | None = None) -> int:
             contracts_schema_path=contracts_schema_path,
             require_marker=args.require_marker,
         )
-    except (validate_marker.MarkerValidationError, DownstreamAdoptionValidationError) as error:
+    except (
+        validate_marker.MarkerValidationError,
+        validate_instruction_contracts.InstructionContractValidationError,
+        DownstreamAdoptionValidationError,
+    ) as error:
         fail(str(error))
 
     print_report(report)
