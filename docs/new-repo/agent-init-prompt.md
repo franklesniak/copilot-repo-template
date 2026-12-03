@@ -82,7 +82,7 @@ A: <your recommended answer>
 ```````
 ````````
 
-The outer seven-backtick fence must be the outermost fence of the actual Q&A block in your reply. Fill one Q and A pair per active request before emitting the block. Replace the example question and answer placeholders with the actual requests and recommendations. Start the one populated block at the seven-backtick opening shown inside the example and finish at its matching seven-backtick closing.
+The outer seven-backtick fence must be the outermost fence of the actual Q&A block in your reply. Fill one Q and A pair per active request before emitting the block. Replace the example question and answer placeholders with the actual requests and recommendations. The populated block in your response has exactly four fence lines, in this order: seven backticks with markdown, five backticks with markdown, five backticks, and seven backticks. The eight-backtick display wrapper belongs only to the source example.
 
 After a reply, report which active items are resolved, pending, or explicitly deferred. Wait for an attributable answer or explicit disposition for each active item before opening another batch. A partial reply leaves the remaining items pending. An explicit deferral blocks the dependent work unless the owner changes scope and the remaining dependencies permit the work. Continue already-authorized independent work. A recommendation, silence, timeout, restart, or broad adoption-mode selection supplies no grant.
 
