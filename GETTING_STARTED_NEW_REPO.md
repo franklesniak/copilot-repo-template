@@ -870,7 +870,7 @@ $SecurityEmail = "security@example.com"
 
 Open Terminal in your repository directory and run the commands below. Replace the placeholder values with your actual information.
 
-> **Note:** If you keep the template's MIT terms, update the template copyright notice with your name or organization and, if applicable, the year. For owner-supplied content terms, follow the review linked above.
+> **Note:** If you keep the template's MIT terms, update the template copyright notice with your name or organization and, if applicable, the year. For owner-supplied content terms, follow the [content license and attribution review](OPTIONAL_CONFIGURATIONS.md#review-content-license-and-attribution-changes).
 
 **Step 1: Define your values** (all platforms):
 
@@ -1047,7 +1047,7 @@ If you prefer, you can open each file in a text editor and manually find and rep
    - Replace with: your repository name (e.g., `my-awesome-project`)
 
 9. **`LICENSE`:**
-   - When the owner chooses to keep the template's MIT terms, update the copyright holder and, if applicable, the year.
+   - When the owner chooses to keep the template's MIT terms, find `Frank Lesniak` in the copyright notice and replace it with the copyright holder's name. Update the year if applicable.
    - When adopting owner-supplied terms for content, complete the [content license and attribution review](OPTIONAL_CONFIGURATIONS.md#review-content-license-and-attribution-changes) before changing the license or related notices.
 
 ### Understanding the CODEOWNERS File
