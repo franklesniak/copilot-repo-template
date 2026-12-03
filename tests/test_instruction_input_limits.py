@@ -455,6 +455,103 @@ def test_claude_contract_reads_original_import_source_once(
     ]
 
 
+@pytest.mark.parametrize(
+    ("source", "loaded", "line", "removed", "missing_heading"),
+    [
+        (
+            "---\r\nsample: body---\r\n# Fixture\r\n@docs/a.md\r\n",
+            "\n\n# Fixture\r\n@docs/a.md\r\n",
+            4,
+            True,
+            False,
+        ),
+        (
+            "---\nname: example---# Fixture\r\n@docs/a.md\n",
+            "\n# Fixture\r\n@docs/a.md\n",
+            3,
+            True,
+            False,
+        ),
+        (
+            "\ufeff---\nname: example\n---\n# Fixture\n@docs/a.md\n",
+            "\n\n\n# Fixture\n@docs/a.md\n",
+            5,
+            True,
+            False,
+        ),
+        ("\ufeff# Fixture\n@docs/a.md\n", "\ufeff# Fixture\n@docs/a.md\n", 2, False, False),
+        (
+            "\ufeff\ufeff# Fixture\n@docs/a.md\n",
+            "\ufeff\ufeff# Fixture\n@docs/a.md\n",
+            2,
+            False,
+            True,
+        ),
+        (
+            "--- title\n# Fixture\n@docs/a.md\n",
+            "--- title\n# Fixture\n@docs/a.md\n",
+            3,
+            False,
+            False,
+        ),
+        ("---\n# Fixture\n@docs/a.md\n", "---\n# Fixture\n@docs/a.md\n", 3, False, False),
+        ("----\n# Fixture\n@docs/a.md\n", "----\n# Fixture\n@docs/a.md\n", 3, False, False),
+    ],
+)
+def test_claude_contract_uses_exact_loader_view(
+    tmp_path: Path,
+    monkeypatch: Any,
+    source: str,
+    loaded: str,
+    line: int,
+    removed: bool,
+    missing_heading: bool,
+) -> None:
+    """Observe complete loader output and original locations through the real contract entry."""
+    import instruction_contract_core as core
+
+    (tmp_path / "CLAUDE.md").write_bytes(source.encode("utf-8"))
+    observations: list[tuple[str, str]] = []
+    prepare_source = core.support.prepare_claude_import_source
+    read_instruction_file = core.read_instruction_file
+    active_imports = core.active_claude_imports
+    reads: list[str] = []
+    import_observations: list[str] = []
+
+    def record_read(root: Path, path: str, *, preserve_newlines: bool = False) -> str | None:
+        assert preserve_newlines
+        reads.append(path)
+        return read_instruction_file(root, path, preserve_newlines=preserve_newlines)
+
+    def record_imports(path: str, original: str) -> tuple[core.ActiveClaudeImport, ...]:
+        assert path == "CLAUDE.md"
+        import_observations.append(original)
+        return active_imports(path, original)
+
+    def record(observed_source: str) -> core.support.ClaudeImportSource:
+        result = prepare_source(observed_source)
+        observations.append((observed_source, result.text))
+        return result
+
+    monkeypatch.setattr(core.support, "prepare_claude_import_source", record)
+    monkeypatch.setattr(core, "read_instruction_file", record_read)
+    monkeypatch.setattr(core, "active_claude_imports", record_imports)
+    contract = core.InstructionContract("CLAUDE.md", (), ("# Fixture",), ())
+    report = core.validate_contracts(
+        mode="upstream-template", repo_root=tmp_path, contracts=(contract,)
+    )
+    assert reads == ["CLAUDE.md"]
+    assert import_observations == [source]
+    assert observations and set(observations) == {(source, loaded)}
+    assert ("Claude frontmatter was removed from 'CLAUDE.md'." in report.warnings) == removed
+    assert [(entry.line, entry.target) for entry in report.active_claude_imports] == [
+        (line, "docs/a.md")
+    ]
+    assert bool(report.missing_anchors) == missing_heading
+    if missing_heading:
+        assert report.missing_anchors[0].anchor == "# Fixture"
+
+
 def test_claude_frontmatter_completes_at_the_input_limit(tmp_path: Path) -> None:
     """Check three nonmatches, a full match, and the upper byte guard on actual files."""
     program = """

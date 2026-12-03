@@ -57,7 +57,10 @@ def validate_standalone(root: Path, profile: dict[str, Any]) -> core.Instruction
         root,
     )
     contracts = core.parse_contracts(catalog, known_modules)
+    exceptions = profile["exceptions"]
+    claude_digests: dict[str, str | None] = dict.fromkeys(item["path"] for item in exceptions)
     report = core.validate_contracts(
+        observed_claude_digests=claude_digests if exceptions else None,
         mode="standalone",
         repo_root=root,
         contracts=contracts,
@@ -83,14 +86,16 @@ def validate_standalone(root: Path, profile: dict[str, Any]) -> core.Instruction
         (item.path, f"reference:{item.contract_key}:{item.reference_kind}:{item.target}")
         for item in report.stale_protected_guide_references
     )
-    for declaration in profile["exceptions"]:
+    for declaration in exceptions:
         path, directory = support.normalize_repository_path(declaration["path"], "exception.path")
         if directory:
             raise core.InstructionContractValidationError("Exception path must identify one file.")
         key = (path, declaration["anchor"])
         if key in applied:
             raise core.InstructionContractValidationError(f"Duplicate exception: {key}")
-        if key not in failures or declaration["content_sha256"] != file_digest(root, path):
+        if key not in failures or declaration["content_sha256"] != (
+            claude_digests.get(path) or file_digest(root, path)
+        ):
             raise core.InstructionContractValidationError(
                 f"Exception does not match a current failure and exact content: {key}"
             )

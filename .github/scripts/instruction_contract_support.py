@@ -240,6 +240,19 @@ class RenderedNativeTree:
             raise RenderedPhraseEvidenceError("the native tree is closed")
         return self._source
 
+    def authored_html(self, index: int) -> bytes:
+        """Read the complete authored HTML payload from this live native node."""
+        if (
+            self._source is None
+            or not 0 <= index < len(self.nodes)
+            or self.nodes[index].kind not in {"html_inline", "html_block"}
+        ):
+            raise RenderedPhraseEvidenceError("the native HTML node is unavailable")
+        literal = self._access.literal(self._addresses[index])
+        if literal is None:
+            raise RenderedPhraseEvidenceError("the native HTML payload is unavailable")
+        return cast("bytes", literal)
+
     def __copy__(self) -> RenderedNativeTree:
         """Do not duplicate native ownership."""
         raise TypeError("An open native render tree cannot be copied.")
@@ -675,10 +688,11 @@ def parse_rendered_html_fragment(
     html5lib: ModuleType, source: str, *, maximum_nodes: int
 ) -> Element:
     """Count retained and temporary HTML nodes before the pinned builder allocates them."""
+    from xml.etree.ElementTree import Element
+
     # html5lib 1.1 creates a document at initialization and one at parse
     # reset. The fragment replaces the synthetic HTML root in the result.
     remaining = maximum_nodes + 3
-    base_builder = html5lib.getTreeBuilder("etree")
 
     def bounded(node_class: type[Any]) -> type[Any]:
         class BoundedNode(node_class):
@@ -693,21 +707,33 @@ def parse_rendered_html_fragment(
 
         return BoundedNode
 
-    # The pinned Element class also calls its concrete type for clones.
-    bounded_builder = type(
-        "BoundedTreeBuilder",
-        (base_builder,),
-        {
-            "documentClass": bounded(base_builder.documentClass),
-            "doctypeClass": bounded(base_builder.doctypeClass),
-            "elementClass": bounded(base_builder.elementClass),
-            "commentClass": bounded(base_builder.commentClass),
-            "fragmentClass": bounded(base_builder.fragmentClass),
-        },
-    )
+    try:
+        base_builder = html5lib.getTreeBuilder("etree")
 
-    parser = html5lib.HTMLParser(tree=bounded_builder, namespaceHTMLElements=False)
-    return cast("Element", parser.parseFragment(source))
+        # The pinned Element class also calls its concrete type for clones.
+        bounded_builder = type(
+            "BoundedTreeBuilder",
+            (base_builder,),
+            {
+                "documentClass": bounded(base_builder.documentClass),
+                "doctypeClass": bounded(base_builder.doctypeClass),
+                "elementClass": bounded(base_builder.elementClass),
+                "commentClass": bounded(base_builder.commentClass),
+                "fragmentClass": bounded(base_builder.fragmentClass),
+            },
+        )
+
+        parser = html5lib.HTMLParser(tree=bounded_builder, namespaceHTMLElements=False)
+        root = parser.parseFragment(source)
+    except RenderedPhraseEvidenceError:
+        raise
+    except Exception as error:
+        raise RenderedPhraseEvidenceError(
+            "the rendered HTML could not be decoded or parsed"
+        ) from error
+    if not isinstance(root, Element):
+        raise RenderedPhraseEvidenceError("the rendered HTML parser returned an unexpected tree")
+    return root
 
 
 def render_native_unit_text(

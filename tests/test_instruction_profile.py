@@ -376,6 +376,75 @@ def test_valid_standalone_exception_preserves_independent_authoring_failure(
     assert ("AGENTS.md:4:1: raw-html:" in result.stdout) is authoring_error
 
 
+@pytest.mark.parametrize("absent", [False, True])
+def test_standalone_claude_exception_binds_to_single_decoded_source(
+    tmp_path: Path, absent: bool
+) -> None:
+    """Require the exact source already validated, with the existing newline normalization."""
+    document = profile(tmp_path)
+    text = "---\na: Garden notes.\n---\n\nOther content.\n"
+    if not absent:
+        (tmp_path / "CLAUDE.md").write_bytes(text.replace("\n", "\r\n").encode("utf-8"))
+    anchor = "file:absent" if absent else "Garden notes."
+    write(
+        tmp_path,
+        ".github/instruction-contracts.yml",
+        yaml.safe_dump(
+            {
+                "instruction_contracts": [
+                    {
+                        "path": "CLAUDE.md",
+                        "requires_modules": ["agent-instructions"],
+                        "required_phrases": ["Garden notes."],
+                    }
+                ]
+            }
+        ),
+    )
+    document["exceptions"] = [
+        {
+            "path": "CLAUDE.md",
+            "anchor": anchor,
+            "content_sha256": "absent" if absent else hashlib.sha256(text.encode()).hexdigest(),
+            "reason": "Owner-reviewed fixture",
+            "authorization_basis": "Fixture declaration",
+        }
+    ]
+    write(tmp_path, ".github/instruction-profile.yml", yaml.safe_dump(document))
+    driver = """
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+sys.path.insert(0, str(root / ".github/scripts"))
+import instruction_contract_core as core
+import validate_instruction_profile as cli
+
+read = core.read_instruction_file
+observed = []
+
+def observe(root, path, **options):
+    if path == "CLAUDE.md":
+        assert not observed, "CLAUDE.md was decoded again while applying the exception"
+        observed.append(path)
+    return read(root, path, **options)
+
+core.read_instruction_file = observe
+status = cli.main(["--repo-root", str(root)])
+assert observed == ["CLAUDE.md"]
+sys.exit(status)
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", driver, str(tmp_path)],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert ("Claude frontmatter was removed" in result.stdout) == (not absent)
+    assert f"Applied local exception: CLAUDE.md: {anchor}" in result.stdout
+
+
 @pytest.mark.parametrize("change", ["delete", "weaken", "unrelated", "unsafe", "oversized"])
 def test_scoped_exception_cannot_hide_unrelated_failures(tmp_path: Path, change: str) -> None:
     """Fixed required clauses and a content-bound waiver have independent outcomes."""
@@ -429,7 +498,11 @@ def test_content_scope_guard_removal_is_detected_by_fixed_oracle(tmp_path: Path)
     assert run(tmp_path).returncode == 1
     script = tmp_path / RUNTIME[2]
     source = script.read_text(encoding="utf-8")
-    guard = 'declaration["content_sha256"] != file_digest(root, path)'
+    guard = (
+        'declaration["content_sha256"] != (\n'
+        "            claude_digests.get(path) or file_digest(root, path)\n"
+        "        )"
+    )
     assert source.count(guard) == 1
     script.write_text(source.replace(guard, "False"), encoding="utf-8")
     assert run(tmp_path).returncode == 0
