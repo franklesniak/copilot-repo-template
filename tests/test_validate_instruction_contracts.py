@@ -3435,6 +3435,23 @@ def test_required_heading_with_three_leading_spaces_is_satisfied(tmp_path: Path)
     assert "Instruction-contract validation passed." in result.stdout
 
 
+@pytest.mark.parametrize("header", ["```", "<script>", "<!--"])
+@pytest.mark.parametrize("anchor_view", [False, True])
+def test_footnote_fence_after_inert_frontmatter(
+    anchor_validator: Any, header: str, anchor_view: bool
+) -> None:
+    body = "Ref [^\u00e9].\n\n[^\u00e9]: - \t~~~text\nTail\n"
+    rows = anchor_validator.read_policy_source(
+        f"---\n{header}\n---\n{body}", anchor_view=anchor_view
+    )
+
+    opener = next(row for row in rows if row.line_number == 6)
+    assert opener.source == "[^\u00e9]: - \t~~~text"
+    assert opener.value is None
+    assert rows[-1].line_number == 7
+    assert rows[-1].value == "Tail"
+
+
 def test_required_heading_inside_fenced_code_block_is_not_satisfied(tmp_path: Path) -> None:
     """A heading nested inside a fenced code block must not satisfy the contract."""
     _write_common_contract_repo(
@@ -3451,6 +3468,106 @@ def test_required_heading_inside_fenced_code_block_is_not_satisfied(tmp_path: Pa
 
     assert result.returncode == 1
     assert "CLAUDE.md: missing required heading: ## Handling Code Review Comments" in result.stdout
+
+
+@pytest.mark.parametrize("label", ["a", "é", "漢", "😀", "\0", "�"])
+def test_footnote_fence_body_uses_utf8_columns(monkeypatch: Any, label: str) -> None:
+    """Keep actual fence content out of both readers and expose later live rows."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    support = importlib.import_module("instruction_contract_support")
+    text = (
+        f"Ref [^{label}].\n\n[^{label}]: > -\t```trace\n"
+        "    >    FENCE_BODY\n    >    ```\n    >    FOLLOW\nTAIL\n"
+    )
+    byte_width = 3 if label == "\0" else len(label.encode("utf-8"))
+    expected_body = byte_width in {1, 4}
+    result = support.lines_outside_markdown_fences(
+        text, fence_context=support.MARKDOWN_FENCE_CONTEXT
+    )
+    live_rows = {row for row, _ in result}
+    assert 3 not in live_rows
+    assert (4 in live_rows) == expected_body
+    assert (6 in live_rows) != expected_body
+    assert 7 in live_rows
+    core_text = core.strip_fenced_code_blocks(text)
+    assert ("FENCE_BODY" in core_text) == expected_body
+    assert ("FOLLOW" in core_text) != expected_body
+    assert "TAIL" in core_text
+
+
+def test_restoring_code_point_columns_misses_footnote_fence(monkeypatch: Any) -> None:
+    """A code-point-only tab expansion fails the reached opener boundary."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    support = importlib.import_module("instruction_contract_support")
+    text = "Ref [^é].\n\n[^é]: - \t```trace\nTAIL\n"
+    assert "trace" not in core.strip_fenced_code_blocks(text)
+    monkeypatch.setattr(support, "expand_markdown_tabs", lambda row: row.expandtabs(4))
+    assert "trace" in core.strip_fenced_code_blocks(text)
+
+
+@pytest.mark.parametrize(
+    "definition",
+    [
+        "[^漢]:\n    ```trace\n    HELD\n    ```\nDEDENT",
+        "[^漢]: text\n\n    - ```trace\n      HELD\n      ```\nDEDENT",
+        "> [^漢]:\n>     ```trace\n>     HELD\n>\n>     DEDENT",
+        "- outer\n  - inner\n\n    [^漢]: - \t```trace\n            HELD\n        DEDENT",
+    ],
+)
+def test_footnote_fence_uses_earlier_container_rows(monkeypatch: Any, definition: str) -> None:
+    """The named readers keep actual code hidden until its earlier containers end."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    support = importlib.import_module("instruction_contract_support")
+    text = f"Ref [^漢].\n\n{definition}\nTAIL\n"
+    physical = dict(support.lines_outside_markdown_fences(text, fence_context="markdown"))
+    core_text = core.strip_fenced_code_blocks(text)
+    for preserved in (core_text, "\n".join(physical.values())):
+        assert "trace" not in preserved and "HELD" not in preserved
+        assert "DEDENT" in preserved and "TAIL" in preserved
+    assert "HELD" not in "\n".join(core.operative_markdown_lines(text))
+
+
+@pytest.mark.parametrize("boundary", ["<!--", "<div>", "<textarea>"])
+def test_html_does_not_open_footnote_fences(monkeypatch: Any, boundary: str) -> None:
+    """A footnote-like opener inside raw HTML cannot create a Markdown fence."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    text = f"Ref [^漢].\n\n{boundary}\n[^漢]: ```trace\n    literal\n"
+    assert core.strip_fenced_code_blocks(text) == text.rstrip("\n")
+
+
+@pytest.mark.parametrize(
+    ("text", "path", "line"),
+    [
+        ("Ref [^é].\n\n[^é]: - \t```trace @./open.md\nTAIL\n", "./open.md", 3),
+        (
+            "Ref [^漢].\n\n[^漢]:\n    ```trace\n    @./body.md\n    ```\nTAIL\n",
+            "./body.md",
+            5,
+        ),
+    ],
+)
+def test_gfm_footnote_fences_preserve_claude_imports(
+    monkeypatch: Any, text: str, path: str, line: int
+) -> None:
+    """The GFM fence view and existing Claude import view serve different readers."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    assert path not in core.strip_fenced_code_blocks(text)
+    assert [
+        (finding.line, finding.target) for finding in core.active_claude_imports("CLAUDE.md", text)
+    ] == [(line, path)]
+
+
+def test_thematic_break_does_not_create_a_footnote_container(monkeypatch: Any) -> None:
+    """A thematic row cannot give indented literal markup a parent list."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    text = "Ref [^漢].\n\n- - -\n\n    [^漢]: ```trace\n        literal\nTAIL\n"
+    assert core.strip_fenced_code_blocks(text) == text.rstrip("\n")
 
 
 def test_blockquote_fence_closure_allows_later_required_heading(
@@ -5258,7 +5375,7 @@ def test_security_oracle_detects_removed_scanner_guard(tmp_path: Path, kind: str
         ),
     }
     original, replacement = changes[kind]
-    assert source_text.count(original) == (2 if kind == "unicode-list" else 1)
+    assert source_text.count(original) == 1
     if kind == "gfm-comment":
         # Literal retention also protects this case. Remove it to isolate the
         # older grammar guard, while the new token oracle tests retention alone.

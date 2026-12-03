@@ -1233,6 +1233,41 @@ def test_literal_fences_do_not_hide_live_following_examples(prefix: str) -> None
         policy.check_examples(prefix + "uses: owner/action@v1\n")
 
 
+@pytest.mark.parametrize(
+    ("prefix", "label", "inner", "opens"),
+    [
+        ("> ", "a", "- \t", True),
+        ("> ", "漢", "- \t", False),
+        ("> ", "\0", ">\t   ", True),
+        ("- ", "漢", ">\t   ", True),
+        ("1. ", "é", "- \t", False),
+        (">\t", "😀", "- \t", True),
+    ],
+)
+def test_footnote_example_fence_preserves_outer_column(
+    prefix: str, label: str, inner: str, opens: bool
+) -> None:
+    """Match the pinned GFM opener and keep a later dedented row eligible."""
+    lines = [f"Ref [^{label}].", "", f"{prefix}[^{label}]: {inner}```trace", "TAIL"]
+    assert policy.opaque_example_lines(lines) == ({2} if opens else set())
+
+
+def test_footnote_example_fence_starts_in_existing_list() -> None:
+    """A later opener and body use the same list and footnote prefix widths."""
+    lines = [
+        "Ref [^漢].",
+        "",
+        "- item",
+        "",
+        "  [^漢]:",
+        "      ```trace",
+        "      opaque",
+        "      ```",
+        "  outside",
+    ]
+    assert policy.opaque_example_lines(lines) == {5, 6, 7}
+
+
 @pytest.mark.parametrize("language", ["yaml title=example", "YML extra", "yaml", "yml", ""])
 @pytest.mark.parametrize("ending", ["closed", "unclosed", "malformed"])
 def test_governed_multiline_fences_with_info_metadata(language: str, ending: str) -> None:

@@ -1522,7 +1522,7 @@ def test_html_block_and_inline_guard_removal_have_native_oracles(tmp_path: Path)
     path = tmp_path / ".github/scripts/instruction_contract_core.py"
     source = path.read_text(encoding="utf-8")
     start = source.index("def markdown_link_html_block_end(")
-    stop = source.index("\ndef markdown_thematic_suffix(", start)
+    stop = source.index("\ndef markdown_prefix_end(", start)
     block_mutant = (
         source[:start]
         + "def markdown_link_html_block_end(content, *, paragraph_active):\n    return None\n\n"

@@ -26,6 +26,7 @@ from instruction_contract_support import (  # noqa: E402
     MarkdownFence,
     active_fence_content,
     consume_blockquote_prefix,
+    footnote_fence_rows,
     line_is_outside_list_item,
     parse_fence_close_from_content,
     parse_markdown_fence_open,
@@ -407,9 +408,16 @@ def example_fence_content(
 def opaque_example_lines(lines: list[str]) -> set[int]:
     """Exclude non-YAML literals without granting invalid or ended fences opacity."""
     opaque: set[int] = set()
+    footnotes = footnote_fence_rows(lines)
     active: tuple[MarkdownFence, list[tuple[str, int]], int] | None = None
     is_opaque = False
     for number, line in enumerate(lines):
+        if (footnote := footnotes.get(number)) is not None:
+            info = footnote.strip().lower().split(maxsplit=1)
+            if info and info[0] not in {"yaml", "yml"}:
+                opaque.add(number)
+            active = None
+            continue
         if active is not None:
             fence, containers, last_quote = active
             content = example_fence_content(line, fence, containers, last_quote)
