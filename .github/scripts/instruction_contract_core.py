@@ -3685,6 +3685,31 @@ def fill_plain_phrase_run(run: list[PolicySourceRow], output: list[str]) -> None
         output[row.line_number - 1] = value
 
 
+def same_retained_phrase_row(original: PolicySourceRow, selected: PolicySourceRow) -> bool:
+    """Confirm the selected live columns came from the original physical suffix."""
+    offset = len(original.source) - len(selected.source)
+    if offset < 0 or not original.source.endswith(selected.source):
+        return False
+    original_columns = original.kept_columns
+    selected_columns = selected.kept_columns
+    if original_columns is None:
+        if original.value != original.source:
+            return False
+        original_columns = ((0, len(original.source)),)
+    if selected_columns is None:
+        if selected.value != selected.source:
+            return False
+        selected_columns = ((0, len(selected.source)),)
+    return (
+        tuple(
+            (max(start, offset) - offset, end - offset)
+            for start, end in original_columns
+            if end > offset
+        )
+        == selected_columns
+    )
+
+
 def required_anchor_inputs(
     text: str,
     *,
@@ -3698,8 +3723,8 @@ def required_anchor_inputs(
     if captured_original is not None:
         original_rows = captured_original.anchor_records()
     elif original is not None:
-        original_rows = iter_policy_source(original, anchor_view=True)
-    github_rows: dict[int, str] | None = None
+        original_rows = iter_policy_source(original, anchor_view=True, capture_origins=True)
+    github_rows: dict[int, PolicySourceRow] | None = None
     original_phrases: list[str] = []
     if original_rows is not None:
         github_rows = {}
@@ -3711,16 +3736,16 @@ def required_anchor_inputs(
             if row.mark == "ambiguous_html":
                 return "", ""
             if row.mark is None and row.value:
-                github_rows[row.line_number - original_row_offset] = row.source
+                github_rows[row.line_number - original_row_offset] = row
     selected_rows = (
-        iter_policy_source(text, anchor_view=True)
+        iter_policy_source(text, anchor_view=True, capture_origins=github_rows is not None)
         if captured_selected is None
         else captured_selected.anchor_records()
     )
     headings: list[str] = []
     phrases: list[str] = []
     run: list[PolicySourceRow] = []
-    selected_sources: list[str] = []
+    selected_live: dict[int, PolicySourceRow] = {}
     for row in selected_rows:
         if row.mark == "ambiguous_html":
             return "", ""
@@ -3728,13 +3753,13 @@ def required_anchor_inputs(
         if index == len(headings):
             headings.append("")
             phrases.append("")
-            if github_rows is not None:
-                selected_sources.append(row.source)
         if github_rows is not None and row.line_number not in github_rows:
             row = replace(row, value=None)
         eligible = row.mark is None and bool(row.value)
         if eligible:
             headings[index] = row.source
+            if github_rows is not None:
+                selected_live[index] = row
         if row.boundary is not None or not row.source.strip(" \t"):
             if run:
                 fill_plain_phrase_run(run, phrases)
@@ -3754,20 +3779,11 @@ def required_anchor_inputs(
                 if 0 <= original_index < len(original_phrases)
                 else ""
             )
-            original_source = github_rows.get(index + 1, "")
-            selected_source = selected_sources[index]
-            # An unchanged row has the same structural evidence when its
-            # phrase projection agrees. A shortened row also needs an
-            # original plain-text witness ending in the selected source.
-            if original_source == selected_source:
-                eligible_phrase = witness == phrase
-            else:
-                eligible_phrase = (
-                    witness == original_source
-                    and witness.endswith(selected_source)
-                    and witness.endswith(phrase)
-                )
-            if not eligible_phrase:
+            original_row = github_rows[index + 1]
+            selected_row = selected_live[index]
+            same_row = original_row.source == selected_row.source
+            phrase_agrees = witness == phrase if same_row else witness.endswith(phrase)
+            if not phrase_agrees or not same_retained_phrase_row(original_row, selected_row):
                 phrases[index] = ""
     return "\n".join(headings), "\n".join(phrases)
 

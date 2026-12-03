@@ -120,13 +120,25 @@ def test_heading_only_contract_fails_for_raw_html_without_phrase_explanation(
         ("Notes for the reader. Garden planning.", "Garden planning.", "Garden planning."),
         ("Use the [garden guide](guide.md). Garden planning.", "Garden planning.", ""),
         ("Garden planning.", "Garden planning.", "Garden planning."),
+        (
+            "\u00a0Read the <!-- editorial -->garden notes.",
+            "Read the <!-- editorial -->garden notes.",
+            "Read the garden notes.",
+        ),
     ],
 )
+@pytest.mark.parametrize("captured", [False, True])
 def test_required_structural_phrase_needs_original_evidence(
-    rendered_source_core: Any, original: str, selected: str, eligible: str
+    rendered_source_core: Any, original: str, selected: str, eligible: str, captured: bool
 ) -> None:
     """Retain original structural evidence when comparing projected plain rows."""
-    _, phrase_text = rendered_source_core.required_anchor_inputs(selected, original=original)
+    capture = rendered_source_core.read_policy_source_origins
+    _, phrase_text = rendered_source_core.required_anchor_inputs(
+        selected,
+        original=original,
+        captured_original=capture(original) if captured else None,
+        captured_selected=capture(selected) if captured else None,
+    )
     assert phrase_text == eligible
 
 
