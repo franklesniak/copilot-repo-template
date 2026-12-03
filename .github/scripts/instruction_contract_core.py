@@ -1328,7 +1328,11 @@ def read_policy_source(
 
 
 def iter_policy_source(
-    text: str, *, anchor_view: bool = False, capture_origins: bool = False
+    text: str,
+    *,
+    anchor_view: bool = False,
+    capture_origins: bool = False,
+    rendered_header_lines: int = 0,
 ) -> Iterator[PolicySourceRow]:
     """Classify policy block and inline state without inferring marks from prose.
 
@@ -1337,10 +1341,20 @@ def iter_policy_source(
     """
     if capture_origins and not anchor_view:
         raise ValueError("Policy source origins require the anchor view.")
-    lines = markdown_lines(text.removeprefix("\ufeff") if anchor_view else text)
-    frontmatter_end = leading_policy_frontmatter_end(lines)
-    # The anchor view and the supplemental scan each consume their own BOM.
-    physical = markdown_lines(text) if anchor_view and text.startswith("\ufeff") else lines
+    original_lines = markdown_lines(text.removeprefix("\ufeff") if anchor_view else text)
+    if rendered_header_lines:
+        if not 0 < rendered_header_lines <= len(original_lines):
+            raise InstructionContractValidationError("Invalid rendered metadata row range.")
+        frontmatter_end = rendered_header_lines
+        # The renderer sees inert prefix rows. Use the same view for every
+        # source-state scan while retaining original text for evidence.
+        lines = [""] * frontmatter_end + original_lines[frontmatter_end:]
+        physical = lines
+    else:
+        lines = original_lines
+        frontmatter_end = leading_policy_frontmatter_end(lines)
+        # The anchor view and the supplemental scan each consume their own BOM.
+        physical = markdown_lines(text) if anchor_view and text.startswith("\ufeff") else lines
     footnotes = set(footnote_fence_rows(physical, markdown_document=True))
     span_ends = policy_code_span_ends(lines, footnotes) if "`" in text else {}
     inline_closers, list_comment_closers = (
@@ -1356,7 +1370,7 @@ def iter_policy_source(
         boundary: Literal["atx", "frontmatter"] | None = None,
         kept_columns: tuple[tuple[int, int], ...] | None = None,
     ) -> PolicySourceRow:
-        return PolicySourceRow(row + 1, lines[row], value, mark, boundary, kept_columns)
+        return PolicySourceRow(row + 1, original_lines[row], value, mark, boundary, kept_columns)
 
     quoted_paragraph_can_continue = False
     quoted_paragraph_depth = 0
@@ -1738,7 +1752,9 @@ def iter_policy_source(
 
 def read_policy_source_origins(text: str, *, excluded_header_lines: int = 0) -> PolicySourceOrigins:
     """Join the original policy spans and suppress any projected metadata rows."""
-    records = iter_policy_source(text, anchor_view=True, capture_origins=True)
+    records = iter_policy_source(
+        text, anchor_view=True, capture_origins=True, rendered_header_lines=excluded_header_lines
+    )
     next_record = next(records, None)
     line_ends: array[int] = array("Q")
     empty_kinds = bytearray()
@@ -6235,6 +6251,7 @@ def markdown_indented_code_lines(
     active_definitions: set[int] | None = None,
     content_columns: dict[int, int] | None = None,
     authoring_blocks: list[list[tuple[int, int]]] | None = None,
+    setext_lines: set[int] | None = None,
 ) -> set[int]:
     """Locate literal blocks using container margins and paragraph context.
 
@@ -6406,6 +6423,8 @@ def markdown_indented_code_lines(
             quote_positions.pop()
         paragraph_active = False
         if blank or setext:
+            if setext and setext_lines is not None:
+                setext_lines.add(line_number)
             continue
         thematic_start, thematic_end = markdown_thematic_suffix(line)
         while not (
@@ -6464,7 +6483,9 @@ def markdown_indented_code_lines(
     return code_lines
 
 
-def markdown_reference_definition_ends(spans: list[list[tuple[int, str]]]) -> dict[int, int]:
+def markdown_reference_definition_ends(
+    spans: list[list[tuple[int, str]]], *, verify_labels: bool = False
+) -> dict[int, int]:
     """Index complete definition boundaries with the existing component grammar."""
     ends: dict[int, int] = {}
     for span in spans:
@@ -6476,7 +6497,16 @@ def markdown_reference_definition_ends(spans: list[list[tuple[int, str]]]) -> di
             offset += len(line) + 1
         labels, _closes = markdown_delimiter_pairs(text)
         definitions = {
-            opening for opening, closing in labels if text[closing + 1 : closing + 2] == ":"
+            opening
+            for opening, closing in labels
+            if text[closing + 1 : closing + 2] == ":"
+            and (
+                not verify_labels
+                or (
+                    markdown_reference_label(text, opening, closing) is not None
+                    and bool(text[opening + 1 : closing].strip(" \t\r\n\v\f"))
+                )
+            )
         }
         if not definitions:
             continue
@@ -6487,7 +6517,10 @@ def markdown_reference_definition_ends(spans: list[list[tuple[int, str]]]) -> di
         ]
         whitespace.append(len(text))
         for opening, end, _target_start, _target_end in markdown_link_candidates(
-            text, starts, whitespace
+            text,
+            starts,
+            whitespace,
+            verified_definition_openings=definitions if verify_labels else None,
         ):
             if opening in definitions:
                 first = bisect_right(starts, opening) - 1
@@ -6541,6 +6574,7 @@ def markdown_live_link_spans(
     code_lines: set[int],
     *,
     content_columns: dict[int, int] | None = None,
+    setext_lines: set[int] | None = None,
 ) -> list[list[tuple[int, str]]]:
     """Partition live inline text without bridging fences, blank lines or blocks."""
     spans: list[list[tuple[int, str]]] = []
@@ -6563,7 +6597,9 @@ def markdown_live_link_spans(
         content = line[offset:]
         list_match = LIST_MARKER_RE.match(content)
         heading = re.match(r"^ {0,3}#{1,6}(?:[ \t]|$)", content) is not None
-        separator = re.fullmatch(r" {0,3}(?:[-*_][ \t]*){3,}| {0,3}=+[ \t]*", content) is not None
+        separator = (setext_lines is not None and line_number in setext_lines) or (
+            re.fullmatch(r" {0,3}(?:[-*_][ \t]*){3,}| {0,3}=+[ \t]*", content) is not None
+        )
         # A plain unprefixed line can lazily continue a quote/list paragraph.
         new_container = depth != quote_depth and depth != 0
         if current and (
@@ -7232,10 +7268,20 @@ def rendered_reference_has_live_source(
 ) -> bool:
     """Check every original row crossed by a verified footnote reference."""
     first = bisect_right(spans, start, key=lambda span: span.source_end)
+    if first == len(spans) or not spans[first].source_start <= start < end <= spans[-1].source_end:
+        raise InstructionContractValidationError("Rendered footnote reference has no source range.")
     number = spans[first].line_number
     position = start
     while position < end:
+        if not 1 <= number <= len(origins):
+            raise InstructionContractValidationError(
+                "Rendered footnote reference has no source row."
+            )
         origin = origins[number - 1]
+        if not origin.body_start <= position < origin.line_end:
+            raise InstructionContractValidationError(
+                "Rendered footnote reference has invalid source rows."
+            )
         kept = origin.kept_spans
         if kept is None:
             return False
@@ -7559,6 +7605,7 @@ def markdown_link_candidates(
     *,
     include_empty_inline: bool = False,
     authoring_tokens: list[tuple[int, int]] | None = None,
+    verified_definition_openings: set[int] | None = None,
 ) -> list[tuple[int, int, int, int]]:
     """Scan inline labels while keeping destinations and definitions literal.
 
@@ -7571,6 +7618,7 @@ def markdown_link_candidates(
         opening: closing
         for opening, closing in raw_labels
         if text[closing + 1 : closing + 2] == ":"
+        and (verified_definition_openings is None or opening in verified_definition_openings)
     }
     code_ends = markdown_code_span_ends(text)
     html_ends = markdown_html_token_ends(text, pinned_authoring=authoring_tokens is not None)
@@ -7827,13 +7875,23 @@ def find_raw_html(path: str, source: str) -> tuple[RawHtmlFinding, ...]:
 
     try:
         columns: dict[int, int] = {}
+        setext_lines: set[int] = set()
         initial_hidden = markdown_indented_code_lines(
-            body, include_indented=False, content_columns=columns, authoring_blocks=[]
+            body,
+            include_indented=False,
+            content_columns=columns,
+            authoring_blocks=[],
+            setext_lines=setext_lines,
         )
         initial_spans = markdown_live_link_spans(
-            body, MARKDOWN_FENCE_CONTEXT, initial_hidden, content_columns=columns
+            body,
+            MARKDOWN_FENCE_CONTEXT,
+            initial_hidden,
+            content_columns=columns,
+            setext_lines=setext_lines,
         )
-        definition_ends = markdown_reference_definition_ends(initial_spans)
+        definition_ends = markdown_reference_definition_ends(initial_spans, verify_labels=True)
+        setext_lines.clear()
         active_definitions: set[int] = set()
         blocks: list[list[tuple[int, int]]] = []
         hidden = markdown_indented_code_lines(
@@ -7842,6 +7900,7 @@ def find_raw_html(path: str, source: str) -> tuple[RawHtmlFinding, ...]:
             active_definitions=active_definitions,
             content_columns=columns,
             authoring_blocks=blocks,
+            setext_lines=setext_lines,
         )
         reference_labels = markdown_definition_labels(initial_spans, active_definitions)
         for opening in active_definitions:
@@ -7853,7 +7912,11 @@ def find_raw_html(path: str, source: str) -> tuple[RawHtmlFinding, ...]:
             record(row, column, "\n".join(parts).lstrip(" \t"))
 
         for span in markdown_live_link_spans(
-            body, MARKDOWN_FENCE_CONTEXT, hidden, content_columns=columns
+            body,
+            MARKDOWN_FENCE_CONTEXT,
+            hidden,
+            content_columns=columns,
+            setext_lines=setext_lines,
         ):
             original_offsets = {row: len(rows[row - 1]) - len(content) for row, content in span}
             for inline_span in authoring_inline_spans(span):
