@@ -5378,6 +5378,9 @@ def markdown_link_container(
     return "list", end + (padding if content < len(line) and 1 <= padding <= 4 else 1)
 
 
+AuthoringInlineBoundary = Literal["list", "heading", "setext"]
+
+
 def markdown_indented_code_lines(
     text: str,
     definition_ends: dict[int, int] | None = None,
@@ -5386,7 +5389,7 @@ def markdown_indented_code_lines(
     active_definitions: set[int] | None = None,
     content_columns: dict[int, int] | None = None,
     authoring_blocks: list[list[tuple[int, int]]] | None = None,
-    setext_lines: set[int] | None = None,
+    authoring_boundaries: dict[int, AuthoringInlineBoundary] | None = None,
 ) -> set[int]:
     """Locate literal blocks using container margins and paragraph context.
 
@@ -5558,9 +5561,10 @@ def markdown_indented_code_lines(
             quote_positions.pop()
         paragraph_active = False
         if blank or setext:
-            if setext and setext_lines is not None:
-                setext_lines.add(line_number)
+            if setext and authoring_boundaries is not None:
+                authoring_boundaries[line_number] = "setext"
             continue
+        opens_list = False
         thematic_start, thematic_end = markdown_thematic_suffix(line)
         while not (
             thematic_start <= offset <= thematic_end
@@ -5578,8 +5582,10 @@ def markdown_indented_code_lines(
             kind, end = container
             if kind == "quote":
                 quote_positions.append(len(containers))
-            if kind == "list" and markdown_prefix_end(line, end) >= len(line):
-                empty_list = len(containers)
+            if kind == "list":
+                opens_list = True
+                if markdown_prefix_end(line, end) >= len(line):
+                    empty_list = len(containers)
             containers.append((kind, end - offset))
             offset = end
         if content_columns is not None:
@@ -5609,9 +5615,15 @@ def markdown_indented_code_lines(
         )
         if active_fence is not None:
             code_lines.add(line_number)
+        heading = is_policy_heading(content)
+        if authoring_boundaries is not None:
+            if heading:
+                authoring_boundaries[line_number] = "heading"
+            elif opens_list:
+                authoring_boundaries[line_number] = "list"
         paragraph_active = bool(content.strip(" ")) and not (
             active_fence is not None
-            or is_policy_heading(content)
+            or heading
             or is_policy_thematic_break(content)
             or re.fullmatch(r" {0,3}(?:=+|-+)[ ]*", content) is not None
         )
@@ -5709,7 +5721,7 @@ def markdown_live_link_spans(
     code_lines: set[int],
     *,
     content_columns: dict[int, int] | None = None,
-    setext_lines: set[int] | None = None,
+    authoring_boundaries: dict[int, AuthoringInlineBoundary] | None = None,
 ) -> list[list[tuple[int, str]]]:
     """Partition live inline text without bridging fences, blank lines or blocks."""
     spans: list[list[tuple[int, str]]] = []
@@ -5730,15 +5742,21 @@ def markdown_live_link_spans(
             line, allow_arbitrary_indent=fence_context != MARKDOWN_FENCE_CONTEXT
         )
         content = line[offset:]
-        list_match = LIST_MARKER_RE.match(content)
-        heading = re.match(r"^ {0,3}#{1,6}(?:[ \t]|$)", content) is not None
-        separator = (setext_lines is not None and line_number in setext_lines) or (
+        list_match = LIST_MARKER_RE.match(content) if authoring_boundaries is None else None
+        boundary = (
+            authoring_boundaries.get(line_number) if authoring_boundaries is not None else None
+        )
+        starts_list = list_match is not None or boundary == "list"
+        heading = (
+            is_policy_heading(content) if authoring_boundaries is None else boundary == "heading"
+        )
+        separator = boundary == "setext" or (
             re.fullmatch(r" {0,3}(?:[-*_][ \t]*){3,}| {0,3}=+[ \t]*", content) is not None
         )
         # A plain unprefixed line can lazily continue a quote/list paragraph.
         new_container = depth != quote_depth and depth != 0
         if current and (
-            line_number != previous_line + 1 or new_container or list_match or heading or separator
+            line_number != previous_line + 1 or new_container or starts_list or heading or separator
         ):
             spans.append(current)
             current = []
@@ -6992,23 +7010,24 @@ def find_raw_html(path: str, source: str) -> tuple[RawHtmlFinding, ...]:
 
     try:
         columns: dict[int, int] = {}
-        setext_lines: set[int] = set()
+        boundaries: dict[int, AuthoringInlineBoundary] = {}
         initial_hidden = markdown_indented_code_lines(
             body,
             include_indented=False,
             content_columns=columns,
             authoring_blocks=[],
-            setext_lines=setext_lines,
+            authoring_boundaries=boundaries,
         )
         initial_spans = markdown_live_link_spans(
             body,
             MARKDOWN_FENCE_CONTEXT,
             initial_hidden,
             content_columns=columns,
-            setext_lines=setext_lines,
+            authoring_boundaries=boundaries,
         )
         definition_ends = markdown_reference_definition_ends(initial_spans, verify_labels=True)
-        setext_lines.clear()
+        columns.clear()
+        boundaries.clear()
         active_definitions: set[int] = set()
         blocks: list[list[tuple[int, int]]] = []
         hidden = markdown_indented_code_lines(
@@ -7017,7 +7036,7 @@ def find_raw_html(path: str, source: str) -> tuple[RawHtmlFinding, ...]:
             active_definitions=active_definitions,
             content_columns=columns,
             authoring_blocks=blocks,
-            setext_lines=setext_lines,
+            authoring_boundaries=boundaries,
         )
         reference_labels = markdown_definition_labels(initial_spans, active_definitions)
         for opening in active_definitions:
@@ -7033,7 +7052,7 @@ def find_raw_html(path: str, source: str) -> tuple[RawHtmlFinding, ...]:
             MARKDOWN_FENCE_CONTEXT,
             hidden,
             content_columns=columns,
-            setext_lines=setext_lines,
+            authoring_boundaries=boundaries,
         ):
             original_offsets = {row: len(rows[row - 1]) - len(content) for row, content in span}
             for inline_span in authoring_inline_spans(span):

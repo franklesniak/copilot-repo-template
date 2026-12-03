@@ -1690,16 +1690,68 @@ def test_authoring_setext_boundary_partitions_plain_text(
     """A heading underline separates the heading from the next paragraph."""
     core = rendered_source_core
     source = f"Garden notes\n{underline}\nRead the orchard map.\n"
-    setext_lines: set[int] = set()
+    boundaries: dict[int, str] = {}
     hidden = core.markdown_indented_code_lines(
-        source, authoring_blocks=[], setext_lines=setext_lines
+        source, authoring_blocks=[], authoring_boundaries=boundaries
     )
     spans = core.markdown_live_link_spans(
-        source, core.MARKDOWN_FENCE_CONTEXT, hidden, setext_lines=setext_lines
+        source, core.MARKDOWN_FENCE_CONTEXT, hidden, authoring_boundaries=boundaries
     )
-    assert setext_lines == {2}
+    assert boundaries == {2: "setext"}
     assert spans[0] == [(1, "Garden notes")]
     assert spans[-1] == [(3, "Read the orchard map.")]
+
+
+@pytest.mark.parametrize(
+    ("rows", "expected"),
+    [
+        (
+            ("- # Garden notes", "  Read the orchard map."),
+            [[(1, "# Garden notes")], [(2, "Read the orchard map.")]],
+        ),
+        (
+            ("> - # Garden notes", ">   Read the orchard map."),
+            [[(1, "# Garden notes")], [(2, "Read the orchard map.")]],
+        ),
+        (
+            ("Garden notes", "2. Read the orchard map."),
+            [[(1, "Garden notes"), (2, "2. Read the orchard map.")]],
+        ),
+        (
+            ("Garden notes", "1. Orchard map", "2. Field guide"),
+            [[(1, "Garden notes")], [(2, "Orchard map")], [(3, "Field guide")]],
+        ),
+        (
+            ("Garden notes", "", "2. Orchard map"),
+            [[(1, "Garden notes")], [(3, "Orchard map")]],
+        ),
+    ],
+)
+@pytest.mark.parametrize("ending", ["\n", "\r\n"])
+def test_authoring_inline_spans_follow_block_boundaries(
+    rendered_source_core: Any,
+    rows: tuple[str, ...],
+    expected: list[list[tuple[int, str]]],
+    ending: str,
+) -> None:
+    """Use the parsed inline scope while retaining text from its physical rows."""
+    core = rendered_source_core
+    source = ending.join((*rows, ""))
+    columns: dict[int, int] = {}
+    boundaries: dict[int, str] = {}
+    hidden = core.markdown_indented_code_lines(
+        source, content_columns=columns, authoring_blocks=[], authoring_boundaries=boundaries
+    )
+    assert (
+        core.markdown_live_link_spans(
+            source,
+            core.MARKDOWN_FENCE_CONTEXT,
+            hidden,
+            content_columns=columns,
+            authoring_boundaries=boundaries,
+        )
+        == expected
+    )
 
 
 @pytest.mark.parametrize("metadata_line", ["note: <!--", "\x60\x60\x60", "note: \x60"])
