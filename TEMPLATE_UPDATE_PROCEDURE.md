@@ -1,14 +1,14 @@
 <!-- markdownlint-disable MD013 -->
 # Downstream Template Update Procedure
 
-**Version:** 1.3.20261201.0
+**Version:** 1.4.20261203.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-01
-- **Scope:** Defines the selective review procedure for downstream repositories that were created from, or adopted files from, this template repository. Covers manual and agent-assisted syncs from later upstream template changes, first-adoption preflight state, the first-adoption bootstrap command, the read-only first-adoption preflight/questionnaire mode, raw first-adoption state reporting, first-adoption quality-debt reports and suppressions, the adoption difficulties journal, one-shot first-adoption materialization, shell-safe first-adoption args files, package identity and collaboration-policy materialization, first-adoption structural convention assessment, first-adoption working-tree validation and doctor diagnostics, downstream local path ownership records, the human-readable view of the template sync manifest, required/recommended/deferred structural-change classification, protected-file decision records, the marker-aware retained-state validation helper command, the excluded-module cleanup report, the sync candidate table generator, post-adoption issue drafting, the generated adoption ledger review artifact, and the concise adoption summary for PR descriptions. Does not define an automated ongoing upstream sync tool.
+- **Last Updated:** 2026-12-03
+- **Scope:** Defines the selective review procedure for downstream repositories that were created from, or adopted files from, this template repository. Covers manual and agent-assisted syncs from later upstream template changes, first-adoption preflight state, the first-adoption bootstrap command, the read-only first-adoption preflight/questionnaire mode, raw first-adoption state reporting, first-adoption quality-debt reports and suppressions, the adoption difficulties journal, one-shot first-adoption materialization, shell-safe first-adoption args files, package identity and collaboration-policy materialization, first-adoption structural convention assessment, first-adoption working-tree validation, doctor diagnostics, committed artifact review, downstream local path ownership records, the human-readable view of the template sync manifest, required/recommended/deferred structural-change classification, protected-file decision records, the marker-aware retained-state validation helper command, the excluded-module cleanup report, the sync candidate table generator, post-adoption issue drafting, the generated adoption ledger review artifact, and the concise adoption summary for PR descriptions. Does not define an automated ongoing upstream sync tool.
 - **Related:** [Optional Configurations](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/OPTIONAL_CONFIGURATIONS.md), [Getting Started for New Repositories](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/GETTING_STARTED_NEW_REPO.md), [Getting Started for Existing Repositories](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/GETTING_STARTED_EXISTING_REPO.md), [Repository Copilot Instructions](.github/copilot-instructions.md)
 
 ## Purpose
@@ -817,7 +817,7 @@ Manifest version 2 and version 3 rows MAY also use `requires_any`: the path is i
 | `schemas/examples/template-placeholders/**` | `baseline` |
 | `schemas/**` | `schema` |
 | `tests/test_schema_examples.py` | one of `schema`, `template-sync-support` |
-| `tests/test_generate_sync_candidates.py`, `tests/test_bootstrap_first_adoption.py`, `tests/test_first_adoption_state.*`, `tests/test_initialize_adoption_journal.*`, `tests/test_report_excluded_module_references.py`, `tests/test_materialize_downstream_adoption.*`, `tests/test_run_first_adoption_checks.*`, `tests/test_first_adoption_quality_reports.*`, `tests/test_template_manifest.py`, `tests/test_template_sync_materialization_helpers.py`, `tests/test_validate_marker.py`, `tests/test_validate_downstream_adoption.py`, `tests/test_validate_instruction_contracts.py`, `tests/test_instruction_input_limits.py`, `tests/test_precommit_runner.py` | `template-sync-support` |
+| `tests/test_generate_sync_candidates.py`, `tests/test_bootstrap_first_adoption.py`, `tests/test_first_adoption_state.*`, `tests/test_initialize_adoption_journal.*`, `tests/test_report_excluded_module_references.py`, `tests/test_materialize_downstream_adoption.*`, `tests/test_run_first_adoption_checks.*`, `tests/test_check_committed_adoption_artifacts.py`, `tests/test_first_adoption_quality_reports.*`, `tests/test_template_manifest.py`, `tests/test_template_sync_materialization_helpers.py`, `tests/test_validate_marker.py`, `tests/test_validate_downstream_adoption.py`, `tests/test_validate_instruction_contracts.py`, `tests/test_instruction_input_limits.py`, `tests/test_precommit_runner.py` | `template-sync-support` |
 | `.github/scripts/terraform_hooks.py`, `tests/test_terraform_hooks.py` | `terraform` |
 | `templates/python/**`, `pyproject.toml`, `pyrightconfig.json`, `src/copilot_repo_template/**`, `tests/*.py`, `tests/**/*.py` | `python` |
 | `templates/terraform/**`, `docs/terraform/**`, `modules/**`, `tests/**/*.tftest.hcl`, `.tflint.hcl`, `*.tf`, `*.tfvars`, `*.tftpl`, `*.tfbackend` | `terraform` |
@@ -1595,6 +1595,8 @@ Step 14 does not always open a PR. Choose and record exactly one finalization mo
 | PR-ready branch | The sync is ready for normal review. | Commit the intended changes, record validation results, and prepare the sync summary for the PR body. Opening the PR MAY happen immediately when remote tooling and owner direction allow it. |
 | dry-run analysis only | The owner requested analysis without applying changes, or the sync must stop before changing files. | Do not advance `.template-sync/marker.yml` or commit sync changes. Provide the sync summary as a dry-run report with proposed decisions, proposed marker update, validation not run or simulated, and open questions. |
 
+For a first-adoption result with a committed local branch or PR-ready branch, [verify the adoption artifacts in the reviewed commit](#verify-first-adoption-artifacts-in-the-reviewed-commit) before claiming clean finalization. Record pending committed-path evidence in working-tree and dry-run handoffs.
+
 The sync summary MUST include:
 
 - finalization mode
@@ -1619,12 +1621,66 @@ The sync summary MUST include:
 - local customizations preserved
 - line-ending normalization actions and whether a separate normalization commit was used
 - validation commands run and results
+- separate committed-path results and the exact downstream reviewed commit for first-adoption artifacts, when applicable
 - saved Step 6 candidate table location or sync working-notes citation, including the recorded `RANGE_BASE_SHA` and `RANGE_HEAD_SHA`
 - saved adoption ledger location or sync working-notes citation, including whether it was generated by `--ledger` or `--ledger-only`
 - each issue surfaced during validation or review, classified as upstream-template fix, downstream-local fix, or deferred follow-up
 - open questions for the owner
 
-Example summary skeleton:
+### Verify First-Adoption Artifacts in the Reviewed Commit
+
+Before claiming clean first-adoption finalization, list the files the selected flow requires and those promised in the PR or commit description. Use one record per source. Include `_TODO-repo-init.md`, `_ADOPTION-DIFFICULTIES.md`, and `.template-sync/marker.yml` when required or claimed. Record any exact replacement path named by the selected flow. Keep unclaimed optional outputs optional. Record any deliberate deferral or explicit absence with its source.
+
+Reconcile the current description and finalization checklist with that inventory on every revision. Keep each expectation's ID stable when wording changes. Record an attributable withdrawal or valid deferral from the responsible owner on the affected discretionary record. Check their authority and the cited evidence before applying a disposition. A flow requirement and another promise at the same path still apply independently. If the selected flow changes, update and verify its requirements separately.
+
+Identify the full Git object ID of the downstream commit intended for review. For an open PR, confirm the actual PR head. A local branch tip or the upstream template revision can identify a different commit. Only an exact entry of the expected type in the reviewed commit counts as delivered. A directory, symlink or gitlink cannot satisfy a file expectation.
+
+When the template-sync helpers are retained, use the read-only checker with a JSON inventory. Keep the input in authorized working notes and verify the audience before sharing its sources or the generated report. For example, a flow that requires the checklist and promises a journal can record:
+
+```json
+[
+  {
+    "id": "flow-checklist",
+    "source": "Selected first-adoption flow requires the setup checklist",
+    "kind": "required",
+    "path": "_TODO-repo-init.md"
+  },
+  {
+    "id": "pr-journal",
+    "source": "Adoption PR description promises the journal",
+    "kind": "claimed",
+    "path": "_ADOPTION-DIFFICULTIES.md"
+  },
+  {
+    "id": "draft-marker",
+    "source": "Optional bootstrap output in this flow",
+    "kind": "optional",
+    "path": ".template-sync/marker.yml"
+  }
+]
+```
+
+The inventory uses literal, portable repository-relative paths with POSIX separators. Each record includes `id`, `source`, `kind`, and `path`. The default expected `entry` is `file`. Set `entry` to `directory` only when the expectation specifically calls for a directory. Use `kind: absent` for an explicitly absent path. An existing tree entry requires reconciliation for that record. A discretionary record may include a `disposition` object with `action`, `owner`, and `evidence`. Use `deferred` on a claimed or optional row, or `withdrawn` on a claimed row. The checker reports the recorded attribution. Verify it against the source before running the check.
+
+From the downstream worktree root, pass the verified full commit ID and the repository-relative inventory file. Set `REVIEWED_SHA` to the downstream commit identified above.
+
+```bash
+python .template-sync/scripts/check_committed_adoption_artifacts.py --reviewed-commit "$REVIEWED_SHA" --expectations adoption-artifacts.json
+```
+
+Use `--expectations -` to read the same JSON from standard input. To compare deletions and Git-detected renames across a PR, supply its verified base with `--comparison-commit`. The reviewed commit's first parent is the default comparison. The checker reports the source, exact path, reviewed entry, local HEAD, index and worktree evidence, and a next action for each record. It exits with code 0 when the committed-path expectations in the inventory are satisfied, 1 when an expectation remains open, and 2 when input or evidence prevents a check. The check leaves the worktree, index, and commits unchanged.
+
+If the helper was omitted, inspect each exact path with read-only Git commands. For example:
+
+```bash
+git --no-replace-objects --literal-pathspecs ls-tree -t --full-tree "$REVIEWED_SHA" -- _ADOPTION-DIFFICULTIES.md
+```
+
+Check the returned path and mode. Modes `100644` and `100755` identify regular files. Use local HEAD, the index, the working tree and ignore rules to explain missing committed artifacts. Review Git's deletion or rename evidence against the identified comparison. A missing, ignored, untracked, staged-only, deleted, renamed-away, or incompatible entry stays open when the selected flow or claim still requires delivery at that path. Report the source, path, observed state, and corrective action to the responsible audience. After the artifact is delivered or a discretionary expectation is validly revised, recheck the exact head and remaining expectations.
+
+Record the committed-path result separately from the finalization checklist, validation of newly copied files, and any applicable CI Markdown-link check. Passing validation cannot establish committed presence. A present committed path may still have validation failures. Withhold a clean finalization claim while any active artifact requirement or promise remains open.
+
+### Example Sync Summary
 
 ```markdown
 ## Template Sync Summary
