@@ -1304,7 +1304,7 @@ def test_tabbed_ordinary_workflow_fence_preserves_payload(monkeypatch: Any, lang
 
     def record(text: str) -> list[tuple[int, str]]:
         parsed.append(text)
-        return original(text)
+        return cast("list[tuple[int, str]]", original(text))
 
     monkeypatch.setattr(policy, "example_references", record)
     assert policy.check_examples("\n".join(lines) + "\n") == 0

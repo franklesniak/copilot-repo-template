@@ -14,7 +14,7 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import yaml  # type: ignore[import-untyped]
 
@@ -3679,7 +3679,7 @@ def test_policy_anchor_and_footnote_views_receive_one_bom_each(monkeypatch: Any)
 
     def record(rows: list[str], **options: Any) -> dict[int, str]:
         observed.extend(rows)
-        return original(rows, **options)
+        return cast("dict[int, str]", original(rows, **options))
 
     monkeypatch.setattr(core, "footnote_fence_rows", record)
     line = "\ufeff\ufeffAn orchard note."
