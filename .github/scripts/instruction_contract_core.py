@@ -1310,7 +1310,11 @@ def read_policy_source(
 
 
 def iter_policy_source(
-    text: str, *, anchor_view: bool = False, capture_origins: bool = False
+    text: str,
+    *,
+    anchor_view: bool = False,
+    capture_origins: bool = False,
+    rendered_header_lines: int = 0,
 ) -> Iterator[PolicySourceRow]:
     """Classify policy block and inline state without inferring marks from prose.
 
@@ -1319,10 +1323,20 @@ def iter_policy_source(
     """
     if capture_origins and not anchor_view:
         raise ValueError("Policy source origins require the anchor view.")
-    lines = markdown_lines(text.removeprefix("\ufeff") if anchor_view else text)
-    frontmatter_end = leading_policy_frontmatter_end(lines)
-    # The anchor view and the supplemental scan each consume their own BOM.
-    physical = markdown_lines(text) if anchor_view and text.startswith("\ufeff") else lines
+    original_lines = markdown_lines(text.removeprefix("\ufeff") if anchor_view else text)
+    if rendered_header_lines:
+        if not 0 < rendered_header_lines <= len(original_lines):
+            raise InstructionContractValidationError("Invalid rendered metadata row range.")
+        frontmatter_end = rendered_header_lines
+        # The renderer sees inert prefix rows. Use the same view for every
+        # source-state scan while retaining original text for evidence.
+        lines = [""] * frontmatter_end + original_lines[frontmatter_end:]
+        physical = lines
+    else:
+        lines = original_lines
+        frontmatter_end = leading_policy_frontmatter_end(lines)
+        # The anchor view and the supplemental scan each consume their own BOM.
+        physical = markdown_lines(text) if anchor_view and text.startswith("\ufeff") else lines
     footnotes = set(footnote_fence_rows(physical, markdown_document=True))
     span_ends = policy_code_span_ends(lines, footnotes) if "`" in text else {}
     inline_closers, list_comment_closers = (
@@ -1338,7 +1352,7 @@ def iter_policy_source(
         boundary: Literal["atx", "frontmatter"] | None = None,
         kept_columns: tuple[tuple[int, int], ...] | None = None,
     ) -> PolicySourceRow:
-        return PolicySourceRow(row + 1, lines[row], value, mark, boundary, kept_columns)
+        return PolicySourceRow(row + 1, original_lines[row], value, mark, boundary, kept_columns)
 
     quoted_paragraph_can_continue = False
     quoted_paragraph_depth = 0
@@ -1720,7 +1734,9 @@ def iter_policy_source(
 
 def read_policy_source_origins(text: str, *, excluded_header_lines: int = 0) -> PolicySourceOrigins:
     """Join the original policy spans and suppress any projected metadata rows."""
-    records = iter_policy_source(text, anchor_view=True, capture_origins=True)
+    records = iter_policy_source(
+        text, anchor_view=True, capture_origins=True, rendered_header_lines=excluded_header_lines
+    )
     next_record = next(records, None)
     line_ends: array[int] = array("Q")
     empty_kinds = bytearray()
@@ -6367,10 +6383,20 @@ def rendered_reference_has_live_source(
 ) -> bool:
     """Check every original row crossed by a verified footnote reference."""
     first = bisect_right(spans, start, key=lambda span: span.source_end)
+    if first == len(spans) or not spans[first].source_start <= start < end <= spans[-1].source_end:
+        raise InstructionContractValidationError("Rendered footnote reference has no source range.")
     number = spans[first].line_number
     position = start
     while position < end:
+        if not 1 <= number <= len(origins):
+            raise InstructionContractValidationError(
+                "Rendered footnote reference has no source row."
+            )
         origin = origins[number - 1]
+        if not origin.body_start <= position < origin.line_end:
+            raise InstructionContractValidationError(
+                "Rendered footnote reference has invalid source rows."
+            )
         kept = origin.kept_spans
         if kept is None:
             return False

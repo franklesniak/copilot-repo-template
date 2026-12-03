@@ -1670,6 +1670,45 @@ def test_rendered_fallback_uses_projected_metadata_and_original_body(
     assert b"title" not in rendered[0][:body_at]
 
 
+@pytest.mark.parametrize("metadata_line", ["note: <!--", "\x60\x60\x60", "note: \x60"])
+@pytest.mark.parametrize("ending", ["\n", "\r\n"])
+def test_rendered_metadata_cannot_activate_body_scanner_state(
+    rendered_source_core: Any, tmp_path: Path, metadata_line: str, ending: str
+) -> None:
+    """Excluded YAML metadata must not hide retained rendered body text."""
+    from tests._instruction_rendered_reference_recording import installed_reference_runtime
+
+    core = rendered_source_core
+    support = core.support
+    installed_reference_runtime(support, support.load_rendered_phrase_runtime)
+    source = "\ufeff" + ending.join(
+        ("---", metadata_line, "...", "", "[garden notes](garden.md)", "")
+    )
+    (tmp_path / "AGENTS.md").write_bytes(source.encode("utf-8"))
+    assert "garden notes" not in core.required_anchor_inputs(source)[1]
+
+    result = core.validate_contracts(
+        mode="upstream-template",
+        repo_root=tmp_path,
+        contracts=(core.InstructionContract("AGENTS.md", (), (), ("garden notes",)),),
+        required_phrase_mode="rendered",
+    )
+
+    assert not result.rendered_phrase_diagnostics
+    assert not result.raw_html_findings
+    assert not result.missing_anchors
+
+
+def test_rendered_reference_requires_consistent_origin_range(rendered_source_core: Any) -> None:
+    """An inconsistent operand must use the existing mapping diagnostic."""
+    core = rendered_source_core
+    origins = core.read_policy_source_origins("plain note\n")
+    span = core.RenderedPolicySourceSpan(0, 5, 0, 5, 1)
+    for start, end in ((5, 6), (0, 100)):
+        with pytest.raises(core.InstructionContractValidationError, match="footnote reference"):
+            core.rendered_reference_has_live_source(origins, [span], start, end)
+
+
 @pytest.mark.parametrize("anchor_view", [False, True])
 def test_policy_blank_footnote_fence_row_remains_excluded(
     rendered_source_core: Any, anchor_view: bool
