@@ -242,6 +242,8 @@ Bootstrap prints a proposal by default. Use `--write --update-existing-todo-stat
 
 If you adopt the helpers after manual review, have the maintainer or an explicitly authorized agent transfer the confirmed decision to the bootstrap-owned structured record under the same key. Set `status` to the confirmed state. For `resolved`, set both `answer` and `dependent_file_status` to `reviewed`. For an unresolved state, keep `answer` empty and set `dependent_file_status` to `not_finalized`. The structured `owner` and `evidence` fields may be empty. Regeneration preserves the recorded structured decision without inferring it from visible text or the checkbox.
 
+Use the structured record to check the current stored value in a bootstrap-managed checklist. The generated visible status shows the value at generation time.
+
 Keep the structured decision limited to its prescribed fields and values. Record process evidence in the adoption journal. Record only that private planning context was omitted, a neutral category when safe, the remaining public requirement, the review state, and a safe follow-up. Keep raw values, private excerpts and source paths, raw scan markers, and hashes of private values out of answers, notes, evidence, file lists, journal entries, generated Markdown, console output, and hidden JSON. Review existing state, manually supplied free text, and generated reports for the intended audience before sharing.
 
 The maintainer can complete the review by hand. If you choose a local scan, run it against the final intended artifacts before final validation. Repeat affected checks after content or scan configuration changes. Record scan use in public-safe prose, outside the structured decision.

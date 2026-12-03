@@ -95,6 +95,7 @@ def test_privacy_resolution_preserves_optional_attribution_fields() -> None:
 
     assert first_adoption_state.privacy_checkpoint(parsed.state) == record
     report = first_adoption_state.format_privacy_checkpoint(parsed.state)
+    assert report.isascii()
     assert "A saved resolution is historical" in report
     assert "verify maintainer attribution before finalizing" in report
 

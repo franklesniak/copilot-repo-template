@@ -274,7 +274,7 @@ def format_privacy_checkpoint(state: dict[str, Any] | None) -> str:
         [
             "## First-Adoption Privacy Review",
             "",
-            f"- `{PRIVACY_KEY}` — {PRIVACY_QUESTION}",
+            f"- `{PRIVACY_KEY}` - {PRIVACY_QUESTION}",
             f"- Status: `{status}`. {PRIVACY_STATUS_TEXT[status]}",
             f"- Follow the [first-adoption privacy review procedure]({PRIVACY_GUIDE_URL}).",
             "- Review pre-existing state and free text before sharing this output.",
