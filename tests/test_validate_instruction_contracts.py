@@ -3620,6 +3620,49 @@ def test_empty_markdown_list_boundary(
     assert prose[offset:] == "Orchard."
 
 
+@pytest.mark.parametrize("separated", [False, True], ids=["continues", "ends"])
+def test_empty_item_footnote_fence_continuation(monkeypatch: Any, separated: bool) -> None:
+    """A blank row ends a newly opened empty list before the next document block."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    support = importlib.import_module("instruction_contract_support")
+    lines = ["A note [^orchard].", "", "10."]
+    if separated:
+        lines.append("")
+    lines.extend(["    [^orchard]: ~~~text", "        A tree in spring.", "        ~~~", ""])
+    fences = support.footnote_fence_rows(lines, markdown_document=True)
+    assert tuple(fences) == (() if separated else (3, 4, 5))
+
+
+def test_ordinary_tabbed_fence_preserves_source_rows(monkeypatch: Any) -> None:
+    """The policy and link readers agree on a normal quoted fence's structural view."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    lines = [">>\t~~~text", ">>\tA tree in spring.", ">>\t~~~", "", "A path."]
+    text = "\n".join(lines)
+    assert core.markdown_indented_code_lines(text) == {1, 2, 3}
+    rows = core.read_policy_source(text, anchor_view=True)
+    assert [row.source for row in rows] == lines
+    assert [row.value for row in rows] == [None, None, None, "", "A path."]
+
+
+def test_policy_anchor_and_footnote_views_receive_one_bom_each(monkeypatch: Any) -> None:
+    """Pass physical rows to the supplemental scan before anchor normalization."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    original = core.footnote_fence_rows
+    observed: list[str] = []
+
+    def record(rows: list[str], **options: Any) -> dict[int, str]:
+        observed.extend(rows)
+        return original(rows, **options)
+
+    monkeypatch.setattr(core, "footnote_fence_rows", record)
+    line = "\ufeff\ufeffAn orchard note."
+    rows = core.read_policy_source(line, anchor_view=True)
+    assert observed == [line]
+    assert rows[0].source == "\ufeffAn orchard note."
+
+
 def test_populated_markdown_list_can_continue_across_blank_row(monkeypatch: Any) -> None:
     """An ordinary populated item keeps its margin across a blank row."""
     monkeypatch.syspath_prepend(str(CORE_PATH.parent))

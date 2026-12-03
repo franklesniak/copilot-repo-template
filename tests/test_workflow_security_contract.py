@@ -1285,6 +1285,25 @@ def test_footnote_example_fence_starts_in_existing_list() -> None:
     assert policy.opaque_example_lines(lines) == {5, 6, 7}
 
 
+@pytest.mark.parametrize("language", ["text", "yaml", "yml", ""])
+def test_tabbed_ordinary_workflow_fence_preserves_payload(monkeypatch: Any, language: str) -> None:
+    """Apply structural tab stops without flattening the YAML scalar's literal tab."""
+    payload = 'name: "orchard\tjournal"'
+    lines = [f">>\t~~~{language}", f">>\t{payload}", ">>\t~~~"]
+    governed = language != "text"
+    assert policy.opaque_example_lines(lines) == (set() if governed else {0, 1, 2})
+    original = policy.example_references
+    parsed: list[str] = []
+
+    def record(text: str) -> list[tuple[int, str]]:
+        parsed.append(text)
+        return original(text)
+
+    monkeypatch.setattr(policy, "example_references", record)
+    assert policy.check_examples("\n".join(lines) + "\n") == 0
+    assert (" " + payload in parsed) == governed
+
+
 @pytest.mark.parametrize("language", ["yaml title=example", "YML extra", "yaml", "yml", ""])
 @pytest.mark.parametrize("ending", ["closed", "unclosed", "malformed"])
 def test_governed_multiline_fences_with_info_metadata(language: str, ending: str) -> None:
