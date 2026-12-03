@@ -552,6 +552,32 @@ def test_footnote_fence_preserves_its_internal_blank_rows(header: str) -> None:
     )
 
 
+def test_marker_reader_preserves_raw_document_rows(monkeypatch: Any) -> None:
+    """The marker reader passes physical line endings and document fence state through."""
+    import template_sync_materialization_helpers as helpers
+
+    lines = [
+        "---\r\n",
+        "description: |\r\n",
+        "  <pre>\r\n",
+        "---\r\n",
+        "\r\n",
+        "[^a]: ~~~text\r\n",
+        "    Violet\r\n",
+        "    ~~~\r\n",
+        "Tail.\r\n",
+    ]
+    seen: list[tuple[int, str, bool]] = []
+
+    def observe(line: str, *, line_number: int, relative_path: str, is_fenced: bool) -> None:
+        assert relative_path == "guide.md"
+        seen.append((line_number, line, is_fenced))
+
+    monkeypatch.setattr(helpers, "live_inline_marker_for_line", observe)
+    helpers.live_inline_marker_lines("".join(lines), relative_path="guide.md")
+    assert seen == [(number, line, 6 <= number <= 8) for number, line in enumerate(lines, 1)]
+
+
 def test_inline_block_removal_uses_yaml_blank_line_limit() -> None:
     """Removing a YAML inline block collapses runs to yamllint's one-blank limit."""
     text = (

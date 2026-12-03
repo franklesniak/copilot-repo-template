@@ -1088,7 +1088,7 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
     """
     lines = markdown_lines(text.removeprefix("\ufeff") if anchor_view else text)
     frontmatter_end = leading_policy_frontmatter_end(lines)
-    footnotes = {row + frontmatter_end for row in footnote_fence_rows(lines[frontmatter_end:])}
+    footnotes = set(footnote_fence_rows(lines, markdown_document=True))
     span_ends = policy_code_span_ends(lines, footnotes)
     inline_closers, list_comment_closers = (
         policy_inline_comment_closers(lines) if anchor_view else ([], [])
@@ -2181,6 +2181,8 @@ class ClaudeEmphasisScope:
         end: int,
         visible: list[str],
         pairs: dict[int, int] | None,
+        *,
+        loader_boundaries: bool,
     ) -> None:
         """Blank only delimiters consumed by matching opener and closer runs."""
         marker = source[start]
@@ -2194,6 +2196,10 @@ class ClaudeEmphasisScope:
         right = not before_space and (not before_punctuation or after_space or after_punctuation)
         can_open = left and (marker == "*" or not right or before_punctuation)
         can_close = right and (marker == "*" or not left or after_punctuation)
+        if loader_boundaries and ord(before) > 0xFFFF:
+            # The loader passes the text token's final UTF-16 unit to its opener
+            # check. A lone low surrogate is neither alphanumeric nor punctuation.
+            can_open = not (after_space or after_punctuation)
         residue = (end - start) % 3
         if can_close:
             candidates = [
@@ -2237,6 +2243,8 @@ def mask_claude_emphasis(
     opaque: dict[int, int],
     links: dict[int, tuple[int, int, int]],
     pairs: dict[int, int] | None = None,
+    *,
+    loader_boundaries: bool = False,
 ) -> None:
     """Preserve inline scope and exact offsets while blanking paired delimiters."""
     scopes = [ClaudeEmphasisScope(0, len(source), len(source))]
@@ -2264,7 +2272,7 @@ def mask_claude_emphasis(
         end = position + 1
         while end < scope.end and source[end] == char:
             end += 1
-        scope.match_run(source, position, end, visible, pairs)
+        scope.match_run(source, position, end, visible, pairs, loader_boundaries=loader_boundaries)
         position = end
 
 
@@ -2400,7 +2408,9 @@ def legacy_claude_imports(path: str, text: str) -> tuple[ActiveClaudeImport, ...
     return tuple(reports)
 
 
-# The Claude loader port below adapts Marked 15.0.6 block and inline rules.
+# The Claude loader port adapts Marked 15.0.6 block and inline rules.
+# This release is the tested equivalent reference for the selected GFM-disabled
+# loader behavior. The earlier comparison in issue #919 used Marked 15.0.3.
 # https://github.com/markedjs/marked/blob/v15.0.6/LICENSE.md
 
 # ## Marked
@@ -2527,7 +2537,17 @@ def claude_markdown_rows(source: str, budget: ClaudeMarkdownBudget) -> list[Clau
 def claude_loader_fence(text: str) -> MarkdownFence | None:
     """Read a fence from container-stripped Marked source."""
     opening = support.parse_fence_open_from_content(text, allow_arbitrary_indent=False)
-    return MarkdownFence(*opening, 0, None, False) if opening is not None else None
+    if opening is None:
+        return None
+    character, length, info = opening
+    return MarkdownFence(
+        character=character,
+        length=length,
+        info=info,
+        quote_depth=0,
+        list_content_indent=None,
+        allow_arbitrary_indent=False,
+    )
 
 
 def claude_loader_interrupts(row: ClaudeMarkdownRow) -> bool:
@@ -3008,7 +3028,7 @@ def claude_inline_candidates(
     visible = list(source)
     emphasis_pairs: dict[int, int] = {}
     if "*" in source or "_" in source:
-        mask_claude_emphasis(source, visible, opaque, links, emphasis_pairs)
+        mask_claude_emphasis(source, visible, opaque, links, emphasis_pairs, loader_boundaries=True)
     scopes = [(len(source), len(source))]
     emphasis: list[int] = []
     pos = start = 0
@@ -3925,9 +3945,25 @@ def markdown_indented_code_lines(
     active_fence: MarkdownFence | None = None
     active_html_end: re.Pattern[str] | None = None
     physical = markdown_lines(text)
-    footnotes = footnote_fence_rows(physical, markdown_document=True)
+    outside_openers: dict[int, tuple[support.FenceContainer, ...]] = {}
+    footnotes = footnote_fence_rows(
+        physical, markdown_document=True, outer_opening_containers=outside_openers
+    )
     for line_number, raw_line in enumerate(physical, 1):
         if line_number <= definition_end:
+            continue
+        row = line_number - 1
+        if row in footnotes:
+            if (outside := outside_openers.get(row)) is not None:
+                containers[:] = outside
+                quote_positions[:] = [
+                    index for index, (kind, _) in enumerate(outside) if kind == "quote"
+                ]
+                empty_list = None
+                active_html_end = None
+            code_lines.add(line_number)
+            active_fence = None
+            paragraph_active = False
             continue
         if active_fence is not None:
             fence_content = active_fence_content(raw_line, active_fence)
@@ -3943,10 +3979,6 @@ def markdown_indented_code_lines(
                 paragraph_active = False
                 continue
             active_fence = None
-        if line_number - 1 in footnotes:
-            code_lines.add(line_number)
-            paragraph_active = False
-            continue
         opened_fence = parse_markdown_fence_open(raw_line, MARKDOWN_FENCE_CONTEXT)
         line = expand_markdown_tabs(raw_line)
         offset = 0
@@ -4166,7 +4198,9 @@ def markdown_live_link_spans(
     lines = (
         tuple(enumerate(markdown_lines(text), 1))
         if fence_context == MARKDOWN_FENCE_CONTEXT
-        else lines_outside_markdown_fences(text, fence_context=fence_context)
+        else lines_outside_markdown_fences(
+            text, fence_context=fence_context, markdown_document=False
+        )
     )
     for line_number, line in lines:
         if line_number in code_lines:
@@ -4340,7 +4374,7 @@ def markdown_link_component(
     closing: int,
     closes: dict[int, int],
     whitespace: list[int],
-    line_start: int,
+    line_start: int | None = None,
     *,
     include_empty_inline: bool = False,
 ) -> tuple[int, int, int] | None:
@@ -4350,7 +4384,9 @@ def markdown_link_component(
         return None
     is_reference = text[component] == ":"
     if is_reference and (
-        opening - line_start > 3 or text[line_start:opening] not in ("", " ", "  ", "   ")
+        line_start is None
+        or opening - line_start > 3
+        or text[line_start:opening] not in ("", " ", "  ", "   ")
     ):
         return None
     index = markdown_link_space(text, component + 1)
@@ -4480,13 +4516,13 @@ def markdown_link_candidates(
     }
     code_ends = markdown_code_span_ends(text)
     html_ends = markdown_html_token_ends(text)
-    bracket_closes = dict(raw_labels)
+    reference_labels = reference_labels or set()
+    bracket_closes = dict(raw_labels) if reference_labels else {}
     # Each frame records its candidate and visible-link checkpoints. Successful
     # images contain label links; no child needs to rescan all ancestor frames.
     brackets: list[tuple[int, int, int, bool]] = []
     candidates: list[tuple[int, int, int, int]] = []
     visible_links = 0
-    reference_labels = reference_labels or set()
     index = 0
     while index < len(text):
         character = text[index]
@@ -4531,14 +4567,12 @@ def markdown_link_candidates(
                 continue
             component = None
             if text[index + 1 : index + 2] == "(":
-                line_start = starts[bisect_right(starts, opening) - 1]
                 component = markdown_link_component(
                     text,
                     opening,
                     index,
                     closes,
                     whitespace,
-                    line_start,
                     include_empty_inline=include_empty_inline,
                 )
             reference_end = (

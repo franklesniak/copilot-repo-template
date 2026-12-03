@@ -3483,18 +3483,18 @@ def test_footnote_fence_body_uses_utf8_columns(monkeypatch: Any, label: str) -> 
         "    >    FENCE_BODY\n    >    ```\n    >    FOLLOW\nTAIL\n"
     )
     byte_width = 3 if label == "\0" else len(label.encode("utf-8"))
-    expected_body = byte_width in {1, 4}
+    expected_body_live = byte_width in {1, 4}
     result = support.lines_outside_markdown_fences(
         text, fence_context=support.MARKDOWN_FENCE_CONTEXT
     )
     live_rows = {row for row, _ in result}
     assert 3 not in live_rows
-    assert (4 in live_rows) == expected_body
-    assert (6 in live_rows) != expected_body
+    assert (4 in live_rows) == expected_body_live
+    assert (6 in live_rows) != expected_body_live
     assert 7 in live_rows
     core_text = core.strip_fenced_code_blocks(text)
-    assert ("FENCE_BODY" in core_text) == expected_body
-    assert ("FOLLOW" in core_text) != expected_body
+    assert ("FENCE_BODY" in core_text) == expected_body_live
+    assert ("FOLLOW" in core_text) != expected_body_live
     assert "TAIL" in core_text
 
 
@@ -3502,6 +3502,10 @@ def test_footnote_fence_body_uses_utf8_columns(monkeypatch: Any, label: str) -> 
     ("definition", "continuation", "prefix", "expected"),
     [
         ("[^a]: A note", "continued", "    ", True),
+        ("[^a]: A note", "    continued", "    ", True),
+        ("[^a]: A note", "---", "    ", False),
+        ("[^a]: A note", "> Another paragraph", "    ", False),
+        ("[^a]: A note", "2. Another item", "    ", False),
         ("> [^a]: A note", "continued", ">     ", True),
         ("> > [^a]: A note", "> continued", "> >     ", True),
         ("[^a]: A note", "# Separate section", "    ", False),
@@ -3520,7 +3524,7 @@ def test_lazy_footnote_fence_matches_container_continuation(
         f"Example [^a].\n\n{definition}\n{continuation}\n"
         f"{prefix}~~~text\n{prefix}[Violet](./violet.md)\n{prefix}~~~\n\nTail.\n"
     )
-    rows = support.footnote_fence_rows(text.splitlines())
+    rows = support.footnote_fence_rows(text.splitlines(), markdown_document=True)
     assert bool(rows) is expected
     assert "Tail." in core.strip_fenced_code_blocks(text)
     if expected:
@@ -3528,12 +3532,159 @@ def test_lazy_footnote_fence_matches_container_continuation(
         assert not list(core.markdown_link_targets_from_text(text))
 
 
-def test_complete_frontmatter_starts_a_fresh_footnote_scan(monkeypatch: Any) -> None:
+@pytest.mark.parametrize("continuation", ["Continued.", "==="], ids=["lazy", "setext-like"])
+def test_lazy_wide_list_preserves_later_footnote(monkeypatch: Any, continuation: str) -> None:
+    """The renderer keeps the wider list before it reaches a later note definition."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    support = importlib.import_module("instruction_contract_support")
+    text = (
+        f"Example [^a].\n\n10. Item\n{continuation}\n    [^a]: Note\n"
+        "        ~~~text\n        Violet\n        ~~~\n\nTail.\n"
+    )
+    assert support.footnote_fence_rows(text.splitlines(), markdown_document=True) == {
+        5: "text",
+        6: "text",
+        7: "text",
+    }
+
+
+def test_bom_on_first_footnote_opener_preserves_its_raw_row(monkeypatch: Any) -> None:
+    """The document scan omits the BOM from fence parsing and keeps the raw row."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    support = importlib.import_module("instruction_contract_support")
+    lines = ["\ufeff[^a]: ~~~text", "    Violet", "    ~~~", "", "See note [^a]."]
+    assert set(support.footnote_fence_rows(lines, markdown_document=True)) == {0, 1, 2}
+    states = support.markdown_line_states(
+        lines, fence_context=support.MARKDOWN_FENCE_CONTEXT, markdown_document=True
+    )
+    assert [state.is_fenced for state in states] == [True, True, True, False, False]
+    assert [state.line for state in states] == lines
+    core = importlib.import_module("instruction_contract_core")
+    rows = core.read_policy_source("\n".join(lines))
+    assert rows[0].source == lines[0]
+    assert "Violet" not in "\n".join(core.operative_markdown_lines("\n".join(lines)))
+
+
+def test_adjacent_ordinary_and_footnote_fences_keep_live_rows(monkeypatch: Any) -> None:
+    """Both readers classify their fences while leaving adjacent live rows intact."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    support = importlib.import_module("instruction_contract_support")
+    lines = [
+        "Example [^a].",
+        "",
+        "~~~text",
+        "\tOrdinary example",
+        "~~~",
+        "[^a]: ~~~text",
+        "    Note example",
+        "    ~~~",
+        "",
+        "Élan\tvisible.",
+    ]
+    rows = support.lines_outside_markdown_fences(
+        "\n".join(lines),
+        fence_context=support.MARKDOWN_FENCE_CONTEXT,
+        markdown_document=True,
+    )
+    assert rows == ((1, lines[0]), (2, ""), (9, ""), (10, lines[9]))
+
+
+@pytest.mark.parametrize(
+    ("opener", "blank", "prose", "empty_depth"),
+    [
+        ("-", "", "  Orchard.", 0),
+        ("10.", "   ", "    Orchard.", 0),
+        ("> -", "> ", ">   Orchard.", 1),
+        ("- -", "  ", "    Orchard.", 1),
+        ("- > -", "  > ", "  >   Orchard.", 2),
+    ],
+)
+def test_empty_markdown_list_boundary(
+    monkeypatch: Any, opener: str, blank: str, prose: str, empty_depth: int
+) -> None:
+    """An empty item ends at the first blank row and can still accept immediate prose."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    support = importlib.import_module("instruction_contract_support")
+    containers: list[tuple[str, int]] = []
+    _, empty_list = support.extend_fence_containers(
+        opener, 0, containers, support.markdown_thematic_suffix(opener), paragraph=False
+    )
+    assert empty_list == empty_depth
+    quotes = [index for index, (kind, _) in enumerate(containers) if kind == "quote"]
+    matched, _ = support.match_fence_containers(
+        blank, containers, quotes, quotes, empty_list=empty_list
+    )
+    assert matched == empty_depth
+    matched, offset = support.match_fence_containers(
+        prose, containers, quotes, quotes, empty_list=empty_list
+    )
+    assert matched == len(containers)
+    assert prose[offset:] == "Orchard."
+
+
+def test_populated_markdown_list_can_continue_across_blank_row(monkeypatch: Any) -> None:
+    """An ordinary populated item keeps its margin across a blank row."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    support = importlib.import_module("instruction_contract_support")
+    line = "10. Orchard."
+    containers: list[tuple[str, int]] = []
+    _, empty_list = support.extend_fence_containers(
+        line, 0, containers, support.markdown_thematic_suffix(line), paragraph=False
+    )
+    assert empty_list is None
+    assert support.match_fence_containers("", containers, [], [], empty_list=empty_list) == (1, 0)
+
+
+@pytest.mark.parametrize("quote", ["", "> "], ids=["list", "quoted-list"])
+def test_footnote_fence_keeps_outside_prose_column(monkeypatch: Any, quote: str) -> None:
+    """A note fence does not lose the containing list's ordinary prose margin."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    lines = ["10. [^a]: ~~~text", "        Violet", "        ~~~", "    Ordinary paragraph."]
+    text = "\n".join(quote + line for line in lines) + "\n"
+    columns: dict[int, int] = {}
+    assert core.markdown_indented_code_lines(text, content_columns=columns) == {1, 2, 3}
+    assert columns[4] == 4 + len(quote)
+
+
+@pytest.mark.parametrize("punctuation", ["---", "***", "___"])
+def test_overindented_thematic_text_keeps_footnote_paragraph(
+    monkeypatch: Any, punctuation: str
+) -> None:
+    """Indented thematic-looking prose cannot interrupt the current paragraph."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    support = importlib.import_module("instruction_contract_support")
+    lines = [
+        "Example [^a].",
+        "",
+        "[^a]: A note.",
+        f"        {punctuation}",
+        "Continued.",
+        "    ~~~text",
+        "    Violet",
+        "    ~~~",
+        "Tail.",
+    ]
+    assert set(support.footnote_fence_rows(lines, markdown_document=True)) == {5, 6, 7}
+
+
+@pytest.mark.parametrize("blank", ["", " ", "   ", "\t"], ids=["empty", "space", "spaces", "tab"])
+def test_blank_rows_preserve_their_footnote_fence_boundaries(monkeypatch: Any, blank: str) -> None:
+    """The renderer-defined boundary differs for short spaces and empty rows."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    support = importlib.import_module("instruction_contract_support")
+    lines = ["[^a]: ~~~text", "    Before.", blank, "    Violet", "    ~~~", "Tail."]
+    expected = {0, 1} if blank in {" ", "   "} else {0, 1, 2, 3, 4}
+    assert set(support.footnote_fence_rows(lines, markdown_document=True)) == expected
+
+
+@pytest.mark.parametrize("bom", ["", "\ufeff"], ids=["plain", "bom"])
+def test_complete_frontmatter_starts_a_fresh_footnote_scan(monkeypatch: Any, bom: str) -> None:
     """Metadata stays available as raw source while the body gets fresh fence state."""
     monkeypatch.syspath_prepend(str(CORE_PATH.parent))
     core = importlib.import_module("instruction_contract_core")
     support = importlib.import_module("instruction_contract_support")
-    header = "---\r\ndescription: |\r\n  <pre>\r\n"
+    header = bom + "---\r\ndescription: |\r\n  <pre>\r\n"
     body = "Example [^a].\r\n\r\n[^a]: ~~~text\r\n    Violet\r\n    ~~~\r\nTail.\r\n"
     text = header + "---\r\n" + body
     lines = support.markdown_lines(text, keepends=True)
@@ -3546,9 +3697,34 @@ def test_complete_frontmatter_starts_a_fresh_footnote_scan(monkeypatch: Any) -> 
             text, fence_context=support.MARKDOWN_FENCE_CONTEXT, markdown_document=True
         )
     )
+    assert remaining[1] == bom + "---"
     assert remaining[3] == "  <pre>"
     assert remaining[10] == "Tail."
     assert "Violet" not in core.strip_fenced_code_blocks(text)
+
+
+def test_protected_guide_reference_reader_uses_document_fences(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    """The token reader preserves the physical location of ordinary guide text."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    guide = tmp_path / "guide.md"
+    guide.write_text(
+        "---\ndescription: |\n  <pre>\n---\n\n"
+        "[^a]: ~~~text\n    Violet\n    ~~~\n\nAn orchard note.\n",
+        encoding="utf-8",
+    )
+    obligation = core.ProtectedGuideReferenceObligation(
+        key="sample",
+        path="guide.md",
+        reference_kind="literal-token",
+        target_modules=("baseline",),
+        target_path=None,
+        tokens=("Violet", "orchard"),
+    )
+    results = core.protected_guide_reference_findings(repo_root=tmp_path, obligation=obligation)
+    assert [(item.line_number, item.target) for item in results] == [(10, "orchard")]
 
 
 def test_embedded_markdown_retains_physical_tab_origin(monkeypatch: Any) -> None:
@@ -4225,11 +4401,8 @@ def test_physical_line_and_heading_oracle_detects_removed_guard(tmp_path: Path, 
         text = section["heading"] + "\n\n```\nexample\n```\v\n"
         text += section["required_paragraphs"][0]
         document = 'text.removeprefix("\\ufeff") if anchor_view else text'
-        original = (
-            f"lines = markdown_lines({document})\n"
-            "    frontmatter_end = leading_policy_frontmatter_end(lines)"
-        )
-        replacement = original.replace(f"markdown_lines({document})", f"({document}).splitlines()")
+        original = f"lines = markdown_lines({document})"
+        replacement = f"lines = ({document}).splitlines()"
     else:
         text = "\u00a0" + _render_section(section)
         original = 'observed = live_source.strip(" \\t")'
@@ -6964,6 +7137,32 @@ def test_active_claude_import_scanner_literals_and_boundaries(
     entries = _section_entries(result.stdout, "Active Claude imports")
     observed = {entry.rsplit("@", 1)[-1] for entry in entries}
     assert observed == targets
+
+
+@pytest.mark.parametrize(
+    ("prefix", "delimiter", "content", "legacy_matches"),
+    [
+        ("\U0001f642", "*", "!sample", True),
+        ("\U0001f642", "**", "!sample", True),
+        ("\U00010400", "_", "sample", False),
+        ("\U00010400", "__", "sample", False),
+    ],
+)
+def test_claude_loader_emphasis_uses_previous_utf16_unit(
+    monkeypatch: Any, prefix: str, delimiter: str, content: str, legacy_matches: bool
+) -> None:
+    """Keep loader and legacy emphasis boundary rules separate."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    text = f"{prefix}{delimiter}{content}{delimiter}."
+    legacy = list(text)
+    loaded = list(text)
+    pairs: dict[int, int] = {}
+    core.mask_claude_emphasis(text, legacy, {}, {})
+    core.mask_claude_emphasis(text, loaded, {}, {}, pairs, loader_boundaries=True)
+    assert (legacy != list(text)) is legacy_matches
+    assert bool(pairs) is not legacy_matches
+    assert len(legacy) == len(loaded) == len(text)
 
 
 @pytest.mark.parametrize(

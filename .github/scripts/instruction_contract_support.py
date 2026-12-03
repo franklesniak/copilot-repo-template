@@ -130,7 +130,12 @@ class MarkdownFence:
 
 @dataclass(frozen=True)
 class ClaudeImportSource:
-    """Claude-loaded source with physical line coordinates preserved."""
+    """Claude-loaded source with physical line coordinates preserved.
+
+    The frontmatter end is the exclusive code-point offset after removing at
+    most one leading BOM. It includes consumed whitespace and is None if no
+    leading block matched.
+    """
 
     text: str
     frontmatter_end: int | None
@@ -654,9 +659,14 @@ def line_body(line: str) -> str:
     return line.rstrip("\r\n")
 
 
-def leading_policy_frontmatter_end(lines: Sequence[str]) -> int:
+def leading_policy_frontmatter_end(lines: Sequence[str], *, strip_bom: bool = False) -> int:
     """Return the exclusive bound of a complete leading YAML header."""
-    if not lines or line_body(lines[0]) != "---":
+    if not lines:
+        return 0
+    first_line = line_body(lines[0])
+    if strip_bom:
+        first_line = first_line.removeprefix("\ufeff")
+    if first_line != "---":
         return 0
     return next(
         (index + 1 for index in range(1, len(lines)) if line_body(lines[index]) == "---"),
@@ -793,8 +803,9 @@ def extend_fence_containers(
     thematic: tuple[int, int],
     *,
     paragraph: bool,
-) -> int:
-    """Read new ordered containers after the prefixes that a physical row continued."""
+) -> tuple[int, int | None]:
+    """Read new prefixes and report the depth of an item that opens empty."""
+    empty_list: int | None = None
     while offset < len(line):
         if (quote := FENCE_CONTAINER_QUOTE.match(line, offset)) is not None:
             containers.append(("quote", 0))
@@ -802,7 +813,7 @@ def extend_fence_containers(
         elif (footnote := FENCE_CONTAINER_FOOTNOTE.match(line, offset)) is not None:
             containers.append(("footnote", 4))
             offset = footnote.end()
-        elif thematic[0] <= offset <= thematic[1]:
+        elif is_thematic_suffix_at(line, offset, thematic):
             break
         elif (item := FENCE_CONTAINER_LIST.match(line, offset)) is not None:
             marker_end = item.end()
@@ -817,12 +828,14 @@ def extend_fence_containers(
                 break
             if not 1 <= content - marker_end <= 4 or empty:
                 content = marker_end + 1
+            if empty:
+                empty_list = len(containers)
             containers.append(("list", content - offset))
             offset = min(content, len(line))
         else:
             break
         paragraph = False
-    return offset
+    return offset, empty_list
 
 
 def markdown_thematic_suffix(line: str) -> tuple[int, int]:
@@ -842,6 +855,11 @@ def markdown_thematic_suffix(line: str) -> tuple[int, int]:
                 third_last = index
         index -= 1
     return index + 1, third_last
+
+
+def is_thematic_suffix_at(line: str, offset: int, thematic: tuple[int, int]) -> bool:
+    """Recognize a pre-indexed thematic suffix at a valid block indentation."""
+    return thematic[0] <= offset <= thematic[1] and not line.startswith("    ", offset)
 
 
 def parse_markdown_fence_open(line: str, fence_context: str) -> MarkdownFence | None:
@@ -923,6 +941,8 @@ def match_fence_containers(
     containers: Sequence[FenceContainer],
     quotes: list[int],
     strict: list[int],
+    *,
+    empty_list: int | None,
 ) -> tuple[int, int]:
     """Return the count and physical offset of the container prefixes still open."""
     offset = 0
@@ -934,7 +954,8 @@ def match_fence_containers(
             # completely empty physical row also continues footnotes.
             blockers = strict if line else quotes
             index = bisect_left(blockers, matched)
-            return (blockers[index] if index < len(blockers) else len(containers)), offset
+            matched = blockers[index] if index < len(blockers) else len(containers)
+            break
         if kind == "quote":
             quote = FENCE_CONTAINER_QUOTE.match(line, offset)
             if quote is None:
@@ -947,6 +968,9 @@ def match_fence_containers(
         else:
             break
         matched += 1
+    if empty_list is not None and offset >= text_end:
+        # An item that starts empty cannot consume an initial blank row.
+        matched = min(matched, empty_list)
     return matched, offset
 
 
@@ -967,7 +991,7 @@ def footnote_fence_html_end(content: str, *, paragraph: bool) -> re.Pattern[str]
     return None
 
 
-def continues_lazy_footnote_paragraph(line: str, offset: int, thematic: tuple[int, int]) -> bool:
+def continues_lazy_container_paragraph(line: str, offset: int, thematic: tuple[int, int]) -> bool:
     """Check whether the unmatched suffix starts a block at the matched ancestor."""
     content = line[offset:]
     stripped = content.lstrip(" ")
@@ -977,19 +1001,28 @@ def continues_lazy_footnote_paragraph(line: str, offset: int, thematic: tuple[in
         return True
     if (
         FENCE_ATX.match(content)
-        or thematic[0] <= offset <= thematic[1]
+        or is_thematic_suffix_at(line, offset, thematic)
         or parse_fence_open_from_content(content, allow_arbitrary_indent=False) is not None
         or footnote_fence_html_end(content, paragraph=False) is not None
     ):
         return False
     # At the matched ancestor, the open paragraph is a descendant of an unmatched
     # container. This allows a new block that could not interrupt a direct paragraph.
-    return extend_fence_containers(line, offset, [], thematic, paragraph=False) == offset
+    consumed, _ = extend_fence_containers(line, offset, [], thematic, paragraph=False)
+    return consumed == offset
 
 
-def footnote_fence_rows(lines: Sequence[str], *, markdown_document: bool = False) -> dict[int, str]:
-    """Return fence info by physical row, starting after a document's metadata."""
-    first_row = leading_policy_frontmatter_end(lines) if markdown_document else 0
+def footnote_fence_rows(
+    lines: Sequence[str],
+    *,
+    markdown_document: bool,
+    outer_opening_containers: dict[int, tuple[FenceContainer, ...]] | None = None,
+) -> dict[int, str]:
+    """Return supplemental fence info by physical row, ignoring document metadata.
+
+    Optionally record the outside container prefixes on each fence opening row.
+    """
+    first_row = leading_policy_frontmatter_end(lines, strip_bom=True) if markdown_document else 0
     body = lines[first_row:]
     if not any("[^" in line for line in body) or not any(
         "```" in line or "~~~" in line for line in body
@@ -999,15 +1032,20 @@ def footnote_fence_rows(lines: Sequence[str], *, markdown_document: bool = False
     containers: list[FenceContainer] = []
     quote_positions: list[int] = []
     strict_positions: list[int] = []
+    empty_list: int | None = None
     active: tuple[str, int, str] | None = None
     active_footnote = False
     html_end: re.Pattern[str] | None = None
     paragraph = False
     for row, raw in enumerate(body, first_row):
-        line = expand_markdown_tabs(line_body(raw))
+        content = line_body(raw)
+        if markdown_document and row == 0:
+            content = content.removeprefix("\ufeff")
+        line = expand_markdown_tabs(content)
         matched, offset = match_fence_containers(
-            line, containers, quote_positions, strict_positions
+            line, containers, quote_positions, strict_positions, empty_list=empty_list
         )
+        empty_list = None
         content = line[offset:]
         full = matched == len(containers)
         if active is not None and full:
@@ -1029,12 +1067,7 @@ def footnote_fence_rows(lines: Sequence[str], *, markdown_document: bool = False
             continue
         html_end = None
         thematic = markdown_thematic_suffix(line)
-        if (
-            not full
-            and paragraph
-            and len(strict_positions) > len(quote_positions)
-            and continues_lazy_footnote_paragraph(line, offset, thematic)
-        ):
+        if not full and paragraph and continues_lazy_container_paragraph(line, offset, thematic):
             continue
 
         del containers[matched:]
@@ -1045,7 +1078,7 @@ def footnote_fence_rows(lines: Sequence[str], *, markdown_document: bool = False
             paragraph = False
             continue
 
-        offset = extend_fence_containers(
+        offset, empty_list = extend_fence_containers(
             line, offset, containers, thematic, paragraph=paragraph and full
         )
         for index in range(matched, len(containers)):
@@ -1061,6 +1094,11 @@ def footnote_fence_rows(lines: Sequence[str], *, markdown_document: bool = False
             active_footnote = len(strict_positions) > len(quote_positions)
             if active_footnote:
                 rows[row] = active[2]
+                if outer_opening_containers is not None:
+                    first_note = next(
+                        index for index, (kind, _) in enumerate(containers) if kind == "footnote"
+                    )
+                    outer_opening_containers[row] = tuple(containers[:first_note])
             paragraph = False
             continue
         html_end = footnote_fence_html_end(content, paragraph=paragraph)
@@ -1071,7 +1109,7 @@ def footnote_fence_rows(lines: Sequence[str], *, markdown_document: bool = False
         elif (
             content.strip(" ")
             and not FENCE_ATX.match(content)
-            and not thematic[0] <= offset <= thematic[1]
+            and not is_thematic_suffix_at(line, offset, thematic)
             and not (paragraph and FENCE_SETEXT.fullmatch(content))
         ):
             paragraph = paragraph or len(content) - len(content.lstrip(" ")) < 4
@@ -1086,7 +1124,12 @@ def markdown_line_states(
     fence_context: str,
     markdown_document: bool = False,
 ) -> tuple[MarkdownLineState, ...]:
-    """Classify Markdown-rendered lines as fenced-code or live content."""
+    """Classify fenced-code and live rows while retaining original text.
+
+    Pass markdown_document=True for a whole Markdown document. The supplemental
+    footnote scan then ignores leading metadata and the initial BOM. The ordinary
+    fence reader retains its existing behavior.
+    """
     states: list[MarkdownLineState] = []
     active_fence: MarkdownFence | None = None
     physical = tuple(lines)
@@ -1142,7 +1185,7 @@ def lines_outside_markdown_fences(
     fence_context: str,
     markdown_document: bool = False,
 ) -> tuple[tuple[int, str], ...]:
-    """Return lines that are not inside Markdown fenced-code blocks."""
+    """Return live rows, using markdown_document=True for a whole document."""
     return tuple(
         (state.line_number, state.line)
         for state in markdown_line_states(

@@ -57,9 +57,11 @@ Before comparing a destination with a catalog path, the checker decodes Markdown
 
 ## Claude import reports
 
-The validator checks applicable cataloged `CLAUDE.md` files for active import references. It retains the existing findings and their original target spelling. A second pass follows the Markdown traversal used by Claude Code 2.1.268 after frontmatter removal and adds findings on previously unreported physical lines. The static check reports references without opening the referenced files.
+The validator reads each applicable cataloged `CLAUDE.md` as strict UTF-8 and checks its active import references without opening the referenced files. The inclusive 1 MiB input limit counts bytes before decoding. A larger file fails validation before parsing.
 
-When the second pass reaches its nesting or work limit, it scans every original physical line for candidates using the same target rules. This fallback can report references inside literal examples, including fenced code.
+The legacy pass retains its findings and their original target spelling. A second pass models the selected Claude Code 2.1.268 Markdown traversal using Marked 15.0.6 rules with GFM disabled. It adds findings only on lines with no legacy report. Reports give one-based original source lines without columns. CRLF advances one line and a bare CR does not advance the reported line. Removing recognized frontmatter from the second pass's view preserves the original LF count.
+
+The second pass permits at most 64 nested levels and 16,777,216 weighted work units per file across block and inline traversal. Source lengths used in work charges count UTF-16 units. At either limit the pass scans every original physical line with the established source-line candidate and command rules. This fallback can report references inside literal examples and can miss loader-only candidates that depend on Markdown token boundaries.
 
 ## Local exceptions and migration
 
