@@ -77,7 +77,7 @@ CLAUDE_EMPTY_LIST_ITEM = re.compile(r" {0,3}(?P<marker>[-+*]|[0-9]{1,9}[.)])[ \t
 CLAUDE_TAB_LIST_ITEM = re.compile(r" {0,3}(?:[-+*]|[0-9]{1,9}[.)])(?=\t)")
 CLAUDE_INDENTED_CODE = re.compile(r"^(?: {4}| *\t)")
 CLAUDE_AUTOLINK_DOMAIN = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
-CLAUDE_ANGLE_AUTOLINK = re.compile(
+MARKDOWN_ANGLE_AUTOLINK = re.compile(
     r"<(?:[A-Za-z][A-Za-z0-9+.-]{1,31}:[^<>\x00-\x20]*"
     rf"|[A-Za-z0-9.!#$%&'*+/=?^_\x60{{|}}~-]+@{CLAUDE_AUTOLINK_DOMAIN}"
     rf"(?:\.{CLAUDE_AUTOLINK_DOMAIN})*)>"
@@ -311,6 +311,11 @@ class TrackedClaudeLocalMemory:
 RequiredPhraseMode = Literal["structural", "rendered"]
 INSTRUCTION_PROFILE_PATH = ".github/instruction-profile.yml"
 INSTRUCTION_PROFILE_SCHEMA = "schemas/instruction-profile.schema.json"
+RENDERED_REQUIRED_PHRASE_EXPLANATION = (
+    "A required phrase counts in the structural input or in both live source rows "
+    "and rendered text within one eligible content unit with trusted source positions; "
+    "hidden metadata and excluded rows do not count."
+)
 
 
 def parse_required_phrase_mode(value: object) -> RequiredPhraseMode:
@@ -4329,7 +4334,7 @@ def claude_inline_html_end(
     """Recognize a tag or autolink within one physical row or Markdown paragraph."""
     end = html_ends.get(start)
     if end is None:
-        autolink = CLAUDE_ANGLE_AUTOLINK.match(text, start)
+        autolink = MARKDOWN_ANGLE_AUTOLINK.match(text, start)
         return autolink.end() if autolink is not None else None
     first_row = bisect_right(offsets, start) - 1
     last_row = bisect_right(offsets, end - 1) - 1
@@ -7762,6 +7767,12 @@ def markdown_link_candidates(
                 while index < len(text) and text[index] == "`":
                     index += 1
             continue
+        if character == "<" and authoring_tokens is not None:
+            autolink = MARKDOWN_ANGLE_AUTOLINK.match(text, index)
+            if autolink is not None:
+                visible_links += 1
+                index = autolink.end()
+                continue
         if character == "<" and index in html_ends:
             end = html_ends[index]
             if authoring_tokens is not None:
@@ -8608,11 +8619,7 @@ def print_report(report: InstructionContractReport) -> None:
             )
         if any(anchor.anchor_type == "phrase" for anchor in report.missing_anchors):
             if report.required_phrase_mode == "rendered":
-                print(
-                    "  A required phrase counts in the structural input or in both live source rows "
-                    "and rendered text within one eligible content unit with trusted source positions; "
-                    "hidden metadata and excluded rows do not count."
-                )
+                print(f"  {RENDERED_REQUIRED_PHRASE_EXPLANATION}")
             else:
                 print(
                     "  A required phrase counts only in a plain paragraph or heading line that "
