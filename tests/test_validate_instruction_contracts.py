@@ -114,6 +114,21 @@ def test_heading_only_contract_fails_for_raw_html_without_phrase_explanation(
     assert "A required phrase counts" not in output
 
 
+@pytest.mark.parametrize(
+    "label",
+    ["https://example.com/notes", "editor@example.com"],
+    ids=["uri", "email"],
+)
+def test_authoring_treats_angle_autolink_as_an_inline_link(
+    rendered_source_core: Any, label: str
+) -> None:
+    """Keep an angle autolink atomic when classifying a surrounding label."""
+    source = f"[Contact <{label}>](README.md)"
+    core = rendered_source_core
+    assert core.markdown_link_candidates(source, [0], [len(source)])
+    assert not core.markdown_link_candidates(source, [0], [len(source)], authoring_tokens=[])
+
+
 def test_rendered_source_origins_preserve_raw_boundaries(
     rendered_source_core: Any, tmp_path: Path
 ) -> None:
