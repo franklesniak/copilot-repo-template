@@ -1844,11 +1844,11 @@ def test_authoring_inline_spans_follow_block_boundaries(
     )
 
 
-@pytest.mark.parametrize("delimiter", ["- | -", "-- | :--:", "--- | ---"])
+@pytest.mark.parametrize("delimiter", ["| - | - |", "-- | :--:", "--- | ---"])
 def test_authoring_table_delimiter_keeps_cell_scopes(
     rendered_source_core: Any, delimiter: str
 ) -> None:
-    """Keep table cells separate when a short delimiter resembles a list."""
+    """Keep table cells separate for accepted short and long delimiters."""
     core = rendered_source_core
     source = f"Plot | Count\n{delimiter}\nOak | Cedar\n"
     columns: dict[int, int] = {}
@@ -10841,7 +10841,7 @@ def test_claude_loaded_required_anchor_views(tmp_path: Path, mode: str) -> None:
     raw_only = _run_validator(tmp_path, "--mode", mode)
     assert raw_only.returncode == 1, raw_only.stdout + raw_only.stderr
     assert raw_only.stdout.splitlines().count(CLAUDE_REMOVAL_WARNING) == 1
-    assert "CLAUDE.md:2: @x.md" in raw_only.stdout
+    assert _section_entries(raw_only.stdout, "Active Claude imports") == {"CLAUDE.md:2: @x.md"}
     assert "missing required" not in raw_only.stdout
 
     hidden = "<!--\n" + CLAUDE_REQUIRED_FIXTURE + "-->\n"
@@ -11034,13 +11034,32 @@ def test_claude_loaded_sections_do_not_promote_an_original_unsupported_row(tmp_p
     assert "missing required phrase" not in result.stdout
 
 
-def test_claude_loaded_sections_ignore_a_fully_removed_unsupported_row(tmp_path: Path) -> None:
-    """An unsupported mark entirely removed by Claude cannot change a section."""
+def test_claude_loaded_sections_ignore_a_fully_removed_unsupported_row(
+    tmp_path: Path, monkeypatch: Any, rendered_source_core: Any
+) -> None:
+    """Keep fully removed rows as padding at the actual section index."""
+    core = rendered_source_core
     source = "---\u00a0\n\nPrior paragraph\n    note\n---\n" + CLAUDE_REQUIRED_FIXTURE
-    _write_claude_loaded_scope(tmp_path, source)
-    result = _run_validator(tmp_path, "--mode", "upstream-template")
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert CLAUDE_REMOVAL_WARNING in result.stdout
+    (tmp_path / "CLAUDE.md").write_bytes(source.encode())
+    index = core.index_policy_lines
+    observed: list[list[str]] = []
+
+    def record(lines: list[str]) -> Any:
+        observed.append(lines.copy())
+        return index(lines)
+
+    monkeypatch.setattr(core, "index_policy_lines", record)
+    section = core.RequiredSection(
+        "## Review decisions", ("Agents MUST reject stale results.",), (), "## Examples"
+    )
+    contract = core.InstructionContract("CLAUDE.md", (), ("# Fixture",), (), (section,))
+    report = core.validate_contracts(
+        mode="upstream-template", repo_root=tmp_path, contracts=(contract,)
+    )
+    assert not report.has_failures
+    assert CLAUDE_REMOVAL_WARNING.removeprefix("WARNING: ") in report.warnings
+    (indexed,) = observed
+    assert indexed[: indexed.index("# Fixture")] == [""] * 5
 
 
 @pytest.mark.parametrize("guard", ["raw", "loaded", "warning", "heading", "phrase", "section"])

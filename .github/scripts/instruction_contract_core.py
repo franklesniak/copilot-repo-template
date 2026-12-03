@@ -5921,7 +5921,7 @@ def section_failures(
                     # alongside the independently waivable grammar finding.
                     lines.append(row.value)
                     continue
-            if row.line_number not in original_section_marks or row.value is None:
+            if row.line_number not in original_section_marks or not row.value:
                 lines.append("")
             elif original_section_marks[row.line_number] == "unsupported" and row.mark is None:
                 # Keep unsupported evidence in the section body without allowing
@@ -6406,21 +6406,6 @@ def markdown_indented_code_lines(
             paragraph_active=paragraph_active and matched == len(containers),
         )
         if (
-            authoring_boundaries is not None
-            and content_columns is not None
-            and paragraph_active
-            and matched == len(containers)
-            and starts_container is not None
-            and starts_container[0] == "list"
-            and "|" in content
-            and (previous_column := content_columns.get(line_number - 1)) is not None
-            and authoring_table_delimiter(
-                markdown_source_content(physical[row - 1], previous_column), content
-            )
-        ):
-            # A table delimiter can also resemble a bullet opener.
-            continue
-        if (
             paragraph_active
             and not blank
             and not heading
@@ -6460,6 +6445,7 @@ def markdown_indented_code_lines(
             kind, end = container
             if kind == "quote":
                 quote_positions.append(len(containers))
+                opens_container = True
             if kind == "list":
                 opens_container = True
                 if markdown_prefix_end(line, end) >= len(line):
@@ -6640,7 +6626,7 @@ def markdown_live_link_spans(
             else boundary in {"setext", "thematic"}
         )
         # A plain unprefixed line can lazily continue a quote/list paragraph.
-        new_container = depth != quote_depth and depth != 0
+        new_container = authoring_boundaries is None and depth != quote_depth and depth != 0
         if current and (
             line_number != previous_line + 1
             or new_container
@@ -6671,10 +6657,16 @@ def markdown_live_link_spans(
     return spans
 
 
-def markdown_delimiter_pairs(text: str) -> tuple[list[tuple[int, int]], dict[int, int]]:
+MAX_RENDERED_DESTINATION_DEPTH = 32
+
+
+def markdown_delimiter_pairs(
+    text: str, *, overdeep_parentheses: set[int] | None = None
+) -> tuple[list[tuple[int, int]], dict[int, int]]:
     """Index bracket candidates and balanced parentheses in one bounded pass."""
     brackets: list[int] = []
     parentheses: list[int] = []
+    depths: list[int] = []
     labels: list[tuple[int, int]] = []
     closes: dict[int, int] = {}
     index = 0
@@ -6689,8 +6681,17 @@ def markdown_delimiter_pairs(text: str) -> tuple[list[tuple[int, int]], dict[int
             labels.append((brackets.pop(), index))
         elif character == "(":
             parentheses.append(index)
+            if overdeep_parentheses is not None:
+                depths.append(1)
         elif character == ")" and parentheses:
-            closes[parentheses.pop()] = index
+            opening = parentheses.pop()
+            closes[opening] = index
+            if overdeep_parentheses is not None:
+                depth = depths.pop()
+                if depth > MAX_RENDERED_DESTINATION_DEPTH:
+                    overdeep_parentheses.add(opening)
+                if depths:
+                    depths[-1] = max(depths[-1], depth + 1)
         index += 1
     return labels, closes
 
@@ -6710,7 +6711,12 @@ def markdown_link_space(text: str, index: int) -> int:
 
 
 def markdown_link_destination(
-    text: str, index: int, closes: dict[int, int], whitespace: list[int]
+    text: str,
+    index: int,
+    closes: dict[int, int],
+    whitespace: list[int],
+    *,
+    overdeep_parentheses: set[int] | None = None,
 ) -> tuple[int, int, int] | None:
     """Read a destination without rescanning nested or unmatched parentheses."""
     if index >= len(text):
@@ -6739,7 +6745,11 @@ def markdown_link_destination(
             break
         if character == "(":
             closing = closes.get(index)
-            if closing is None or closing >= next_space:
+            if (
+                closing is None
+                or closing >= next_space
+                or (overdeep_parentheses is not None and index in overdeep_parentheses)
+            ):
                 return None
             index = closing + 1
         else:
@@ -6793,7 +6803,7 @@ def rendered_inline_destination_end(text: str, start: int) -> int:
             continue
         if character == "(":
             depth += 1
-            if depth > 32:
+            if depth > MAX_RENDERED_DESTINATION_DEPTH:
                 return -1
         elif character == ")":
             if depth == 0:
@@ -7523,6 +7533,7 @@ def markdown_link_component(
     line_start: int | None = None,
     *,
     include_empty_inline: bool = False,
+    overdeep_parentheses: set[int] | None = None,
 ) -> tuple[int, int, int] | None:
     """Return consumed end and raw target indices for a complete link component."""
     component = closing + 1
@@ -7540,7 +7551,9 @@ def markdown_link_component(
         return None
     if include_empty_inline and not is_reference and index < len(text) and text[index] == ")":
         return index + 1, index, index
-    destination = markdown_link_destination(text, index, closes, whitespace)
+    destination = markdown_link_destination(
+        text, index, closes, whitespace, overdeep_parentheses=overdeep_parentheses
+    )
     if destination is None:
         return None
     end, target_start, target_end = destination
@@ -7656,7 +7669,10 @@ def markdown_link_candidates(
     bounds. Raw parentheses retain their destination grammar. Code spans only
     control brackets in inline text, never backticks inside accepted components.
     """
-    raw_labels, closes = markdown_delimiter_pairs(text)
+    overdeep_parentheses: set[int] | None = (
+        set() if authoring_tokens is not None or verified_definition_openings is not None else None
+    )
+    raw_labels, closes = markdown_delimiter_pairs(text, overdeep_parentheses=overdeep_parentheses)
     definitions = {
         opening: closing
         for opening, closing in raw_labels
@@ -7700,7 +7716,13 @@ def markdown_link_candidates(
             # contain real links that definition consumption would hide.
             if definition_starts is None or line_start in definition_starts:
                 component = markdown_link_component(
-                    text, opening, closing, closes, whitespace, line_start
+                    text,
+                    opening,
+                    closing,
+                    closes,
+                    whitespace,
+                    line_start,
+                    overdeep_parentheses=overdeep_parentheses,
                 )
                 if component is not None:
                     end, target_start, target_end = component
@@ -7726,6 +7748,7 @@ def markdown_link_candidates(
                     closes,
                     whitespace,
                     include_empty_inline=include_empty_inline,
+                    overdeep_parentheses=overdeep_parentheses,
                 )
             reference_end = (
                 markdown_reference_use_end(text, opening, index, bracket_closes, reference_labels)
@@ -7832,21 +7855,6 @@ def authoring_table_cells(row: str) -> list[tuple[int, int]]:
     return cells
 
 
-def authoring_table_delimiter(header: str, separator: str) -> bool:
-    """Recognize a GFM delimiter for the preceding authoring header row."""
-    if "|" not in separator or "|" not in header:
-        return False
-    cells = authoring_table_cells(separator)
-    return (
-        bool(cells)
-        and len(cells) == len(authoring_table_cells(header))
-        and all(
-            _AUTHORING_TABLE_DELIMITER.fullmatch(separator[left:right].strip(" \t"))
-            for left, right in cells
-        )
-    )
-
-
 def authoring_inline_spans(
     span: list[tuple[int, str]],
 ) -> Iterator[list[tuple[int, int, str]]]:
@@ -7855,7 +7863,18 @@ def authoring_inline_spans(
     while row_index < len(span):
         _separator_line, separator = span[row_index]
         _header_line, header = span[row_index - 1]
-        if not authoring_table_delimiter(header, separator):
+        if "|" not in separator or "|" not in header:
+            row_index += 1
+            continue
+        delimiter_cells = authoring_table_cells(separator)
+        if (
+            not delimiter_cells
+            or len(delimiter_cells) != len(authoring_table_cells(header))
+            or not all(
+                _AUTHORING_TABLE_DELIMITER.fullmatch(separator[left:right].strip(" \t"))
+                for left, right in delimiter_cells
+            )
+        ):
             row_index += 1
             continue
         if row_index > 1:

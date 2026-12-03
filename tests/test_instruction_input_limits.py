@@ -460,6 +460,13 @@ def test_claude_contract_reads_original_import_source_once(
     ("source", "loaded", "line", "removed", "missing_heading"),
     [
         (
+            "---\r\nname: example\r\n---\r\n# Fixture\r\n@docs/a.md\r\n",
+            "\n\n\n# Fixture\r\n@docs/a.md\r\n",
+            5,
+            True,
+            False,
+        ),
+        (
             "---\r\nsample: body---\r\n# Fixture\r\n@docs/a.md\r\n",
             "\n\n# Fixture\r\n@docs/a.md\r\n",
             4,
