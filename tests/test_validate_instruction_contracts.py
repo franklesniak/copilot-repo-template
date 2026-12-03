@@ -17,7 +17,7 @@ from importlib import metadata, util
 from importlib.machinery import ModuleSpec
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import yaml  # type: ignore[import-untyped]
 
@@ -5751,7 +5751,7 @@ def test_policy_anchor_and_footnote_views_receive_one_bom_each(monkeypatch: Any)
 
     def record(rows: list[str], **options: Any) -> dict[int, str]:
         observed.extend(rows)
-        return original(rows, **options)
+        return cast("dict[int, str]", original(rows, **options))
 
     monkeypatch.setattr(core, "footnote_fence_rows", record)
     line = "\ufeff\ufeffAn orchard note."
@@ -10469,6 +10469,14 @@ def test_active_import_comment_tails_reject_restored_span_masking(
     assert report_row in result.stdout
     authoring_row = "CLAUDE.md:3:1: raw-html:"
     assert authoring_row in result.stdout
+
+    companion = text.replace("@FIELDMAP.md", "!FIELDMAP.md", 1)
+    _write_text(fixture, "CLAUDE.md", companion)
+    unmarked = _run_validator(fixture, "--mode", "upstream-template", script=mutant)
+    assert unmarked.returncode == 1, unmarked.stdout + unmarked.stderr
+    assert authoring_row in unmarked.stdout
+    assert report_row not in unmarked.stdout
+    _write_text(fixture, "CLAUDE.md", text)
 
     original = "return ClaudeImportLine(source=visible, visible=visible, literal=True)"
     replacement = "return ClaudeImportLine(source=visible, visible=visible, literal=False)"

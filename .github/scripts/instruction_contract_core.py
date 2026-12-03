@@ -4437,8 +4437,8 @@ def claude_inline_candidates(
                 pos = start = label[0]
         elif visible[pos] != source[pos]:
             yield from claude_loader_text_candidates(source, offsets, rows, start, pos)
-            if (closing := emphasis_pairs.get(pos)) is not None:
-                emphasis.append(closing)
+            if (emphasis_end := emphasis_pairs.get(pos)) is not None:
+                emphasis.append(emphasis_end)
                 budget.enter(depth + len(scopes) - 1 + len(emphasis))
             pos += 1
             start = pos
@@ -7213,13 +7213,17 @@ def validate_contracts(
         authoring_findings.extend(find_raw_html(contract.path, source))
         text = source.replace("\r\n", "\n").replace("\r", "\n")
         if contract.path.rsplit("/", 1)[-1] == "CLAUDE.md":
+
+            def report_import_limit(reason: str, path: str = contract.path) -> None:
+                report_warnings.append(
+                    f"{path!r}: {reason} Used the conservative Claude import scan."
+                )
+
             active_imports.extend(
                 active_claude_imports(
                     contract.path,
                     source,
-                    on_limit=lambda reason, path=contract.path: report_warnings.append(
-                        f"{path!r}: {reason} Used the conservative Claude import scan."
-                    ),
+                    on_limit=report_import_limit,
                 )
             )
         heading_text = phrase_text = ""
