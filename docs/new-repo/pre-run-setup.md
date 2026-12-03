@@ -25,7 +25,7 @@ Replace each double-braced placeholder with verified values or record that the i
 | Protected-file decisions and applicable grants | `{{PROTECTED_FILE_DECISIONS}}` |
 | Marker decisions and other recorded adoption state | `{{ADOPTION_STATE}}` |
 | Selected adoption journal path, if customized | `{{JOURNAL_PATH}}` |
-| Maintainer-retained question and grant record, on resume | `{{HANDOFF_RECORD}}` |
+| Maintainer-held adoption handoff record or offline reference (on resume) | `{{HANDOFF_RECORD}}` |
 | Prior read-only bootstrap proposal, if supplied | `{{BOOTSTRAP_PROPOSAL}}` |
 
 ## Set up the new repository
@@ -43,7 +43,7 @@ Replace each double-braced placeholder with verified values or record that the i
    Retain verified module and marker choices in the applicable adoption record. An absent first-adoption marker is expected. Record pending choices in the handoff and preserve any existing marker and selected journal. See the [first-adoption preflight checklist](../../GETTING_STARTED_NEW_REPO.md#first-adoption-preflight-checklist) for the durable state.
 
 4. **Commit the supplied inputs.** Commit the supplied specification and maintainer-owned checklist in the new repository before handoff. Include the settled inputs and pending manual work.
-5. **Start manual adoption or hand off to an agent.** For manual adoption, apply confirmed values to retained files within the granted scope. Keep existing template wording and structure unless the maintainer authorizes tailoring. Validate the files and links before committing adoption changes. For agent assistance, give the tailored prompt to an agent operating in the verified new repository. Launch it there. Its first response must inspect and report, then stop, even if all answers are supplied.
+5. **Start manual adoption or hand off to an agent.** For manual adoption, apply confirmed values to retained files within the granted scope. Keep existing template wording and structure unless the maintainer authorizes tailoring. Validate the files and links before committing adoption changes. For agent assistance, give the tailored prompt to an agent operating in the verified new repository. For file handoff, give its repository-relative path and use the filled Adoption inputs in that copy. If the named copy contains only placeholders, provide one completed Adoption inputs table separately. Launch it there. Its first response must inspect and report, then stop, even if all answers are supplied.
 
 ## Check the handoff
 
