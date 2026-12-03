@@ -1110,7 +1110,7 @@ def footnote_fence_rows(
             if kind != "list":
                 strict_positions.append(index)
         content = line[offset:]
-        paragraph = paragraph and matched == len(containers)
+        paragraph = paragraph and full and matched == len(containers)
         active = parse_fence_open_from_content(content, allow_arbitrary_indent=False)
         if active is not None:
             active_footnote = len(strict_positions) > len(quote_positions)

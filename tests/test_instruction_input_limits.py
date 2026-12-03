@@ -432,16 +432,29 @@ print("CLAUDE FRONTMATTER WORKLOADS COMPLETE")
     assert result.stdout.splitlines() == ["CLAUDE FRONTMATTER WORKLOADS COMPLETE"]
 
 
-def test_claude_import_scans_complete_at_the_input_limit(tmp_path: Path) -> None:
-    """Read an ordinary file at the byte limit and reach both import readers."""
+@pytest.mark.parametrize(
+    "paragraph",
+    [
+        (
+            "## Orchard notes\n\n"
+            "- Confirm the apple inventory.\n"
+            "- Record the verified total.\n\n"
+            "The [garden guide](docs/garden.md) has more detail.\n\n"
+        ),
+        (
+            "## Orchard records\n\n"
+            "- Review the seasonal inventory.\n"
+            "  - Count containers in the north bay.\n"
+            "    - Record the count in the journal.\n"
+            "      Keep the original record for comparison.\n\n"
+        ),
+    ],
+    ids=["flat", "nested"],
+)
+def test_claude_import_scans_complete_at_the_input_limit(tmp_path: Path, paragraph: str) -> None:
+    """Complete both import readers for ordinary files at the byte limit."""
     import instruction_contract_core as core
 
-    paragraph = (
-        "## Orchard notes\n\n"
-        "- Confirm the apple inventory.\n"
-        "- Record the verified total.\n\n"
-        "The [garden guide](docs/garden.md) has more detail.\n\n"
-    )
     target = "orchard-guide.md"
     suffix = f"See @{target} now.\n"
     repeats, padding = divmod(ACCEPTED_LIMIT - len(suffix), len(paragraph))

@@ -1269,6 +1269,13 @@ def test_footnote_example_fence_preserves_outer_column(
     assert policy.opaque_example_lines(lines) == ({2} if opens else set())
 
 
+@pytest.mark.parametrize("language", ["text", "yaml", "yml", ""])
+def test_supplemental_example_fence_keeps_existing_info_rule(language: str) -> None:
+    """Only non-YAML literal examples are opaque to the workflow example scan."""
+    lines = ["Note [^orchard].", "", f"[^orchard]: ~~~{language}", "    Orchard.", "    ~~~"]
+    assert policy.opaque_example_lines(lines) == ({2, 3, 4} if language == "text" else set())
+
+
 def test_footnote_example_fence_starts_in_existing_list() -> None:
     """A later opener and body use the same list and footnote prefix widths."""
     lines = [
