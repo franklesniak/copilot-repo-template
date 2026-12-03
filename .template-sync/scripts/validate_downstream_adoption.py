@@ -65,13 +65,14 @@ class InlineBlockFailure:
 
 @dataclass(frozen=True)
 class MarkdownLinkFailure:
-    """A retained Markdown file link to an excluded template-owned target."""
+    """An unreadable retained Markdown source or a link to an excluded target."""
 
     path: str
     line_number: int
     target: str
     target_path: str
     relation: validate_marker.PathRelation
+    source_read_error: str | None = None
 
 
 ProtectedGuideReferenceFinding = instruction_contract_core.ProtectedGuideReferenceFinding
@@ -563,6 +564,7 @@ def validate_retained_markdown_links(
                         requires_all=frozenset(),
                         requires_any=frozenset(),
                     ),
+                    source_read_error=error_summary,
                 )
             )
             continue
@@ -861,6 +863,13 @@ def build_report(
         local_overrides,
     )
     for link_failure in markdown_link_failures:
+        if link_failure.source_read_error is not None:
+            failures.append(
+                f"Retained Markdown source read failed: {link_failure.path}: "
+                f"{link_failure.source_read_error}"
+            )
+            continue
+
         failures.append(
             "Retained Markdown relative link targets excluded module(s): "
             f"{link_failure.path}:{link_failure.line_number}: {link_failure.target} -> "
