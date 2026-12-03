@@ -6,12 +6,18 @@ import importlib
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
+from dataclasses import replace
+from importlib import import_module
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml  # type: ignore[import-untyped]
 
 from tests._pytest_compat import pytest
+
+if TYPE_CHECKING:
+    from pytest import CaptureFixture, MonkeyPatch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT_PATH = REPO_ROOT / ".template-sync" / "scripts" / "validate_downstream_adoption.py"
@@ -611,6 +617,108 @@ def test_retained_markdown_relative_link_to_excluded_module_is_reported(
     assert "README.md:3: templates/json/example.json -> templates/json/example.json" in (
         result.stdout
     )
+
+
+@pytest.mark.parametrize("check_report", (False, True), ids=("record", "report"))
+def test_retained_markdown_source_read_failure(
+    tmp_path: Path,
+    monkeypatch: MonkeyPatch,
+    capsys: CaptureFixture[str],
+    check_report: bool,
+) -> None:
+    """Classify a source read failure separately and continue collecting real links."""
+    _write_common_downstream_repo(
+        tmp_path,
+        readme_text="# Downstream\n\nSee [JSON starter](templates/json/example.json).\n",
+    )
+    manifest = _manifest()
+    manifest["template_manifest"]["path_mappings"].append(
+        {"pattern": "CODE_OF_CONDUCT.md", "requires_all": ["baseline"]}
+    )
+    _write_yaml(tmp_path, ".template-sync/manifest.yml", manifest)
+    _write_text(tmp_path, "CODE_OF_CONDUCT.md", "# Code of Conduct\n")
+    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
+    validator = import_module("validate_downstream_adoption")
+    _, mappings = validator.load_validated_manifest_context(
+        tmp_path, tmp_path / ".template-sync/manifest.yml", MANIFEST_SCHEMA_PATH
+    )
+    sources = ("CODE_OF_CONDUCT.md", "README.md")
+    modules = set(PARTIAL_MODULES)
+    baseline = validator.validate_retained_markdown_links(tmp_path, sources, mappings, modules, ())
+    assert [failure.path for failure in baseline] == ["README.md"]
+
+    read_targets: Callable[[Path], tuple[tuple[int, str], ...]] = (
+        validator.markdown_link_targets_outside_fences
+    )
+
+    def read_markdown_source(path: Path) -> tuple[tuple[int, str], ...]:
+        """Fail only the selected retained source read."""
+        if path == tmp_path / "CODE_OF_CONDUCT.md":
+            raise PermissionError(13, "Permission denied", "C:/private-example/source.md")
+        return read_targets(path)
+
+    monkeypatch.setattr(validator, "markdown_link_targets_outside_fences", read_markdown_source)
+
+    if not check_report:
+        read_failure, link_failure = validator.validate_retained_markdown_links(
+            tmp_path, sources, mappings, modules, ()
+        )
+        assert read_failure.source_read_error == "PermissionError: Permission denied"
+        assert (read_failure.path, read_failure.line_number, read_failure.target) == (
+            "CODE_OF_CONDUCT.md",
+            0,
+            "<unreadable>",
+        )
+        assert read_failure.target_path == (
+            "Unable to read retained Markdown file: PermissionError: Permission denied"
+        )
+        assert link_failure.path == "README.md"
+        assert link_failure.source_read_error is None
+        return
+
+    assert validator.main(["--repo-root", str(tmp_path), "--require-marker"]) == 1
+    output = capsys.readouterr().out
+    failures = _section_entries(output, "Failures")
+    read_entry = "Retained Markdown source read failed: CODE_OF_CONDUCT.md: PermissionError: Permission denied"
+    assert {entry for entry in failures if "CODE_OF_CONDUCT.md" in entry} == {read_entry}
+    assert "C:/private-example/source.md" not in output
+    assert any(
+        entry.startswith("Retained Markdown relative link targets excluded module(s): ")
+        and "README.md:3: templates/json/example.json -> templates/json/example.json" in entry
+        for entry in failures
+    )
+
+
+def test_markdown_link_target_sentinel_is_still_a_link(
+    tmp_path: Path,
+    monkeypatch: MonkeyPatch,
+    capsys: CaptureFixture[str],
+) -> None:
+    """A link target that matches the legacy sentinel remains a link."""
+    _write_common_downstream_repo(
+        tmp_path,
+        readme_text="# Downstream\n\nSee [JSON starter](templates/json/example.json).\n",
+    )
+    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
+    validator = import_module("validate_downstream_adoption")
+    validate_links = validator.validate_retained_markdown_links
+
+    def replace_target(*args: Any) -> tuple[Any, ...]:
+        """Change one genuine link's display target without altering its category."""
+        (link_failure,) = validate_links(*args)
+        assert link_failure.source_read_error is None
+        return (replace(link_failure, target="<unreadable>"),)
+
+    monkeypatch.setattr(validator, "validate_retained_markdown_links", replace_target)
+
+    assert validator.main(["--repo-root", str(tmp_path), "--require-marker"]) == 1
+    failures = _section_entries(capsys.readouterr().out, "Failures")
+    assert any(
+        entry.startswith("Retained Markdown relative link targets excluded module(s): ")
+        and "README.md:3: <unreadable> -> templates/json/example.json" in entry
+        for entry in failures
+    )
+    assert not any(entry.startswith("Retained Markdown source read failed:") for entry in failures)
 
 
 def test_blockquote_fence_closure_keeps_later_markdown_link_live(
