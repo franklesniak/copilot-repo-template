@@ -432,7 +432,10 @@ def test_multiline_link_destinations_have_independent_fixed_oracles(
 def restore_raw_link_candidate_scanner(source: str) -> str:
     """Restore pre-code-context bracket enumeration in an isolated mutant only."""
     candidate_start = source.index("def markdown_link_candidates(")
-    guard = "    raw_labels, closes = markdown_delimiter_pairs(text)\n"
+    guard = (
+        "    raw_labels, closes = markdown_delimiter_pairs("
+        "text, overdeep_parentheses=overdeep_parentheses)\n"
+    )
     assert source.count(guard) == 1
     raw_candidates = """def raw_link_candidates(text, starts, whitespace):
     labels, closes = markdown_delimiter_pairs(text)
