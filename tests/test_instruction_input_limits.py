@@ -349,13 +349,15 @@ def test_claude_frontmatter_language_differential() -> None:
         "\U0001f9e9",
     )
     cases = 0
+    matches = 0
     for length in range(7):
         for symbols in product(alphabet, repeat=length):
             source = "---" + "".join(symbols)
             reference = oracle.match(source)
             assert claude_frontmatter_end(source) == (reference.end() if reference else None)
             cases += 1
-    assert cases == 3_257_437
+            matches += int(reference is not None)
+    assert (cases, matches) == (3_257_437, 612)
 
     rng = Random(919922)
     controls = (*alphabet, "", "--", "---", "value", "\u2007", "\u2029")
@@ -371,7 +373,7 @@ def test_claude_frontmatter_language_differential() -> None:
         loaded = prepare_claude_import_source(source)
         assert loaded.frontmatter_end == (reference.end() if reference else None), repr(source)
         matches += int(reference is not None)
-    assert matches > 5_000
+    assert matches == 9_898
 
 
 def test_claude_frontmatter_match_runs_once_on_unchanged_input(monkeypatch: Any) -> None:
