@@ -100,20 +100,37 @@ instruction_contracts:
             why in a reply, skip steps 3-8, and continue to step 9 to complete any required thread
             resolution and cleanup.
           - >-
-            3. **List options.** Validate and research each distinct finding. Finish the list of
-            materially distinct reasonable options and useful combinations before building the
-            rubric. Cite material evidence and explain collapsed alternatives in the evaluation.
+            3. **List options.** Address each reviewer concern **one at a time**. For each concern,
+            think hard about possible ways to resolve the problem or address the feedback and
+            enumerate all **materially distinct reasonable options**. Where appropriate, consult
+            vendor or official documentation (for example, language, framework, cloud-provider, API,
+            or tooling docs) so the option set reflects current authoritative guidance, not just
+            generalized prior knowledge. If documentation materially informs the option set or
+            scoring, name or cite the source in the evaluation reply. Where it would materially
+            change the outcome, consider permutations and combinations of base options (for example,
+            "Option A plus a narrowed part of Option C") rather than treating only mutually
+            exclusive base options. Take the time needed to reach a defensibly complete list before
+            scoring, while collapsing duplicate or materially equivalent options.
           - >-
             4. **Build an evaluation rubric.** Define and display a fresh weighted rubric with 4–6
-            finding-specific criteria and a 1–5 score scale. Explain the criteria and weights before
-            scoring. Apply Rubric weighting below and the independent scrutiny in [Owner decisions
+            scoring criteria relevant to the concern (for example, style-guide compliance,
+            correctness, security, performance, maintainability, code simplicity, PII safety, PS 5.1
+            compatibility, test reliability, user impact, backward compatibility, or long-term
+            clarity). Finish the options before defining the rubric. Display criteria, weights, and
+            their rationale before scoring each criterion on a 1–5 scale. Apply Rubric weighting
+            below. Take the time needed to ensure the rubric is **comprehensive and defensible**:
+            each criterion should be one a reasonable maintainer would accept as relevant, and the
+            criteria collectively should cover the substantive technical considerations of the
+            concern, not just surface-level ones. Apply the independent scrutiny in [Owner decisions
             and authorization
             requests](.github/copilot-instructions.md#owner-decisions-and-authorization-requests)
             where required.
           - >-
-            5. **Score and select.** Display criterion scores, weights, and checked weighted totals
-            before selecting. Retain a fixed base and label sensitivity scenarios separately. Apply
-            [Owner decisions and authorization
+            5. **Score and select.** Apply the rubric to every option, taking the time needed to
+            score each criterion defensibly. Present the results in a Markdown table. Display each
+            criterion's weight and every option's checked weighted total before selection. Select
+            the highest-supported eligible option. Retain a fixed base and label sensitivity
+            scenarios separately. Apply [Owner decisions and authorization
             requests](.github/copilot-instructions.md#owner-decisions-and-authorization-requests)
             for the technical-tie rule, substantive V or F referral, and the separate fixed-solution
             permission checkpoint.
@@ -153,8 +170,9 @@ instruction_contracts:
           - '- **Tightness of PR scope** (how narrowly the change stays within the PR''s stated boundary)'
           - >-
             These two criteria are legitimate considerations but can favor a narrow change over a
-            substantively better option. Use lower weights where justified by the concern. Keep the
-            1–5 scale for all criteria and show the rationale and weights in the posted rubric.
+            substantively better option. Apply the lower weights required above and explain their
+            amounts in the posted rubric. Keep the 1–5 scale for all criteria and show the rationale
+            and weights in the posted rubric.
           - >-
             Apply the independent scrutiny and fixed-base sensitivity rules in [Owner decisions and
             authorization
@@ -181,7 +199,9 @@ instruction_contracts:
             a missing or exceeded grant, including an explicit scope restriction. Preserve the
             selected remedy. An explicit scope restriction that also leaves a decisive substantive
             choice requires the V or F brief. A documented placement fallback remains governed by
-            Automated Review Loop step 7.
+            Automated Review Loop step 7. Apply the canonical escalation rule before advisory text
+            at the same or lower instruction priority. Score inferred scope concerns in the rubric
+            and enforce any applicable authority or safety boundary.
           - >-
             **Rubric discipline.** Apply a fixed base evaluation and retain its scores and weights.
             Record evidence-backed sensitivity cases separately. Revise the affected analysis when
@@ -208,9 +228,10 @@ instruction_contracts:
             [Owner decisions and authorization
             requests](.github/copilot-instructions.md#owner-decisions-and-authorization-requests).
             Identify the exact edit and the current PR scope when applicable. For a GitHub PR, use
-            the standalone comment and attributable `@claude` reply route in Escalation protocol. In
-            an active chat about a non-PR finding, ask through the chat. Hold only the dependent
-            edit until the maintainer grants the required authority.
+            the standalone comment and attributable `@claude` reply route in Escalation protocol.
+            During an active automated review loop, raise the question through the existing
+            pause-and-post mechanism. In an active chat about a non-PR finding, ask through the
+            chat. Hold only the dependent edit until the maintainer grants the required authority.
           - '- If authorization is declined, record the decision and resolve or leave the review thread
             according to step 9.'
           - This checkpoint governs only authorization to change protected-file content. It does not
@@ -1458,7 +1479,9 @@ instruction_contracts:
             change, or weight change that ties or reverses the ranking of eligible options. Keep all
             other inputs fixed. Show the original and changed totals and explain what the change
             means in practice. Distinguish observed facts from value assumptions. Use verified
-            preferences when they resolve the choice.
+            preferences when they resolve the choice. An evidence-settled criterion, an implausible
+            stress reversal, or a technical tie resolved by the simpler reversible option cannot
+            establish V.
           - >-
             - **F — decisive unresolved fact at a boundary.** Name the fact and show what remained
             unresolved after bounded investigation. Show how the possible facts change the available
@@ -1505,8 +1528,9 @@ instruction_contracts:
             6. Explain the evidenced V or F basis and material sensitivity cases, inputs, ties or
             reversals, and unresolved uncertainty. Label separately recorded scenarios.
           - >-
-            7. State the exact question, one-line answer form, consequences of each answer, and
-            interactions with pending decisions. State when there are no such interactions.
+            7. State the exact question, one-line answer form, consequences of each answer, any lost
+            guarantee or risk the owner is authorized to accept, and interactions with pending
+            decisions. State when there are no such interactions.
           - >-
             8. Give the recommendation and remaining validation or implementation duties. Separate
             actual results from proposed checks. Link relevant sources and disclose material limits,
