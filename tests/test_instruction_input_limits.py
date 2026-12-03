@@ -432,6 +432,34 @@ print("CLAUDE FRONTMATTER WORKLOADS COMPLETE")
     assert result.stdout.splitlines() == ["CLAUDE FRONTMATTER WORKLOADS COMPLETE"]
 
 
+def test_claude_import_scans_complete_at_the_input_limit(tmp_path: Path) -> None:
+    """Read an ordinary file at the byte limit and reach both import readers."""
+    import instruction_contract_core as core
+
+    paragraph = (
+        "## Orchard notes\n\n"
+        "- Confirm the apple inventory.\n"
+        "- Record the verified total.\n\n"
+        "The [garden guide](docs/garden.md) has more detail.\n\n"
+    )
+    target = "orchard-guide.md"
+    suffix = f"See @{target} now.\n"
+    repeats, padding = divmod(ACCEPTED_LIMIT - len(suffix), len(paragraph))
+    filler = ("Orchard " * (padding // 8 + 1))[:padding]
+    source = (paragraph * repeats + filler + suffix).encode("utf-8")
+    assert len(source) == ACCEPTED_LIMIT
+    path = tmp_path / "CLAUDE.md"
+    path.write_bytes(source)
+
+    loaded = read_repository_text(
+        path, tmp_path, maximum_bytes=ACCEPTED_LIMIT, preserve_newlines=True
+    )
+    expected = ((repeats * paragraph.count("\n") + 1, target),)
+    assert core.claude_port_imports(loaded) == expected
+    combined = core.active_claude_imports("CLAUDE.md", loaded)
+    assert tuple((entry.line, entry.target) for entry in combined) == expected
+
+
 def test_claude_frontmatter_work_guard_rejects_uncapped_backtracking() -> None:
     """Restore the repeated search with an equivalent regex and require a reached timeout."""
     program = r"""

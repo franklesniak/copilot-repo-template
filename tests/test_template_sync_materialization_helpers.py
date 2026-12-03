@@ -552,6 +552,15 @@ def test_footnote_fence_preserves_its_internal_blank_rows(header: str) -> None:
     )
 
 
+def test_tabbed_list_fence_preserves_internal_blank_rows() -> None:
+    """Normal list fences preserve sample bytes and permit outside blank-line cleanup."""
+    from template_sync_materialization_helpers import apply_blank_line_hygiene
+
+    text = "- \t~~~text\n    Orchard.\n\n\n\n    ~~~\n\n\n\nA path.\n"
+    expected = text.replace("    ~~~\n\n\n\nA path.", "    ~~~\n\nA path.")
+    assert apply_blank_line_hygiene(text, max_consecutive_blank_lines=1) == expected
+
+
 def test_marker_reader_preserves_raw_document_rows(monkeypatch: Any) -> None:
     """The marker reader passes physical line endings and document fence state through."""
     import template_sync_materialization_helpers as helpers

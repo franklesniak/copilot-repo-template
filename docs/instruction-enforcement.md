@@ -59,9 +59,11 @@ Before comparing a destination with a catalog path, the checker decodes Markdown
 
 The validator reads each applicable cataloged `CLAUDE.md` as strict UTF-8 and checks its active import references without opening the referenced files. The inclusive 1 MiB input limit counts bytes before decoding. A larger file fails validation before parsing.
 
-The legacy pass retains its findings and their original target spelling. A second pass models the selected Claude Code 2.1.268 Markdown traversal using Marked 15.0.6 rules with GFM disabled. It adds findings only on lines with no legacy report. Reports give one-based original source lines without columns. CRLF advances one line and a bare CR does not advance the reported line. Removing recognized frontmatter from the second pass's view preserves the original LF count.
+The legacy pass retains its findings and their original target spelling. A second pass models the Markdown traversal measured in Claude Code 2.1.268. Marked 15.0.6 with GFM disabled matched the selected loader on the tested inputs. The historical comparison used Marked 15.0.3.
 
-The second pass permits at most 64 nested levels and 16,777,216 weighted work units per file across block and inline traversal. Source lengths used in work charges count UTF-16 units. At either limit the pass scans every original physical line with the established source-line candidate and command rules. This fallback can report references inside literal examples and can miss loader-only candidates that depend on Markdown token boundaries.
+The second pass adds findings only on lines with no legacy report. Recheck a line after fixing its legacy findings to see any remaining loader-only targets. Reports give one-based original source lines without columns. CRLF advances one line and a bare CR does not advance the reported line. Recognized frontmatter is removed from the second pass's view while preserving the original LF count. The legacy pass still reads those original rows. Corrected legacy parsing and the additional loader pass can surface findings in files that previously passed validation.
+
+The second pass permits at most 64 nested levels and 16,777,216 weighted work units per file across block and inline traversal. Charges measure UTF-16 source units, indexed spans, or operations, depending on the traversal step. At either limit the fallback looks for import candidates on each original LF-delimited row. It applies the same target and exact-command filter as the second pass without interpreting Markdown structure or removing frontmatter. The fallback can report references inside literal examples and can miss loader-only candidates that depend on Markdown token boundaries.
 
 ## Local exceptions and migration
 

@@ -38,6 +38,7 @@ from instruction_contract_support import (
     line_body,
     lines_outside_markdown_fences,
     markdown_lines,
+    markdown_source_content,
     markdown_thematic_suffix,
     normalize_repository_path,
     parse_fence_close_from_content,
@@ -986,7 +987,8 @@ def policy_code_span_ends(
             or re.match(
                 r"^(?: {4}| *\t| {0,3}(?:>|#{1,6}(?:[ \t]|$)|<!--|[-+*] |[0-9]+[.)] ))", line
             )
-            or parse_markdown_fence_open(line, MARKDOWN_FENCE_CONTEXT) is not None
+            or parse_markdown_fence_open(expand_markdown_tabs(line), MARKDOWN_FENCE_CONTEXT)
+            is not None
             or policy_html_block_end(line, paragraph_can_continue=True) is not None
             or POLICY_HTML_AMBIGUOUS_START.match(line) is not None
         ):
@@ -1052,7 +1054,7 @@ def policy_inline_block_boundary(line: str, previous: str) -> bool:
         or starts_policy_list(line)
         or is_policy_thematic_break(line)
         or re.match(r"^ {0,3}(?:>|<!--|=+[ \t]*$|\[\^[^\] \t]+\]:)", line) is not None
-        or parse_markdown_fence_open(line, MARKDOWN_FENCE_CONTEXT) is not None
+        or parse_markdown_fence_open(expand_markdown_tabs(line), MARKDOWN_FENCE_CONTEXT) is not None
         or policy_html_block_end(line, paragraph_can_continue=True) is not None
         or POLICY_HTML_AMBIGUOUS_START.match(line) is not None
         or policy_table_interrupts_inline(line, previous)
@@ -1088,7 +1090,9 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
     """
     lines = markdown_lines(text.removeprefix("\ufeff") if anchor_view else text)
     frontmatter_end = leading_policy_frontmatter_end(lines)
-    footnotes = set(footnote_fence_rows(lines, markdown_document=True))
+    # The anchor view and the supplemental scan each consume their own BOM.
+    physical = markdown_lines(text) if anchor_view and text.startswith("\ufeff") else lines
+    footnotes = set(footnote_fence_rows(physical, markdown_document=True))
     span_ends = policy_code_span_ends(lines, footnotes)
     inline_closers, list_comment_closers = (
         policy_inline_comment_closers(lines) if anchor_view else ([], [])
@@ -1128,8 +1132,9 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                 active_html_end = None
             emit(row)
             continue
+        expanded = expand_markdown_tabs(line)
         if active_fence is not None:
-            content = active_fence_content(line, active_fence)
+            content = active_fence_content(expanded, active_fence)
             if content is not None:
                 if comment_kind == "list-inline" and "-->" in line:
                     comment_kind = None
@@ -1138,6 +1143,7 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                     fence_character=active_fence.character,
                     minimum_length=active_fence.length,
                     allow_arbitrary_indent=active_fence.allow_arbitrary_indent,
+                    source_line=line,
                 ):
                     active_fence = None
                 emit(row)
@@ -1166,7 +1172,7 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                         continue
                 emit(row)
                 continue
-            active_fence = parse_markdown_fence_open(line, MARKDOWN_FENCE_CONTEXT)
+            active_fence = parse_markdown_fence_open(expanded, MARKDOWN_FENCE_CONTEXT)
             if active_fence is not None:
                 if "-->" in line:
                     comment_kind = None
@@ -1182,7 +1188,6 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                 # These starts differ between CommonMark 0.31.2 and GFM 0.29.
                 # Keep document-level uncertainty visible even outside a section.
                 emit(row, POLICY_HTML_AMBIGUITY_PREFIX + line, mark="ambiguous_html")
-            expanded = expand_markdown_tabs(line)
             indent = len(expanded) - len(expanded.lstrip(" "))
             quote_depth, quote_offset = consume_blockquote_prefix(expanded)
             quote_content = expanded[quote_offset:]
@@ -1221,7 +1226,7 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                 or consume_blockquote_prefix(line)[0] > 0
                 or re.match(r"^ {0,3}<!--", line) is not None
                 or html_end is not None
-                or parse_markdown_fence_open(line, MARKDOWN_FENCE_CONTEXT) is not None
+                or parse_markdown_fence_open(expanded, MARKDOWN_FENCE_CONTEXT) is not None
             )
             if line.strip(" \t") and list_content_indent is not None:
                 if indent >= list_content_indent and (
@@ -1230,7 +1235,7 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                     or consume_blockquote_prefix(line)[0]
                     or re.match(r"^ {0,3}<!--", line)
                     or html_end is not None
-                    or parse_markdown_fence_open(line, MARKDOWN_FENCE_CONTEXT) is not None
+                    or parse_markdown_fence_open(expanded, MARKDOWN_FENCE_CONTEXT) is not None
                 ):
                     emit(row, "[unsupported nested policy] " + line, mark="unsupported")
                     continue
@@ -1265,7 +1270,7 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                     quoted_paragraph_depth = 0
                     emit(row, "[unsupported list code] " + line, mark="unsupported")
                     continue
-            active_fence = parse_markdown_fence_open(line, MARKDOWN_FENCE_CONTEXT)
+            active_fence = parse_markdown_fence_open(expanded, MARKDOWN_FENCE_CONTEXT)
             if active_fence is not None:
                 quoted_paragraph_can_continue = False
                 emit(row)
@@ -1491,7 +1496,8 @@ def fill_plain_phrase_run(run: list[PolicySourceRow], output: list[str]) -> None
             or any(character in value for character in "<[]|")
             or re.match(r"^(?: {4}| *\t)", row.source)
             or re.match(r"^(?: {4}| *\t| {0,3}>)", value)
-            or parse_markdown_fence_open(value, MARKDOWN_FENCE_CONTEXT) is not None
+            or parse_markdown_fence_open(expand_markdown_tabs(value), MARKDOWN_FENCE_CONTEXT)
+            is not None
         ):
             return
         if is_policy_thematic_break(value) or (
@@ -3965,8 +3971,9 @@ def markdown_indented_code_lines(
             active_fence = None
             paragraph_active = False
             continue
+        line = expand_markdown_tabs(raw_line)
         if active_fence is not None:
-            fence_content = active_fence_content(raw_line, active_fence)
+            fence_content = active_fence_content(line, active_fence)
             if fence_content is not None:
                 code_lines.add(line_number)
                 if parse_fence_close_from_content(
@@ -3974,13 +3981,13 @@ def markdown_indented_code_lines(
                     fence_character=active_fence.character,
                     minimum_length=active_fence.length,
                     allow_arbitrary_indent=active_fence.allow_arbitrary_indent,
+                    source_line=raw_line,
                 ):
                     active_fence = None
                 paragraph_active = False
                 continue
             active_fence = None
-        opened_fence = parse_markdown_fence_open(raw_line, MARKDOWN_FENCE_CONTEXT)
-        line = expand_markdown_tabs(raw_line)
+        opened_fence = parse_markdown_fence_open(line, MARKDOWN_FENCE_CONTEXT)
         offset = 0
         matched = 0
         space_end = 0
@@ -4171,16 +4178,6 @@ def markdown_link_spans(
     return markdown_live_link_spans(
         text, fence_context, code_lines, content_columns=content_columns
     )
-
-
-def markdown_source_content(line: str, column: int) -> str:
-    """Remove structural columns while preserving raw content and partial tabs."""
-    offset = 0
-    consumed = 0
-    while offset < len(line) and (consumed < column or line[offset] in " \t"):
-        consumed += 4 - consumed % 4 if line[offset] == "\t" else 1
-        offset += 1
-    return " " * max(0, consumed - column) + line[offset:]
 
 
 def markdown_live_link_spans(

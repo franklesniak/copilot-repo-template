@@ -690,6 +690,10 @@ def markdown_lines(text: str, *, keepends: bool = False) -> list[str]:
     return lines
 
 
+def _markdown_tab_width(column: int) -> int:
+    return 4 - column % 4
+
+
 def expand_markdown_tabs(line: str) -> str:
     """Expand a physical Markdown row using cmark-gfm's UTF-8 tab columns."""
     if "\t" not in line:
@@ -701,11 +705,23 @@ def expand_markdown_tabs(line: str) -> str:
         # The renderer feeds NUL as U+FFFD. Account for that width while
         # preserving the exact physical source in the returned row.
         column += len(field.replace("\0", "\ufffd").encode("utf-8", errors="surrogatepass"))
-        padding = 4 - column % 4
+        padding = _markdown_tab_width(column)
         expanded.extend((field, " " * padding))
         column += padding
     expanded.append(fields[-1])
     return "".join(expanded)
+
+
+def markdown_source_content(line: str, column: int, *, expand_remaining_indent: bool = True) -> str:
+    """Remove an ASCII container margin and preserve the original content."""
+    offset = 0
+    consumed = 0
+    while offset < len(line) and (
+        consumed < column or (expand_remaining_indent and line[offset] in " \t")
+    ):
+        consumed += _markdown_tab_width(consumed) if line[offset] == "\t" else 1
+        offset += 1
+    return " " * max(0, consumed - column) + line[offset:]
 
 
 def consume_blockquote_prefix(
@@ -779,8 +795,13 @@ def parse_fence_close_from_content(
     fence_character: str,
     minimum_length: int,
     allow_arbitrary_indent: bool,
+    source_line: str | None = None,
 ) -> bool:
-    """Return whether Markdown content closes the active fenced-code block."""
+    """Check a structural margin and the closer's original terminal whitespace."""
+    if source_line is not None:
+        terminal = source_line[len(source_line.rstrip(" \t")) :]
+        if "\t" in terminal:
+            content = content.rstrip(" ") + terminal
     leading_spaces = len(content) - len(content.lstrip(" "))
     if not allow_arbitrary_indent and leading_spaces > 3:
         return False
@@ -1057,6 +1078,7 @@ def footnote_fence_rows(
                 fence_character=character,
                 minimum_length=length,
                 allow_arbitrary_indent=False,
+                source_line=line_body(raw),
             ):
                 active = None
             continue
@@ -1127,8 +1149,8 @@ def markdown_line_states(
     """Classify fenced-code and live rows while retaining original text.
 
     Pass markdown_document=True for a whole Markdown document. The supplemental
-    footnote scan then ignores leading metadata and the initial BOM. The ordinary
-    fence reader retains its existing behavior.
+    footnote scan then ignores leading metadata and the initial BOM. Ordinary
+    Markdown fence decisions use UTF-8 tab columns in either document mode.
     """
     states: list[MarkdownLineState] = []
     active_fence: MarkdownFence | None = None
@@ -1154,6 +1176,7 @@ def markdown_line_states(
                     fence_character=active_fence.character,
                     minimum_length=active_fence.length,
                     allow_arbitrary_indent=active_fence.allow_arbitrary_indent,
+                    source_line=line_body(raw_line) if is_markdown else None,
                 )
                 states.append(
                     MarkdownLineState(
