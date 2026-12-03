@@ -44,6 +44,24 @@ TESTS = {
         ],
     },
     "tests/test_instruction_rendered_reference.py": {
+        "test_authoring_destination_depth_matches_native_grammar": [
+            "inline-32",
+            "inline-33",
+            "reference-32",
+            "reference-33",
+        ],
+        "test_authoring_block_boundaries_match_native_grammar": [
+            "bare-bullet",
+            "invalid-delimiter",
+            "framed-table",
+            "quote-table",
+            "list-table",
+            "lazy-underline",
+            "partial-quote",
+            "explicit-quote",
+            "adjacent-note",
+            "thematic",
+        ],
         "test_rendered_fallback_uses_projected_metadata_and_original_body": [
             "lf-dash",
             "lf-dot",

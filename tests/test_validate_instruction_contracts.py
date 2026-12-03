@@ -1731,11 +1731,11 @@ def test_authoring_inline_spans_follow_block_boundaries(
     )
 
 
-@pytest.mark.parametrize("delimiter", ["- | -", "-- | :--:", "--- | ---"])
+@pytest.mark.parametrize("delimiter", ["| - | - |", "-- | :--:", "--- | ---"])
 def test_authoring_table_delimiter_keeps_cell_scopes(
     rendered_source_core: Any, delimiter: str
 ) -> None:
-    """Keep table cells separate when a short delimiter resembles a list."""
+    """Keep table cells separate for accepted short and long delimiters."""
     core = rendered_source_core
     source = f"Plot | Count\n{delimiter}\nOak | Cedar\n"
     columns: dict[int, int] = {}

@@ -136,6 +136,143 @@ def test_rendered_html_pinned_builder_accepts_exact_fragment_limit(
     observe_reference("case_verified")
 
 
+@pytest.mark.parametrize(
+    ("rows", "kind", "expected"),
+    [
+        pytest.param(
+            ("Plot | Count", "- | -", "Oak | Cedar"),
+            "list",
+            (("Plot | Count",), ("| -", "Oak | Cedar")),
+            id="bare-bullet",
+        ),
+        pytest.param(
+            ("Plot | Count", "- | x", "Oak | Cedar"),
+            "list",
+            (("Plot | Count",), ("| x", "Oak | Cedar")),
+            id="invalid-delimiter",
+        ),
+        pytest.param(
+            ("Plot | Count", "| - | - |", "Oak | Cedar"),
+            "table",
+            (("Plot",), ("Count",), ("Oak",), ("Cedar",)),
+            id="framed-table",
+        ),
+        pytest.param(
+            ("> Plot | Count", "> | - | - |", "> Oak | Cedar"),
+            "table",
+            (("Plot",), ("Count",), ("Oak",), ("Cedar",)),
+            id="quote-table",
+        ),
+        pytest.param(
+            ("- Plot | Count", "  | - | - |", "  Oak | Cedar"),
+            "table",
+            (("Plot",), ("Count",), ("Oak",), ("Cedar",)),
+            id="list-table",
+        ),
+        pytest.param(
+            ("> Orchard", "===", "Field notes"),
+            "block_quote",
+            (("Orchard", "===", "Field notes"),),
+            id="lazy-underline",
+        ),
+        pytest.param(
+            (">> Orchard", "> Field notes"),
+            "block_quote",
+            (("Orchard", "Field notes"),),
+            id="partial-quote",
+        ),
+        pytest.param(
+            ("> Orchard", "> > Field notes"),
+            "block_quote",
+            (("Orchard",), ("Field notes",)),
+            id="explicit-quote",
+        ),
+        pytest.param(
+            ("Orchard [^a].", "[^a]: Field notes."),
+            "footnote_definition",
+            (("Orchard [^a].",), ("Field notes.",)),
+            id="adjacent-note",
+        ),
+        pytest.param(
+            ("- Orchard", "***", "Field notes"),
+            "thematic_break",
+            (("Orchard",), ("***",), ("Field notes",)),
+            id="thematic",
+        ),
+    ],
+)
+def test_authoring_block_boundaries_match_native_grammar(
+    core: Any, rows: tuple[str, ...], kind: str, expected: tuple[tuple[str, ...], ...]
+) -> None:
+    """Correlate ordinary authoring spans with the actual pinned GFM block parser."""
+    support = core.support
+    runtime = installed_reference_runtime(support, support.load_rendered_phrase_runtime)
+    source = "\n".join((*rows, ""))
+    raw = source.encode()
+    observe_reference("native_parse", bytes=len(raw))
+    with support.open_rendered_native_tree(
+        runtime, support.RenderedNativeTreeAccess(runtime), raw
+    ) as tree:
+        native_kinds = {node.kind for node in tree.nodes}
+    assert kind in native_kinds
+    if kind == "list":
+        assert "table" not in native_kinds
+
+    columns: dict[int, int] = {}
+    boundaries: dict[int, str] = {}
+    hidden = core.markdown_indented_code_lines(
+        source, content_columns=columns, authoring_blocks=[], authoring_boundaries=boundaries
+    )
+    spans = core.markdown_live_link_spans(
+        source,
+        core.MARKDOWN_FENCE_CONTEXT,
+        hidden,
+        content_columns=columns,
+        authoring_boundaries=boundaries,
+    )
+    assert (
+        tuple(
+            tuple(text.strip() for _row, _offset, text in part)
+            for span in spans
+            for part in core.authoring_inline_spans(span)
+        )
+        == expected
+    )
+    observe_reference("case_verified", native_kind=kind)
+
+
+@pytest.mark.parametrize("depth", [32, 33])
+@pytest.mark.parametrize("form", ["inline", "reference"])
+def test_authoring_destination_depth_matches_native_grammar(
+    core: Any, form: str, depth: int
+) -> None:
+    """Retain literal destinations beyond the native nesting limit in both forms."""
+    support = core.support
+    runtime = installed_reference_runtime(support, support.load_rendered_phrase_runtime)
+    target = "orchard" + "(" * depth + "notes" + ")" * depth
+    if form == "reference":
+        definition = f"[Orchard]: {target}"
+        source = f"{definition}\n\nRead [Orchard].\n"
+        spans = [[(1, definition)]]
+        candidate = bool(core.markdown_reference_definition_ends(spans, verify_labels=True))
+        legacy = core.markdown_reference_definition_ends(spans)
+    else:
+        source = f"[Orchard]({target})"
+        candidate = bool(
+            core.markdown_link_candidates(source, [0], [len(source)], authoring_tokens=[])
+        )
+        legacy = core.markdown_link_candidates(source, [0], [len(source)])
+    raw = source.encode()
+    observe_reference("native_parse", bytes=len(raw))
+    with support.open_rendered_native_tree(
+        runtime, support.RenderedNativeTreeAccess(runtime), raw
+    ) as tree:
+        native = any(node.kind == "link" for node in tree.nodes)
+    assert native is candidate is (depth == 32)
+    assert legacy
+    observe_reference("case_verified", has_link=native)
+
+
 def expected_authoring_locations(example: Example) -> list[tuple[int, int, str]]:
     """Map explicitly selected fixture tags to one-based original text positions."""
     source = example.source.removeprefix("\ufeff")
