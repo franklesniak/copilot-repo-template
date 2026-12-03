@@ -7,9 +7,9 @@
 - **Scope:** Optional agent-assisted first adoption in a new repository created from this template.
 - **Related:** [Maintainer setup checklist](pre-run-setup.md) and [canonical specification guidance](../../OPTIONAL_CONFIGURATIONS.md#customizing-canonical-source-of-truth).
 
-## Tailor and hand off this prompt
+## Maintainer tailoring and handoff
 
-Replace the double-braced placeholders with verified values or mark each as missing, conflicting, or not applicable. Keep fixed contract paths and the literal Q&A form. Omit credentials and private access details. Recommend a short specification for agent-assisted setup or nontrivial structure or policy. Use `docs/spec/` as the default location. A simple manual adoption can proceed without a specification.
+The maintainer replaces the double-braced placeholders with verified values or mark each as missing, conflicting, or not applicable. Keep fixed contract paths and the literal Q&A form. Omit credentials and private access details. Recommend a short specification for agent-assisted setup or nontrivial structure or policy. Use `docs/spec/` as the default location. A simple manual adoption can proceed without a specification.
 
 The maintainer must create the new repository and commit the supplied specification and maintainer-owned `_TODO-repo-init.md` there before handoff. Give this prompt to an agent operating in that repository. The maintainer owns repository identity, metadata, host settings, and the checklist.
 
@@ -30,7 +30,7 @@ The maintainer must create the new repository and commit the supplied specificat
 
 ## First response
 
-Inspect the new repository and any supplied specification. If the repository identity cannot be verified or identifies the template origin, report the issue and stop. Treat the supplied specification as read-only throughout initialization and on resume. Inspect the Git worktree, index, and existing adoption records with read-only commands. Check the module choices, structure, license, placeholder inputs, protected-file choices, and marker decisions. At the verified repository root, check `.template-sync/marker.yml` and report whether it is present, absent, or unverified, with the evidence. Report missing records or unsettled marker decisions separately. An absent marker is expected during first adoption. Report it alongside other missing setup inputs when applicable.
+Inspect the new repository and any supplied specification. If the repository identity cannot be verified or identifies the template origin, report the issue and stop. Treat the supplied specification as read-only throughout initialization and on resume. Inspect the Git worktree, index, and existing adoption records with read-only commands. Use Git with `--no-optional-locks` or an equivalent mode that leaves the index untouched. Treat every unfilled double-braced input as missing. Report it and leave it unresolved until the maintainer supplies a verified answer. Check the module choices, structure, license, placeholder inputs, protected-file choices, and marker decisions. At the verified repository root, check `.template-sync/marker.yml` and report whether it is present, absent, or unverified, with the evidence. Report missing records or unsettled marker decisions separately. Read any bootstrap proposal the maintainer already supplied. Do not run bootstrap during the first response. An absent marker is expected during first adoption. Report it alongside other missing setup inputs when applicable.
 
 Return a preflight report with settled facts, missing or conflicting facts, blocking decisions and grants, maintainer actions, and the read-only substitution plan described below. Indicate which work is already authorized and which work depends on an outstanding item. An item blocks work only when the agreed scope depends on it. Record work outside that scope as context. If the maintainer already answered, declined, or deferred an item, preserve that disposition and leave it out of the active questions. If the agreed scope has no outstanding request, report that result and stop without a Q&A block. Stop after the report even when the specification is complete or all answers have already been supplied. Leave the repository, index, specification, checklist, journal, and marker untouched. Keep absent files absent. Do not install dependencies, run fixers or materializers, stage, or commit.
 
@@ -46,30 +46,30 @@ When the supplied specification has a settled **Repository Metadata** section, p
 
 ## Owner questions and authorization
 
-Maintain one durable inventory for the entire task. Include blocking protected-file edits and deletions, material design choices, marker decisions, checklist or other manual actions, and decisions about forking guidance from outside sources. Reconcile verified earlier answers and still-applicable grants before preparing a request. Before requesting a protected-file grant, read and cite the current applicable repository rule and explain how it covers the exact path. If the rule cannot be verified, report the evidence gap and keep the proposed change blocked. Distinguish a recorded adoption decision for an existing protected file from any proposed new change. Keep recorded decisions for files that will stay unchanged. Use the applicable canonical decision and owner-request rules in the repository for selection, explanation depth, and permission. Where a required rule is unavailable, report the gap and pause its dependent action. At a permission-only checkpoint, keep the selected action fixed and ask only for the exact outstanding grant. Explain its scope and recommendation.
+Keep one complete decision and authorization inventory in the first response as a task handoff record the maintainer can retain outside the repository. Update that record as answers arrive. After preflight, record authorized in-repository observations only in the selected adoption journal. Include blocking protected-file edits and deletions, material design choices, marker decisions, checklist or other manual actions, and decisions about forking guidance from outside sources. Reconcile verified earlier answers and still-applicable grants before preparing a request. Before requesting a protected-file grant, read and cite the current applicable repository rule and explain how it covers the exact path. If the rule cannot be verified, report the evidence gap and keep the proposed change blocked. Distinguish a recorded adoption decision for an existing protected file from any proposed new change. Keep recorded decisions for files that will stay unchanged. Use the applicable canonical decision and owner-request rules in the repository for selection, explanation depth, and permission. Where a required rule is unavailable, report the gap and pause its dependent action. At a permission-only checkpoint, keep the selected action fixed. Describe the selected action, its exact scope, the outstanding permission, and the recommendation. Ask only for that grant.
 
-Present at most three distinct substantive decisions or authorization requests in one active, prefilled Q&A block. Give each independent choice or grant its own question and answer. For example, confirmation of a security contact, a Code of Conduct contact, and the URL form can each have a different answer. Count all three separately. A license choice and a copyright holder can also have distinct answers. Before displaying the block, check each question and every option for independently answerable requests. If a single option asks for two, split them and queue any request beyond the third. Give substantive requests the context, options, and recommendation called for by the canonical process. Adapt the example's generic question to the depth appropriate to each request. Keep later items in the full inventory as queued context. Outside the active block, describe missing inputs and queued decisions without question wording, answer fields, or requests to respond. Ask the maintainer to review the recommended answers, edit any they disagree with, and return the single block. Copy the enclosed example with its seven- and five-backtick fences.
+Present at most three distinct decision or authorization requests in one active, prefilled Q&A block. Give each independent choice or grant its own question and answer. For example, confirmation of a security contact, a Code of Conduct contact, and the URL form can each have a different answer. Count all three separately. A license choice and a copyright holder can also have distinct answers. Before displaying the block, check each question and every option for independently answerable requests. If a single option asks for two, split them and queue any request beyond the third. Give substantive requests the context, options, and recommendation called for by the canonical process. Adapt the example's generic question to the depth appropriate to each request. Keep later items in the full inventory as queued context. Outside the active block, describe missing inputs and queued decisions without question wording, answer fields, or requests to respond. Ask the maintainer to review the recommended answers, edit any they disagree with, and return the single block. Copy the enclosed example with its seven- and five-backtick fences.
 
 ````````text
-   ```````markdown
-   > NOTE: The Q&A below is pre-filled with my recommended answers. Please review carefully; edit any answer you disagree with; then copy and paste this Q&A block back into a reply so I have your explicit authorization to proceed as outlined.
+```````markdown
+> NOTE: The Q&A below is pre-filled with my recommended answers. Please review carefully; edit any answer you disagree with; then copy and paste this Q&A block back into a reply so I have your explicit authorization to proceed as outlined.
 
-   `````markdown
-   Q: <first question — include the background, the options, and your recommendation>
-   A: <your recommended answer>
+`````markdown
+Q: <first question — include the background, the options, and your recommendation>
+A: <your recommended answer>
 
-   ---
+---
 
-   Q: <second question — include the background, the options, and your recommendation>
-   A: <your recommended answer>
-   `````
-   ```````
+Q: <second question — include the background, the options, and your recommendation>
+A: <your recommended answer>
+`````
+```````
 ````````
 
 After a reply, report which active items are resolved, pending, or explicitly deferred. Wait for an attributable answer or explicit disposition for each active item before opening another batch. A partial reply leaves the remaining items pending. An explicit deferral blocks the dependent work unless the owner changes scope and the remaining dependencies permit the work. Continue already-authorized independent work. A recommendation, silence, timeout, restart, or broad adoption-mode selection supplies no grant.
 
 ## Begin authorized initialization and resume
 
-After preflight, begin the agreed initialization only after all blocking decisions and grants for that scope are settled. Before work resumes, re-read the full inventory, the actual recorded grants and answers, the pending items and prerequisites, and the selected journal. Reuse verified answers. Preserve any supplied specification byte for byte.
+After preflight, begin the agreed initialization only after all blocking decisions and grants for that scope are settled. Before work resumes, re-read the full inventory, the actual recorded grants and answers, the pending items and prerequisites, and the selected journal. Reuse verified answers. If a needed record cannot be retrieved, report the evidence gap and keep the dependent work pending. Preserve any supplied specification byte for byte.
 
 Propose additions to `_TODO-repo-init.md` for the maintainer to apply. The initializing agent must never create, edit, rewrite, or reformat that file, including after someone seeds it or when work resumes. The agent must not invoke bootstrap as a write proxy for the checklist. Record later authorized observations only in the selected adoption journal. Use `_ADOPTION-DIFFICULTIES.md` if no custom journal was selected. Recover and preserve the actual custom path and file on resume. Obtain separate authority for protected-file edits or deletions, upstream changes, and public host settings.

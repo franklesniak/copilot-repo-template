@@ -31,11 +31,18 @@ Replace each double-braced placeholder with verified values or record that the i
 1. **Plan the adoption.** Recommend a short specification for agent-assisted initialization or a nontrivial structure or policy. Use it to tailor this checklist and the [initialization prompt](agent-init-prompt.md). Use `docs/spec/` as the default specification location. A simple manual adoption may proceed without one. Keep the supplied specification read-only throughout initialization, including on resume.
 2. **Create the repository.** The maintainer creates the new repository from this template and verifies its host and identity. For a settled **Repository Metadata** section, set the description and topics from the specification. Ask for missing or conflicting values before setting them. The maintainer owns repository identity, metadata, and host settings.
 3. **Place and commit the inputs.** In the new repository, place the optional specification and prepare the maintainer-owned `_TODO-repo-init.md` with settled answers and pending manual work. Use the manual setup below or authorize the separate bootstrap action to seed the missing checklist. Commit the supplied inputs in the new repository before handing off the tailored prompt there.
-4. **Choose the adoption route.** For manual adoption, continue from the [first-adoption preflight checklist](../../GETTING_STARTED_NEW_REPO.md#first-adoption-preflight-checklist). For agent assistance, give the tailored prompt to an agent operating in the new repository. Its first response must inspect and report, then stop, even if all answers are supplied.
+4. **Choose the adoption route.** For manual adoption, use the manual sequence below. For agent assistance, give the tailored prompt to an agent operating in the verified new repository. Do not launch it in the template origin. Its first response must inspect and report, then stop, even if all answers are supplied.
 
 ## Prepare first-adoption state
 
-For manual setup, the maintainer creates and updates `_TODO-repo-init.md`. Record settled values, evidence for confirmed deferrals, and unresolved decisions. Keep the selected journal and marker decisions distinct from the checklist. Use the [preflight checklist](../../GETTING_STARTED_NEW_REPO.md#first-adoption-preflight-checklist) for the manual steps and durable adoption state. A missing first-adoption marker is expected before it is created by an authorized action.
+For manual setup, the maintainer follows these steps.
+
+1. Inspect the new repository for its current identity, branch, license, retained modules, and live placeholders. Inspect retained package and community files and reuse recorded answers.
+2. Create and update the maintainer-owned `_TODO-repo-init.md`. Record settled values and evidence, confirmed deferrals, and unresolved decisions. When a needed contact, policy, or setting is unresolved, ask before finalizing that file. Leave excluded files and didactic examples alone.
+3. Record the retained module and applicable marker choices separately from the checklist. An absent first-adoption marker is expected until an authorized action creates it. Preserve an existing marker and the selected journal.
+4. Apply confirmed values to retained files within the granted scope. Keep existing template wording and structure unless the maintainer authorizes tailoring. Validate the resulting files and links before committing first-adoption changes.
+
+The [first-adoption preflight checklist](../../GETTING_STARTED_NEW_REPO.md#first-adoption-preflight-checklist) gives the full durable-state reference.
 
 Where the bootstrap is retained, the maintainer or a separately authorized bootstrap action can run `.template-sync/scripts/bootstrap_first_adoption.py`. Its default is read-only and proposes the initial checklist, adoption difficulty log, optional draft marker, and checks. Review that proposal before deciding whether to write.
 
