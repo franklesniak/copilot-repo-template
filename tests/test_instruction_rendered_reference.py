@@ -750,7 +750,8 @@ def test_claude_rendered_phrase_miss_requires_selected_native_view(
     """Bypassing only the selected renderer changes only its required-phrase result."""
     source = "---\u00a0\n\n[garden notes](garden.md)\n\nCut ---\n\n## Stable\n"
     (tmp_path / "CLAUDE.md").write_bytes(source.encode("utf-8"))
-    contracts = (core.InstructionContract("CLAUDE.md", (), ("## Stable",), (PHRASE,)),)
+    sibling = "## Required sibling"
+    contracts = (core.InstructionContract("CLAUDE.md", (), ("## Stable", sibling), (PHRASE,)),)
     native_runtime = core.support.load_rendered_phrase_runtime
     monkeypatch.setattr(
         core.support,
@@ -769,7 +770,8 @@ def test_claude_rendered_phrase_miss_requires_selected_native_view(
 
     observed = validate()
     assert [(item.anchor_type, item.anchor) for item in observed.missing_anchors] == [
-        ("phrase", PHRASE)
+        ("heading", sibling),
+        ("phrase", PHRASE),
     ]
     assert not observed.rendered_phrase_diagnostics
 
@@ -794,10 +796,69 @@ def test_claude_rendered_phrase_miss_requires_selected_native_view(
 
     monkeypatch.setattr(core, "match_claude_rendered_phrases", original_view_only)
     bypassed = validate()
-    assert not bypassed.has_failures
+    assert bypassed.has_failures
+    assert [(item.anchor_type, item.anchor) for item in bypassed.missing_anchors] == [
+        ("heading", sibling)
+    ]
     assert bypassed.warnings == observed.warnings
     assert bypassed.raw_html_findings == observed.raw_html_findings
     assert bypassed.applied_waivers == observed.applied_waivers
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "AssertionError",
+        "AttributeError",
+        "MemoryError",
+        "RuntimeError",
+        "TypeError",
+        "ValueError",
+        "node-limit",
+        "byte-limit",
+        "no-budget",
+    ],
+)
+def test_original_nested_reference_fragment_failure_is_local(
+    core: Any, monkeypatch: Any, fault: str
+) -> None:
+    """A failed fragment cannot contribute proof and its work is charged once."""
+    runtime = installed_reference_runtime(core.support, core.support.load_rendered_phrase_runtime)
+    fragment = "<p>Garden <em>notes</em>.</p>"
+    projection_calls: list[int] = []
+    parser_calls: list[int] = []
+
+    def project(*_args: Any) -> tuple[str, int, dict[int, Any]]:
+        projection_calls.append(1)
+        return fragment, 0, {}
+
+    production_parse = core.support.parse_rendered_html_fragment
+
+    def parse(parser: Any, source: str, *, maximum_nodes: int) -> Any:
+        parser_calls.append(maximum_nodes)
+        assert source == fragment
+        if fault == "node-limit":
+            return production_parse(parser, source, maximum_nodes=1)
+        failure = {
+            "AssertionError": AssertionError,
+            "AttributeError": AttributeError,
+            "MemoryError": MemoryError,
+            "RuntimeError": RuntimeError,
+            "TypeError": TypeError,
+            "ValueError": ValueError,
+        }[fault]
+        raise failure("Injected fixture failure")
+
+    monkeypatch.setattr(core, "project_original_nested_anchors", project)
+    monkeypatch.setattr(core.support, "parse_rendered_html_fragment", parse)
+    budget = {"no-budget": 0, "byte-limit": len(fragment) - 1}.get(fault, len(fragment))
+    proof, cost = core.prove_original_nested_reference_visibility(
+        runtime, None, 1, {2}, {}, remaining_bytes=budget
+    )
+    assert proof is None
+    assert cost == (0 if fault == "no-budget" else len(fragment))
+    assert len(projection_calls) == int(fault != "no-budget")
+    assert len(parser_calls) == int(fault not in {"no-budget", "byte-limit"})
 
 
 @pytest.mark.parametrize("has_visible_reference", [False, True])

@@ -415,13 +415,16 @@ def test_valid_standalone_exception_preserves_independent_authoring_failure(
     assert ("AGENTS.md:4:1: raw-html:" in result.stdout) is authoring_error
 
 
-@pytest.mark.parametrize("absent", [False, True])
+@pytest.mark.parametrize("source_kind", ["plain", "bom", "absent"])
 def test_standalone_claude_exception_binds_to_single_decoded_source(
-    tmp_path: Path, absent: bool
+    tmp_path: Path, source_kind: str
 ) -> None:
     """Require the exact source already validated, with the existing newline normalization."""
     document = profile(tmp_path)
     text = "---\na: Garden notes.\n---\n\nOther content.\n"
+    absent = source_kind == "absent"
+    if source_kind == "bom":
+        text = "\ufeff" + text
     if not absent:
         (tmp_path / "CLAUDE.md").write_bytes(text.replace("\n", "\r\n").encode("utf-8"))
     anchor = "file:absent" if absent else "Garden notes."
