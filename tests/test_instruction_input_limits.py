@@ -537,6 +537,25 @@ def test_claude_import_scans_complete_at_the_input_limit(tmp_path: Path, paragra
     assert tuple((entry.line, entry.target) for entry in combined) == expected
 
 
+def test_claude_import_scans_an_in_budget_prose_paragraph(tmp_path: Path) -> None:
+    """Exercise inline work for one large ordinary block without taking the fallback."""
+    import instruction_contract_core as core
+
+    sentence = "The orchard opens early and closes before dark. "
+    reference = " Read @orchard-map.md for the office schedule.\n"
+    size = 512 * 1024
+    prose = (sentence * (size // len(sentence) + 1))[: size - len(reference)] + reference
+    path = tmp_path / "CLAUDE.md"
+    path.write_bytes(prose.encode("utf-8"))
+    assert path.stat().st_size == size
+    source = read_repository_text(path, tmp_path, maximum_bytes=ACCEPTED_LIMIT)
+    warnings: list[str] = []
+    assert core.claude_port_imports_or_fallback(source, on_limit=warnings.append) == (
+        (1, "orchard-map.md"),
+    )
+    assert warnings == []
+
+
 def test_claude_frontmatter_work_guard_rejects_uncapped_backtracking() -> None:
     """Restore the repeated search with an equivalent regex and require a reached timeout."""
     program = r"""
