@@ -3029,6 +3029,42 @@ def test_template_root_default_reports_observed_source_without_stamping(
 
 
 @pytest.mark.parametrize(
+    ("reason", "displayed"),
+    [
+        ("Source status is unavailable.", "Source status is unavailable."),
+        (
+            "Source status:\tunknown\nSee the local diagnostics.",
+            "'Source status:\\tunknown\\nSee the local diagnostics.'",
+        ),
+    ],
+)
+def test_source_review_reason_stays_on_a_single_printable_line(
+    tmp_path: Path, capsys: Any, reason: str, displayed: str
+) -> None:
+    """Keep source diagnostics readable in both local preview sections."""
+    state = importlib.import_module("source_review_state")
+    observed = state.ReviewObservation(
+        tmp_path / "source", tmp_path / "adopter", SOURCE_REPO, None, None, FULL_SHA, reason, None
+    )
+    lines = state.report_source_review(observed, None, write=False, completed=True)
+    assert f"  Source cannot be stamped: {displayed}" in lines
+    assert all(line.isprintable() for line in lines)
+
+    summary = materializer.SourceSummary(
+        target_root=str(observed.adopter_root),
+        template_root=str(observed.source_root),
+        source_mode="template-root",
+        observed_source_sha=FULL_SHA,
+        source_not_stampable_reason=reason,
+        source_cross_check_note=reason,
+    )
+    materializer.print_source_summary(summary)
+    output = capsys.readouterr().out.splitlines()
+    assert f"  - source commit: observed {FULL_SHA}; not stampable ({displayed})" in output
+    assert f"  - source cross-check note: {displayed}" in output
+
+
+@pytest.mark.parametrize(
     ("source_kind", "assertion"),
     [("clean", "stamp"), ("dirty", "explicit"), ("non-git", "explicit")],
 )

@@ -389,6 +389,11 @@ def publish_state(
             pass
 
 
+def format_source_diagnostic(detail: str) -> str:
+    """Keep source diagnostics printable and on a single line."""
+    return detail if detail.isprintable() else repr(detail)
+
+
 def report_source_review(
     observed: ReviewObservation,
     directory: Path | None,
@@ -415,9 +420,13 @@ def report_source_review(
     if observed.assertion_source is not None:
         lines.append(f"  Assertion source: {observed.assertion_source}")
     if observed.observed_head is not None:
-        lines.append(f"  Observed candidate HEAD: {observed.observed_head}")
+        lines.append(
+            f"  Observed candidate HEAD: {format_source_diagnostic(observed.observed_head)}"
+        )
     if observed.unstamped_reason is not None:
-        lines.append(f"  Source cannot be stamped: {observed.unstamped_reason}")
+        lines.append(
+            f"  Source cannot be stamped: {format_source_diagnostic(observed.unstamped_reason)}"
+        )
     if directory is None:
         status = (
             "incomplete; no state directory selected"

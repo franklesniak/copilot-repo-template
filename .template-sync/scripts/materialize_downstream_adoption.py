@@ -23,7 +23,11 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from instruction_profile_migration import render_instruction_profile  # noqa: E402
-from source_review_state import ReviewObservation, report_source_review  # noqa: E402
+from source_review_state import (  # noqa: E402
+    ReviewObservation,
+    format_source_diagnostic,
+    report_source_review,
+)
 from template_sync_materialization_helpers import (  # noqa: E402
     DEFAULT_MANIFEST_PATH,
     DEFAULT_MANIFEST_SCHEMA_PATH,
@@ -1883,7 +1887,8 @@ def apply_reviewed_source_assertion(
         if trusted_source_sha is None:
             reason = summary.source_not_stampable_reason or "no trusted source SHA is available"
             raise MaterializationError(
-                f"--stamp-resolved-source-as-reviewed requires a trusted source SHA; {reason}."
+                "--stamp-resolved-source-as-reviewed requires a trusted source SHA; "
+                f"{format_source_diagnostic(reason)}."
             )
         decisions = decisions_with_reviewed_commit(decisions, trusted_source_sha)
         summary.reviewed_commit_source = "--stamp-resolved-source-as-reviewed"
@@ -3197,27 +3202,28 @@ def print_source_summary(source: SourceSummary | None) -> None:
         if source.source_worktree_root is not None:
             print(f"  - source worktree root: {source.source_worktree_root}")
         if source.observed_source_sha is not None:
+            observed_sha = format_source_diagnostic(source.observed_source_sha)
             if source.resolved_source_sha is not None:
                 print(
                     "  - source commit: "
-                    f"observed {source.observed_source_sha}; accepted for reviewed-state "
+                    f"observed {observed_sha}; accepted for reviewed-state "
                     "assertion"
                 )
             elif source.source_not_stampable_reason is not None:
                 print(
                     "  - source commit: "
-                    f"observed {source.observed_source_sha}; not stampable "
-                    f"({source.source_not_stampable_reason})"
+                    f"observed {observed_sha}; not stampable "
+                    f"({format_source_diagnostic(source.source_not_stampable_reason)})"
                 )
             else:
                 print(
                     "  - source commit: "
-                    f"observed {source.observed_source_sha}; not accepted as "
+                    f"observed {observed_sha}; not accepted as "
                     "reviewed state"
                 )
         else:
             reason = source.source_not_stampable_reason or "not discovered"
-            print(f"  - source commit: not stampable ({reason})")
+            print(f"  - source commit: not stampable ({format_source_diagnostic(reason)})")
     else:
         print(f"  - resolved source SHA: {source.resolved_source_sha or '(not resolved)'}")
     if source.accepted_reviewed_commit is None:
@@ -3234,7 +3240,9 @@ def print_source_summary(source: SourceSummary | None) -> None:
             f"{source.accepted_reviewed_commit} ({reviewed_source})"
         )
     if source.source_cross_check_note is not None:
-        print(f"  - source cross-check note: {source.source_cross_check_note}")
+        print(
+            f"  - source cross-check note: {format_source_diagnostic(source.source_cross_check_note)}"
+        )
     print(f"  - source repository: {source.source_repository or '(not used)'}")
     print(f"  - temporary checkout path: {source.temporary_checkout_path or '(not used)'}")
     print(f"  - cleanup status: {source.cleanup_status}")
