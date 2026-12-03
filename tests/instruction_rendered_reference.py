@@ -255,16 +255,23 @@ class ReferenceRecorder:
             session.exitstatus = 1
 
 
-def repository_revision() -> str:
-    """Identify the committed parent of the files hashed in this root."""
-    result = subprocess.run(
-        ["git", "rev-parse", "HEAD"],
+def repository_identity() -> tuple[str, str, bool]:
+    """Identify the commit, committed tree, and working-tree state."""
+    revision = subprocess.run(
+        ["git", "rev-parse", "HEAD", "HEAD^{tree}"],
         cwd=ROOT,
         check=True,
         capture_output=True,
         text=True,
     )
-    return result.stdout.strip()
+    commit, tree = revision.stdout.splitlines()
+    status = subprocess.run(
+        ["git", "status", "--porcelain"],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+    )
+    return commit, tree, bool(status.stdout)
 
 
 def main() -> int:
@@ -285,10 +292,18 @@ def main() -> int:
         MANIFEST,
         Path(__file__).resolve().relative_to(ROOT).as_posix(),
     )
+    commit, tree, dirty = repository_identity()
     evidence = {
-        "checkout": repository_revision(),
+        "checkout": commit,
+        "tree": tree,
+        "dirty": dirty,
         "python": sys.version,
         "platform": platform.platform(),
+        "terminal": {
+            "stdin_is_tty": sys.stdin.isatty(),
+            "stdout_is_tty": sys.stdout.isatty(),
+            "stderr_is_tty": sys.stderr.isatty(),
+        },
         "command": [
             sys.executable,
             "-m",

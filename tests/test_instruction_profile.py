@@ -253,6 +253,45 @@ def test_required_phrase_mode_report_uses_only_the_canonical_profile(tmp_path: P
     assert ".github/instruction-profile.yml" in missing.stderr
 
 
+@pytest.mark.parametrize("marker", [False, True], ids=["standalone", "marker"])
+@pytest.mark.parametrize(
+    "value",
+    [None, True, 42, ["rendered"], {"mode": "rendered"}, "", " rendered ", "Rendered", "unknown"],
+)
+def test_required_phrase_mode_rejects_invalid_profile_values(
+    tmp_path: Path, marker: bool, value: object
+) -> None:
+    """Reject an invalid mode before optional package or contract selection."""
+    document = profile(tmp_path)
+    if marker:
+        document = {"version": 1, "mode": "marker", "context": "upstream-template"}
+    document["required_phrase_mode"] = value
+    write(tmp_path, ".github/instruction-profile.yml", yaml.safe_dump(document))
+
+    result = run(tmp_path, "--print-required-phrase-mode")
+
+    assert result.returncode == 1 and not result.stdout
+    assert "required_phrase_mode" in result.stderr
+
+
+def test_required_phrase_mode_ignores_environment_and_rejects_catalog_selection(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Only the checked profile selects a mode."""
+    profile(tmp_path)
+    monkeypatch.setenv("REQUIRED_PHRASE_MODE", "rendered")
+    monkeypatch.setenv("INSTRUCTION_REQUIRED_PHRASE_MODE", "rendered")
+    result = run(tmp_path, "--print-required-phrase-mode")
+    assert (result.returncode, result.stdout, result.stderr) == (0, "structural\n", "")
+
+    catalog = tmp_path / ".github/instruction-contracts.yml"
+    with catalog.open("a", encoding="utf-8", newline="\n") as document:
+        document.write("required_phrase_mode: rendered\n")
+    result = run(tmp_path)
+    assert result.returncode == 1 and not result.stdout
+    assert "required_phrase_mode" in result.stderr
+
+
 def test_upstream_profile_rejects_competing_marker_in_active_routes(tmp_path: Path) -> None:
     """The common dispatcher, mode probe and marker hooks reject the same conflict."""
     profile(tmp_path)
