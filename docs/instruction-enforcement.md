@@ -129,7 +129,7 @@ python -m tests.instruction_rendered_reference --evidence ../rendered-reference-
 
 The suite checks the test definitions, actual collection, and each required test's setup, call, teardown, and recorded evidence. It fails if a required case is missing or skipped. Evidence includes the checked revision and file digests, parser identities, executed command, platform, and outcomes. The dependency-free tests run separately from this command.
 
-The recorder observes registered contexts that reach its helper. Pre-registration and unobserved lookups are outside its evidence. A cached lookup records cache state at the time of access. The child controls record their own reached attempts with child process identities. The parent records the invocation and observed exit and output. Preserve this attribution when comparing runs, and keep platform or hosted coverage pending until observed.
+The evidence records the Git commit, committed tree, whether the checkout was dirty, and which standard streams were attached to a terminal. The recorder observes registered contexts that reach its helper. Pre-registration and unobserved lookups are outside its evidence. A cached lookup records cache state at the time of access. The child controls record their own reached attempts with child process identities. The parent records the invocation and observed exit and output. Preserve this attribution when comparing runs, and keep platform or hosted coverage pending until observed.
 
 ## Local exceptions and migration
 

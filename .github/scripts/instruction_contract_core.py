@@ -103,12 +103,17 @@ POLICY_HTML_LITERAL_START = re.compile(
 POLICY_HTML_LITERAL_END = re.compile(r"</(?:pre|script|style|textarea)>", re.IGNORECASE | re.ASCII)
 
 
-POLICY_HTML_BLOCK_START = re.compile(
+_HTML_BLOCK_START_PREFIX = (
     r"^ {0,3}</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|"
     r"colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|"
     r"frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|"
-    r"noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|"
-    r"thead|title|tr|track|ul)(?=[ \t>]|/>|$)",
+    r"noframes|ol|optgroup|option|p|param|"
+)
+_HTML_BLOCK_START_SUFFIX = (
+    r"|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=[ \t>]|/>|$)"
+)
+POLICY_HTML_BLOCK_START = re.compile(
+    _HTML_BLOCK_START_PREFIX + "search" + _HTML_BLOCK_START_SUFFIX,
     re.IGNORECASE | re.ASCII,
 )
 
@@ -5298,7 +5303,7 @@ def markdown_link_html_block_end(content: str, *, paragraph_active: bool) -> re.
 # The pinned renderer recognizes source as a block tag. The link inspector's
 # grammar retains a different tag inventory for existing callers.
 _AUTHORING_BLOCK_START = re.compile(
-    POLICY_HTML_BLOCK_START.pattern.replace("|search|", "|source|"),
+    _HTML_BLOCK_START_PREFIX + "source" + _HTML_BLOCK_START_SUFFIX,
     re.IGNORECASE | re.ASCII,
 )
 _AUTHORING_DELIMITED_BLOCKS = (
