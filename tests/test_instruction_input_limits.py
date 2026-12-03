@@ -78,7 +78,6 @@ def test_public_cli_warns_for_the_file_that_reaches_a_claude_limit(
 ) -> None:
     """Exercise advisory fallback and normal success in every public mode."""
     import instruction_contract_core as core
-    import validate_instruction_profile as profile_validator
 
     contracts = _contracts(required_headings=["# Required"])
     affected = "notes/CLAUDE.md"
@@ -88,6 +87,11 @@ def test_public_cli_warns_for_the_file_that_reaches_a_claude_limit(
     )
     arguments = ["--repo-root", str(tmp_path)]
     if mode == "standalone":
+        entry_script = SCRIPT_PATH.parents[2] / ".github/scripts/validate_instruction_profile.py"
+        if not entry_script.is_file():
+            pytest.skip("The standalone instruction-enforcement CLI is omitted in this profile.")
+        import validate_instruction_profile as profile_validator
+
         write_standalone_profile(tmp_path)
         _write_yaml(tmp_path, ".github/instruction-contracts.yml", contracts)
         entry_point = profile_validator.main
