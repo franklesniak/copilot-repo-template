@@ -9,7 +9,7 @@
 
 ## Tailor this checklist
 
-Replace each double-braced placeholder with verified values or record that the input is missing, conflicting, or not applicable. Keep fixed contract paths. Omit credentials and private access details. Keep this checklist available when setting up the new repository or handing it to an agent.
+Replace each double-braced placeholder with verified values or record that the input is missing, conflicting, or not applicable. Record the intended initialization work and explicit exclusions. Record the applicable grants separately. Keep fixed contract paths. Omit credentials and private access details. Keep this checklist available when setting up the new repository or handing it to an agent.
 
 | Input | Maintainer value |
 | --- | --- |
@@ -17,6 +17,7 @@ Replace each double-braced placeholder with verified values or record that the i
 | New repository host | `{{HOST}}` |
 | New repository identity | `{{REPOSITORY_IDENTITY}}` |
 | Specification and location, if supplied | `{{SPEC_PATH}}` |
+| Initialization scope and explicit exclusions | `{{INITIALIZATION_SCOPE}}` |
 | Desired project structure | `{{STRUCTURE_DECISIONS}}` |
 | Retained and excluded modules | `{{MODULE_DECISIONS}}` |
 | License selection | `{{LICENSE}}` |
@@ -31,7 +32,7 @@ Replace each double-braced placeholder with verified values or record that the i
 ## Set up the new repository
 
 1. **Plan the adoption.** Recommend a short specification for agent-assisted initialization or a nontrivial structure or policy. Use it to tailor this checklist and the [initialization prompt](agent-init-prompt.md). Use `docs/spec/` as the default specification location. A simple manual adoption may proceed without one. Keep the supplied specification read-only throughout initialization, including on resume.
-2. **Create the repository.** The maintainer creates the new repository from this template and verifies its host and identity. For a settled **Repository Metadata** section, set the description and topics from the specification. Ask for missing or conflicting values before setting them. The maintainer owns repository identity, metadata, and host settings.
+2. **Create the repository.** The maintainer creates the new repository from this template and verifies its host and identity. Supply that verified destination in the handoff and separately from any adoption record on resume. For a settled **Repository Metadata** section, set the description and topics from the specification. Ask for missing or conflicting values before setting them. The maintainer owns repository identity, metadata, and host settings.
 3. **Prepare the first-adoption state.** Place the optional specification in the new repository. Decide whether to prepare the checklist manually or to use the retained bootstrap. Keep the operator and the authorized writes explicit.
 
    - **Manual setup.** Inspect the new repository for its current identity, branch, license, retained modules, and live placeholders. Inspect retained package and community files and reuse recorded answers. The maintainer prepares `_TODO-repo-init.md` with settled values and evidence, confirmed deferrals, and unresolved decisions. Ask about missing contacts or policy before finalizing the checklist. Leave excluded files and didactic examples alone.
@@ -42,14 +43,14 @@ Replace each double-braced placeholder with verified values or record that the i
 
    Keep settled module choices, their evidence, deferrals and outstanding choices in the maintainer’s checklist. Track marker decisions and outstanding grants in the maintainer-held handoff record. An absent first-adoption marker is expected. Preserve any existing marker and selected journal.
 
-4. **Commit the supplied inputs.** Commit the supplied specification and maintainer-owned checklist in the new repository before handoff. Include the settled inputs and pending manual work.
+4. **Commit the supplied inputs.** Commit the supplied specification and maintainer-owned checklist in the new repository before handoff. Include the settled inputs and pending manual work. Record the handoff revision and any prepared journal or marker outside that commit so the first report preserves the starting state.
 5. **Start manual adoption or hand off to an agent.** For manual adoption, apply confirmed values to retained files within the granted scope. Keep existing template wording and structure unless the maintainer authorizes tailoring. Validate the files and links before committing adoption changes. For agent assistance, give the tailored prompt to an agent operating in the verified new repository. For file handoff, give the repository-relative path to the initialization prompt. Begin at its Adoption inputs heading and use that table when any values are filled. Supply a separate completed Adoption inputs table only when the named prompt contains just placeholders. The setup checklist’s table is for planning. Start the agent in the verified new repository. Its first response must inspect and report, then stop, even if all answers are supplied.
 
 ## Check the handoff
 
 The first agent response must distinguish settled facts, missing facts, and pending decisions and permissions. Its inventory records who owns each action and its current disposition. During that response the repository files and index remain unchanged. The agent must leave a missing checklist, journal, or marker absent, and must not install dependencies or start initialization. Later initialization depends on the decisions and grants for the agreed scope.
 
-Review one prefilled block of at most three distinct decision or authorization requests using the [prompt's owner question form](agent-init-prompt.md#owner-questions-and-authorization). Edit the recommended answers as needed and return attributable answers or explicit dispositions. A partial reply leaves other active items pending. For an authorization-only item, respond to the exact grant for the selected action. Keep the whole question inventory, attributable answers, grants and explicit dispositions in a durable maintainer-held record outside the repository. For the active batch, retain the exact independently reviewed request and its review evidence there or record references to the reviewed versions that the receiving agent can retrieve and verify offline. Approval of the wording alone does not grant the action. Use the original answer or approval source to verify each result. Reuse an existing durable task record when it holds those details. Supply the current record in the handoff record field when work resumes. Preserve unanswered items and put any verified custom journal in the journal path field.
+If the report contains a prefilled block, review its at most three distinct requests using the [prompt's owner question form](agent-init-prompt.md#owner-questions-and-authorization). If a required check prevents display, use the reported pending status to identify the affected work and what would release it. Edit the recommended answers as needed and return attributable answers or explicit dispositions. A partial reply leaves other active items pending. For an authorization-only item, respond to the exact grant for the selected action. Keep the whole question inventory, attributable answers, grants and explicit dispositions in a durable maintainer-held record outside the repository. For the active batch, retain the exact request and any applicable review evidence there or record references that the receiving agent can retrieve and verify offline. Approval of the wording alone does not grant the action. Use the original answer or approval source to verify each result. Reuse an existing durable task record when it holds those details. Supply the current record in the handoff record field when work resumes. Preserve unanswered items and put any verified custom journal in the journal path field.
 
 Review the [Repository Metadata handoff](agent-init-prompt.md#repository-metadata-handoff). Settle any missing or conflicting values before the agent proposes the checklist item. The maintainer owns any needed specification correction. The proposed item must quote the full description and every topic verbatim and cite the specification path and heading. Confirm the same meaning across host metadata, README wording, package metadata, and module-manifest metadata where retained. The maintainer applies the item and makes host changes.
 
