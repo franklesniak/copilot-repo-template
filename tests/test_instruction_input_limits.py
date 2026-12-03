@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from itertools import product
 from pathlib import Path
 from random import Random
@@ -523,10 +524,12 @@ def test_claude_contract_uses_exact_loader_view(
         reads.append(path)
         return read_instruction_file(root, path, preserve_newlines=preserve_newlines)
 
-    def record_imports(path: str, original: str) -> tuple[core.ActiveClaudeImport, ...]:
+    def record_imports(
+        path: str, original: str, *, on_limit: Callable[[str], None]
+    ) -> tuple[core.ActiveClaudeImport, ...]:
         assert path == "CLAUDE.md"
         import_observations.append(original)
-        return active_imports(path, original)
+        return active_imports(path, original, on_limit=on_limit)
 
     def record(observed_source: str) -> core.support.ClaudeImportSource:
         result = prepare_source(observed_source)
