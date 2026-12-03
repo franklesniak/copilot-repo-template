@@ -19,7 +19,7 @@ description: "Documentation standards:  contract-first, traceable, drift-resista
 
 > **Note:** The key words `MUST`, `MUST NOT`, `REQUIRED`, `SHALL`, `SHALL NOT`, `SHOULD`, `SHOULD NOT`, `RECOMMENDED`, `NOT RECOMMENDED`, `MAY`, and `OPTIONAL` have their [BCP 14](https://www.rfc-editor.org/info/bcp14/) meanings ([RFC 2119](https://www.rfc-editor.org/rfc/rfc2119) and [RFC 8174](https://www.rfc-editor.org/rfc/rfc8174)) in this document when, and only when, they appear in all capitals, as shown here. As a local application of [Examples](#examples), all-capitals keywords displayed within an exemplar in this file illustrate the wording under discussion and carry no requirement of this file.
 
-Clause 25 of [ISO/IEC Directives Part 2](https://www.iso.org/sites/directives/current/part2/index.xhtml) (2021 ninth edition) treats examples as illustrations that readers can omit and still use the document. It generally keeps requirements and other indispensable provisions outside examples. Its cited-text provision (§25.5) offers an analogue for illustrating wording that carries requirements in its original context. The [W3C Manual of Style](https://www.w3.org/guide/manual-of-style/#normative) treats examples as informative and allows an explanation when displayed requirement words lack their RFC meaning. The [OASIS Keyword Guidelines](https://www.oasis-open.org/policies-guidelines/keyword-guidelines/) distinguish informative text from operative keyword use. This guide's treatment of displayed keywords in its own exemplars is consistent with those principles.
+Clause 25 of [ISO/IEC Directives Part 2](https://www.iso.org/sites/directives/current/part2/index.xhtml) (2021 ninth edition) treats examples as illustrations that readers can omit and still use the document. It generally keeps requirements and other indispensable provisions outside examples. Its cited-text provision (§25.5) offers an analogue for illustrating wording that carries requirements in its original context. The [W3C Manual of Style](https://www.w3.org/guide/manual-of-style/#normative) treats examples as informative and allows an explanation when displayed requirement words lack their RFC meaning. The [OASIS Keyword Guidelines](https://www.oasis-open.org/policies-guidelines/keyword-guidelines/) distinguish informative text from operative keyword use. This guide applies that distinction by treating keywords displayed in its own exemplars as literal mentions. That treatment is consistent with the cited principles.
 
 ## Purpose and Scope
 
@@ -47,7 +47,7 @@ For this template's host modules, documentation **MUST** keep GitHub as the prim
 
 - **Contract-first:** State behavior precisely.  Prefer normative language:  **MUST**, **SHOULD**, **MAY**, **MUST NOT**, **SHOULD NOT**.
 - **Deterministic and explicit:** Avoid vague words like "simple," "fast," "robust," "soon," "etc." Replace with measurable claims or concrete boundaries.
-- **Traceable:** Authors MUST connect related requirements, design decisions, and implementation details through stable identifiers and links across the documentation. For example, an identified design decision can link to the requirement it addresses and the module that implements it. This duty governs connections across documents. The separate `SHOULD` rules govern assigning an individual requirement identifier, citing applicable requirement identifiers in a design, and including a traceability note for a high-priority requirement.
+- **Traceable:** When the documentation describes related requirements, design decisions, or implementation details, authors MUST connect the related items through stable identifiers and links. A design decision can link to the requirement's stable section anchor and to the module that implements it. [Requirements Documentation Standards](#requirements-documentation-standards) and [Design Documentation Standards](#design-documentation-standards) separately govern formal identifiers, references, and traceability notes.
 - **Drift-resistant:** Docs evolve with code; no "document later" in canonical docs.
 - **Explain "why," not just "what":** Capture rationale and trade-offs so future changes can be made safely.
 
@@ -220,15 +220,15 @@ An **exemplar** is content that a document presents as an example. Its role may 
 
 The BCP 14 note after Metadata and the keyword convention under [Normative Language](#normative-language) govern requirements stated by this guide. Exemplars in this guide are informative. A requirement keyword displayed within one illustrates its wording and states no requirement of this file. Each other governed document retains the meaning of requirement wording under its applicable rules.
 
-The following content rules apply to exemplars in governed Markdown and Cursor Markdown rule files.
+The compliant and non-compliant exemplar rules and the applicability test below apply in every Markdown and Cursor Markdown rule file governed by this guide. The role in which the document presents an exemplar determines which obligations apply.
 
 An exemplar presented as compliant, canonical, or as a pattern to copy MUST satisfy every applicable normative rule governing its form, wording, or content. Sources include the containing file, this guide, and higher-priority applicable instructions. The canonical source-of-truth hierarchy determines precedence.
 
 An exemplar presented as non-compliant or as a prohibited pattern MUST identify the rule, teaching axis, or explicitly named set of axes it intentionally violates. It SHOULD satisfy other applicable rules. If it violates another applicable rule, the accompanying explanation MUST identify and explain that additional violation. A non-compliant exemplar and its paired compliant counterpart SHOULD isolate the identified rule, axis, or set of axes.
 
-The counterexample exception in [Normative Language](#normative-language) permits the stated departures and leaves the exemplar duties in this section in force. Surrounding prose or a code comment can clearly label the counterexample by identifying those departures.
+An exemplar presented as non-compliant or as a prohibited pattern is a counterexample under [Normative Language](#normative-language). Its presentation can clearly label its role through surrounding prose or a code comment. The identification, disclosure, and isolation rules in this section apply to those counterexamples.
 
-Exemplars outside both role-based subsets retain their existing obligations.
+The compliant and non-compliant duties above govern only their named roles. Exemplars presented in other roles follow the otherwise applicable rules.
 
 To decide genuinely uncertain applicability, first determine whether the rule governs the exemplar's form, wording, or content. Then determine whether its conditions apply when someone uses the exemplar in its stated or reasonably implied context. The rule applies only when both conditions hold. Determine applicability independently of whether the exemplar currently complies. Apply clear rules directly, with no separate applicability record required by this rule. Potentially applicable rules include [Normative Language](#normative-language), [Status and Tense Consistency](#status-and-tense-consistency), Markdown and shell-portability rules, and the example-only symbol rule below when its conditions apply.
 
@@ -257,7 +257,7 @@ Per-exemplar applicability excludes rules for aggregate coverage. Those rules co
   - The per-file directive helps ensure the file is interpreted with the same expectation that long lines (URLs, code samples, single-line paragraphs, tables) are acceptable.
   - Per-file `<!-- markdownlint-disable RULE -->` directives MUST NOT contradict the configuration in `.markdownlint.jsonc`; their purpose is portability, not local override.
   - When a contributor wants an additional rule disabled, update `.markdownlint.jsonc` first. Per-file directives are only for mirroring repo-wide configuration where default enforcement would harm portability.
-- Code-fence info strings MUST contain only a single language tag (e.g., `powershell`, `text`, `json`, `bash`). This excludes file paths, URLs, and other metadata (for example, `powershell name=src/Foo.ps1 url=https://...#L1-L9`). To cite the source of a code excerpt, place a line of the form ``Source: [`relative/path` (lines <start>-<end>)](relative/path#L<start>-L<end>).`` in prose immediately above the fence (for example, ``Source: [`src/Foo.ps1` (lines 1-9)](src/Foo.ps1#L1-L9).``). This keeps the language tag standard, preserves syntax highlighting across Markdown renderers, and reinforces the existing rule to avoid raw URLs in prose.
+- Code-fence info strings MUST contain only a single language tag (e.g., `powershell`, `text`, `json`, `bash`). An info string such as `powershell name=src/Foo.ps1 url=https://...#L1-L9` violates this rule by including a file path and URL. To cite the source of a code excerpt, place a line of the form ``Source: [`relative/path` (lines <start>-<end>)](relative/path#L<start>-L<end>).`` in prose immediately above the fence (for example, ``Source: [`src/Foo.ps1` (lines 1-9)](src/Foo.ps1#L1-L9).``). This keeps the language tag standard, preserves syntax highlighting across Markdown renderers, and reinforces the existing rule to avoid raw URLs in prose.
 
 #### Reproducible source citations
 
@@ -359,7 +359,7 @@ This convention applies most visibly in template scaffolding files that ship wit
 
 Repositories that have adopted a template **SHOULD** replace unresolved repository placeholders with their real owner/repository name, or remove the placeholder-bearing content if it no longer applies. Non-template repositories **SHOULD** use real URLs rather than unresolved template placeholders. This is a template-placeholder convention, not a requirement that ordinary downstream or independent documentation keep `OWNER/REPO` placeholders in its finished docs.
 
-This convention applies to repository placeholders only. Authors SHOULD prefer relative links for repo-internal targets in tree-rendered Markdown. Use an absolute URL when required by an existing carve-out (such as **Issue and PR templates** above), **Cross-module links in template-managed repositories**, or a concrete rendering requirement.
+This convention applies to repository placeholders only. Authors SHOULD still prefer relative links for repo-internal targets in tree-rendered Markdown. Use an absolute URL when a template-form exception, a concrete materialization constraint under **Cross-module links in template-managed repositories**, or a concrete rendering requirement makes the absolute URL necessary.
 
 **Scope clarifications:**
 
