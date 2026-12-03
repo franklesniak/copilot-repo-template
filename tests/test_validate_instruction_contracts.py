@@ -7112,7 +7112,7 @@ def _copy_validator_sources(destination: Path, *, legacy_imports_only: bool = Fa
     script = destination / SCRIPT_PATH.name
     if legacy_imports_only:
         source = script.read_text(encoding="utf-8")
-        port = "loaded=claude_port_imports_or_fallback(text)"
+        port = "loaded=claude_port_imports_or_fallback(text, on_limit=on_limit)"
         assert source.count(port) == 1
         script.write_text(source.replace(port, "loaded=()"), encoding="utf-8")
     return script
@@ -8063,6 +8063,51 @@ def test_claude_port_import_targets(
     assert core.claude_port_imports(text) == expected
 
 
+@pytest.mark.parametrize(
+    ("limit", "body", "expected"),
+    [
+        (None, "Read @orchard.md now.", ((3, "orchard.md"),)),
+        ("Claude Markdown work limit exceeded.", "Read @orchard.md now.", ((3, "orchard.md"),)),
+        ("Claude Markdown recursion limit exceeded.", "Write to staff@example.com.", ()),
+    ],
+)
+def test_claude_port_limit_warning_preserves_validation_result(
+    anchor_validator: Any,
+    monkeypatch: Any,
+    capsys: Any,
+    tmp_path: Path,
+    limit: str | None,
+    body: str,
+    expected: tuple[tuple[int, str], ...],
+) -> None:
+    """Expose exhausted scans through the report and preserve the import finding set."""
+    core = anchor_validator
+    _initialize_git_repository(tmp_path)
+    _write_text(tmp_path, "CLAUDE.md", f"# Fixture\n\n{body}\n")
+
+    if limit is not None:
+
+        def exhaust(text: str, **kwargs: Any) -> None:
+            raise core.ClaudeMarkdownLimit(limit)
+
+        monkeypatch.setattr(core, "claude_port_imports", exhaust)
+
+    report = core.validate_contracts(
+        mode="upstream-template",
+        repo_root=tmp_path,
+        contracts=(core.InstructionContract("CLAUDE.md", (), ("# Fixture",), ()),),
+    )
+    assert tuple((item.line, item.target) for item in report.active_claude_imports) == expected
+    assert report.has_failures == bool(expected)
+    warning = f"'CLAUDE.md': {limit} Used the conservative Claude import scan."
+    assert report.warnings == ((warning,) if limit else ())
+    core.print_report(report)
+    output = capsys.readouterr().out
+    assert ("WARNING: " in output) == (limit is not None)
+    if limit is not None:
+        assert f"WARNING: {warning}" in output
+
+
 def test_claude_port_depth_limit_and_wrapper_fallback(monkeypatch: Any) -> None:
     """Check the named error and keep the separately reached conservative source scan."""
     monkeypatch.syspath_prepend(str(CORE_PATH.parent))
@@ -8071,7 +8116,11 @@ def test_claude_port_depth_limit_and_wrapper_fallback(monkeypatch: Any) -> None:
     source = "> " * 100 + "no candidate\n\n```\n@fallback.md @claude review\n```\n"
     with pytest.raises(core.ClaudeMarkdownLimit, match="recursion limit"):
         core.claude_port_imports(source)
-    assert core.claude_port_imports_or_fallback(source) == ((4, "fallback.md"),)
+    warnings: list[str] = []
+    assert core.claude_port_imports_or_fallback(source, on_limit=warnings.append) == (
+        (4, "fallback.md"),
+    )
+    assert warnings == ["Claude Markdown recursion limit exceeded."]
 
 
 def test_claude_port_weighted_work_limit_and_in_budget_long_item(monkeypatch: Any) -> None:
@@ -8081,7 +8130,11 @@ def test_claude_port_weighted_work_limit_and_in_budget_long_item(monkeypatch: An
     source = "[part](" * 2_500 + " @weighted.md"
     with pytest.raises(core.ClaudeMarkdownLimit, match="work limit"):
         core.claude_port_imports(source)
-    assert core.claude_port_imports_or_fallback(source) == ((1, "weighted.md"),)
+    warnings: list[str] = []
+    assert core.claude_port_imports_or_fallback(source, on_limit=warnings.append) == (
+        (1, "weighted.md"),
+    )
+    assert warnings == ["Claude Markdown work limit exceeded."]
     plain_item = "- " + "x" * 65_536 + " @in-budget.md"
     assert core.claude_port_imports(plain_item) == ((1, "in-budget.md"),)
 
@@ -8832,8 +8885,8 @@ def test_active_import_mutants_are_detected(tmp_path: Path, mutation: str) -> No
     assert baseline.returncode == 1, baseline.stdout + baseline.stderr
     source = mutant.read_text(encoding="utf-8")
     if mutation == "scanner-call":
-        original = "active_imports.extend(active_claude_imports(contract.path, text))"
-        replacement = "pass"
+        original = "                active_claude_imports(\n"
+        replacement = "                (lambda *args, **kwargs: ())(\n"
     else:
         original = "normalized, content = claude_container_content(line)"
         replacement = "normalized, content = line, line"

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import posixpath
 import re
@@ -13,7 +14,7 @@ import sys
 import threading
 import time
 from bisect import bisect_left, bisect_right
-from collections.abc import Collection, Iterator
+from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass, replace
 from html import unescape
 from html.entities import html5
@@ -3163,12 +3164,18 @@ def claude_port_imports(
 
 
 def claude_port_imports_or_fallback(
-    text: str, *, prepared: support.ClaudeImportSource | None = None
+    text: str,
+    *,
+    prepared: support.ClaudeImportSource | None = None,
+    on_limit: Callable[[str], None] | None = None,
 ) -> tuple[tuple[int, str], ...]:
-    """Scan all physical lines with the same target rules if the lexer reaches a limit."""
+    """Scan physical lines and report the limit reason when the lexer cannot finish."""
     try:
         return claude_port_imports(text, prepared=prepared)
-    except ClaudeMarkdownLimit:
+    except ClaudeMarkdownLimit as limit:
+        logging.getLogger(__name__).debug("%s Using the conservative line scan.", limit)
+        if on_limit is not None:
+            on_limit(str(limit))
         return tuple(
             dict.fromkeys(
                 (line, target)
@@ -3179,12 +3186,16 @@ def claude_port_imports_or_fallback(
         )
 
 
-def active_claude_imports(path: str, text: str) -> tuple[ActiveClaudeImport, ...]:
+def active_claude_imports(
+    path: str, text: str, *, on_limit: Callable[[str], None] | None = None
+) -> tuple[ActiveClaudeImport, ...]:
     """Keep legacy findings and add loader findings to previously unreported rows."""
     if "@" not in text:
         return ()
     legacy = legacy_claude_imports(path, text)
-    return combine_claude_imports(path, text, legacy, loaded=claude_port_imports_or_fallback(text))
+    return combine_claude_imports(
+        path, text, legacy, loaded=claude_port_imports_or_fallback(text, on_limit=on_limit)
+    )
 
 
 def combine_claude_imports(
@@ -4787,11 +4798,11 @@ def validate_contracts(
     applied_protected_guide_waivers: list[support.ProtectedGuideContractWaiver] = []
     authorized_removals: list[AuthorizedRemoval] = []
     active_imports: list[ActiveClaudeImport] = []
+    report_warnings = list(warnings)
     tracked_local_memory, tracked_inventory_applicable = tracked_claude_local_memory(repo_root)
     if not tracked_inventory_applicable:
-        warnings = (
-            *warnings,
-            "Tracked Claude local memory: N/A; the validation root has no .git marker.",
+        report_warnings.append(
+            "Tracked Claude local memory: N/A; the validation root has no .git marker."
         )
 
     for contract in contracts:
@@ -4818,7 +4829,15 @@ def validate_contracts(
 
         checked_contracts.append(contract)
         if is_claude:
-            active_imports.extend(active_claude_imports(contract.path, text))
+            active_imports.extend(
+                active_claude_imports(
+                    contract.path,
+                    text,
+                    on_limit=lambda reason, path=contract.path: report_warnings.append(
+                        f"{path!r}: {reason} Used the conservative Claude import scan."
+                    ),
+                )
+            )
             text = text.replace("\r\n", "\n").replace("\r", "\n")
         heading_text = phrase_text = ""
         if contract.required_headings or contract.required_phrases:
@@ -4971,7 +4990,7 @@ def validate_contracts(
         applied_waivers=tuple(dict.fromkeys(applied_waivers)),
         applied_protected_guide_waivers=tuple(dict.fromkeys(applied_protected_guide_waivers)),
         authorized_removals=tuple(authorized_removals),
-        warnings=warnings,
+        warnings=tuple(report_warnings),
         active_claude_imports=tuple(active_imports),
         tracked_claude_local_memory=tracked_local_memory,
         tracked_claude_local_memory_inventory_applicable=tracked_inventory_applicable,
