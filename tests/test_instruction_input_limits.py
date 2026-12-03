@@ -478,7 +478,7 @@ def test_claude_contract_reads_original_import_source_once(
             "\n# Fixture\r\n@docs/a.md\n",
             3,
             True,
-            False,
+            True,
         ),
         (
             "\ufeff---\nname: example\n---\n# Fixture\n@docs/a.md\n",
