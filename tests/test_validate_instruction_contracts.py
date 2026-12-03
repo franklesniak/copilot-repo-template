@@ -1587,6 +1587,164 @@ def test_rendered_unit_text_rejects_inconsistent_dom(
         )
 
 
+@pytest.mark.parametrize("ending", ["\n", "\r\n", "\r"])
+@pytest.mark.parametrize("bom", ["", "\ufeff"])
+@pytest.mark.parametrize(
+    ("closing_rows", "complete"),
+    [
+        (("---",), True),
+        (("...",), True),
+        (("...", "summary: Autumn", "---"), True),
+        ((), False),
+    ],
+)
+def test_rendered_metadata_projection_preserves_original_body_positions(
+    rendered_source_core: Any,
+    ending: str,
+    bom: str,
+    closing_rows: tuple[str, ...],
+    complete: bool,
+) -> None:
+    """Keep the original authoring boundary and neutralize only the rendered prefix."""
+    core = rendered_source_core
+    header = ("---", "title: Orchard café", *closing_rows)
+    body = ending.join(("", "## Garden notes", "Read the map.", ""))
+    source = bom + ending.join(header) + ending + body
+    projected, count = core.rendered_phrase_source(source)
+    original = source.encode("utf-8")
+    if not complete:
+        assert (projected, count) == (original, 0)
+        return
+    expected = bom.encode("utf-8") + b"".join(
+        b" " * len(row.encode("utf-8")) + ending.encode() for row in header
+    )
+    assert count == len(header)
+    assert projected == expected + body.encode("utf-8")
+    assert len(projected) == len(original)
+    original_origins = core.read_policy_source_origins(source)
+    render_origins = core.read_policy_source_origins(source, excluded_header_lines=count)
+    assert all(not row.kept_spans for row in render_origins[:count])
+    assert render_origins[count:] == original_origins[count:]
+
+
+@pytest.mark.parametrize("closer", ["---", "..."])
+@pytest.mark.parametrize("ending", ["\n", "\r\n"])
+def test_rendered_fallback_uses_projected_metadata_and_original_body(
+    rendered_source_core: Any,
+    tmp_path: Path,
+    monkeypatch: Any,
+    closer: str,
+    ending: str,
+) -> None:
+    """Exercise a live site in the rendered document with an ordinary metadata header."""
+    from tests._instruction_rendered_reference_recording import installed_reference_runtime
+
+    core = rendered_source_core
+    support = core.support
+    runtime = installed_reference_runtime(support, support.load_rendered_phrase_runtime)
+    monkeypatch.setattr(support, "load_rendered_phrase_runtime", lambda: runtime)
+    header = ending.join(("---", "title: Orchard café", closer, ""))
+    body = ending.join(("", "## Stable", "", "[garden notes](garden.md)", ""))
+    source = "\ufeff" + header + body
+    (tmp_path / "AGENTS.md").write_bytes(source.encode("utf-8"))
+
+    rendered: list[bytes] = []
+    open_native = support.open_rendered_native_tree
+
+    def record_open(runtime: Any, access: Any, raw: bytes) -> Any:
+        rendered.append(raw)
+        return open_native(runtime, access, raw)
+
+    monkeypatch.setattr(support, "open_rendered_native_tree", record_open)
+    assert "garden notes" not in core.required_anchor_inputs(source)[1]
+    result = core.validate_contracts(
+        mode="upstream-template",
+        repo_root=tmp_path,
+        contracts=(core.InstructionContract("AGENTS.md", (), ("## Stable",), ("garden notes",)),),
+        required_phrase_mode="rendered",
+    )
+    assert not result.has_failures
+    assert len(rendered) == 1
+    body_at = len(("\ufeff" + header).encode("utf-8"))
+    assert rendered[0][body_at:] == body.encode("utf-8")
+    assert b"title" not in rendered[0][:body_at]
+
+
+@pytest.mark.parametrize("anchor_view", [False, True])
+def test_policy_blank_footnote_fence_row_remains_excluded(
+    rendered_source_core: Any, anchor_view: bool
+) -> None:
+    """Keep an excluded fence row distinct from an ordinary blank row."""
+    lines = (
+        "Garden notes [^a].",
+        "",
+        "[^a]: A note.",
+        "",
+        "    ~~~text",
+        "    Example.",
+        "",
+        "    Details.",
+        "    ~~~",
+        "",
+        "An ordinary footer.",
+    )
+    records = rendered_source_core.read_policy_source("\n".join(lines), anchor_view=anchor_view)
+    assert (records[6].line_number, records[6].source, records[6].value) == (7, "", None)
+    assert (records[9].line_number, records[9].source, records[9].value) == (10, "", "")
+
+
+@pytest.mark.parametrize(
+    "factory_name",
+    ["documentClass", "doctypeClass", "elementClass", "commentClass", "fragmentClass"],
+)
+def test_rendered_html_constructor_limit_precedes_allocation(
+    rendered_source_core: Any, factory_name: str
+) -> None:
+    """The next retained or temporary node must fail before its factory runs."""
+    support = rendered_source_core.support
+    allocated: list[int] = []
+
+    class Node:
+        def __init__(self, number: int) -> None:
+            allocated.append(number)
+
+    class Builder:
+        documentClass = doctypeClass = elementClass = commentClass = fragmentClass = Node
+
+    class Parser:
+        def __init__(self, *, tree: type[Builder], namespaceHTMLElements: bool) -> None:
+            assert not namespaceHTMLElements
+            self.create_node = getattr(tree, factory_name)
+
+        def parseFragment(self, source: str) -> None:
+            for number in range(int(source)):
+                self.create_node(number)
+
+    runtime = SimpleNamespace(getTreeBuilder=lambda _name: Builder, HTMLParser=Parser)
+    with pytest.raises(support.RenderedPhraseEvidenceError, match="node construction limit"):
+        support.parse_rendered_html_fragment(runtime, "5", maximum_nodes=1)
+    assert allocated == [0, 1, 2, 3]
+
+
+def test_rendered_html_pinned_builder_accepts_exact_fragment_limit(
+    rendered_source_core: Any,
+) -> None:
+    """Exercise the pinned fragment scaffolding and preserve ElementTree outcomes."""
+    from xml.etree.ElementTree import Comment, tostring
+
+    from tests._instruction_rendered_reference_recording import installed_reference_runtime
+
+    support = rendered_source_core.support
+    runtime = installed_reference_runtime(support, support.load_rendered_phrase_runtime)
+    html = "<p>Garden <em>notes</em><!-- ordinary comment --></p>"
+    root = support.parse_rendered_html_fragment(runtime.html5lib, html, maximum_nodes=4)
+    assert len(list(root.iter())) == 4
+    assert root[0][1].tag is Comment
+    assert tostring(root[0], encoding="unicode") == html
+    with pytest.raises(support.RenderedPhraseEvidenceError, match="node construction limit"):
+        support.parse_rendered_html_fragment(runtime.html5lib, html, maximum_nodes=3)
+
+
 @pytest.mark.parametrize(
     "failure",
     [None, "closed", "attach", "preflight", "html-bytes", "decode", "parse", "node-limit"],
@@ -1618,14 +1776,15 @@ def test_rendered_unit_text_renders_once_and_controls_native_lifetimes(
         events.append("render")
         return 444
 
-    def parse(content: str, *, namespaceHTMLElements: bool) -> Any:
-        assert not namespaceHTMLElements
+    def parse(_runtime: Any, content: str, *, maximum_nodes: int) -> Any:
+        assert maximum_nodes == (3 if failure == "node-limit" else 4)
         assert events[-1] == "free HTML"
         events.append("parse")
         if failure == "parse":
             raise ValueError("fixture parser failure")
         return fromstring(content, parser=XMLParser(target=TreeBuilder(insert_comments=True)))
 
+    monkeypatch.setattr(support, "parse_rendered_html_fragment", parse)
     runtime = SimpleNamespace(
         native=SimpleNamespace(
             ffi=SimpleNamespace(
@@ -1637,7 +1796,7 @@ def test_rendered_unit_text_renders_once_and_controls_native_lifetimes(
                 cmark_parser_get_syntax_extensions=lambda _parser: 900, cmark_render_html=render
             ),
         ),
-        html5lib=SimpleNamespace(parseFragment=parse),
+        html5lib=SimpleNamespace(),
         options=0,
     )
     tree = support.RenderedNativeTree(
@@ -1733,7 +1892,7 @@ def rendered_runtime_packages(monkeypatch: Any, tmp_path: Path) -> SimpleNamespa
     wrapper.markdown_to_html = unexpected_parse
     html5lib = modules["html5lib"]
     html5lib.__version__ = "1.1"
-    html5lib.parseFragment = unexpected_parse
+    html5lib.HTMLParser = unexpected_parse
     distributions = {
         name: SimpleNamespace(
             version=version,
@@ -9044,7 +9203,7 @@ def _copy_validator_sources(destination: Path, *, legacy_imports_only: bool = Fa
     script = destination / SCRIPT_PATH.name
     if legacy_imports_only:
         source = script.read_text(encoding="utf-8")
-        port = "loaded=claude_port_imports_or_fallback(text)"
+        port = "loaded=claude_port_imports_or_fallback(text, on_limit=on_limit)"
         assert source.count(port) == 1
         script.write_text(source.replace(port, "loaded=()"), encoding="utf-8")
     return script
@@ -9995,6 +10154,51 @@ def test_claude_port_import_targets(
     assert core.claude_port_imports(text) == expected
 
 
+@pytest.mark.parametrize(
+    ("limit", "body", "expected"),
+    [
+        (None, "Read @orchard.md now.", ((3, "orchard.md"),)),
+        ("Claude Markdown work limit exceeded.", "Read @orchard.md now.", ((3, "orchard.md"),)),
+        ("Claude Markdown recursion limit exceeded.", "Write to staff@example.com.", ()),
+    ],
+)
+def test_claude_port_limit_warning_preserves_validation_result(
+    anchor_validator: Any,
+    monkeypatch: Any,
+    capsys: Any,
+    tmp_path: Path,
+    limit: str | None,
+    body: str,
+    expected: tuple[tuple[int, str], ...],
+) -> None:
+    """Expose exhausted scans through the report and preserve the import finding set."""
+    core = anchor_validator
+    _initialize_git_repository(tmp_path)
+    _write_text(tmp_path, "CLAUDE.md", f"# Fixture\n\n{body}\n")
+
+    if limit is not None:
+
+        def exhaust(text: str, **kwargs: Any) -> None:
+            raise core.ClaudeMarkdownLimit(limit)
+
+        monkeypatch.setattr(core, "claude_port_imports", exhaust)
+
+    report = core.validate_contracts(
+        mode="upstream-template",
+        repo_root=tmp_path,
+        contracts=(core.InstructionContract("CLAUDE.md", (), ("# Fixture",), ()),),
+    )
+    assert tuple((item.line, item.target) for item in report.active_claude_imports) == expected
+    assert report.has_failures == bool(expected)
+    warning = f"'CLAUDE.md': {limit} Used the conservative Claude import scan."
+    assert report.warnings == ((warning,) if limit else ())
+    core.print_report(report)
+    output = capsys.readouterr().out
+    assert ("WARNING: " in output) == (limit is not None)
+    if limit is not None:
+        assert f"WARNING: {warning}" in output
+
+
 def test_claude_port_depth_limit_and_wrapper_fallback(monkeypatch: Any) -> None:
     """Check the named error and keep the separately reached conservative source scan."""
     monkeypatch.syspath_prepend(str(CORE_PATH.parent))
@@ -10003,7 +10207,11 @@ def test_claude_port_depth_limit_and_wrapper_fallback(monkeypatch: Any) -> None:
     source = "> " * 100 + "no candidate\n\n```\n@fallback.md @claude review\n```\n"
     with pytest.raises(core.ClaudeMarkdownLimit, match="recursion limit"):
         core.claude_port_imports(source)
-    assert core.claude_port_imports_or_fallback(source) == ((4, "fallback.md"),)
+    warnings: list[str] = []
+    assert core.claude_port_imports_or_fallback(source, on_limit=warnings.append) == (
+        (4, "fallback.md"),
+    )
+    assert warnings == ["Claude Markdown recursion limit exceeded."]
 
 
 def test_claude_port_weighted_work_limit_and_in_budget_long_item(monkeypatch: Any) -> None:
@@ -10013,7 +10221,11 @@ def test_claude_port_weighted_work_limit_and_in_budget_long_item(monkeypatch: An
     source = "[part](" * 2_500 + " @weighted.md"
     with pytest.raises(core.ClaudeMarkdownLimit, match="work limit"):
         core.claude_port_imports(source)
-    assert core.claude_port_imports_or_fallback(source) == ((1, "weighted.md"),)
+    warnings: list[str] = []
+    assert core.claude_port_imports_or_fallback(source, on_limit=warnings.append) == (
+        (1, "weighted.md"),
+    )
+    assert warnings == ["Claude Markdown work limit exceeded."]
     plain_item = "- " + "x" * 65_536 + " @in-budget.md"
     assert core.claude_port_imports(plain_item) == ((1, "in-budget.md"),)
 
@@ -10767,8 +10979,8 @@ def test_active_import_mutants_are_detected(tmp_path: Path, mutation: str) -> No
     assert baseline.returncode == 1, baseline.stdout + baseline.stderr
     source = mutant.read_text(encoding="utf-8")
     if mutation == "scanner-call":
-        original = "active_imports.extend(active_claude_imports(contract.path, source))"
-        replacement = "pass"
+        original = "                active_claude_imports(\n"
+        replacement = "                (lambda *args, **kwargs: ())(\n"
     else:
         original = "normalized, content = claude_container_content(line)"
         replacement = "normalized, content = line, line"

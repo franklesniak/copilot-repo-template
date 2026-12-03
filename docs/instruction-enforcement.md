@@ -63,7 +63,7 @@ The legacy pass retains its findings and their original target spelling. A secon
 
 The second pass adds findings only on lines with no legacy report. Recheck a line after fixing its legacy findings to see any remaining loader-only targets. Reports give one-based original source lines without columns. CRLF advances one line and a bare CR does not advance the reported line. Recognized frontmatter is removed from the second pass's view while preserving the original LF count. The legacy pass still reads those original rows. Corrected legacy parsing and the additional loader pass can surface findings in files that previously passed validation.
 
-The validator gives the second pass up to 64 nested levels and 16,777,216 weighted work units per file across block and inline traversal. These allowances apply independently of the input byte limit. Charges measure UTF-16 source units, indexed spans, or operations, depending on the traversal step. Document structure affects the work spent within the same file size. At either Markdown parsing limit the fallback looks for import candidates on each original LF-delimited row. It applies the same target and exact-command filter as the second pass without interpreting Markdown structure or removing frontmatter. The fallback can report references inside literal examples and can miss loader-only candidates that depend on Markdown token boundaries.
+The validator gives the second pass up to 64 nested levels and 16,777,216 weighted work units per file across block and inline traversal. These allowances apply independently of the input byte limit. Charges measure UTF-16 source units, indexed spans, or operations, depending on the traversal step. Document structure affects the work spent within the same file size. A file within the byte limit can still exhaust the parser allowance during inline work. At either Markdown parsing limit the validator gives an advisory warning with the affected path and the limit reason. The fallback then looks for import candidates on each original LF-delimited row. It applies the same target and exact-command filter as the second pass without interpreting Markdown structure or removing frontmatter. The fallback can report references inside literal examples and can miss loader-only candidates that depend on Markdown token boundaries.
 
 ## Raw HTML in checked instruction files
 
@@ -84,6 +84,10 @@ An anchor waiver or a standalone exception cannot clear an authoring finding.
 A rendered phrase hit cannot clear it either. The report preserves the
 independent heading, phrase and section outcomes.
 
+The authoring check excludes a complete leading metadata block. It gives the closing three hyphens priority and accepts a closing three-dot line when the hyphen closure is absent. The rendered fallback excludes the same block and preserves the original body coordinates. The structural path keeps its existing reader and phrase results.
+
+This template update adds the file-wide authoring check in both phrase modes. An existing file can pass its required anchors and still produce an authoring finding. Run the validator after the upgrade with the retained profile and its matching marker context. The validator rejects contradictory profile and marker selections.
+
 ## Optional rendered phrases
 
 The repository selects required-phrase matching in the protected `.github/instruction-profile.yml` for both marker and standalone profiles. Omission selects `structural`. To opt in, add this top-level field to your existing version 1 profile.
@@ -95,6 +99,8 @@ required_phrase_mode: rendered
 The field accepts the exact strings `structural` and `rendered`. Upgrade the profile schema, validators, and runner setup together before adding the field. Older readers reject even an explicit `structural` value because their schema does not declare the field. Materialization preserves an existing explicit local selection through migration.
 
 Rendered mode first checks the optional runtime. Each applicable phrase that passes the structural check remains satisfied. For other phrases, the checker compares the exact literal in the eligible original source and rendered text of the same content unit. For example, `[garden notes](garden.md)` can satisfy `garden notes` in rendered mode. A matching phrase found only in a link title fails. Required-heading and required-section checks still use their own inputs. Ambiguous source positions and unavailable prerequisites produce explicit validation errors.
+
+The renderer checks the HTML byte size before parsing. The validator counts HTML nodes before construction and checks the retained tree again before matching phrases. The construction allowance includes three internal nodes for the pinned fragment parser. Exceeding either node limit produces a rendered-evidence error.
 
 ### Install the optional runtime
 

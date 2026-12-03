@@ -292,13 +292,6 @@ def validate_retained_catalog_selection(
             "Selected preserved instruction profile mode conflicts with standalone migration. "
             "Review the profile or supply an explicit protected selection."
         )
-    for content_root, report in reports.items():
-        for finding in report.raw_html_findings:
-            if finding.path not in removed and selected_root(finding.path) == content_root:
-                raise TemplateSyncMaterializationError(
-                    "Retained instruction catalog has a non-exceptable authoring error: "
-                    f"{finding.render()}"
-                )
     applied: set[tuple[str, str]] = set()
     digests: dict[str, str] = {}
     for declaration in effective_profile["exceptions"]:
@@ -323,13 +316,13 @@ def validate_retained_catalog_selection(
         )
 
 
-def validate_selected_claude_state(
+def validate_selected_non_exceptable_findings(
     staging_root: Path,
     target_root: Path,
     marker: dict[str, Any],
     reports: dict[Path, core.InstructionContractReport],
 ) -> None:
-    """Reject non-exceptable selected imports and the preserved target Git inventory."""
+    """Reject non-exceptable findings in the selected instruction content."""
     removed = {
         item["path"]
         for item in marker.get("protected_file_decisions", [])
@@ -353,6 +346,13 @@ def validate_selected_claude_state(
             "Selected non-exceptable Claude instruction content conflicts with standalone migration. "
             "Review active imports and tracked local memory before migration."
         )
+    for content_root, report in reports.items():
+        for finding in report.raw_html_findings:
+            if finding.path not in removed and selected_root(finding.path) == content_root:
+                raise TemplateSyncMaterializationError(
+                    "Selected instruction content has a non-exceptable authoring error: "
+                    f"{finding.render()}"
+                )
 
 
 def render_instruction_profile(
@@ -638,7 +638,7 @@ def _render_instruction_profile(
         }
         if retired_exceptions:
             source_decisions["retired_exceptions"] = retired_exceptions
-        validate_selected_claude_state(staging_root, target_root, marker, reports)
+        validate_selected_non_exceptable_findings(staging_root, target_root, marker, reports)
         if catalog_root == target_root or any(
             item["path"] == PROFILE_PATH and item["decision"] == "SKIP"
             for item in marker.get("protected_file_decisions", [])

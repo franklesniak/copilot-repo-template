@@ -671,6 +671,40 @@ def extract_rendered_unit_text(
     return results
 
 
+def parse_rendered_html_fragment(
+    html5lib: ModuleType, source: str, *, maximum_nodes: int
+) -> Element:
+    """Count retained and temporary HTML nodes before the pinned builder allocates them."""
+    # html5lib 1.1 creates a document at initialization and one at parse
+    # reset. The fragment replaces the synthetic HTML root in the result.
+    remaining = maximum_nodes + 3
+    base_builder = html5lib.getTreeBuilder("etree")
+
+    def bounded(node_class: type[Any]) -> type[Any]:
+        class BoundedNode(node_class):
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                nonlocal remaining
+                if remaining <= 0:
+                    raise RenderedPhraseEvidenceError(
+                        "the HTML parser exceeds its node construction limit"
+                    )
+                remaining -= 1
+                super().__init__(*args, **kwargs)
+
+        return BoundedNode
+
+    class BoundedTreeBuilder(base_builder):
+        # The pinned Element class also calls its concrete type for clones.
+        documentClass = bounded(base_builder.documentClass)
+        doctypeClass = bounded(base_builder.doctypeClass)
+        elementClass = bounded(base_builder.elementClass)
+        commentClass = bounded(base_builder.commentClass)
+        fragmentClass = bounded(base_builder.fragmentClass)
+
+    parser = html5lib.HTMLParser(tree=BoundedTreeBuilder, namespaceHTMLElements=False)
+    return cast("Element", parser.parseFragment(source))
+
+
 def render_native_unit_text(
     tree: RenderedNativeTree,
     unit_indices: tuple[int, ...],
@@ -790,7 +824,11 @@ def render_native_unit_text(
     finally:
         access.free_html(int(ffi.cast("uintptr_t", output)))
     try:
-        root = runtime.html5lib.parseFragment(html.decode("utf-8"), namespaceHTMLElements=False)
+        root = parse_rendered_html_fragment(
+            runtime.html5lib, html.decode("utf-8"), maximum_nodes=maximum_html_nodes
+        )
+    except RenderedPhraseEvidenceError:
+        raise
     except Exception as error:
         raise RenderedPhraseEvidenceError(
             "the rendered HTML could not be decoded or parsed"

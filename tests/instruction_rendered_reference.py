@@ -91,7 +91,7 @@ class Manifest:
         return violations
 
 
-@dataclass
+@dataclass(eq=False)
 class ReferenceRecorder:
     """Collect only the contexts reached during one pytest session."""
 

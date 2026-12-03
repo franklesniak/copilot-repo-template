@@ -71,6 +71,68 @@ def _run_input_validator(
     )
 
 
+@pytest.mark.parametrize("mode", ["upstream-template", "downstream", "standalone"])
+@pytest.mark.parametrize("limit", [None, "recursion", "work"])
+def test_public_cli_warns_for_the_file_that_reaches_a_claude_limit(
+    mode: str, limit: str | None, tmp_path: Path, monkeypatch: Any, capsys: Any
+) -> None:
+    """Exercise advisory fallback and normal success in every public mode."""
+    import instruction_contract_core as core
+    import validate_instruction_profile as profile_validator
+
+    contracts = _contracts(required_headings=["# Required"])
+    affected = "notes/CLAUDE.md"
+    unaffected = "CLAUDE.md"
+    contracts["instruction_contracts"].append(
+        {**contracts["instruction_contracts"][0], "path": affected}
+    )
+    arguments = ["--repo-root", str(tmp_path)]
+    if mode == "standalone":
+        write_standalone_profile(tmp_path)
+        _write_yaml(tmp_path, ".github/instruction-contracts.yml", contracts)
+        entry_point = profile_validator.main
+    else:
+        _write_input_fixture(tmp_path)
+        if mode == "upstream-template":
+            (tmp_path / ".template-sync/marker.yml").unlink()
+        _write_yaml(tmp_path, ".template-sync/instruction-contracts.yml", contracts)
+        arguments += ["--mode", mode]
+        entry_point = validator.main
+
+    affected_path = tmp_path / affected
+    affected_path.parent.mkdir()
+    affected_path.write_text("# Required\n\nContact notes@example.com.\n", encoding="utf-8")
+    (tmp_path / unaffected).write_text(
+        "# Required\n\nContact editor@example.com.\n", encoding="utf-8"
+    )
+    read_port = core.claude_port_imports
+
+    def read_with_limit(source: str, **options: Any) -> tuple[tuple[int, str], ...]:
+        if limit is not None and "notes@example.com" in source:
+            budget = core.ClaudeMarkdownBudget(remaining=0)
+            if limit == "recursion":
+                budget.enter(core.MAXIMUM_CLAUDE_MARKDOWN_DEPTH + 1)
+            else:
+                budget.charge(1)
+        return read_port(source, **options)
+
+    monkeypatch.setattr(core, "claude_port_imports", read_with_limit)
+    assert entry_point(arguments) == 0
+    output = capsys.readouterr()
+    assert f"Mode: {mode}" in output.out
+    assert "Instruction-contract validation passed." in output.out
+    scan_warnings = [
+        line
+        for line in output.out.splitlines()
+        if "Used the conservative Claude import scan." in line
+    ]
+    expected = f"WARNING: '{affected}': Claude Markdown {limit} limit exceeded. "
+    expected += "Used the conservative Claude import scan."
+    assert scan_warnings == ([expected] if limit else [])
+    assert "Active Claude imports:" not in output.out
+    assert not output.err
+
+
 @pytest.mark.parametrize("relative_path", INPUT_PATHS)
 @pytest.mark.parametrize("size_delta", [-1, 0, 1])
 def test_cli_byte_boundary_for_each_input_family(
@@ -367,9 +429,11 @@ def test_claude_contract_reads_original_import_source_once(
         actual_reads.append(options)
         return read_text(path, repo_root, **options)
 
-    def record_source(path: str, source: str) -> tuple[core.ActiveClaudeImport, ...]:
+    def record_source(
+        path: str, source: str, **options: Any
+    ) -> tuple[core.ActiveClaudeImport, ...]:
         actual_sources.append(source)
-        return scan_imports(path, source)
+        return scan_imports(path, source, **options)
 
     monkeypatch.setattr(core, "read_repository_text", record_read)
     monkeypatch.setattr(core, "active_claude_imports", record_source)
@@ -471,6 +535,25 @@ def test_claude_import_scans_complete_at_the_input_limit(tmp_path: Path, paragra
     assert core.claude_port_imports(loaded) == expected
     combined = core.active_claude_imports("CLAUDE.md", loaded)
     assert tuple((entry.line, entry.target) for entry in combined) == expected
+
+
+def test_claude_import_scans_an_in_budget_prose_paragraph(tmp_path: Path) -> None:
+    """Exercise inline work for one large ordinary block without taking the fallback."""
+    import instruction_contract_core as core
+
+    sentence = "The orchard opens early and closes before dark. "
+    reference = " Read @orchard-map.md for the office schedule.\n"
+    size = 512 * 1024
+    prose = (sentence * (size // len(sentence) + 1))[: size - len(reference)] + reference
+    path = tmp_path / "CLAUDE.md"
+    path.write_bytes(prose.encode("utf-8"))
+    assert path.stat().st_size == size
+    source = read_repository_text(path, tmp_path, maximum_bytes=ACCEPTED_LIMIT)
+    warnings: list[str] = []
+    assert core.claude_port_imports_or_fallback(source, on_limit=warnings.append) == (
+        (1, "orchard-map.md"),
+    )
+    assert warnings == []
 
 
 def test_claude_frontmatter_work_guard_rejects_uncapped_backtracking() -> None:

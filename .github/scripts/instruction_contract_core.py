@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import posixpath
 import re
@@ -14,7 +15,7 @@ import threading
 import time
 from array import array
 from bisect import bisect_left, bisect_right
-from collections.abc import Collection, Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from html import unescape
 from html.entities import html5
@@ -1349,6 +1350,7 @@ def iter_policy_source(
             continue
         if (
             not line
+            and row not in footnotes
             and comment_kind is None
             and active_fence is None
             and active_html_end is None
@@ -1711,8 +1713,8 @@ def iter_policy_source(
             paragraph_can_continue = False
 
 
-def read_policy_source_origins(text: str) -> PolicySourceOrigins:
-    """Join retained scanner spans to the same file's original UTF-8 lines."""
+def read_policy_source_origins(text: str, *, excluded_header_lines: int = 0) -> PolicySourceOrigins:
+    """Join the original policy spans and suppress any projected metadata rows."""
     records = iter_policy_source(text, anchor_view=True, capture_origins=True)
     next_record = next(records, None)
     line_ends: array[int] = array("Q")
@@ -1728,11 +1730,15 @@ def read_policy_source_origins(text: str) -> PolicySourceOrigins:
         body_end = body_start + (len(source) if ascii_source else len(source.encode("utf-8")))
         line_end = body_end + len(line) - len(body)
         row_records: list[PolicySourceRow] = []
+        excluded = number <= excluded_header_lines
         while next_record is not None and next_record.line_number == number:
-            if next_record.mark == "ambiguous_html":
-                has_ambiguous_html = True
-            row_records.append(next_record)
+            if not excluded:
+                if next_record.mark == "ambiguous_html":
+                    has_ambiguous_html = True
+                row_records.append(next_record)
             next_record = next(records, None)
+        if excluded:
+            row_records.append(PolicySourceRow(number, source, None, boundary="frontmatter"))
         line_ends.append(line_end)
         empty_kind = None
         if (
@@ -4532,12 +4538,18 @@ def claude_port_imports(
 
 
 def claude_port_imports_or_fallback(
-    text: str, *, prepared: support.ClaudeImportSource | None = None
+    text: str,
+    *,
+    prepared: support.ClaudeImportSource | None = None,
+    on_limit: Callable[[str], None] | None = None,
 ) -> tuple[tuple[int, str], ...]:
-    """Scan all physical lines with the same target rules if the lexer reaches a limit."""
+    """Scan physical lines and report the limit reason when the lexer cannot finish."""
     try:
         return claude_port_imports(text, prepared=prepared)
-    except ClaudeMarkdownLimit:
+    except ClaudeMarkdownLimit as limit:
+        logging.getLogger(__name__).debug("%s Using the conservative line scan.", limit)
+        if on_limit is not None:
+            on_limit(str(limit))
         return tuple(
             dict.fromkeys(
                 (line, target)
@@ -4548,12 +4560,16 @@ def claude_port_imports_or_fallback(
         )
 
 
-def active_claude_imports(path: str, text: str) -> tuple[ActiveClaudeImport, ...]:
+def active_claude_imports(
+    path: str, text: str, *, on_limit: Callable[[str], None] | None = None
+) -> tuple[ActiveClaudeImport, ...]:
     """Keep legacy findings and add loader findings to previously unreported rows."""
     if "@" not in text:
         return ()
     legacy = legacy_claude_imports(path, text)
-    return combine_claude_imports(path, text, legacy, loaded=claude_port_imports_or_fallback(text))
+    return combine_claude_imports(
+        path, text, legacy, loaded=claude_port_imports_or_fallback(text, on_limit=on_limit)
+    )
 
 
 def combine_claude_imports(
@@ -6754,17 +6770,36 @@ _AUTHORING_TABLE_DELIMITER = re.compile(r":?-+:?")
 _AUTHORING_COMMENT_SPACE = re.compile(r"[ \t\n\f\r]*")
 
 
-def authoring_frontmatter_end(rows: list[str]) -> int:
-    """Exclude a complete leading header under the independent authoring rule."""
-    if not rows or rows[0] != "---":
-        return 0
-    try:
-        return rows.index("---", 1) + 1
-    except ValueError:
-        try:
-            return rows.index("...", 1) + 1
-        except ValueError:
-            return 0
+def authoring_frontmatter_boundary(rows: Iterable[str]) -> tuple[int, int]:
+    """Return the row count and text offset of the independently recognized header."""
+    remaining = iter(rows)
+    opener = next(remaining, "")
+    if line_body(opener) != "---":
+        return 0, 0
+    offset = len(opener)
+    alternate = (0, 0)
+    for number, row in enumerate(remaining, 2):
+        offset += len(row)
+        line = line_body(row)
+        if line == "---":
+            return number, offset
+        if line == "..." and alternate == (0, 0):
+            alternate = number, offset
+    return alternate
+
+
+def rendered_phrase_source(source: str) -> tuple[bytes, int]:
+    """Neutralize only the leading metadata while preserving original byte positions."""
+    unmarked = source.removeprefix("\ufeff")
+    row_count, end = authoring_frontmatter_boundary(
+        support.iter_markdown_lines(unmarked, keepends=True)
+    )
+    if not row_count:
+        return source.encode("utf-8"), 0
+    prefix = unmarked[:end].encode("utf-8")
+    blank = re.sub(rb"[^\r\n]+", lambda run: b" " * len(run[0]), prefix)
+    bom = b"\xef\xbb\xbf" if len(unmarked) != len(source) else b""
+    return b"".join((bom, blank, unmarked[end:].encode("utf-8"))), row_count
 
 
 def authoring_html_kind(
@@ -6882,7 +6917,7 @@ def find_raw_html(path: str, source: str) -> tuple[RawHtmlFinding, ...]:
     if "<" not in source:
         return ()
     all_rows = markdown_lines(source.removeprefix("\ufeff"))
-    first_row = authoring_frontmatter_end(all_rows)
+    first_row, _ = authoring_frontmatter_boundary(all_rows)
     rows = all_rows[first_row:]
     body = "\n".join(rows)
     findings: list[RawHtmlFinding] = []
@@ -7146,11 +7181,11 @@ def validate_contracts(
     applied_protected_guide_waivers: list[support.ProtectedGuideContractWaiver] = []
     authorized_removals: list[AuthorizedRemoval] = []
     active_imports: list[ActiveClaudeImport] = []
+    report_warnings = list(warnings)
     tracked_local_memory, tracked_inventory_applicable = tracked_claude_local_memory(repo_root)
     if not tracked_inventory_applicable:
-        warnings = (
-            *warnings,
-            "Tracked Claude local memory: N/A; the validation root has no .git marker.",
+        report_warnings.append(
+            "Tracked Claude local memory: N/A; the validation root has no .git marker."
         )
 
     for contract in contracts:
@@ -7178,7 +7213,15 @@ def validate_contracts(
         authoring_findings.extend(find_raw_html(contract.path, source))
         text = source.replace("\r\n", "\n").replace("\r", "\n")
         if contract.path.rsplit("/", 1)[-1] == "CLAUDE.md":
-            active_imports.extend(active_claude_imports(contract.path, source))
+            active_imports.extend(
+                active_claude_imports(
+                    contract.path,
+                    source,
+                    on_limit=lambda reason, path=contract.path: report_warnings.append(
+                        f"{path!r}: {reason} Used the conservative Claude import scan."
+                    ),
+                )
+            )
         heading_text = phrase_text = ""
         if contract.required_headings or contract.required_phrases:
             heading_text, phrase_text = required_anchor_inputs(text)
@@ -7195,11 +7238,10 @@ def validate_contracts(
                     )
                 misses = tuple(phrase for phrase in phrases if phrase not in phrase_text)
                 if misses:
-                    origins = read_policy_source_origins(source)
+                    projected, header_lines = rendered_phrase_source(source)
+                    origins = read_policy_source_origins(source, excluded_header_lines=header_lines)
                     runtime, access = rendered_parser
-                    with support.open_rendered_native_tree(
-                        runtime, access, source.encode("utf-8")
-                    ) as tree:
+                    with support.open_rendered_native_tree(runtime, access, projected) as tree:
                         units = verified_rendered_policy_units(tree, origins)
                         rendered_matches = match_verified_rendered_phrases(
                             tree, origins, units, misses, "", maximum_comparison_bytes=available
@@ -7367,7 +7409,7 @@ def validate_contracts(
         applied_waivers=tuple(dict.fromkeys(applied_waivers)),
         applied_protected_guide_waivers=tuple(dict.fromkeys(applied_protected_guide_waivers)),
         authorized_removals=tuple(authorized_removals),
-        warnings=warnings,
+        warnings=tuple(report_warnings),
         active_claude_imports=tuple(active_imports),
         tracked_claude_local_memory=tracked_local_memory,
         tracked_claude_local_memory_inventory_applicable=tracked_inventory_applicable,

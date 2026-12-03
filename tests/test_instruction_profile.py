@@ -349,6 +349,33 @@ def test_direct_marker_route_rejects_a_different_profile_context(tmp_path: Path)
     assert "context disagrees with the instruction profile" in result.stderr
 
 
+@pytest.mark.parametrize("authoring_error", [False, True])
+def test_valid_standalone_exception_preserves_independent_authoring_failure(
+    tmp_path: Path, authoring_error: bool
+) -> None:
+    """A digest-bound anchor exception has no effect on the file authoring result."""
+    document = profile(tmp_path)
+    text = "Agents MAY validate.\nAgents MUST preserve authority.\n"
+    if authoring_error:
+        text += "\n<br>\n"
+    write(tmp_path, "AGENTS.md", text)
+    document["exceptions"] = [
+        {
+            "path": "AGENTS.md",
+            "anchor": "Agents MUST validate.",
+            "content_sha256": hashlib.sha256(text.encode()).hexdigest(),
+            "reason": "Owner-reviewed fixture",
+            "authorization_basis": "Fixture declaration",
+        }
+    ]
+    write(tmp_path, ".github/instruction-profile.yml", yaml.safe_dump(document))
+    result = run(tmp_path)
+    assert result.returncode == int(authoring_error), result.stdout + result.stderr
+    assert "Applied local exception" in result.stdout
+    assert "Missing required anchors:" not in result.stdout
+    assert ("AGENTS.md:4:1: raw-html:" in result.stdout) is authoring_error
+
+
 @pytest.mark.parametrize("change", ["delete", "weaken", "unrelated", "unsafe", "oversized"])
 def test_scoped_exception_cannot_hide_unrelated_failures(tmp_path: Path, change: str) -> None:
     """Fixed required clauses and a content-bound waiver have independent outcomes."""
@@ -1498,6 +1525,52 @@ def test_migration_uses_longest_overlapping_colon_heading_and_detects_mutant(
     assert rejected.returncode == 1, rejected.stdout + rejected.stderr
 
 
+@pytest.mark.parametrize("decision", ["TAKE", "SKIP"])
+@pytest.mark.parametrize("retained_catalog", [False, True])
+@pytest.mark.parametrize("selected_finding", [False, True])
+def test_migration_enforces_authoring_only_on_selected_content(
+    tmp_path: Path, decision: str, retained_catalog: bool, selected_finding: bool
+) -> None:
+    """Reject selected authoring errors before changing a staged or retained profile."""
+    stage, target = tmp_path / "stage", tmp_path / "target"
+    profile(stage)
+    document = profile(target)
+    selection = stage if decision == "TAKE" else target
+    discarded = target if decision == "TAKE" else stage
+    invalid = selection if selected_finding else discarded
+    source = (invalid / "AGENTS.md").read_text(encoding="utf-8")
+    write(invalid, "AGENTS.md", source + "\n<br>\n")
+    decisions = [
+        {
+            "path": "AGENTS.md",
+            "decision": decision,
+            "adoption_mode": "minimal-preservation",
+            "authorization_basis": "Fixture owner",
+            "authorized_scope": "AGENTS.md",
+            "reason": "Reviewed content selection",
+        }
+    ]
+    if retained_catalog:
+        catalog = ".github/instruction-contracts.yml"
+        decisions.append(
+            {**decisions[0], "path": catalog, "decision": "SKIP", "authorized_scope": catalog}
+        )
+    marker = {
+        "template_sync": {
+            "included_modules": document["modules"],
+            "protected_file_decisions": decisions,
+        }
+    }
+    staged_profile = stage / ".github/instruction-profile.yml"
+    original_profile = staged_profile.read_bytes()
+    result = run_migration_schema_control(stage, target, marker_document=marker)
+    assert result.returncode == int(selected_finding), result.stdout + result.stderr
+    if selected_finding:
+        assert "non-exceptable authoring error" in result.stderr
+        assert "AGENTS.md:4:1: raw-html:" in result.stderr
+        assert staged_profile.read_bytes() == original_profile
+
+
 @pytest.mark.parametrize("path", ["AGENTS.md", "docs/review.md"])
 @pytest.mark.parametrize("kind", ["direct", "section", "reference"])
 @pytest.mark.parametrize("decision", ["TAKE", "SKIP"])
@@ -2622,7 +2695,7 @@ def run_catalog_selection_adoption(
     )
     mutations = {
         "claude-state": (
-            "        validate_selected_claude_state(staging_root, target_root, marker, reports)\n",
+            "        validate_selected_non_exceptable_findings(staging_root, target_root, marker, reports)\n",
             "",
         ),
         "claude-selection": (
