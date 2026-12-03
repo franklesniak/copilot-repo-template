@@ -484,6 +484,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "Unable to guarantee read-only object lookup. Use Git 2.45 or later or a complete local clone."
             )
         reviewed = pinned_commit(repo, args.reviewed_commit)
+        comparison: str | None
         if args.comparison_commit is not None:
             comparison = pinned_commit(repo, args.comparison_commit)
         else:
