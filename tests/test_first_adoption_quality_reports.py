@@ -1708,6 +1708,28 @@ def test_vendored_report_observes_local_candidate_independently_of_head(tmp_path
     assert (tmp_path / record).read_bytes() == changed_origin
     assert _run_git(tmp_path, "rev-parse", "HEAD") == head
 
+    missing_blob = origins.replace(
+        b"- **Imported consumer Git blob:** `534762988c0634d34c01059c9acb310e14c24371`.\n",
+        b"",
+        1,
+    )
+    assert missing_blob != origins
+    _write_bytes(tmp_path, record, missing_blob)
+    without_expected_blob = report(*flags)
+    assert "Retained, origin unverified" in without_expected_blob
+    assert (
+        "The origin must have one valid Imported consumer Git blob field." in without_expected_blob
+    )
+    assert "Observed Git storage blob: 534762988c0634d34c01059c9acb310e14c24371" in (
+        without_expected_blob
+    )
+    assert "Verified unchanged retention" not in without_expected_blob
+    assert "Unexplained drift" not in without_expected_blob
+    assert (tmp_path / record).read_bytes() == missing_blob
+    assert (tmp_path / guide).read_bytes() == source
+    assert (tmp_path / ".git/index").read_bytes() == index
+    assert _run_git(tmp_path, "rev-parse", "HEAD") == head
+
     (tmp_path / record).unlink()
     without_origin = report(*flags)
     assert "Retained, origin unverified" in without_origin
