@@ -752,8 +752,9 @@ def extend_fence_containers(
     thematic: tuple[int, int],
     *,
     paragraph: bool,
-) -> int:
-    """Read new ordered containers after the prefixes that a physical row continued."""
+) -> tuple[int, int | None]:
+    """Read new prefixes and report the depth of an item that opens empty."""
+    empty_list: int | None = None
     while offset < len(line):
         if (quote := FENCE_CONTAINER_QUOTE.match(line, offset)) is not None:
             containers.append(("quote", 0))
@@ -776,12 +777,14 @@ def extend_fence_containers(
                 break
             if not 1 <= content - marker_end <= 4 or empty:
                 content = marker_end + 1
+            if empty:
+                empty_list = len(containers)
             containers.append(("list", content - offset))
             offset = min(content, len(line))
         else:
             break
         paragraph = False
-    return offset
+    return offset, empty_list
 
 
 def markdown_thematic_suffix(line: str) -> tuple[int, int]:
@@ -887,6 +890,8 @@ def match_fence_containers(
     containers: Sequence[FenceContainer],
     quotes: list[int],
     strict: list[int],
+    *,
+    empty_list: int | None,
 ) -> tuple[int, int]:
     """Return the count and physical offset of the container prefixes still open."""
     offset = 0
@@ -898,7 +903,8 @@ def match_fence_containers(
             # completely empty physical row also continues footnotes.
             blockers = strict if line else quotes
             index = bisect_left(blockers, matched)
-            return (blockers[index] if index < len(blockers) else len(containers)), offset
+            matched = blockers[index] if index < len(blockers) else len(containers)
+            break
         if kind == "quote":
             quote = FENCE_CONTAINER_QUOTE.match(line, offset)
             if quote is None:
@@ -911,6 +917,9 @@ def match_fence_containers(
         else:
             break
         matched += 1
+    if empty_list is not None and offset >= text_end:
+        # An item that starts empty cannot consume an initial blank row.
+        matched = min(matched, empty_list)
     return matched, offset
 
 
@@ -948,7 +957,8 @@ def continues_lazy_container_paragraph(line: str, offset: int, thematic: tuple[i
         return False
     # At the matched ancestor, the open paragraph is a descendant of an unmatched
     # container. This allows a new block that could not interrupt a direct paragraph.
-    return extend_fence_containers(line, offset, [], thematic, paragraph=False) == offset
+    consumed, _ = extend_fence_containers(line, offset, [], thematic, paragraph=False)
+    return consumed == offset
 
 
 def footnote_fence_rows(
@@ -971,6 +981,7 @@ def footnote_fence_rows(
     containers: list[FenceContainer] = []
     quote_positions: list[int] = []
     strict_positions: list[int] = []
+    empty_list: int | None = None
     active: tuple[str, int, str] | None = None
     active_footnote = False
     html_end: re.Pattern[str] | None = None
@@ -981,8 +992,9 @@ def footnote_fence_rows(
             content = content.removeprefix("\ufeff")
         line = expand_markdown_tabs(content)
         matched, offset = match_fence_containers(
-            line, containers, quote_positions, strict_positions
+            line, containers, quote_positions, strict_positions, empty_list=empty_list
         )
+        empty_list = None
         content = line[offset:]
         full = matched == len(containers)
         if active is not None and full:
@@ -1015,7 +1027,7 @@ def footnote_fence_rows(
             paragraph = False
             continue
 
-        offset = extend_fence_containers(
+        offset, empty_list = extend_fence_containers(
             line, offset, containers, thematic, paragraph=paragraph and full
         )
         for index in range(matched, len(containers)):

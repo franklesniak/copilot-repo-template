@@ -3481,18 +3481,18 @@ def test_footnote_fence_body_uses_utf8_columns(monkeypatch: Any, label: str) -> 
         "    >    FENCE_BODY\n    >    ```\n    >    FOLLOW\nTAIL\n"
     )
     byte_width = 3 if label == "\0" else len(label.encode("utf-8"))
-    expected_body = byte_width in {1, 4}
+    expected_body_live = byte_width in {1, 4}
     result = support.lines_outside_markdown_fences(
         text, fence_context=support.MARKDOWN_FENCE_CONTEXT
     )
     live_rows = {row for row, _ in result}
     assert 3 not in live_rows
-    assert (4 in live_rows) == expected_body
-    assert (6 in live_rows) != expected_body
+    assert (4 in live_rows) == expected_body_live
+    assert (6 in live_rows) != expected_body_live
     assert 7 in live_rows
     core_text = core.strip_fenced_code_blocks(text)
-    assert ("FENCE_BODY" in core_text) == expected_body
-    assert ("FOLLOW" in core_text) != expected_body
+    assert ("FENCE_BODY" in core_text) == expected_body_live
+    assert ("FOLLOW" in core_text) != expected_body_live
     assert "TAIL" in core_text
 
 
@@ -3585,6 +3585,52 @@ def test_adjacent_ordinary_and_footnote_fences_keep_live_rows(monkeypatch: Any) 
         markdown_document=True,
     )
     assert rows == ((1, lines[0]), (2, ""), (9, ""), (10, lines[9]))
+
+
+@pytest.mark.parametrize(
+    ("opener", "blank", "prose", "empty_depth"),
+    [
+        ("-", "", "  Orchard.", 0),
+        ("10.", "   ", "    Orchard.", 0),
+        ("> -", "> ", ">   Orchard.", 1),
+        ("- -", "  ", "    Orchard.", 1),
+        ("- > -", "  > ", "  >   Orchard.", 2),
+    ],
+)
+def test_empty_markdown_list_boundary(
+    monkeypatch: Any, opener: str, blank: str, prose: str, empty_depth: int
+) -> None:
+    """An empty item ends at the first blank row and can still accept immediate prose."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    support = importlib.import_module("instruction_contract_support")
+    containers: list[tuple[str, int]] = []
+    _, empty_list = support.extend_fence_containers(
+        opener, 0, containers, support.markdown_thematic_suffix(opener), paragraph=False
+    )
+    assert empty_list == empty_depth
+    quotes = [index for index, (kind, _) in enumerate(containers) if kind == "quote"]
+    matched, _ = support.match_fence_containers(
+        blank, containers, quotes, quotes, empty_list=empty_list
+    )
+    assert matched == empty_depth
+    matched, offset = support.match_fence_containers(
+        prose, containers, quotes, quotes, empty_list=empty_list
+    )
+    assert matched == len(containers)
+    assert prose[offset:] == "Orchard."
+
+
+def test_populated_markdown_list_can_continue_across_blank_row(monkeypatch: Any) -> None:
+    """An ordinary populated item keeps its margin across a blank row."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    support = importlib.import_module("instruction_contract_support")
+    line = "10. Orchard."
+    containers: list[tuple[str, int]] = []
+    _, empty_list = support.extend_fence_containers(
+        line, 0, containers, support.markdown_thematic_suffix(line), paragraph=False
+    )
+    assert empty_list is None
+    assert support.match_fence_containers("", containers, [], [], empty_list=empty_list) == (1, 0)
 
 
 @pytest.mark.parametrize("quote", ["", "> "], ids=["list", "quoted-list"])
