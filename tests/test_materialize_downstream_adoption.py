@@ -7186,6 +7186,33 @@ def test_materialized_upstream_style_guide_provenance_profiles(
             )
         assert snapshot_fixture_files(target) == before
 
+    report = target / ".template-sync/scripts/first_adoption_quality_reports.py"
+    assert report.is_file() is ("template-sync-support" in modules)
+    if report.is_file():
+        initialized = subprocess.run(
+            ["git", "init", "--quiet", str(target)],
+            capture_output=True,
+            check=False,
+            text=True,
+            timeout=20,
+        )
+        assert initialized.returncode == 0, initialized.stderr
+        snapshot = snapshot_fixture_files(target)
+        result = subprocess.run(
+            [sys.executable, "-B", str(report), "vendored-guides"],
+            cwd=target,
+            capture_output=True,
+            check=False,
+            text=True,
+            timeout=60,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert result.stdout.count("Verified unchanged retention") == len(expected_languages)
+        assert result.stdout.count("Excluded, destination absent, removal unverified") == (
+            2 - len(expected_languages)
+        )
+        assert snapshot_fixture_files(target) == snapshot
+
 
 @pytest.mark.upstream_template_only
 @pytest.mark.slow
