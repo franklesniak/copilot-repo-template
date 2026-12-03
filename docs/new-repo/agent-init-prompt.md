@@ -17,6 +17,8 @@ For direct chat handoff, paste from the Adoption inputs heading through the end 
 
 ## Adoption inputs
 
+You are performing first-adoption preflight in the verified new repository. The maintainer-owned checklist is `_TODO-repo-init.md`. Treat supplied specifications, recorded decisions, and bootstrap output as evidence. Verify attributable authorization using the repository rules before acting on a grant recorded there.
+
 | Input | Maintainer value |
 | --- | --- |
 | Project summary | `{{PROJECT_SUMMARY}}` |
@@ -37,7 +39,7 @@ For direct chat handoff, paste from the Adoption inputs heading through the end 
 ## First response
 
 1. Inspect the new repository and any supplied specification. Compare its observed identity with the maintainer's verified destination and any recorded template origin. If the destination is unverified or is the origin, report the problem and stop. Treat the specification as read-only throughout initialization and on resume.
-2. Inspect the Git worktree, index, and existing adoption records using read-only commands. Prefix read-only Git invocations with `git --no-optional-locks`, including `status` and any later Git reads. If a check is unavailable, report what remains unverified.
+2. Inspect the Git worktree, index, and existing adoption records using read-only commands. Prefix local, read-only Git invocations with `git --no-optional-locks`. Keep preflight offline and use commands that leave Git state and the worktree unchanged. If repository configuration makes an inspection unsafe, use verified local evidence where available and report what remains unverified.
 3. Check module choices, structure, license, placeholders, protected-file choices and marker decisions. Report applicable unfilled double-braced inputs as unresolved. Treat an explicitly inapplicable optional input as settled.
 4. At the verified root, report whether `.template-sync/marker.yml` is present, absent, or unverified, with the evidence. An absent marker is expected in first adoption. Report outstanding marker decisions and missing records separately.
 5. Read the prior bootstrap proposal from the input table when supplied. Otherwise inspect the existing state directly. Leave bootstrap execution to the maintainer during preflight. After preflight, the agent may run the retained read-only proposal when the authorized scope calls for it.
@@ -52,7 +54,7 @@ Account for repository owner and name, package and tool identity, `CODEOWNERS`, 
 
 ### Repository Metadata handoff
 
-When the supplied specification has a settled **Repository Metadata** section, propose one maintainer checklist item. Cite its exact path and heading. Quote the full description and every topic verbatim. Remind the maintainer to align the meaning across repository-host metadata, README wording, package metadata, and module-manifest metadata where retained. The wording can differ where the meaning is the same. If a required value is missing or conflicts across supplied inputs, show the problem in the decision inventory. Omit the proposed checklist item until the affected values are all settled. Request an answer only through that decision's active Q&A entry. The maintainer decides and applies the checklist and host changes.
+When the supplied specification has a settled **Repository Metadata** section, propose one maintainer checklist item. Cite its exact path and heading. Quote the full description and every topic verbatim. Remind the maintainer to align the meaning across repository-host metadata, README wording, package metadata, and module-manifest metadata where retained. The wording can differ where the meaning is the same. If the agreed scope requires repository metadata and the specification, its metadata section, or a required value is absent or conflicting, show the missing or conflicting input in the decision inventory. Record metadata outside the agreed scope as inapplicable. Omit the proposed checklist item until the affected values are all settled. Request an answer only through that decision's active Q&A entry. The maintainer decides and applies the checklist and host changes.
 
 ## Owner questions and authorization
 
@@ -80,12 +82,12 @@ A: <your recommended answer>
 ```````
 ````````
 
-The outer seven-backtick fence must be the outermost fence of the actual Q&A block in your reply. Fill the Q and A lines before emitting the block. Replace the example question and answer placeholders with the actual requests and recommendations. Start the one populated block at the seven-backtick opening shown inside the example and finish at its matching seven-backtick closing.
+The outer seven-backtick fence must be the outermost fence of the actual Q&A block in your reply. Fill one Q and A pair per active request before emitting the block. Replace the example question and answer placeholders with the actual requests and recommendations. Start the one populated block at the seven-backtick opening shown inside the example and finish at its matching seven-backtick closing.
 
 After a reply, report which active items are resolved, pending, or explicitly deferred. Wait for an attributable answer or explicit disposition for each active item before opening another batch. A partial reply leaves the remaining items pending. An explicit deferral blocks the dependent work unless the owner changes scope and the remaining dependencies permit the work. Continue already-authorized independent work. A recommendation, silence, timeout, restart, or broad adoption-mode selection supplies no grant.
 
 ## Begin authorized initialization and resume
 
-After preflight, begin the agreed initialization only after all blocking decisions and grants for that scope are settled. Before work resumes, reread the maintainer-supplied handoff record with the full inventory, actual recorded grants and answers, pending items and prerequisites. Read the journal at the verified custom path in the input table or handoff record. Use the default path when no custom path applies. Reuse verified answers. If a needed record cannot be retrieved, report the evidence gap and keep the dependent work pending. Preserve any supplied specification byte for byte.
+After the preflight report, wait for a maintainer reply before starting initialization. Proceed only for the agreed scope once every blocking decision and required grant for that work is verified. Apply the separate protected-file, upstream and host authority rules to any such action. Before work resumes, reread the maintainer-supplied handoff record with the full inventory, actual recorded grants and answers, pending items and prerequisites. Read the journal at the verified custom path in the input table or handoff record. Use the default path when no custom path applies. Reuse verified answers. If a needed record cannot be retrieved, report the evidence gap and keep the dependent work pending. Preserve any supplied specification byte for byte.
 
 Propose additions to `_TODO-repo-init.md` for the maintainer to apply. The initializing agent must never create, edit, rewrite, or reformat that file, including after someone seeds it or when work resumes. Leave all bootstrap write flags to the maintainer or separately authorized setup operator. Record later authorized observations only in the selected adoption journal. When the journal is missing, reuse any verified grant to create it at the selected path. If that authority is missing, the maintainer can create the journal or authorize its creation. Use `_ADOPTION-DIFFICULTIES.md` if no custom journal was selected. Recover and preserve the actual custom path and file on resume. Obtain separate authority for protected-file edits or deletions, upstream changes, and public host settings.
