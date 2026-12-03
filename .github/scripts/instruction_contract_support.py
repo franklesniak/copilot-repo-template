@@ -693,15 +693,20 @@ def parse_rendered_html_fragment(
 
         return BoundedNode
 
-    class BoundedTreeBuilder(base_builder):
-        # The pinned Element class also calls its concrete type for clones.
-        documentClass = bounded(base_builder.documentClass)
-        doctypeClass = bounded(base_builder.doctypeClass)
-        elementClass = bounded(base_builder.elementClass)
-        commentClass = bounded(base_builder.commentClass)
-        fragmentClass = bounded(base_builder.fragmentClass)
+    # The pinned Element class also calls its concrete type for clones.
+    bounded_builder = type(
+        "BoundedTreeBuilder",
+        (base_builder,),
+        {
+            "documentClass": bounded(base_builder.documentClass),
+            "doctypeClass": bounded(base_builder.doctypeClass),
+            "elementClass": bounded(base_builder.elementClass),
+            "commentClass": bounded(base_builder.commentClass),
+            "fragmentClass": bounded(base_builder.fragmentClass),
+        },
+    )
 
-    parser = html5lib.HTMLParser(tree=BoundedTreeBuilder, namespaceHTMLElements=False)
+    parser = html5lib.HTMLParser(tree=bounded_builder, namespaceHTMLElements=False)
     return cast("Element", parser.parseFragment(source))
 
 
