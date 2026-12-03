@@ -3645,6 +3645,29 @@ def test_ordinary_tabbed_fence_preserves_source_rows(monkeypatch: Any) -> None:
     assert [row.value for row in rows] == [None, None, None, "", "A path."]
 
 
+@pytest.mark.parametrize("same_quote", [False, True], ids=["ancestor", "direct-paragraph"])
+def test_footnote_scan_respects_paragraph_owner_for_html_start(
+    monkeypatch: Any, same_quote: bool
+) -> None:
+    """A paragraph in a closed quote cannot prevent an ancestor-level block."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    support = importlib.import_module("instruction_contract_support")
+    original = support.footnote_fence_html_end
+    starts: list[bool] = []
+
+    def record(content: str, *, paragraph: bool) -> Any:
+        ending = original(content, paragraph=paragraph)
+        if content.strip() == "<span>":
+            starts.append(ending is support.FENCE_HTML_BLANK)
+        return ending
+
+    monkeypatch.setattr(support, "footnote_fence_html_end", record)
+    tag = "> <span>" if same_quote else "<span>"
+    lines = ["> Opening paragraph.", tag, "", "Note [^orchard].", "", "~~~text", "Garden.", "~~~"]
+    assert support.footnote_fence_rows(lines, markdown_document=True) == {}
+    assert starts[-1] is not same_quote
+
+
 def test_policy_anchor_and_footnote_views_receive_one_bom_each(monkeypatch: Any) -> None:
     """Pass physical rows to the supplemental scan before anchor normalization."""
     monkeypatch.syspath_prepend(str(CORE_PATH.parent))
