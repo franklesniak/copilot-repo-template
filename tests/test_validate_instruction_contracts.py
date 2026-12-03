@@ -1627,49 +1627,6 @@ def test_rendered_metadata_projection_preserves_original_body_positions(
     assert render_origins[count:] == original_origins[count:]
 
 
-@pytest.mark.parametrize("closer", ["---", "..."])
-@pytest.mark.parametrize("ending", ["\n", "\r\n"])
-def test_rendered_fallback_uses_projected_metadata_and_original_body(
-    rendered_source_core: Any,
-    tmp_path: Path,
-    monkeypatch: Any,
-    closer: str,
-    ending: str,
-) -> None:
-    """Exercise a live site in the rendered document with an ordinary metadata header."""
-    from tests._instruction_rendered_reference_recording import installed_reference_runtime
-
-    core = rendered_source_core
-    support = core.support
-    runtime = installed_reference_runtime(support, support.load_rendered_phrase_runtime)
-    monkeypatch.setattr(support, "load_rendered_phrase_runtime", lambda: runtime)
-    header = ending.join(("---", "title: Orchard café", closer, ""))
-    body = ending.join(("", "## Stable", "", "[garden notes](garden.md)", ""))
-    source = "\ufeff" + header + body
-    (tmp_path / "AGENTS.md").write_bytes(source.encode("utf-8"))
-
-    rendered: list[bytes] = []
-    open_native = support.open_rendered_native_tree
-
-    def record_open(runtime: Any, access: Any, raw: bytes) -> Any:
-        rendered.append(raw)
-        return open_native(runtime, access, raw)
-
-    monkeypatch.setattr(support, "open_rendered_native_tree", record_open)
-    assert "garden notes" not in core.required_anchor_inputs(source)[1]
-    result = core.validate_contracts(
-        mode="upstream-template",
-        repo_root=tmp_path,
-        contracts=(core.InstructionContract("AGENTS.md", (), ("## Stable",), ("garden notes",)),),
-        required_phrase_mode="rendered",
-    )
-    assert not result.has_failures
-    assert len(rendered) == 1
-    body_at = len(("\ufeff" + header).encode("utf-8"))
-    assert rendered[0][body_at:] == body.encode("utf-8")
-    assert b"title" not in rendered[0][:body_at]
-
-
 @pytest.mark.parametrize(
     ("label", "expected"),
     [("", {}), (" \t", {}), ("garden", {1: 1}), ("orchard café", {1: 1})],
@@ -1725,6 +1682,26 @@ def test_authoring_setext_boundary_partitions_plain_text(
             ("Garden notes", "", "2. Orchard map"),
             [[(1, "Garden notes")], [(3, "Orchard map")]],
         ),
+        (
+            ("> Garden notes", "===", "Read the orchard map."),
+            [[(1, "Garden notes"), (2, "==="), (3, "Read the orchard map.")]],
+        ),
+        (
+            ("- Garden notes", "===", "Read the orchard map."),
+            [[(1, "Garden notes"), (2, "==="), (3, "Read the orchard map.")]],
+        ),
+        (
+            ("Garden notes [^a].", "[^a]: Read the orchard map."),
+            [[(1, "Garden notes [^a].")], [(2, "Read the orchard map.")]],
+        ),
+        (
+            ("- Garden notes", "***", "Read the orchard map."),
+            [[(1, "Garden notes")], [(2, "***")], [(3, "Read the orchard map.")]],
+        ),
+        (
+            ("Garden notes", "- | -", "Read the orchard map."),
+            [[(1, "Garden notes")], [(2, "| -"), (3, "Read the orchard map.")]],
+        ),
     ],
 )
 @pytest.mark.parametrize("ending", ["\n", "\r\n"])
@@ -1754,33 +1731,57 @@ def test_authoring_inline_spans_follow_block_boundaries(
     )
 
 
-@pytest.mark.parametrize("metadata_line", ["note: <!--", "\x60\x60\x60", "note: \x60"])
-@pytest.mark.parametrize("ending", ["\n", "\r\n"])
-def test_rendered_metadata_cannot_activate_body_scanner_state(
-    rendered_source_core: Any, tmp_path: Path, metadata_line: str, ending: str
+@pytest.mark.parametrize("delimiter", ["- | -", "-- | :--:", "--- | ---"])
+def test_authoring_table_delimiter_keeps_cell_scopes(
+    rendered_source_core: Any, delimiter: str
 ) -> None:
-    """Excluded YAML metadata must not hide retained rendered body text."""
-    from tests._instruction_rendered_reference_recording import installed_reference_runtime
-
+    """Keep table cells separate when a short delimiter resembles a list."""
     core = rendered_source_core
-    support = core.support
-    installed_reference_runtime(support, support.load_rendered_phrase_runtime)
-    source = "\ufeff" + ending.join(
-        ("---", metadata_line, "...", "", "[garden notes](garden.md)", "")
+    source = f"Plot | Count\n{delimiter}\nOak | Cedar\n"
+    columns: dict[int, int] = {}
+    boundaries: dict[int, str] = {}
+    hidden = core.markdown_indented_code_lines(
+        source, content_columns=columns, authoring_blocks=[], authoring_boundaries=boundaries
     )
-    (tmp_path / "AGENTS.md").write_bytes(source.encode("utf-8"))
-    assert "garden notes" not in core.required_anchor_inputs(source)[1]
-
-    result = core.validate_contracts(
-        mode="upstream-template",
-        repo_root=tmp_path,
-        contracts=(core.InstructionContract("AGENTS.md", (), (), ("garden notes",)),),
-        required_phrase_mode="rendered",
+    spans = core.markdown_live_link_spans(
+        source,
+        core.MARKDOWN_FENCE_CONTEXT,
+        hidden,
+        content_columns=columns,
+        authoring_boundaries=boundaries,
     )
+    cells = [
+        (row, value.strip())
+        for span in spans
+        for cell in core.authoring_inline_spans(span)
+        for row, _offset, value in cell
+    ]
+    assert cells == [(1, "Plot"), (1, "Count"), (3, "Oak"), (3, "Cedar")]
 
-    assert not result.rendered_phrase_diagnostics
-    assert not result.raw_html_findings
-    assert not result.missing_anchors
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n"], ids=["lf", "crlf"])
+@pytest.mark.parametrize("bom", ["", "\ufeff"], ids=["plain", "bom"])
+@pytest.mark.parametrize(
+    "rows",
+    [
+        ("Orchard example: `<em>", "2. Field notes</em>`"),
+        ("> Orchard example: `<em>", "===", "Field notes</em>`"),
+        ("- # Orchard example", "  Literal form: `<em>Field notes</em>`."),
+        ("Orchard notes [^a].", "[^a]: Literal form: `<em>Field notes</em>`."),
+    ],
+    ids=["ordered-text", "lazy-underline", "list-heading", "footnote"],
+)
+def test_authoring_checks_ordinary_literal_examples(
+    rendered_source_core: Any, rows: tuple[str, ...], ending: str, bom: str
+) -> None:
+    """Keep benign code examples literal while still checking ordinary authored markup."""
+    core = rendered_source_core
+    content = bom + ending.join((*rows, "", "<em>Separate note</em>", ""))
+    findings = core.find_raw_html("AGENTS.md", content)
+    assert [(finding.line, finding.column, finding.kind) for finding in findings] == [
+        (len(rows) + 2, 1, "raw-html"),
+        (len(rows) + 2, 18, "raw-html"),
+    ]
 
 
 def test_rendered_reference_requires_consistent_origin_range(rendered_source_core: Any) -> None:
@@ -1847,25 +1848,6 @@ def test_rendered_html_constructor_limit_precedes_allocation(
     with pytest.raises(support.RenderedPhraseEvidenceError, match="node construction limit"):
         support.parse_rendered_html_fragment(runtime, "5", maximum_nodes=1)
     assert allocated == [0, 1, 2, 3]
-
-
-def test_rendered_html_pinned_builder_accepts_exact_fragment_limit(
-    rendered_source_core: Any,
-) -> None:
-    """Exercise the pinned fragment scaffolding and preserve ElementTree outcomes."""
-    from xml.etree.ElementTree import Comment, tostring
-
-    from tests._instruction_rendered_reference_recording import installed_reference_runtime
-
-    support = rendered_source_core.support
-    runtime = installed_reference_runtime(support, support.load_rendered_phrase_runtime)
-    html = "<p>Garden <em>notes</em><!-- ordinary comment --></p>"
-    root = support.parse_rendered_html_fragment(runtime.html5lib, html, maximum_nodes=4)
-    assert len(list(root.iter())) == 4
-    assert root[0][1].tag is Comment
-    assert tostring(root[0], encoding="unicode") == html
-    with pytest.raises(support.RenderedPhraseEvidenceError, match="node construction limit"):
-        support.parse_rendered_html_fragment(runtime.html5lib, html, maximum_nodes=3)
 
 
 @pytest.mark.parametrize(

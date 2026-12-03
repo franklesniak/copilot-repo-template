@@ -45,6 +45,97 @@ def core(monkeypatch: Any) -> Any:
     return importlib.import_module("instruction_contract_core")
 
 
+@pytest.mark.parametrize("closer", ["---", "..."], ids=["dash", "dot"])
+@pytest.mark.parametrize("ending", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_rendered_fallback_uses_projected_metadata_and_original_body(
+    core: Any,
+    tmp_path: Path,
+    monkeypatch: Any,
+    closer: str,
+    ending: str,
+) -> None:
+    """Exercise a live site in the rendered document with an ordinary metadata header."""
+    support = core.support
+    runtime = installed_reference_runtime(support, support.load_rendered_phrase_runtime)
+    monkeypatch.setattr(support, "load_rendered_phrase_runtime", lambda: runtime)
+    header = ending.join(("---", "title: Orchard café", closer, ""))
+    body = ending.join(("", "## Stable", "", "[garden notes](garden.md)", ""))
+    source = "\ufeff" + header + body
+    (tmp_path / "AGENTS.md").write_bytes(source.encode("utf-8"))
+
+    rendered: list[bytes] = []
+    open_native = support.open_rendered_native_tree
+
+    def record_open(runtime: Any, access: Any, raw: bytes) -> Any:
+        rendered.append(raw)
+        return open_native(runtime, access, raw)
+
+    monkeypatch.setattr(support, "open_rendered_native_tree", record_open)
+    assert "garden notes" not in core.required_anchor_inputs(source)[1]
+    result = core.validate_contracts(
+        mode="upstream-template",
+        repo_root=tmp_path,
+        contracts=(core.InstructionContract("AGENTS.md", (), ("## Stable",), ("garden notes",)),),
+        required_phrase_mode="rendered",
+    )
+    assert not result.has_failures
+    assert len(rendered) == 1
+    body_at = len(("\ufeff" + header).encode("utf-8"))
+    assert rendered[0][body_at:] == body.encode("utf-8")
+    assert b"title" not in rendered[0][:body_at]
+    observe_reference("case_verified")
+
+
+@pytest.mark.parametrize(
+    "metadata_line",
+    ["note: <!--", "\x60\x60\x60", "note: \x60"],
+    ids=["comment", "fence", "tick"],
+)
+@pytest.mark.parametrize("ending", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_rendered_metadata_cannot_activate_body_scanner_state(
+    core: Any, monkeypatch: Any, tmp_path: Path, metadata_line: str, ending: str
+) -> None:
+    """Excluded YAML metadata must not hide retained rendered body text."""
+    support = core.support
+    runtime = installed_reference_runtime(support, support.load_rendered_phrase_runtime)
+    monkeypatch.setattr(support, "load_rendered_phrase_runtime", lambda: runtime)
+    source = "\ufeff" + ending.join(
+        ("---", metadata_line, "...", "", "[garden notes](garden.md)", "")
+    )
+    (tmp_path / "AGENTS.md").write_bytes(source.encode("utf-8"))
+    assert "garden notes" not in core.required_anchor_inputs(source)[1]
+
+    result = core.validate_contracts(
+        mode="upstream-template",
+        repo_root=tmp_path,
+        contracts=(core.InstructionContract("AGENTS.md", (), (), ("garden notes",)),),
+        required_phrase_mode="rendered",
+    )
+
+    assert not result.rendered_phrase_diagnostics
+    assert not result.raw_html_findings
+    assert not result.missing_anchors
+    observe_reference("case_verified")
+
+
+def test_rendered_html_pinned_builder_accepts_exact_fragment_limit(
+    core: Any,
+) -> None:
+    """Exercise the pinned fragment scaffolding and preserve ElementTree outcomes."""
+    from xml.etree.ElementTree import Comment, tostring
+
+    support = core.support
+    runtime = installed_reference_runtime(support, support.load_rendered_phrase_runtime)
+    html = "<p>Garden <em>notes</em><!-- ordinary comment --></p>"
+    root = support.parse_rendered_html_fragment(runtime.html5lib, html, maximum_nodes=4)
+    assert len(list(root.iter())) == 4
+    assert root[0][1].tag is Comment
+    assert tostring(root[0], encoding="unicode") == html
+    with pytest.raises(support.RenderedPhraseEvidenceError, match="node construction limit"):
+        support.parse_rendered_html_fragment(runtime.html5lib, html, maximum_nodes=3)
+    observe_reference("case_verified")
+
+
 def expected_authoring_locations(example: Example) -> list[tuple[int, int, str]]:
     """Map explicitly selected fixture tags to one-based original text positions."""
     source = example.source.removeprefix("\ufeff")

@@ -5378,7 +5378,7 @@ def markdown_link_container(
     return "list", end + (padding if content < len(line) and 1 <= padding <= 4 else 1)
 
 
-AuthoringInlineBoundary = Literal["list", "heading", "setext"]
+AuthoringInlineBoundary = Literal["container", "heading", "setext", "thematic"]
 
 
 def markdown_indented_code_lines(
@@ -5530,19 +5530,31 @@ def markdown_indented_code_lines(
             authoring_blocks is not None and _AUTHORING_FOOTNOTE_START.match(content) is not None
         )
         heading = is_policy_heading(content)
-        setext = (
-            paragraph_active
-            and matched == len(containers)
-            and re.fullmatch(r" {0,3}(?:=+|-+)[ ]*", content) is not None
-        )
+        underline = re.fullmatch(r" {0,3}(?:=+|-+)[ ]*", content) is not None
+        setext = paragraph_active and matched == len(containers) and underline
         separator = is_policy_thematic_break(content) or (
-            re.fullmatch(r" {0,3}(?:=+|-+)[ ]*", content) is not None
+            underline if authoring_boundaries is None else setext
         )
         starts_container = markdown_link_container(
             line,
             offset,
             paragraph_active=paragraph_active and matched == len(containers),
         )
+        if (
+            authoring_boundaries is not None
+            and content_columns is not None
+            and paragraph_active
+            and matched == len(containers)
+            and starts_container is not None
+            and starts_container[0] == "list"
+            and "|" in content
+            and (previous_column := content_columns.get(line_number - 1)) is not None
+            and authoring_table_delimiter(
+                markdown_source_content(physical[row - 1], previous_column), content
+            )
+        ):
+            # A table delimiter can also resemble a bullet opener.
+            continue
         if (
             paragraph_active
             and not blank
@@ -5564,7 +5576,7 @@ def markdown_indented_code_lines(
             if setext and authoring_boundaries is not None:
                 authoring_boundaries[line_number] = "setext"
             continue
-        opens_list = False
+        opens_container = False
         thematic_start, thematic_end = markdown_thematic_suffix(line)
         while not (
             thematic_start <= offset <= thematic_end
@@ -5574,6 +5586,7 @@ def markdown_indented_code_lines(
                 footnote = _AUTHORING_FOOTNOTE_START.match(line, offset)
                 if footnote is not None:
                     containers.append(("footnote", 4))
+                    opens_container = True
                     offset = footnote.end()
                     continue
             container = markdown_link_container(line, offset)
@@ -5583,7 +5596,7 @@ def markdown_indented_code_lines(
             if kind == "quote":
                 quote_positions.append(len(containers))
             if kind == "list":
-                opens_list = True
+                opens_container = True
                 if markdown_prefix_end(line, end) >= len(line):
                     empty_list = len(containers)
             containers.append((kind, end - offset))
@@ -5616,16 +5629,22 @@ def markdown_indented_code_lines(
         if active_fence is not None:
             code_lines.add(line_number)
         heading = is_policy_heading(content)
+        thematic = is_policy_thematic_break(content)
         if authoring_boundaries is not None:
             if heading:
                 authoring_boundaries[line_number] = "heading"
-            elif opens_list:
-                authoring_boundaries[line_number] = "list"
+            elif thematic:
+                authoring_boundaries[line_number] = "thematic"
+            elif opens_container:
+                authoring_boundaries[line_number] = "container"
         paragraph_active = bool(content.strip(" ")) and not (
             active_fence is not None
             or heading
-            or is_policy_thematic_break(content)
-            or re.fullmatch(r" {0,3}(?:=+|-+)[ ]*", content) is not None
+            or thematic
+            or (
+                authoring_boundaries is None
+                and re.fullmatch(r" {0,3}(?:=+|-+)[ ]*", content) is not None
+            )
         )
     return code_lines
 
@@ -5746,17 +5765,23 @@ def markdown_live_link_spans(
         boundary = (
             authoring_boundaries.get(line_number) if authoring_boundaries is not None else None
         )
-        starts_list = list_match is not None or boundary == "list"
+        starts_container = list_match is not None or boundary == "container"
         heading = (
             is_policy_heading(content) if authoring_boundaries is None else boundary == "heading"
         )
-        separator = boundary == "setext" or (
+        separator = (
             re.fullmatch(r" {0,3}(?:[-*_][ \t]*){3,}| {0,3}=+[ \t]*", content) is not None
+            if authoring_boundaries is None
+            else boundary in {"setext", "thematic"}
         )
         # A plain unprefixed line can lazily continue a quote/list paragraph.
         new_container = depth != quote_depth and depth != 0
         if current and (
-            line_number != previous_line + 1 or new_container or starts_list or heading or separator
+            line_number != previous_line + 1
+            or new_container
+            or starts_container
+            or heading
+            or separator
         ):
             spans.append(current)
             current = []
@@ -6924,6 +6949,21 @@ def authoring_table_cells(row: str) -> list[tuple[int, int]]:
     return cells
 
 
+def authoring_table_delimiter(header: str, separator: str) -> bool:
+    """Recognize a GFM delimiter for the preceding authoring header row."""
+    if "|" not in separator or "|" not in header:
+        return False
+    cells = authoring_table_cells(separator)
+    return (
+        bool(cells)
+        and len(cells) == len(authoring_table_cells(header))
+        and all(
+            _AUTHORING_TABLE_DELIMITER.fullmatch(separator[left:right].strip(" \t"))
+            for left, right in cells
+        )
+    )
+
+
 def authoring_inline_spans(
     span: list[tuple[int, str]],
 ) -> Iterator[list[tuple[int, int, str]]]:
@@ -6932,18 +6972,7 @@ def authoring_inline_spans(
     while row_index < len(span):
         _separator_line, separator = span[row_index]
         _header_line, header = span[row_index - 1]
-        if "|" not in separator or "|" not in header:
-            row_index += 1
-            continue
-        delimiter_cells = authoring_table_cells(separator)
-        if (
-            not delimiter_cells
-            or len(delimiter_cells) != len(authoring_table_cells(header))
-            or not all(
-                _AUTHORING_TABLE_DELIMITER.fullmatch(separator[left:right].strip(" \t"))
-                for left, right in delimiter_cells
-            )
-        ):
+        if not authoring_table_delimiter(header, separator):
             row_index += 1
             continue
         if row_index > 1:
