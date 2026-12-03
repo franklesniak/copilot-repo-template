@@ -93,7 +93,7 @@ def inspect(
             "-",
             *arguments,
         ],
-        input=json.dumps(list(inventory)),
+        input=json.dumps(list(inventory), ensure_ascii=False),
         encoding="utf-8",
         capture_output=True,
         cwd=repo,
@@ -256,7 +256,7 @@ def test_optional_and_separate_validation_results(adoption_repo: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "path", ("../outside.md", ".git/config", "C:/outside.md", "folder/x.md:stream")
+    "path", ("../outside.md", ".git/config", "GIT~1/config", "C:/outside.md", "folder/x.md:stream")
 )
 def test_rejects_nonportable_input_before_checking_paths(adoption_repo: Path, path: str) -> None:
     """Exact portable paths exclude traversal, Git metadata and filesystem aliases."""
@@ -279,3 +279,51 @@ def test_literal_path_and_full_object_id(adoption_repo: Path) -> None:
         result = inspect(adoption_repo, ref, [claim])
         assert result.returncode == 2
         assert "full object ID" in result.stderr
+
+
+@pytest.mark.parametrize("expected_entry", ("file", "directory"))
+def test_staged_directory_children_are_not_untracked(
+    adoption_repo: Path, expected_entry: str
+) -> None:
+    """Staged children explain the directory without satisfying a reviewed expectation."""
+    before = git(adoption_repo, "rev-parse", "HEAD")
+    path = f"{JOURNAL}/entry.md"
+    write(adoption_repo, path, "# Synthetic directory entry\n")
+    git(adoption_repo, "add", "--", path)
+    row = {**expectation("claim", "claimed", JOURNAL, "PR description"), "entry": expected_entry}
+    pending = inspect(adoption_repo, before, [row])
+    assert pending.returncode == 1, pending.stderr
+    assert "index staged-only directory; working tree directory" in pending.stdout
+    assert "Reviewed tree missing" in pending.stdout
+    assert "untracked directory" not in pending.stdout
+
+    committed = commit(adoption_repo, "Commit journal directory")
+    result = inspect(adoption_repo, committed, [row])
+    assert result.returncode == (0 if expected_entry == "directory" else 1), result.stderr
+    assert "Reviewed tree directory" in result.stdout
+
+
+def test_empty_comparison_is_a_usage_error(adoption_repo: Path) -> None:
+    """An explicitly empty comparison cannot silently select the default."""
+    head = git(adoption_repo, "rev-parse", "HEAD")
+    row = expectation("journal", "claimed", JOURNAL, "PR description")
+    result = inspect(adoption_repo, head, [row], "--comparison-commit", "")
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert "full object ID" in result.stderr
+
+
+def test_utf8_inventory_stdin_and_file(
+    adoption_repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep source attribution independent of the console code page."""
+    path = "local-inventory.json"
+    row = expectation("notes", "optional", JOURNAL, "Caf\u00e9 adoption notes")
+    head = git(adoption_repo, "rev-parse", "HEAD")
+    monkeypatch.setenv("PYTHONIOENCODING", "ascii")
+    write(adoption_repo, path, json.dumps([row], ensure_ascii=False))
+    for args in ((), ("--expectations", path)):
+        result = inspect(adoption_repo, head, [row], *args)
+        assert result.returncode == 0, result.stderr
+        assert r"Caf\u00e9 adoption notes" in result.stdout

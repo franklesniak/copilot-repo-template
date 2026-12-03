@@ -1635,7 +1635,7 @@ Reconcile the current description and finalization checklist with that inventory
 
 Identify the full Git object ID of the downstream commit intended for review. For an open PR, confirm the actual PR head. A local branch tip or the upstream template revision can identify a different commit. Only an exact entry of the expected type in the reviewed commit counts as delivered. A directory, symlink or gitlink cannot satisfy a file expectation.
 
-When the template-sync helpers are retained, use the read-only checker with a JSON inventory. Keep the input in authorized working notes and verify the audience before sharing its sources or the generated report. For example, a flow that requires the checklist and promises a journal can record:
+When the template-sync helpers are retained, use the read-only checker with a JSON inventory. Keep the inventory in authorized UTF-8 working notes outside the worktree so a bulk stage leaves it private. Verify the audience before sharing its sources or the generated report. For example, a flow that requires the checklist and promises a journal can record:
 
 ```json
 [
@@ -1662,13 +1662,13 @@ When the template-sync helpers are retained, use the read-only checker with a JS
 
 The inventory uses literal, portable repository-relative paths with POSIX separators. Each record includes `id`, `source`, `kind`, and `path`. The default expected `entry` is `file`. Set `entry` to `directory` only when the expectation specifically calls for a directory. Use `kind: absent` for an explicitly absent path. An existing tree entry requires reconciliation for that record. A discretionary record may include a `disposition` object with `action`, `owner`, and `evidence`. Use `deferred` on a claimed or optional row, or `withdrawn` on a claimed row. The checker reports the recorded attribution. Verify it against the source before running the check.
 
-From the downstream worktree root, pass the verified full commit ID and the repository-relative inventory file. Set `REVIEWED_SHA` to the downstream commit identified above.
+From the downstream worktree root, set `REVIEWED_SHA` to the exact commit identified above and `ARTIFACT_INVENTORY` to your private working-notes file outside the worktree.
 
 ```bash
-python .template-sync/scripts/check_committed_adoption_artifacts.py --reviewed-commit "$REVIEWED_SHA" --expectations adoption-artifacts.json
+python .template-sync/scripts/check_committed_adoption_artifacts.py --reviewed-commit "$REVIEWED_SHA" --expectations - < "$ARTIFACT_INVENTORY"
 ```
 
-Use `--expectations -` to read the same JSON from standard input. To compare deletions and Git-detected renames across a PR, supply its verified base with `--comparison-commit`. The reviewed commit's first parent is the default comparison. The checker reports the source, exact path, reviewed entry, local HEAD, index and worktree evidence, and a next action for each record. It exits with code 0 when the committed-path expectations in the inventory are satisfied, 1 when an expectation remains open, and 2 when input or evidence prevents a check. The check leaves the worktree, index, and commits unchanged.
+The checker reads UTF-8 JSON from standard input with `--expectations -`. Use a repository-relative file only when its visibility and staging status are intentional. To compare deletions and Git-detected renames across a PR, supply its verified base with `--comparison-commit`. The reviewed commit's first parent is the default comparison. The checker reports the source, exact path, reviewed entry, local HEAD, index and worktree evidence, and a next action for each record. It exits with code 0 when the committed-path expectations in the inventory are satisfied, 1 when an expectation remains open, and 2 when input or evidence prevents a check. The check leaves the worktree, index, and commits unchanged.
 
 If the helper was omitted, inspect each exact path with read-only Git commands. For example:
 

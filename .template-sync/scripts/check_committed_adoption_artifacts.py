@@ -21,6 +21,7 @@ from materialize_downstream_adoption import (
 )
 from template_sync_materialization_helpers import RepositoryPathError, normalize_repository_path
 
+GIT_METADATA_NAME = re.compile(r"(?:\.git|git~[0-9]+)", re.IGNORECASE)
 COMMIT_ID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", re.IGNORECASE)
 EXPECTATION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 KINDS = frozenset({"required", "claimed", "optional", "absent"})
@@ -73,7 +74,7 @@ def exact_path(value: str) -> str:
     except RepositoryPathError as error:
         raise ArtifactCheckError("Use an exact repository-relative POSIX path.") from error
     if directory_prefix or any(
-        part.casefold() == ".git" or ":" in part or ntpath.isreserved(part)
+        GIT_METADATA_NAME.fullmatch(part) or ":" in part or ntpath.isreserved(part)
         for part in path.split("/")
     ):
         raise ArtifactCheckError(
@@ -117,6 +118,8 @@ def parse_expectations(raw: str) -> list[Expectation]:
         raise ArtifactCheckError(
             f"Invalid expectation JSON at line {error.lineno}, column {error.colno}."
         ) from error
+    except RecursionError as error:
+        raise ArtifactCheckError("Expectation inventory is nested too deeply.") from error
     if not isinstance(document, list) or not document:
         raise ArtifactCheckError("Supply a nonempty JSON list of adoption artifact expectations.")
 
@@ -230,9 +233,13 @@ def changed_paths(raw: bytes) -> dict[str, str]:
     for status in fields:
         if not status:
             break
-        path = next(fields)
+        path = next(fields, "")
+        if not path:
+            raise ArtifactCheckError("Incomplete Git change evidence.")
         if status.startswith("R"):
-            target = next(fields)
+            target = next(fields, "")
+            if not target:
+                raise ArtifactCheckError("Incomplete Git rename evidence.")
             changes[path] = f"renamed to {literal_display(target)}"
             changes[target] = f"renamed from {literal_display(path)}"
         else:
@@ -264,6 +271,18 @@ def staged_changes(repo: Path, head: str | None) -> dict[str, str]:
             "--",
         )
     )
+
+
+def index_label(changes: dict[str, str], path: str, reviewed: str, head: str) -> str:
+    """Explain both exact index changes and staged entries beneath a directory."""
+    exact = changes.get(path)
+    if exact is not None:
+        return "staged-only addition" if exact == "added" and reviewed == "missing" else exact
+    if any(name.startswith(f"{path}/") for name in changes):
+        if reviewed == head == "missing":
+            return "staged-only directory"
+        return "descendant changes staged"
+    return "unchanged"
 
 
 def worktree_label(repo: Path, path: str, head: str, index: str) -> str:
@@ -341,9 +360,7 @@ def report(
     for row in expectations:
         reviewed_kind = tree_kind(repo, reviewed, row.path)
         head_kind = reviewed_kind if head == reviewed else tree_kind(repo, head, row.path)
-        index = staged.get(row.path, "unchanged")
-        if index == "added" and reviewed_kind == "missing":
-            index = "staged-only addition"
+        index = index_label(staged, row.path, reviewed_kind, head_kind)
         ok, status, action = outcome(row, reviewed_kind)
         all_satisfied = all_satisfied and ok
         print(f"{row.identity} [{status}] {literal_display(row.path)}", file=stream)
@@ -396,20 +413,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         if top_level != repo:
             raise ArtifactCheckError("Select the downstream Git worktree root.")
         reviewed = pinned_commit(repo, args.reviewed_commit)
-        if args.comparison_commit:
+        if args.comparison_commit is not None:
             comparison = pinned_commit(repo, args.comparison_commit)
         else:
             parents = git(repo, "rev-list", "--parents", "-n", "1", reviewed).decode().split()
             comparison = parents[1] if len(parents) > 1 else None
         if args.expectations == "-":
-            source = sys.stdin.read()
+            source = sys.stdin.buffer.read().decode("utf-8-sig")
         else:
             plan = exact_path(args.expectations)
             if local_kind(repo, plan) != "file":
                 raise ArtifactCheckError(
                     "The expectation inventory must be a regular file inside the worktree."
                 )
-            source = (repo / plan).read_text(encoding="utf-8")
+            source = (repo / plan).read_text(encoding="utf-8-sig")
         return report(repo, reviewed, comparison, parse_expectations(source), sys.stdout)
     except (ArtifactCheckError, MaterializationError, UnicodeError, OSError) as error:
         detail = (
