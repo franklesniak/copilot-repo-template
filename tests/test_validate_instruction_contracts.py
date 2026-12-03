@@ -8354,6 +8354,13 @@ def test_active_import_comment_tails_reject_restored_span_masking(
     assert result.returncode == 1, result.stdout + result.stderr
     assert report_row in result.stdout
 
+    companion = text.replace("@FIELDMAP.md", "!FIELDMAP.md", 1)
+    _write_text(fixture, "CLAUDE.md", companion)
+    unmarked = _run_validator(fixture, "--mode", "upstream-template", script=mutant)
+    assert unmarked.returncode == 0, unmarked.stdout + unmarked.stderr
+    assert report_row not in unmarked.stdout
+    _write_text(fixture, "CLAUDE.md", text)
+
     original = "return ClaudeImportLine(source=visible, visible=visible, literal=True)"
     replacement = "return ClaudeImportLine(source=visible, visible=visible, literal=False)"
     source = mutant.read_text(encoding="utf-8")
