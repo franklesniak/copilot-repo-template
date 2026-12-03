@@ -5,7 +5,7 @@
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-09-23
+- **Last Updated:** 2026-12-03
 - **Scope:** Optional static instruction checks, applicability, local declarations, and migration.
 - **Related:** [Repository instructions](../.github/copilot-instructions.md)
 
@@ -73,6 +73,6 @@ Newly migrated waivers follow the file selection: protected files use their expl
 
 Existing standalone exceptions retain their original content hashes; changing the selected content does not silently renew them. Migration rejects an applicable retained exception before writing the profile when its original hash or failure anchor does not match the selected content. For example, `TAKE` of a changed guide requires review of its old exception even when the same anchor still fails. Review or remove the incompatible declaration explicitly, then rerun materialization. Declarations for excluded module scopes still retire into the recorded source decisions.
 
-Repeated materialization preserves identical content and surfaces changed protected local profiles through ordinary protected-file reconciliation. Later module removal uses the same reviewed cleanup: remove the owned runtime, schemas, hooks, host routes and references together. A legacy selection that predates per-agent modules must explicitly select the agents to retain before cleanup; no agent deletion should be inferred from the new taxonomy.
+Repeated materialization preserves identical content and surfaces changed protected local profiles through ordinary protected-file reconciliation. Later module removal uses the same reviewed cleanup: remove the owned runtime, schemas, hooks, host routes and references together. When the repository retains `.template-sync/marker.yml` after the change, make the applicable marker record updates in the same change. Apply the protected-file rule to each protected file that the cleanup changes or removes. Follow the local Template Sync Marker Records subsection when available. Otherwise, use the [upstream subsection](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/copilot-instructions.md#template-sync-marker-records). If the marker after the change has a `last_reviewed_template_commit` that contains the subsection, replace `HEAD` in the link with that commit. A legacy selection that predates per-agent modules must explicitly select the agents to retain before cleanup; no agent deletion should be inferred from the new taxonomy.
 
 The standalone catalog is seeded from the reviewed template obligations. Template maintainers update that seed with the marker catalog and test their equality. Downstream owners control their retained protected profile/catalog; weakening that catalog is a governance change requiring explicit authorization.

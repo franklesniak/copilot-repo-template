@@ -251,6 +251,8 @@ template_manifest:
         validator prose, and workflow tool-version examples. Baseline config
         references use baseline-reference-only; the data-CI link uses
         github-data-ci-reference-only and requires baseline plus github-actions.
+        The template-sync-support-reference-only block guards details of the
+        Template Sync Marker Records policy.
         Remove each
         delimited reference-only block when its module is excluded while
         preserving required shared protocol text.

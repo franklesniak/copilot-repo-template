@@ -125,7 +125,7 @@ For protected files and template-derived governance/collaboration files:
 - Do not treat general permission to adopt the template as permission to rewrite protected files.
 - Do not treat `minimal-preservation` as protected-file edit authorization.
 - Use `minimal-preservation` as the default adoption mode: preserve upstream wording and structure, substitute placeholders, remove complete delimited sections for unadopted modules, fix broken links, and record required local overrides.
-- Propose `tailored` adoption only for specific files or file sets where broader downstream rewriting is genuinely justified.
+- Propose `tailored` adoption only for specific files or file sets where an edit that goes beyond the edits that `minimal-preservation` permits, such as a new local rule or a broader downstream rewrite, is genuinely justified.
 - If protected files need edits, list each path, proposed decision, adoption mode, scope, reason, and exact authorization question.
 - Preserve any required instruction-contract anchors unless I explicitly authorize and record a waiver/removal. Pay particular attention to retained agent protocols such as code-review handling and automated review-loop sections.
 - Preserve host-specific review protocols only when their required modules are retained or explicitly authorized. GitHub-only adopters should not be required to keep Azure DevOps-only instruction-contract anchors unless they retain the relevant Azure DevOps module.
@@ -133,7 +133,7 @@ For protected files and template-derived governance/collaboration files:
 For implementation planning:
 
 - Explain whether the adoption should use full reconciliation, first-sync delta review, or another mode supported by the current procedure.
-- Explain when and how the adoption ledger should be generated or reviewed before editing protected or template-derived governance files.
+- Explain when and how the adoption ledger should be generated or reviewed before editing protected or template-derived governance files. If the planned change retains `.template-sync/marker.yml`, plan the applicable record updates for the same change, using the upstream Template Sync Marker Records subsection in the reviewed template. Leave the marker untouched during this preflight.
 - Identify validation commands that would apply to the selected modules, including first-adoption working-tree checks if template-sync support is retained.
 - If newly adopted validators surface existing repository debt, plan to classify each issue as upstream-template fix, downstream-local fix, or deferred follow-up.
 - Do not set or propose setting `template_sync.last_reviewed_template_commit` as durable completed state until the corresponding upstream commit has actually been reviewed through the selected adoption process and the adoption is finalized.
