@@ -11062,7 +11062,10 @@ def test_required_section_uses_matching_boundary_rows_in_both_views(anchor_valid
     section = anchor_validator.RequiredSection("## Start", ("Keep the note.",), (), "## End")
 
     def failures(original: str) -> list[str]:
-        return anchor_validator.section_failures(original, (section,), required_text=selected)
+        return cast(
+            "list[str]",
+            anchor_validator.section_failures(original, (section,), required_text=selected),
+        )
 
     assert failures(selected) == []
     assert "section:## Start" in failures(selected.replace("## Start", "Overview"))
