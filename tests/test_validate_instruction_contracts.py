@@ -129,6 +129,23 @@ def test_authoring_treats_angle_autolink_as_an_inline_link(
     assert not core.markdown_link_candidates(source, [0], [len(source)], authoring_tokens=[])
 
 
+def test_authoring_counts_an_empty_inline_link(rendered_source_core: Any, monkeypatch: Any) -> None:
+    """Classify an empty link before deciding whether an enclosing label is a link."""
+    source = "[Read [Notes]()](README.md) and compare values < 5."
+    core = rendered_source_core
+    original = core.markdown_link_candidates
+    links: list[str] = []
+
+    def capture_candidates(*args: Any, **kwargs: Any) -> Any:
+        candidates = original(*args, **kwargs)
+        links.extend(source[opening:end] for opening, end, _, _ in candidates)
+        return candidates
+
+    monkeypatch.setattr(core, "markdown_link_candidates", capture_candidates)
+    assert list(core.authoring_inline_findings([(1, 0, source)], set())) == []
+    assert links == ["[Notes]()"]
+
+
 def test_rendered_source_origins_preserve_raw_boundaries(
     rendered_source_core: Any, tmp_path: Path
 ) -> None:

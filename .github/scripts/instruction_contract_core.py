@@ -7039,7 +7039,13 @@ def authoring_inline_findings(
     whitespace.append(len(source))
     tokens: list[tuple[int, int]] = []
     markdown_link_candidates(
-        source, starts, whitespace, reference_labels, set(), authoring_tokens=tokens
+        source,
+        starts,
+        whitespace,
+        reference_labels,
+        set(),
+        include_empty_inline=True,
+        authoring_tokens=tokens,
     )
     for token_start, token_end in tokens:
         line_index = bisect_right(starts, token_start) - 1
