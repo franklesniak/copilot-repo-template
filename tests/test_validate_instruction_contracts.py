@@ -3627,6 +3627,16 @@ def test_required_phrase_structural_runs(
     assert (f"CLAUDE.md: missing required phrase: {phrase}" in result.stdout) is not accepted
 
 
+def test_required_heading_uses_matching_source_row_in_both_views(anchor_validator: Any) -> None:
+    """Only the heading shared by the aligned views supplies heading evidence."""
+    original = "# Incoming\n\nA shared note.\n\n  ## Retained\n"
+    selected = "# Revised\n\nA shared note.\n\n  ## Retained\n"
+    headings, phrases = anchor_validator.required_anchor_inputs(selected, original=original)
+    assert anchor_validator.heading_is_present(headings, "## Retained")
+    assert not anchor_validator.heading_is_present(headings, "# Revised")
+    assert "A shared note." in phrases
+
+
 @pytest.mark.parametrize(
     ("underline", "required_heading"),
     [("=====", "# garden notes"), ("---", "## garden notes")],

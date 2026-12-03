@@ -3757,8 +3757,15 @@ def required_anchor_inputs(
             row = replace(row, value=None)
         eligible = row.mark is None and bool(row.value)
         if eligible:
-            headings[index] = row.source
-            if github_rows is not None:
+            if github_rows is None:
+                headings[index] = row.source
+            else:
+                original_row = github_rows[row.line_number]
+                if (
+                    original_row.boundary == row.boundary == "atx"
+                    and original_row.source == row.source
+                ):
+                    headings[index] = row.source
                 selected_live[index] = row
         if row.boundary is not None or not row.source.strip(" \t"):
             if run:
