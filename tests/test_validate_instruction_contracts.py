@@ -1892,7 +1892,13 @@ def rendered_runtime_packages(monkeypatch: Any, tmp_path: Path) -> SimpleNamespa
     wrapper.markdown_to_html = unexpected_parse
     html5lib = modules["html5lib"]
     html5lib.__version__ = "1.1"
-    html5lib.HTMLParser = unexpected_parse
+
+    class FixtureHTMLParser:
+        __init__ = unexpected_parse
+        parseFragment = unexpected_parse
+
+    html5lib.HTMLParser = FixtureHTMLParser
+    html5lib.getTreeBuilder = unexpected_parse
     distributions = {
         name: SimpleNamespace(
             version=version,
@@ -1944,6 +1950,23 @@ def test_rendered_phrase_runtime_uses_live_native_controls(
     assert runtime.html5lib is fixture.modules["html5lib"]
     assert runtime.options == 139266
     assert fixture.looked_up == [b"table", b"autolink", b"tagfilter", b"strikethrough", b"tasklist"]
+
+
+@pytest.mark.parametrize("interface", ["HTMLParser", "parseFragment", "getTreeBuilder"])
+def test_rendered_phrase_runtime_rejects_missing_fragment_interface(
+    rendered_runtime_packages: SimpleNamespace, interface: str
+) -> None:
+    """Preflight checks the same public interfaces the bounded parser uses."""
+    fixture = rendered_runtime_packages
+    html5lib = fixture.modules["html5lib"]
+    owner = html5lib.HTMLParser if interface == "parseFragment" else html5lib
+    delattr(owner, interface)
+    expected = "ElementTree builder factory" if interface == "getTreeBuilder" else "fragment parser"
+    with pytest.raises(
+        fixture.support.RenderedPhrasePrerequisiteError,
+        match=rf"prerequisite html5lib: {expected} is unavailable",
+    ):
+        fixture.support.load_rendered_phrase_runtime()
 
 
 @pytest.mark.parametrize("missing", [("cmarkgfm",), ("html5lib",), ("cmarkgfm", "html5lib")])

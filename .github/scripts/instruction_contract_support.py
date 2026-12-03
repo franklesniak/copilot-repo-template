@@ -973,8 +973,13 @@ def load_rendered_phrase_runtime() -> RenderedPhraseRuntime:
 
     if getattr(html5lib, "__version__", None) != "1.1":
         raise RenderedPhrasePrerequisiteError("html5lib", "loaded module must be version 1.1")
-    if not callable(getattr(html5lib, "parseFragment", None)):
+    html_parser = getattr(html5lib, "HTMLParser", None)
+    if not callable(html_parser) or not callable(getattr(html_parser, "parseFragment", None)):
         raise RenderedPhrasePrerequisiteError("html5lib", "fragment parser is unavailable")
+    if not callable(getattr(html5lib, "getTreeBuilder", None)):
+        raise RenderedPhrasePrerequisiteError(
+            "html5lib", "ElementTree builder factory is unavailable"
+        )
     return RenderedPhraseRuntime(cmark, native, html5lib, options)
 
 
