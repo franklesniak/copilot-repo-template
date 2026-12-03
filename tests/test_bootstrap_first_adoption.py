@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import io
+import json
 import shutil
 import subprocess
 import sys
@@ -155,6 +156,120 @@ def _section(output: str, heading: str) -> str:
     return output[start:next_heading]
 
 
+@pytest.mark.parametrize(
+    "status",
+    (
+        "not_yet_asked",
+        "asked_and_deferred",
+        "unavailable_manual_review_required",
+        "resolved",
+    ),
+)
+def test_privacy_checkpoint_reuses_the_same_state_in_all_views(
+    tmp_path: Path, capsys: Any, status: str
+) -> None:
+    """Preflight, bootstrap, and persisted ledger reflect the maintainer's decision."""
+    _init_fixture_repo(tmp_path)
+    privacy = bootstrap.first_adoption_state
+    record = privacy.default_privacy_checkpoint()
+    record["status"] = status
+    if status == "resolved":
+        record.update(
+            answer="reviewed",
+            owner="maintainer",
+            evidence="manual_content_review",
+            dependent_file_status="reviewed",
+        )
+    state = {"schema_version": 1, "decisions": [record]}
+    prose = (
+        "# Repository Initialization Checklist\n\n"
+        "Maintainer note about a public example at `examples/tile-game`.\n"
+        f"- [x] `{privacy.PRIVACY_KEY}` Example checkbox without authority.\n"
+    )
+    _write_text(tmp_path, "_TODO-repo-init.md", prose + bootstrap.state_block_text(state))
+    todo = tmp_path / "_TODO-repo-init.md"
+    _write_text(tmp_path, "_ADOPTION-DIFFICULTIES.md", "Existing journal evidence.\n")
+    _write_text(tmp_path, "README.md", "A public artifact changed after the prior review.\n")
+
+    output = _run_bootstrap(tmp_path, "--write", "--update-existing-todo-state")
+    assert f"Status: `{status}`." in output
+    assert "review-intended-public-artifacts-for-private-context" in output
+    updated = todo.read_text(encoding="utf-8")
+    assert updated.startswith(prose)
+    assert (tmp_path / "_ADOPTION-DIFFICULTIES.md").read_text(encoding="utf-8") == (
+        "Existing journal evidence.\n"
+    )
+    decisions = bootstrap.decision_by_key(bootstrap.find_existing_state(updated).state)
+    assert decisions[privacy.PRIVACY_KEY] == record
+
+    for flags in (["--preflight"], ["--ledger-only", "--write-ledger", "ledger.md"]):
+        assert bootstrap.sync_candidates.main(["--repo-root", str(tmp_path), *flags]) == 0
+        report = capsys.readouterr().out
+        assert report.count("## First-Adoption Privacy Review") == 1
+        assert f"Status: `{status}`." in report
+        assert "Example checkbox without authority" not in report
+        if status == "resolved":
+            assert "Confirm that the review covers the current intended public artifacts" in report
+        else:
+            assert "Keep affected work unfinalized" in report
+
+    ledger = (tmp_path / "ledger.md").read_text(encoding="utf-8")
+    assert ledger.count("## First-Adoption Privacy Review") == 1
+    assert f"Status: `{status}`." in ledger
+    if status == "resolved":
+        corrected = bootstrap.find_existing_state(updated).state
+        for index, decision in enumerate(corrected["decisions"]):
+            if decision["key"] == privacy.PRIVACY_KEY:
+                corrected["decisions"][index] = privacy.default_privacy_checkpoint()
+                break
+        todo.write_text(
+            bootstrap.replace_or_append_state_block(updated, corrected), encoding="utf-8"
+        )
+        resumed = _run_bootstrap(tmp_path, "--write", "--update-existing-todo-state")
+        assert "Status: `not_yet_asked`." in resumed
+        assert "Status: `resolved`." not in resumed
+
+
+@pytest.mark.parametrize(
+    ("bootstrap_mode", "flags"),
+    (
+        (True, ()),
+        (True, ("--write", "--update-existing-todo-state")),
+        (False, ("--preflight",)),
+        (False, ("--ledger-only",)),
+        (False, ("--ledger-only", "--write-ledger", "ledger.md")),
+    ),
+)
+def test_invalid_privacy_fields_never_reach_preview_or_write(
+    tmp_path: Path, capsys: Any, bootstrap_mode: bool, flags: tuple[str, ...]
+) -> None:
+    """Reject the closed record before any preview, generated file, or logging."""
+    _init_fixture_repo(tmp_path)
+    privacy = bootstrap.first_adoption_state
+    record = privacy.default_privacy_checkpoint()
+    record["synthetic-private-field"] = "fictional-unsafe-value"
+    state_json = json.dumps({"schema_version": 1, "decisions": [record]})
+    raw = f"{bootstrap.BOOTSTRAP_STATE_BEGIN}\n{state_json}\n{bootstrap.BOOTSTRAP_STATE_END}\n"
+    _write_text(tmp_path, "_TODO-repo-init.md", raw)
+    entry_point = bootstrap.main if bootstrap_mode else bootstrap.sync_candidates.main
+    printed = io.StringIO()
+
+    with pytest.raises(SystemExit) as result:
+        args = ["--repo-root", str(tmp_path), *flags]
+        if bootstrap_mode:
+            entry_point(args, stdout=printed)
+        else:
+            entry_point(args)
+
+    assert result.value.code == 1
+    captured = capsys.readouterr()
+    assert printed.getvalue() == captured.out == ""
+    assert captured.err == "ERROR: Invalid first-adoption privacy checkpoint.\n"
+    assert (tmp_path / "_TODO-repo-init.md").read_text(encoding="utf-8") == raw
+    assert not (tmp_path / "ledger.md").exists()
+    assert not (tmp_path / "_ADOPTION-DIFFICULTIES.md").exists()
+
+
 def test_default_mode_prints_artifacts_without_writing(
     tmp_path: Path,
     monkeypatch: Any,
@@ -174,6 +289,7 @@ def test_default_mode_prints_artifacts_without_writing(
     assert "## Proposed `_ADOPTION-DIFFICULTIES.md`" in output
     assert "## Draft `.template-sync/marker.yml`" in output
     assert "not written; default mode is read-only" in output
+    assert "Status: `not_yet_asked`." in output
     assert "[pre-commit] `pre-commit run --files" in output
     assert "README.md" in _section(output, "Runnable Validation Plan")
     assert not (tmp_path / "_TODO-repo-init.md").exists()
@@ -194,6 +310,16 @@ def test_write_mode_creates_todo_and_journal_without_marker_by_default(tmp_path:
     assert todo_path.is_file()
     assert journal_path.is_file()
     assert bootstrap.BOOTSTRAP_STATE_BEGIN in todo_path.read_text(encoding="utf-8")
+    todo_text = todo_path.read_text(encoding="utf-8")
+    assert todo_text.count("## First-Adoption Privacy Review") == 1
+    state = bootstrap.find_existing_state(todo_text).state
+    assert (
+        sum(
+            record["key"] == bootstrap.first_adoption_state.PRIVACY_KEY
+            for record in state["decisions"]
+        )
+        == 1
+    )
     assert "unchanged; existing checklist content was preserved" in second_output
     assert "unchanged; existing journal content was preserved" in second_output
     assert not (tmp_path / ".template-sync" / "marker.yml").exists()

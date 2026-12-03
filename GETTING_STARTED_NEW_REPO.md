@@ -630,6 +630,14 @@ python .template-sync/scripts/bootstrap_first_adoption.py --write
 
 Use `--update-existing-todo-state` only when you want the command to insert or refresh the bootstrap-owned structured state block inside an existing `_TODO-repo-init.md`; free-form Markdown notes outside that block are preserved. Use `--write-draft-marker` only when you intentionally want to create a missing validated draft marker. Existing marker content is never overwritten by the bootstrap command.
 
+Before writing for a public audience, identify the material you intend to share and turn needed private planning facts into repository-verifiable requirements or cite public references. Include existing and generated content, even ignored files selected for sharing. If you cannot safely express a fact, leave the material out, ask the maintainer a question safe for that audience, and keep affected work open. Continue independent authorized work.
+
+Have the maintainer review the actual intended public artifacts before final validation. If the material changes, obtain a fresh review and decision for the affected content before completion. Record the maintainer's decision in `_TODO-repo-init.md`. Keep process notes in the adoption journal and omit private source details from both. A saved resolution, checkbox, or tool result cannot stand in for the current review.
+
+If preparing the checklist by hand, add the privacy question below and start with `not_yet_asked`. Use `asked_and_deferred` for a deliberate postponement or `unavailable_manual_review_required` when available safe tools or context cannot support completion. Use `resolved` after the maintainer reviews the current artifacts and confirms that all known private dependencies were removed or safely replaced. Keep affected work open while the decision is unresolved.
+
+Manual review works without helpers or scanning. If both onboarding guides are present, follow the full procedure for artifact review, recording optional scan use, and working through the examples. [Review intended public artifacts for private context](GETTING_STARTED_EXISTING_REPO.md#review-intended-public-artifacts-for-private-context)
+
 Create `_TODO-repo-init.md` from this example and replace bracketed notes only after the maintainer confirms them:
 
 ```markdown
@@ -700,6 +708,8 @@ These settings may be completed through the GitHub UI even when `gh` is unavaila
 - [ ] `.template-sync/marker.yml` protected-file decisions updated if template sync support is retained.
 
 ## Unresolved Settings
+
+- [ ] Has the maintainer reviewed the intended public artifacts for private context? Decision key: `privacy.private_context_quarantine`
 
 Tag each unresolved item with exactly one deferral state:
 
@@ -2341,6 +2351,8 @@ For detailed guidance on branch ruleset setup, see the "Branch Ruleset Setup" se
 ---
 
 ## Validation and Testing
+
+Complete the [maintainer privacy review](#first-adoption-preflight-checklist) before final validation of affected material.
 
 Before committing your changes, validate that everything is configured correctly.
 

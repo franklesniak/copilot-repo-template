@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -18,6 +19,99 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 first_adoption_state = cast(Any, importlib.import_module("first_adoption_state"))
+
+
+def _privacy_input(decisions: str) -> str:
+    """Build a raw owned state block without the production validator."""
+    return (
+        f"{first_adoption_state.BOOTSTRAP_STATE_BEGIN}\n"
+        f'{{"schema_version":1,"decisions":{decisions}}}\n'
+        f"{first_adoption_state.BOOTSTRAP_STATE_END}\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "field",
+    (
+        "key",
+        "category",
+        "question",
+        "status",
+        "dependent_files",
+        "notes",
+        "answer",
+        "evidence",
+        "owner",
+        "updated_utc",
+        "dependent_file_status",
+        "synthetic-private-field",
+    ),
+)
+def test_privacy_state_rejects_each_unsafe_field_without_echoing_it(field: str) -> None:
+    """Every closed field rejects unapproved text through the same diagnostic."""
+    record = first_adoption_state.default_privacy_checkpoint()
+    record[field] = f"synthetic-private-value {first_adoption_state.BOOTSTRAP_STATE_BEGIN}"
+
+    with pytest.raises(first_adoption_state.PrivacyCheckpointError) as exc:
+        first_adoption_state.find_bootstrap_state(_privacy_input(json.dumps([record])))
+
+    assert str(exc.value) == "Invalid first-adoption privacy checkpoint."
+
+
+def test_privacy_state_rejects_duplicates_before_last_value_can_win() -> None:
+    """A valid final value cannot erase an earlier privacy field or record."""
+    record = first_adoption_state.default_privacy_checkpoint()
+    data = json.dumps(record)
+    cases = (
+        f'[{{"notes":"synthetic-private-value",{data[1:]}]',
+        f"[{data},{data}]",
+        f'[{data}],"decisions":[]',
+    )
+
+    for case in cases:
+        with pytest.raises(first_adoption_state.PrivacyCheckpointError) as exc:
+            first_adoption_state.find_bootstrap_state(_privacy_input(case))
+        assert str(exc.value) == "Invalid first-adoption privacy checkpoint."
+
+
+def test_privacy_state_preserves_generic_extensions() -> None:
+    """The closed privacy shape does not constrain ordinary checklist decisions."""
+    original = {"key": "custom.downstream.choice", "extra": {"example": "examples/tile-game"}}
+    input_text = _privacy_input(
+        json.dumps([original, first_adoption_state.default_privacy_checkpoint()])
+    )
+
+    parsed = first_adoption_state.find_bootstrap_state(input_text)
+
+    assert parsed.state["decisions"][0] == original
+    assert first_adoption_state.privacy_checkpoint(parsed.state)["status"] == "not_yet_asked"
+
+
+@pytest.mark.parametrize(
+    ("stamp", "valid"),
+    (
+        ("2024-02-29T12:30:05.25Z", True),
+        ("2026-12-03t01:02:03+00:00", True),
+        ("2026-12-03T01:02:03-00:00", True),
+        ("2016-12-31T23:59:60.1Z", True),
+        ("2025-12-31T23:59:60Z", False),
+        ("2016-12-31T12:30:60Z", False),
+        ("2026-02-29T12:30:05Z", False),
+        ("2026-12-03T01:02:03+01:00", False),
+        ("2026-12-03 01:02:03Z", False),
+    ),
+)
+def test_privacy_state_checks_calendar_and_utc_timestamp(stamp: str, valid: bool) -> None:
+    """Only calendar-valid UTC timestamps pass the field validator."""
+    record = first_adoption_state.default_privacy_checkpoint()
+    record["updated_utc"] = stamp
+    payload = _privacy_input(json.dumps([record]))
+    if valid:
+        parsed = first_adoption_state.find_bootstrap_state(payload)
+        assert first_adoption_state.privacy_checkpoint(parsed.state)["updated_utc"] == stamp
+    else:
+        with pytest.raises(first_adoption_state.PrivacyCheckpointError):
+            first_adoption_state.find_bootstrap_state(payload)
 
 
 def _run(command: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:

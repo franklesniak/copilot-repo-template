@@ -823,6 +823,13 @@ def test_ledger_flag_appends_ledger_after_candidate_table(tmp_path: Path) -> Non
         ".template-sync/marker.yml",
         _marker(["baseline"], last_reviewed_template_commit=base_sha),
     )
+    _write_text(
+        tmp_path,
+        "_TODO-repo-init.md",
+        "<!-- first-adoption-bootstrap-state: begin v1\n"
+        '{"schema_version":1,"decisions":[{"key":"privacy.private_context_quarantine"}]}\n'
+        "first-adoption-bootstrap-state: end -->\n",
+    )
 
     result = _run_generator(
         tmp_path,
@@ -835,6 +842,7 @@ def test_ledger_flag_appends_ledger_after_candidate_table(tmp_path: Path) -> Non
     assert "# Template Sync Candidate Table" in result.stdout
     assert "| README.md | Modified | requires all: baseline | Retained |" in result.stdout
     assert "# Template Adoption Ledger" in result.stdout
+    assert "First-Adoption Privacy Review" not in result.stdout
     assert result.stdout.index("# Template Sync Candidate Table") < result.stdout.index(
         "# Template Adoption Ledger"
     )
