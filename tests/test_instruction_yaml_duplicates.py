@@ -23,6 +23,10 @@ import materialize_downstream_adoption as materializer  # noqa: E402
 
 pytestmark = pytest.mark.upstream_template_only
 
+YAML_LOADER_SELECTION = (
+    "loader = InstructionProfileSafeLoader if instruction_profile else UniqueKeySafeLoader"
+)
+
 RUNTIME = (
     ".github/scripts/instruction_contract_core.py",
     ".github/scripts/instruction_contract_support.py",
@@ -226,9 +230,10 @@ def test_standalone_duplicate_guard_and_restoration_mutant(tmp_path: Path, case:
 
     path = tmp_path / RUNTIME[1]
     original = path.read_text(encoding="utf-8")
-    guarded = "_load_yaml_with_merge_compatibility(text, yaml, UniqueKeySafeLoader)"
-    assert original.count(guarded) == 1
-    path.write_text(original.replace(guarded, "yaml.safe_load(text)"), encoding="utf-8")
+    active_loader = "InstructionProfileSafeLoader" if case == "modules" else "UniqueKeySafeLoader"
+    restored = YAML_LOADER_SELECTION.replace(active_loader, "yaml.SafeLoader")
+    assert original.count(YAML_LOADER_SELECTION) == 1
+    path.write_text(original.replace(YAML_LOADER_SELECTION, restored, 1), encoding="utf-8")
     mutant = run_profile(tmp_path)
     assert mutant.returncode == 0, (mutant.stdout, mutant.stderr)
     with pytest.raises(AssertionError):
@@ -428,8 +433,8 @@ def test_materializer_args_loader_restoration_mutant(tmp_path: Path, file_format
     omitted = "[agent-instructions, github-actions]"
     if file_format == "yaml":
         text = f"included_modules: {retained}\nincluded_modules: {omitted}\n"
-        guarded = "_load_yaml_with_merge_compatibility(text, yaml, UniqueKeySafeLoader)"
-        restored = "yaml.safe_load(text)"
+        guarded = YAML_LOADER_SELECTION
+        restored = guarded.replace("UniqueKeySafeLoader", "yaml.SafeLoader")
     else:
         text = (
             '{"included_modules":["agent-instructions","instruction-enforcement",'
