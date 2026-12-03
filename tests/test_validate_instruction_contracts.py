@@ -114,6 +114,22 @@ def test_heading_only_contract_fails_for_raw_html_without_phrase_explanation(
     assert "A required phrase counts" not in output
 
 
+@pytest.mark.parametrize(
+    ("original", "selected", "eligible"),
+    [
+        ("Notes for the reader. Garden planning.", "Garden planning.", "Garden planning."),
+        ("Use the [garden guide](guide.md). Garden planning.", "Garden planning.", ""),
+        ("Garden planning.", "Garden planning.", "Garden planning."),
+    ],
+)
+def test_required_structural_phrase_needs_original_evidence(
+    rendered_source_core: Any, original: str, selected: str, eligible: str
+) -> None:
+    """Retain original structural evidence when comparing projected plain rows."""
+    _, phrase_text = rendered_source_core.required_anchor_inputs(selected, original=original)
+    assert phrase_text == eligible
+
+
 def test_rendered_source_origins_preserve_raw_boundaries(
     rendered_source_core: Any, tmp_path: Path
 ) -> None:
