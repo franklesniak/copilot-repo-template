@@ -2225,12 +2225,26 @@ def protected_file_section(text: str) -> str:
     return text.split("## Protected Instruction Files\n", 1)[1].split("\n## ", 1)[0]
 
 
-def check_retained_protection(target: Path, relative: str, required: set[str]) -> None:
-    """Compare the retained entry point with the applicable canonical list."""
-    paragraph = protected_file_section((target / relative).read_text(encoding="utf-8"))
-    paragraph = paragraph.strip().split("\n\n", 1)[0]
-    missing = required - set(re.findall(r"`([^`]+)`", paragraph))
+def protected_file_list_and_authorization(text: str) -> str:
+    """Select the shared block before the unchanged platform-specific guidance."""
+    section = protected_file_section(text)
+    paragraph, boundary, _ = section.partition("\n\nIf a style-guide update appears warranted")
+    assert boundary
+    return paragraph
+
+
+def check_retained_protection(
+    target: Path, relative: str, required: set[str], excluded: set[str]
+) -> None:
+    """Compare only the protected list and authorization with the retained canonical scope."""
+    paragraph = protected_file_list_and_authorization(
+        (target / relative).read_text(encoding="utf-8")
+    )
+    actual = set(re.findall(r"`([^`]+)`", paragraph))
+    missing = required - actual
     assert not missing, f"{relative}: missing protected paths {', '.join(sorted(missing))}"
+    stale = excluded & actual
+    assert not stale, f"{relative}: excluded protected paths {', '.join(sorted(stale))}"
     prefix = "../../" if relative.startswith(".cursor/") else ""
     link = f"({prefix}.github/copilot-instructions.md#protected-instruction-files)"
     assert link in paragraph, relative
@@ -2240,13 +2254,13 @@ def check_retained_protection(target: Path, relative: str, required: set[str]) -
 
 
 def check_missing_protected_path(
-    target: Path, relative: str, required: set[str], path: str
+    target: Path, relative: str, required: set[str], excluded: set[str], path: str
 ) -> None:
     """Remove one name, verify the targeted failure, and restore the input bytes."""
     platform = target / relative
     before = platform.read_bytes()
     text = platform.read_text(encoding="utf-8")
-    section = protected_file_section(text)
+    section = protected_file_list_and_authorization(text)
     name = f"`{path}`"
     assert path in required
     assert section.count(name) == 1
@@ -2255,11 +2269,11 @@ def check_missing_protected_path(
         write(target, relative, text.replace(section, broken, 1))
         message = re.escape(f"{relative}: missing protected paths {path}")
         with pytest.raises(AssertionError, match=f"(?m)^{message}$"):
-            check_retained_protection(target, relative, required)
+            check_retained_protection(target, relative, required, excluded)
     finally:
         platform.write_bytes(before)
     assert platform.read_bytes() == before
-    check_retained_protection(target, relative, required)
+    check_retained_protection(target, relative, required, excluded)
 
 
 @pytest.mark.parametrize(
@@ -2267,6 +2281,7 @@ def check_missing_protected_path(
     [
         (set(), "marker"),
         ({"github-actions"}, "marker"),
+        ({"instruction-enforcement"}, None),
         ({"agent-cursor"}, "marker"),
         ({"template-sync-support"}, "standalone"),
         ({"template-sync-support", "agent-codex"}, "standalone"),
@@ -2274,12 +2289,15 @@ def check_missing_protected_path(
     ids=[
         "marker",
         "marker-no-github-actions",
+        "marker-no-instruction-enforcement",
         "marker-no-cursor",
         "standalone",
         "standalone-no-codex",
     ],
 )
-def test_retained_agent_protection_lists(tmp_path: Path, excluded: set[str], mode: str) -> None:
+def test_retained_agent_protection_lists(
+    tmp_path: Path, excluded: set[str], mode: str | None
+) -> None:
     """Retained platform protection follows the adopted canonical list."""
     from tests.test_materialize_downstream_adoption import (
         FULL_TEMPLATE_MODULES,
@@ -2297,11 +2315,14 @@ def test_retained_agent_protection_lists(tmp_path: Path, excluded: set[str], mod
     sync_catalog = ".template-sync/instruction-contracts.yml"
     modules = tuple(module for module in FULL_TEMPLATE_MODULES if module not in excluded)
     target = materialize_module_fixture(tmp_path, modules, authorize_protected_files=True)
-    result = run(target)
-    assert result.returncode == 0, result.stdout + result.stderr
-    profile_doc = yaml.safe_load((target / ".github/instruction-profile.yml").read_bytes())
-    assert profile_doc["mode"] == mode
-    assert (target / sync_catalog).is_file() == (mode == "marker")
+    profile = target / ".github/instruction-profile.yml"
+    if mode is not None:
+        result = run(target)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert yaml.safe_load(profile.read_bytes())["mode"] == mode
+    else:
+        assert not profile.exists()
+    assert (target / sync_catalog).is_file() == ("template-sync-support" in modules)
     has_workflow_contract = "github-actions" in modules
     assert (target / workflow_contract).is_file() == has_workflow_contract
 
@@ -2315,27 +2336,41 @@ def test_retained_agent_protection_lists(tmp_path: Path, excluded: set[str], mod
         if line.startswith("- ")
         for path in re.findall(r"`([^`]+)`", line)
     }
-    assert {
+    standalone_paths = {
         ".github/instruction-profile.yml",
         ".github/instruction-contracts.yml",
+    }
+    schema_paths = {
         "schemas/instruction-contracts.schema.json",
         "schemas/instruction-profile.schema.json",
-    } <= required
+    }
+    assert (standalone_paths <= required) == (mode is not None)
     assert sync_catalog in required
     assert (workflow_contract in required) == has_workflow_contract
-    if mode == "standalone":
+    has_sync = "template-sync-support" in modules
+    if not has_sync:
         required.discard(sync_catalog)
+    for schema in schema_paths:
+        assert (target / schema).is_file() == (mode is not None or has_sync)
+        if mode is not None or has_sync:
+            required.add(schema)
+    conditional = standalone_paths | schema_paths | {sync_catalog, workflow_contract}
+    excluded_paths = conditional - required
 
     for module, relative in platform_paths.items():
         platform = target / relative
         assert platform.is_file() == (module in modules)
         if not platform.is_file():
             continue
-        check_retained_protection(target, relative, required)
-        missing = workflow_contract if has_workflow_contract else ".github/instruction-profile.yml"
-        check_missing_protected_path(target, relative, required, missing)
-        if module == "agent-cursor" and mode == "marker":
-            check_missing_protected_path(target, relative, required, sync_catalog)
+        check_retained_protection(target, relative, required, excluded_paths)
+        missing = ".github/copilot-instructions.md"
+        if mode is not None:
+            missing = ".github/instruction-profile.yml"
+        if has_workflow_contract:
+            missing = workflow_contract
+        check_missing_protected_path(target, relative, required, excluded_paths, missing)
+        if module == "agent-cursor" and "template-sync-support" in modules:
+            check_missing_protected_path(target, relative, required, excluded_paths, sync_catalog)
     if has_workflow_contract:
         workflow = subprocess.run(
             [
