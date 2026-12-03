@@ -8005,6 +8005,36 @@ print(json.dumps([[result.line, result.target] for result in results]))
     return pairs
 
 
+def _combined_import_pairs(text: str, monkeypatch: Any) -> list[list[int | str]]:
+    """Record complete findings from the natural combined path, without fallback."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    warnings: list[str] = []
+    results = core.active_claude_imports("CLAUDE.md", text, on_limit=warnings.append)
+    assert warnings == []
+    return [[result.line, result.target] for result in results]
+
+
+@pytest.mark.parametrize(
+    ("source", "matches"),
+    [
+        ("<https://example.com/field>", True),
+        ("<https://example.com/field\u00a0notes>", False),
+        ("<https://example.com/field\u0085notes>", True),
+        ("<trail^notes@example.com>", False),
+        ("<trail@studio>", False),
+        ("<trail@studio.example>", True),
+    ],
+)
+def test_claude_loader_angle_autolink_uses_marked_boundaries(
+    monkeypatch: Any, source: str, matches: bool
+) -> None:
+    """Keep the selected Marked autolink rules distinct from the legacy reader."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    assert bool(core.CLAUDE_LOADER_ANGLE_AUTOLINK.fullmatch(source)) is matches
+
+
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
@@ -8183,11 +8213,12 @@ def test_claude_port_preserves_corrected_legacy_image_and_fallback(
     """Keep raw legacy image findings and add a fenced fallback finding on its own row."""
     monkeypatch.syspath_prepend(str(CORE_PATH.parent))
     core = importlib.import_module("instruction_contract_core")
-    image = "![ @image.md ](view.png)"
-    assert core.claude_port_imports(image) == ()
-    assert [
-        (entry.line, entry.target) for entry in core.active_claude_imports("CLAUDE.md", image)
-    ] == [(1, "image.md")]
+    for image, target in (
+        ("![@route.md](view.png)", "route.md"),
+        ("![ @image.md ](view.png)", "image.md"),
+    ):
+        assert core.claude_port_imports(image) == ()
+        assert _combined_import_pairs(image, monkeypatch) == [[1, target]]
     source = "> " * 100 + "tree\n\n```\n@fallback.md\n```\n\n@legacy.md#fragment\n"
     assert [
         (entry.line, entry.target) for entry in core.active_claude_imports("CLAUDE.md", source)
@@ -8208,10 +8239,26 @@ def test_claude_port_preserves_corrected_legacy_image_and_fallback(
         ("\\\\\\@orchard.md\n\n# Fixture\n", []),
         ("(@orchard.md)\n\n# Fixture\n", []),
         ("staff@example.com\n\n# Fixture\n", []),
+        ("@claude start review loop\n\n# Fixture\n", []),
+        ("at-codex review\n\n# Fixture\n", []),
+        ("`@orchard.md`\n\n# Fixture\n", []),
+        ("See @GUIDEA.md now.\n\n# Fixture\n", [[1, "GUIDEA.md"]]),
         ("<@orchard.md>\n\n# Fixture\n", []),
         ("<@U24680>\n\n# Fixture\n", []),
         ("@FIELDMAP.md<br>\n\n# Fixture\n", [[1, "FIELDMAP.md"]]),
         ("<b>@route.md</b>\n\n# Fixture\n", [[1, "route.md"]]),
+        ("# Fixture\n\neditor@example.com\n", []),
+        ("# Fixture\n\n<editor@example.com>\n", []),
+        ("# Fixture\n\n<@U24680>\n", []),
+        ("# Fixture\n\n<@orchard.md>\n", []),
+        ("# Fixture\n\n(@trail.md)\n", []),
+        ("# Fixture\n\n`@trail.md`\n", []),
+        ("# Fixture\n\n<!-- note `see @orchard.md` -->\n", []),
+        ("# Fixture\n\n<@trail.md>\n", []),
+        ("# Fixture\n\npat@example.com\n", []),
+        ("# Fixture\n\n@claude start review loop\n", []),
+        ("# Fixture\n\n@codex review\n", []),
+        ("# Fixture\n\nSee @GUIDEA.md now.\n", [[3, "GUIDEA.md"]]),
         ("# Fixture\n\nSee @FIELDMAP.md<!-- reminder -->\n", [[3, "FIELDMAP.md"]]),
         ("# Fixture\n\nTrail <!-- reminder -->@FIELDMAP.md\n", [[3, "FIELDMAP.md"]]),
         ("# Fixture\n\n<pat@example.com>@manual/route.md\n", [[3, "manual/route.md"]]),
@@ -8231,9 +8278,12 @@ def test_claude_port_preserves_corrected_legacy_image_and_fallback(
         ("", []),
     ],
 )
-def test_active_import_native_target_boundaries(text: str, expected: list[list[int | str]]) -> None:
+def test_active_import_native_target_boundaries(
+    text: str, expected: list[list[int | str]], monkeypatch: Any
+) -> None:
     """Keep source spelling and require an actual boundary before an at sign."""
     assert _legacy_import_pairs(text, CORE_PATH.parent) == expected
+    assert _combined_import_pairs(text, monkeypatch) == expected
 
 
 @pytest.mark.parametrize(
@@ -8254,9 +8304,12 @@ def test_active_import_native_target_boundaries(text: str, expected: list[list[i
         ("Read " + "\x60[@hidden.md](leaf.md)\x60 @live.md\n", [[1, "live.md"]]),
     ],
 )
-def test_active_import_direct_link_boundaries(text: str, expected: list[list[int | str]]) -> None:
+def test_active_import_direct_link_boundaries(
+    text: str, expected: list[list[int | str]], monkeypatch: Any
+) -> None:
     """Use complete link syntax as source boundaries and scan literal legacy labels."""
     assert _legacy_import_pairs(text, CORE_PATH.parent) == expected
+    assert _combined_import_pairs(text, monkeypatch) == expected
 
 
 @pytest.mark.parametrize(
@@ -8283,9 +8336,12 @@ def test_active_import_direct_link_boundaries(text: str, expected: list[list[int
         ("Use \x60**@hidden.md**\x60 and @live.md\n", [[1, "live.md"]]),
     ],
 )
-def test_active_import_emphasis_boundaries(text: str, expected: list[list[int | str]]) -> None:
+def test_active_import_emphasis_boundaries(
+    text: str, expected: list[list[int | str]], monkeypatch: Any
+) -> None:
     """Recognize paired markers without rewriting literal filename characters."""
     assert _legacy_import_pairs(text, CORE_PATH.parent) == expected
+    assert _combined_import_pairs(text, monkeypatch) == expected
 
 
 def test_active_import_emphasis_mask_is_independently_causal(tmp_path: Path) -> None:

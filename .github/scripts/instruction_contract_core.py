@@ -2465,6 +2465,11 @@ CLAUDE_LOADER_HEADING = re.compile(rf"^ {{0,3}}#{{1,6}}(?=[{CLAUDE_ECMASCRIPT_SP
 CLAUDE_LOADER_SETEXT = re.compile(r"^ {0,3}(?:=+|-+) *$")
 CLAUDE_LOADER_LIST_HTML = re.compile(r"<(?:[a-z].*>|!--)", re.IGNORECASE | re.ASCII)
 CLAUDE_LOADER_NONSPACE = re.compile(rf"[^{CLAUDE_ECMASCRIPT_SPACE}]")
+CLAUDE_LOADER_ANGLE_AUTOLINK = re.compile(
+    rf"<(?:[A-Za-z][A-Za-z0-9+.-]{{1,31}}:[^{CLAUDE_ECMASCRIPT_SPACE}<>\x00-\x1f]*"
+    rf"|[A-Za-z0-9.!#$%&'*+/=?_\x60{{|}}~-]+@{CLAUDE_AUTOLINK_DOMAIN}"
+    rf"(?:\.{CLAUDE_AUTOLINK_DOMAIN})+(?![-_]))>"
+)
 CLAUDE_LOADER_TRIM_SPACE = (
     "\t\n\v\f\r \u00a0\u1680"
     + "".join(map(chr, range(0x2000, 0x200B)))
@@ -3024,7 +3029,7 @@ def claude_inline_candidates(
         elif char == "<":
             if pos in html_ends:
                 opaque[pos] = html_ends[pos]
-            elif (autolink := CLAUDE_ANGLE_AUTOLINK.match(source, pos)) is not None:
+            elif (autolink := CLAUDE_LOADER_ANGLE_AUTOLINK.match(source, pos)) is not None:
                 opaque[pos] = autolink.end()
         elif (
             char == "\\"
