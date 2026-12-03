@@ -3160,7 +3160,18 @@ def prove_original_nested_reference_visibility(
         root = support.parse_rendered_html_fragment(
             runtime.html5lib, fragment, maximum_nodes=maximum_nodes
         )
-    except support.RenderedPhraseEvidenceError:
+    except (
+        support.RenderedPhraseEvidenceError,
+        AssertionError,
+        AttributeError,
+        MemoryError,
+        RuntimeError,
+        TypeError,
+        ValueError,
+    ):
+        # An unavailable fragment contributes no original-placement proof.
+        return None, cost
+    if not isinstance(root, Element):
         return None, cost
     order: dict[Element, int] = {}
     parents: dict[Element, Element] = {}
@@ -5853,7 +5864,7 @@ def section_failures(
     original_row_offset: int = 0,
 ) -> list[str]:
     """Return stable, individually waivable failures for scoped policy contracts."""
-    if not sections:
+    if required_text is not None and not sections:
         return []
     failures: list[str] = []
     if required_text is None:

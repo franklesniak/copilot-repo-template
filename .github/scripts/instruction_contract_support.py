@@ -688,11 +688,10 @@ def parse_rendered_html_fragment(
     html5lib: ModuleType, source: str, *, maximum_nodes: int
 ) -> Element:
     """Count retained and temporary HTML nodes before the pinned builder allocates them."""
-    from xml.etree.ElementTree import Element
-
     # html5lib 1.1 creates a document at initialization and one at parse
     # reset. The fragment replaces the synthetic HTML root in the result.
     remaining = maximum_nodes + 3
+    base_builder = html5lib.getTreeBuilder("etree")
 
     def bounded(node_class: type[Any]) -> type[Any]:
         class BoundedNode(node_class):
@@ -707,33 +706,21 @@ def parse_rendered_html_fragment(
 
         return BoundedNode
 
-    try:
-        base_builder = html5lib.getTreeBuilder("etree")
+    # The pinned Element class also calls its concrete type for clones.
+    bounded_builder = type(
+        "BoundedTreeBuilder",
+        (base_builder,),
+        {
+            "documentClass": bounded(base_builder.documentClass),
+            "doctypeClass": bounded(base_builder.doctypeClass),
+            "elementClass": bounded(base_builder.elementClass),
+            "commentClass": bounded(base_builder.commentClass),
+            "fragmentClass": bounded(base_builder.fragmentClass),
+        },
+    )
 
-        # The pinned Element class also calls its concrete type for clones.
-        bounded_builder = type(
-            "BoundedTreeBuilder",
-            (base_builder,),
-            {
-                "documentClass": bounded(base_builder.documentClass),
-                "doctypeClass": bounded(base_builder.doctypeClass),
-                "elementClass": bounded(base_builder.elementClass),
-                "commentClass": bounded(base_builder.commentClass),
-                "fragmentClass": bounded(base_builder.fragmentClass),
-            },
-        )
-
-        parser = html5lib.HTMLParser(tree=bounded_builder, namespaceHTMLElements=False)
-        root = parser.parseFragment(source)
-    except RenderedPhraseEvidenceError:
-        raise
-    except Exception as error:
-        raise RenderedPhraseEvidenceError(
-            "the rendered HTML could not be decoded or parsed"
-        ) from error
-    if not isinstance(root, Element):
-        raise RenderedPhraseEvidenceError("the rendered HTML parser returned an unexpected tree")
-    return root
+    parser = html5lib.HTMLParser(tree=bounded_builder, namespaceHTMLElements=False)
+    return cast("Element", parser.parseFragment(source))
 
 
 def render_native_unit_text(

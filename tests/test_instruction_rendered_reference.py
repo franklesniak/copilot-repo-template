@@ -703,6 +703,103 @@ def test_reference_claude_loaded_phrase_preserves_original_geometry(
     observe_reference("case_verified", render_count=1, found=found)
 
 
+@pytest.mark.parametrize("ending", ["\n", "\r\n", "\r"])
+@pytest.mark.parametrize(
+    ("bom", "body"),
+    [
+        ("", "## Stable\n\nGarden instructions."),
+        ("\ufeff", "## Stable\n\nGarden <!-- note --> instructions."),
+        ("\ufeff", "## Stable\n\n- Orchard\n  - Volunteer notes"),
+        ("", "<textarea></textarea>\n\n## Stable"),
+    ],
+)
+def test_claude_anchor_origin_reuse_matches_fresh_classification(
+    core: Any, ending: str, bom: str, body: str
+) -> None:
+    """Preserve heading and phrase views when reusing verified original and selected rows."""
+    header = "---\u00a0\n\nArchive notes\n\nCut ---\n\n"
+    if ending == "\r":
+        header = "---\u00a0\n\nArchive notes\rOther record\n\nCut ---\r\n\r\n"
+    else:
+        header = header.replace("\n", ending)
+    source = bom + header + (body + "\n").replace("\n", ending)
+    loaded = core.support.prepare_claude_import_source(source)
+    assert loaded.frontmatter_end is not None
+    consumed = source.removeprefix("\ufeff")[: loaded.frontmatter_end]
+    row_offset = consumed.count("\r") - consumed.count("\r\n")
+    original = source.replace("\r\n", "\n").replace("\r", "\n")
+    original_origins = core.capture_reusable_anchor_origins(source)
+    selected_origins = core.capture_reusable_anchor_origins(loaded.text)
+    assert original_origins is not None and selected_origins is not None
+    expected = core.required_anchor_inputs(
+        loaded.text, original=original, original_row_offset=row_offset
+    )
+    actual = core.required_anchor_inputs(
+        loaded.text,
+        original=original,
+        original_row_offset=row_offset,
+        captured_original=original_origins,
+        captured_selected=selected_origins,
+    )
+    assert actual == expected
+
+
+def test_claude_rendered_phrase_miss_requires_selected_native_view(
+    core: Any, monkeypatch: Any, tmp_path: Path
+) -> None:
+    """Bypassing only the selected renderer changes only its required-phrase result."""
+    source = "---\u00a0\n\n[garden notes](garden.md)\n\nCut ---\n\n## Stable\n"
+    (tmp_path / "CLAUDE.md").write_bytes(source.encode("utf-8"))
+    contracts = (core.InstructionContract("CLAUDE.md", (), ("## Stable",), (PHRASE,)),)
+    native_runtime = core.support.load_rendered_phrase_runtime
+    monkeypatch.setattr(
+        core.support,
+        "load_rendered_phrase_runtime",
+        lambda: installed_reference_runtime(core.support, native_runtime),
+    )
+    assert PHRASE not in core.required_anchor_inputs(source)[1]
+
+    def validate() -> Any:
+        return core.validate_contracts(
+            mode="standalone",
+            repo_root=tmp_path,
+            contracts=contracts,
+            required_phrase_mode="rendered",
+        )
+
+    observed = validate()
+    assert [(item.anchor_type, item.anchor) for item in observed.missing_anchors] == [
+        ("phrase", PHRASE)
+    ]
+    assert not observed.rendered_phrase_diagnostics
+
+    def original_view_only(
+        runtime: Any,
+        access: Any,
+        text: str,
+        _loaded: Any,
+        phrases: tuple[str, ...],
+        *,
+        maximum_comparison_bytes: int,
+        **_captured: Any,
+    ) -> tuple[frozenset[str], frozenset[str]]:
+        projected, header_rows = core.rendered_phrase_source(text)
+        origins = core.read_policy_source_origins(text, excluded_header_lines=header_rows)
+        with core.support.open_rendered_native_tree(runtime, access, projected) as tree:
+            units = core.verified_rendered_policy_units(tree, origins)
+            matches = core.match_verified_rendered_phrases(
+                tree, origins, units, phrases, "", maximum_comparison_bytes=maximum_comparison_bytes
+            )
+        return frozenset(matches), frozenset()
+
+    monkeypatch.setattr(core, "match_claude_rendered_phrases", original_view_only)
+    bypassed = validate()
+    assert not bypassed.has_failures
+    assert bypassed.warnings == observed.warnings
+    assert bypassed.raw_html_findings == observed.raw_html_findings
+    assert bypassed.applied_waivers == observed.applied_waivers
+
+
 @pytest.mark.parametrize("has_visible_reference", [False, True])
 def test_reference_claude_loaded_footnote_keeps_original_visibility(
     core: Any,
@@ -952,8 +1049,13 @@ def test_reference_claude_original_preflight_keeps_diagnostic_precedence(
 
 
 @pytest.mark.parametrize(
-    ("opener", "unverified"),
-    [("<article>", False), ('<div title="x">', False), ('<table title="x">', True)],
+    ("opener", "metadata_closed", "unverified"),
+    [
+        ("<article>", True, False),
+        ('<div title="x">', True, False),
+        ('<table title="x">', True, False),
+        ('<table title="x">', False, True),
+    ],
 )
 def test_reference_claude_keeps_independent_miss_with_original_html(
     core: Any,
@@ -961,10 +1063,12 @@ def test_reference_claude_keeps_independent_miss_with_original_html(
     tmp_path: Path,
     capsys: Any,
     opener: str,
+    metadata_closed: bool,
     unverified: bool,
 ) -> None:
     """A settled selected miss survives an unrelated original placement diagnostic."""
-    source = f"---\n\na: |\n  {opener}\n\n...\n\nCut ---\n\nVisit [garden notes](v).\n"
+    separator = "...\n\n" if metadata_closed else ""
+    source = f"---\n\na: |\n  {opener}\n\n{separator}Cut ---\n\nVisit [garden notes](v).\n"
     (tmp_path / "CLAUDE.md").write_bytes(source.encode("utf-8"))
     native_runtime = core.support.load_rendered_phrase_runtime
     monkeypatch.setattr(
@@ -978,7 +1082,8 @@ def test_reference_claude_keeps_independent_miss_with_original_html(
         contracts=(core.InstructionContract("CLAUDE.md", (), (), (PHRASE, "missing rule")),),
         required_phrase_mode="rendered",
     )
-    assert not report.raw_html_findings
+    assert bool(report.raw_html_findings) is not metadata_closed
+    assert report.has_failures
     assert [(item.anchor_type, item.anchor) for item in report.missing_anchors] == [
         ("phrase", "missing rule"),
     ]
