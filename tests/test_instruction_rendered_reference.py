@@ -35,6 +35,7 @@ class Example:
     phrase_text: str = PHRASE
     source_mark: str | None = None
     authored_tags: tuple[str, ...] = ()
+    projected_header_lines: int = 0
 
 
 @pytest.fixture
@@ -66,6 +67,13 @@ def verify_example(example: Example, core: Any, monkeypatch: Any, tmp_path: Path
         for match in re.finditer(rb"([^\r\n]*)(?:\r\n|\r|\n|$)", raw)
         if match.start() < len(raw)
     )
+    expected_native = bytearray(raw)
+    for index, physical in enumerate(physical_rows[: example.projected_header_lines]):
+        start = physical.start()
+        if index == 0 and raw.startswith(b"\xef\xbb\xbf"):
+            start += 3
+        expected_native[start : physical.end(1)] = b" " * (physical.end(1) - start)
+    native_source = bytes(expected_native)
     (tmp_path / "AGENTS.md").write_bytes(raw)
     contracts = (core.InstructionContract("AGENTS.md", (), (example.heading,), (phrase,)),)
     structural = core.validate_contracts(mode="standalone", repo_root=tmp_path, contracts=contracts)
@@ -107,9 +115,14 @@ def verify_example(example: Example, core: Any, monkeypatch: Any, tmp_path: Path
         return result
 
     def source(tree_bytes: bytes, origins: Any, unit: Any) -> tuple[bytes, ...]:
-        assert tree_bytes == raw
+        assert tree_bytes == native_source
         for span in unit.spans:
             row_index = span.line_number - 1
+            assert row_index >= example.projected_header_lines
+            assert (
+                tree_bytes[span.source_start : span.source_end]
+                == raw[span.source_start : span.source_end]
+            )
             row = origins[row_index]
             physical = physical_rows[row_index]
             bom_length = 3 if row_index == 0 and raw.startswith(b"\xef\xbb\xbf") else 0
@@ -148,7 +161,7 @@ def verify_example(example: Example, core: Any, monkeypatch: Any, tmp_path: Path
         *([] if example.heading_present else [("heading", example.heading)]),
         *([] if example.phrase else [("phrase", phrase)]),
     ]
-    assert opened_sources == ([] if example.structural else [raw])
+    assert opened_sources == ([] if example.structural else [native_source])
     assert len(renders) == (0 if example.structural else 1)
     assert any(phrase.encode() in run for run in source_runs) is example.source_leg
     assert any(phrase in text for text in rendered_text) is example.rendered_leg
@@ -404,7 +417,13 @@ def test_reference_heading_delimiters(
             id="separate-table-rows",
         ),
         pytest.param(
-            Example("---\nlabel: garden notes\n---\n\n## Stable\n", False, False, False),
+            Example(
+                "---\nlabel: garden notes\n---\n\n## Stable\n",
+                False,
+                False,
+                False,
+                projected_header_lines=3,
+            ),
             id="front-matter-only",
         ),
         pytest.param(
@@ -413,6 +432,7 @@ def test_reference_heading_delimiters(
                 True,
                 True,
                 True,
+                projected_header_lines=3,
             ),
             id="body-after-front-matter",
         ),
