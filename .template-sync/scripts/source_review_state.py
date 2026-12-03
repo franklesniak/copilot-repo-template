@@ -21,6 +21,11 @@ MAX_STATE_BYTES = 1024 * 1024
 FULL_COMMIT = re.compile(r"[0-9a-f]{40}")
 REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
 
+# The running installation can be updated during materialization. Freeze its
+# reviewed reader during import and send those bytes to the isolated child.
+# The child runs this module through stdin and does not reopen the helper.
+_FRESH_READER_SOURCE = Path(__file__).read_bytes() if __name__ != "__main__" else None
+
 
 class SourceReviewStateError(ValueError):
     """The selected source-review state cannot be read or updated safely."""
@@ -79,7 +84,10 @@ def directory_identity(path: Path) -> tuple[int, int]:
 
 def select_location(directory: Path) -> StateLocation:
     """Bind the caller's explicitly selected operator-owned directory."""
-    absolute = Path(os.path.abspath(directory.expanduser()))
+    try:
+        absolute = Path(os.path.abspath(directory.expanduser()))
+    except RuntimeError as error:
+        raise SourceReviewStateError("The selected state directory cannot be expanded.") from error
     return StateLocation(absolute, directory_identity(absolute))
 
 
@@ -202,6 +210,20 @@ def task_identity(observed: ReviewObservation, location: StateLocation) -> dict[
     }
 
 
+def resolved_reviewed_sha(task: dict[str, Any]) -> str | None:
+    """Recognize complete retained resolution evidence."""
+    sha = task.get("reviewed_sha")
+    if (
+        task.get("status") == "resolved"
+        and isinstance(sha, str)
+        and FULL_COMMIT.fullmatch(sha)
+        and task.get("assertion_source")
+        in ("explicit reviewed commit", "--stamp-resolved-source-as-reviewed")
+    ):
+        return sha
+    return None
+
+
 def propose_state(
     prior: StateSnapshot, identity: dict[str, str], observed: ReviewObservation
 ) -> tuple[str, dict[str, Any] | None]:
@@ -219,9 +241,11 @@ def propose_state(
         and (matching != [task_id] or previous.get("status") not in ("pending", "resolved"))
     ):
         raise SourceReviewStateError("The selected source-review task is ambiguous or mismatched.")
-    if observed.reviewed_sha is not None and (
-        previous is None or previous.get("status") != "pending"
-    ):
+    if previous is not None and previous.get("status") == "resolved":
+        if resolved_reviewed_sha(previous) is None:
+            raise SourceReviewStateError("The prior source-review resolution is unverified.")
+        return task_id, None
+    if observed.reviewed_sha is not None and previous is None:
         return task_id, None
     task = {
         **(previous or {}),
@@ -247,9 +271,12 @@ class StateWriteResult:
 
 def verify_fresh_state(location: StateLocation, expected: bytes) -> bool:
     """Compare exact validated bytes using a fresh read-only Python process."""
+    if _FRESH_READER_SOURCE is None:
+        raise SourceReviewStateError("The reviewed state reader is unavailable.")
     location.check()
     result = subprocess.run(
-        [sys.executable, "-B", str(Path(__file__).resolve()), str(location.directory)],
+        [sys.executable, "-I", "-B", "-", str(location.directory)],
+        input=_FRESH_READER_SOURCE,
         capture_output=True,
         check=False,
         timeout=30,
@@ -303,7 +330,11 @@ def publish_state(
     publishing = False
     try:
         location.check()
-        with lock_path.open("xb") as lock:
+        try:
+            lock = lock_path.open("xb")
+        except FileExistsError:
+            return StateWriteResult(f"incomplete; lock {lock_path.name} already exists", False)
+        with lock:
             info = os.fstat(lock.fileno())
             lock_signature = info.st_dev, info.st_ino
         if read_state(location) != prior:
@@ -415,10 +446,16 @@ def report_source_review(
         )
         return tuple(lines)
     lines.append(f"  Source-review task: {task_id}")
-    if proposed is None:
-        lines.append("  No matching pending task was updated. No write attempted.")
-        return tuple(lines)
     previous = prior.document["tasks"].get(task_id)
+    if proposed is None:
+        retained_sha = resolved_reviewed_sha(previous) if previous is not None else None
+        if retained_sha is not None:
+            lines.append(
+                f"  Prior retained task remains resolved for {retained_sha}. No write attempted."
+            )
+        else:
+            lines.append("  No matching pending task was updated. No write attempted.")
+        return tuple(lines)
     if previous is not None:
         lines.append(f"  Prior retained task status: {previous.get('status', 'unknown')}")
     if not write:
@@ -457,13 +494,7 @@ def read_adopter_tasks(directory: Path, adopter: Path) -> tuple[str, ...]:
         ):
             return ("Source-review state unavailable or unverified.",)
         sha = task.get("reviewed_sha")
-        resolved = (
-            task.get("status") == "resolved"
-            and isinstance(sha, str)
-            and bool(FULL_COMMIT.fullmatch(sha))
-            and task.get("assertion_source")
-            in ("explicit reviewed commit", "--stamp-resolved-source-as-reviewed")
-        )
+        resolved = resolved_reviewed_sha(task) is not None
         if not resolved and (task.get("status") != "pending" or sha is not None):
             return ("Source-review state unavailable or unverified.",)
         box = "[x]" if resolved else "[ ]"

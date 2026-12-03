@@ -3146,6 +3146,17 @@ def test_local_source_review_state_roundtrips_with_fresh_read(
     assert bool(task["cross_check_note"]) == (source_kind != "clean")
     assert owner_todo.read_bytes() == owner_contents
     assert not (adopter / ".template-sync/marker.yml").exists()
+    reviewed_state = state_file.read_bytes()
+
+    unset_rerun = run_materialize(template, adopter, *args, *write_flags)
+
+    assert unset_rerun.returncode == 0, unset_rerun.stdout + unset_rerun.stderr
+    assert "Reviewed commit: unset" in unset_rerun.stdout
+    assert f"Prior retained task remains resolved for {reviewed}. No write attempted." in (
+        unset_rerun.stdout
+    )
+    assert state_file.read_bytes() == reviewed_state
+    assert list(state.iterdir()) == [state_file]
 
 
 def test_default_local_source_retains_review_task_without_adopting_sync_support(
@@ -3186,6 +3197,26 @@ def test_default_local_source_retains_review_task_without_adopting_sync_support(
     assert record["status"] == "pending" and record["reviewed_sha"] is None
     assert record["observed_head"] == sha and record["unstamped_reason"] is None
     assert not (adopter / ".template-sync/marker.yml").exists()
+
+
+def test_source_review_fresh_read_uses_the_loaded_verifier(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Fresh readback succeeds when the helper's original path is unavailable."""
+    state = importlib.import_module("source_review_state")
+    location = state.select_location(tmp_path)
+    content = json.dumps({"schema_version": 1, "owner": state.STATE_OWNER, "tasks": {}}).encode(
+        "utf-8"
+    )
+    location.path.write_bytes(content)
+    monkeypatch.setattr(state, "__file__", str(tmp_path / "unavailable-helper.py"))
+
+    assert state.verify_fresh_state(location, content)
+    assert not state.verify_fresh_state(location, content + b"\n")
+    assert location.path.read_bytes() == content
+    malformed = b'{"schema_version": 1,'
+    location.path.write_bytes(malformed)
+    assert not state.verify_fresh_state(location, malformed)
 
 
 @pytest.mark.parametrize(
