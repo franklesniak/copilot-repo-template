@@ -3577,6 +3577,44 @@ def test_npm_checklist_does_not_count_a_row_hidden_by_document_markup(
             True,
             id="r17-ascii-tab",
         ),
+        pytest.param("[r]:\n:-\nTopic\n===", None, id="r18-reference-destination-delimiter"),
+        pytest.param("[a|b]:\n:-|-\nTopic\n===", None, id="r18-piped-destination-delimiter"),
+        pytest.param(
+            '[r]: /u\n"a\n:-\nb"\nTopic\n===',
+            None,
+            id="r18-reference-title-delimiter",
+        ),
+        pytest.param(
+            '[r]: /u\n"a | b\n:-|-\nc"\nTopic\n===',
+            None,
+            id="r18-piped-title-delimiter",
+        ),
+        pytest.param(
+            "[r]: /u\n    Topic\n:-\n===",
+            None,
+            id="r18-indented-header-after-reference",
+        ),
+        pytest.param(
+            "[r]: /u\n\n    Topic\n:-\n===",
+            False,
+            id="r18-blank-before-indented-header",
+        ),
+        pytest.param("| a |\n| - |\n\u00a0\n===", None, id="r18-table-nbsp"),
+        pytest.param("| a |\n| - |\n\u0085\n===", None, id="r18-table-nel"),
+        pytest.param("- > Topic\n  > :-\nlazy\n---", None, id="r18-list-quote-header"),
+        pytest.param("- > [r]: /u\n  > :-\nlazy\n---", None, id="r18-list-quote-reference"),
+        pytest.param("- > | A |\n  > | - |\nlazy\n---", None, id="r18-list-quote-piped"),
+        pytest.param("- > Topic\n  :-\nlazy\n---", True, id="r18-delimiter-outside-quote"),
+        pytest.param(
+            "> - | A |\n>   :-|-\nlazy\n---",
+            None,
+            id="r18-quote-parent-table-before-list",
+        ),
+        pytest.param(
+            "- - | A |\n    :-|-\nlazy\n---",
+            None,
+            id="r18-list-parent-table-before-list",
+        ),
     ),
 )
 def test_npm_checklist_rows_after_list_boundaries(
@@ -3611,6 +3649,25 @@ def test_npm_checklist_rows_after_list_boundaries(
         assert checklist.recorded_checklist_items(tmp_path, (item,)) == (True,)
         assert checklist.plan_checklist_change(tmp_path, item).expected == change.expected
         assert target.read_bytes() == change.expected
+
+
+def test_npm_checklist_indented_code_followed_by_non_ascii_text(tmp_path: Path) -> None:
+    """Verify that a real heading closes the section and reject a splice that moves it."""
+    checklist = importlib.import_module("first_adoption_checklist")
+    item = "- [ ] Example adoption follow-up\n  - Example evidence"
+    baseline = (
+        "# Repository Initialization Checklist\n\n## Unresolved Settings\n\n"
+        f"    code\n\u00a0\n===\n\n{item}\n"
+    ).encode()
+    target = tmp_path / "_TODO-repo-init.md"
+    target.write_bytes(baseline)
+
+    assert checklist.recorded_checklist_items(tmp_path, (item,)) == (False,)
+    with pytest.raises(
+        checklist.TemplateSyncMaterializationError, match="plan would not create one visible"
+    ):
+        checklist.plan_checklist_change(tmp_path, item)
+    assert target.read_bytes() == baseline
 
 
 def test_npm_checklist_list_fence_ends_when_the_list_dedents(tmp_path: Path) -> None:

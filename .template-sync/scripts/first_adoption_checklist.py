@@ -53,6 +53,10 @@ _REFERENCE_TITLE_CLOSERS = {
 }
 _TABLE_CELL_SEPARATOR = re.compile(r"(?<!\\)\|")
 _TABLE_ALIGNMENT_CELL = re.compile(r":?-+:?")
+_JAVASCRIPT_WHITESPACE = (
+    " \t\n\r\v\f\xa0\u1680\u2000\u2001\u2002\u2003"
+    "\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+)
 _NEIGHBORING_SECTION = re.compile(r" {0,3}#{1,2}(?:[ \t]+|$)")
 _ATX_HEADING = re.compile(r" {0,3}#{1,6}(?:[ \t]+|$)")
 _SETEXT_UNDERLINE = re.compile(r" {0,3}(?:=+|-+)[ \t]*")
@@ -418,14 +422,18 @@ def _item_leaf_content(
     return line, tuple(owner)
 
 
-def _match_container_prefix(line: str, owner: _ParagraphOwner) -> tuple[str, _ParagraphOwner]:
-    """Return the line and the deepest existing container it explicitly continues."""
+def _match_container_prefix(
+    line: str, owner: _ParagraphOwner, *, allow_new_list_items: bool = False
+) -> tuple[str, _ParagraphOwner]:
+    """Return content and the deepest matching container prefix."""
 
     matched: list[tuple[Literal["list", "quote"], int]] = []
     for kind, width in owner:
         if kind == "list":
-            if line.strip() and not line.startswith(" " * width):
-                break
+            if line.strip(" \t") and not line.startswith(" " * width):
+                marker = LIST_MARKER_RE.match(line) if allow_new_list_items else None
+                if marker is None or marker.start("rest") != width:
+                    break
             matched.append(("list", width))
             line = line[width:]
         else:
@@ -459,10 +467,10 @@ def _table_alignment_width(line: str) -> int:
     return len(cells) if all(_TABLE_ALIGNMENT_CELL.fullmatch(cell.strip()) for cell in cells) else 0
 
 
-def _continues_table_row(line: str) -> bool:
-    """Recognize body rows in a Markdown-it table."""
+def _continues_table_row(line: str, *, gfm_blocks: bool) -> bool:
+    """Recognize body rows using the active table grammar's whitespace."""
 
-    if not line.strip() or line.startswith("    "):
+    if not line.strip(" \t" if gfm_blocks else _JAVASCRIPT_WHITESPACE) or line.startswith("    "):
         return False
     if _REFERENCE_DEFINITION.match(line):
         return True
@@ -604,7 +612,32 @@ def _uncertain_ordered_block_end(
     raise ChecklistStructureError(_AMBIGUOUS_ORDERED_BOUNDARY)
 
 
-_TableHeader = tuple[tuple[int, int], int, bool]
+_TableHeader = tuple[_ParagraphOwner, int, bool]
+
+
+def _parent_list_table_header(
+    line: str, next_line: str, owner: _ParagraphOwner
+) -> _TableHeader | None:
+    """Find a Markdown-it table header that takes precedence over a new nested list."""
+
+    for depth, (kind, _) in enumerate(owner):
+        if kind != "list":
+            continue
+        parent = owner[:depth]
+        header, header_owner = _match_container_prefix(line, parent, allow_new_list_items=True)
+        delimiter, delimiter_owner = _match_container_prefix(next_line, parent)
+        if (
+            header_owner != parent
+            or delimiter_owner != parent
+            or LIST_MARKER_RE.match(header) is None
+            or "|" not in header
+            or delimiter.startswith("    ")
+        ):
+            continue
+        columns = len(_table_cells(header))
+        if columns and _table_alignment_width(delimiter) == columns:
+            return parent, columns, True
+    return None
 
 
 def _visible_lines(
@@ -635,7 +668,8 @@ def _visible_lines(
     # Owner, column count, and whether Markdown-it can recognize the header.
     possible_table_header: _TableHeader | None = None
     reference_header: tuple[int, _ParagraphOwner, _TableHeader] | None = None
-    active_table: tuple[int, int] | None = None
+    active_table: _ParagraphOwner | None = None
+    parent_table_header: _TableHeader | None = None
     physical = tuple(line_body(raw) for raw in markdown_lines(text))
     first_target = len(physical)
     last_possible_target = max(
@@ -656,6 +690,13 @@ def _visible_lines(
         expanded = line.expandtabs(4)
         prior_paragraph = paragraph_context
         previous_reference, after_reference = after_reference, False
+        if parent_table_header is not None and markdown_it_blocks and tables:
+            open_container = parent_table_header[0]
+            previous_table_header = parent_table_header
+            list_indent = (
+                open_container[0][1] if open_container and open_container[0][0] == "list" else 0
+            )
+        parent_table_header = None
         container_line, matched_container = _match_container_prefix(expanded, open_container)
         if reference_header is not None and index == reference_header[0] + 1:
             if matched_container == reference_header[1]:
@@ -790,6 +831,33 @@ def _visible_lines(
                         or (grammar == "gfm" and gfm_blocks)
                         or (grammar == "micromark" and not allow_padded_ordered)
                     ):
+                        # A table can claim a delimiter inside the definition's span.
+                        for header_at in range(index, reference_end):
+                            if header_at == index:
+                                header, header_owner = reference_line, reference_owner
+                            else:
+                                header, header_owner = _match_container_prefix(
+                                    physical[header_at].expandtabs(4), reference_owner
+                                )
+                            delimiter, delimiter_owner = _match_container_prefix(
+                                physical[header_at + 1].expandtabs(4), reference_owner
+                            )
+                            if (
+                                header_owner != reference_owner
+                                or delimiter_owner != reference_owner
+                            ):
+                                continue
+                            alignment = _table_alignment_width(delimiter)
+                            has_pipe = "|" in header
+                            columns = len(_table_cells(header)) if has_pipe else 1
+                            if not alignment or columns != alignment:
+                                continue
+                            markdown_it_table = has_pipe and not header.startswith("    ")
+                            gfm_table = _SETEXT_UNDERLINE.fullmatch(delimiter) is None
+                            compare_block_views |= markdown_it_table or gfm_table
+                            if tables and (gfm_table if gfm_blocks else markdown_it_table):
+                                reference_end = header_at
+                                break
                         opaque_until = reference_end
                         open_container = reference_owner
                         if reference_owner and reference_owner[0][0] == "list":
@@ -802,16 +870,14 @@ def _visible_lines(
                             header, _ = _match_container_prefix(end_line, reference_owner)
                         indented_header = header.startswith("    ")
                         if not indented_header or not markdown_it_blocks:
-                            quote_count, _ = consume_blockquote_prefix(
-                                end_line, allow_arbitrary_indent=False
-                            )
+
                             has_pipe = "|" in header
                             columns = len(_table_cells(header)) if has_pipe else 1
                             reference_header = (
                                 reference_end,
                                 reference_owner,
                                 (
-                                    (list_indent, quote_count),
+                                    reference_owner,
                                     columns,
                                     has_pipe and not indented_header,
                                 ),
@@ -827,7 +893,7 @@ def _visible_lines(
             if not gfm_reference_dash and _THEMATIC_BREAK.fullmatch(thematic_line):
                 alignment = _table_alignment_width(content)
                 thematic_table = alignment > 0 and previous_table_header == (
-                    (list_indent, 0),
+                    matched_container,
                     alignment,
                     True,
                 )
@@ -843,7 +909,7 @@ def _visible_lines(
                     latest_section = previous_document_paragraph
                     document_sections.add(latest_section)
                 if thematic_table:
-                    active_table = list_indent, 0
+                    active_table = matched_container
                 open_container = matched_container
                 paragraph_context = "closed"
                 in_indented_code = False
@@ -863,7 +929,7 @@ def _visible_lines(
                 or (markdown_it_blocks and reference_then_indented_prose)
             ) and (
                 indentation_line.startswith("    ")
-                or (in_indented_code and not indentation_line.strip())
+                or (in_indented_code and not indentation_line.strip(" \t"))
             ):
                 in_indented_code = True
                 open_container = matched_container
@@ -1038,7 +1104,7 @@ def _visible_lines(
                 or _THEMATIC_BREAK.fullmatch(container_line) is not None
             )
         )
-        owner = list_indent, quote_depth
+        owner = matched_container
         alignment = _table_alignment_width(leaf)
         piped_header = previous_table_header == (owner, alignment, True)
         plain_header = (
@@ -1065,7 +1131,7 @@ def _visible_lines(
             previous_table == owner
             and not lazy_continuation
             and not marker_starts_leaf
-            and _continues_table_row(leaf)
+            and _continues_table_row(leaf, gfm_blocks=gfm_blocks)
         )
         can_start_indented_code = (
             not leaf.strip(" \t")
@@ -1165,12 +1231,24 @@ def _visible_lines(
             and leaf.strip(" \t")
             and (
                 not indented_header
-                or (not markdown_it_blocks and (prior_paragraph == "document" or same_leaf))
+                or (
+                    not markdown_it_blocks
+                    and (
+                        prior_paragraph == "document"
+                        or same_leaf
+                        or (previous_reference and same_owner)
+                    )
+                )
             )
         ):
             has_pipe = "|" in leaf
             columns = len(_table_cells(leaf)) if has_pipe else 1
-            possible_table_header = owner, columns, has_pipe and not indented_header
+            possible_table_header = open_container, columns, has_pipe and not indented_header
+            if "|" in masked_line and open_container and index + 1 < len(physical):
+                parent_table_header = _parent_list_table_header(
+                    masked_line, physical[index + 1].expandtabs(4), open_container
+                )
+                compare_block_views |= parent_table_header is not None
         lines.append(body)
     return tuple(lines), targets, document_sections, compare_block_views
 
