@@ -6281,16 +6281,26 @@ sys.path.insert(0, sys.argv[1])
 import validate_instruction_contracts as validator
 validator = sys.modules.get("instruction_contract_core", validator)
 
+consume_blockquote_prefix = validator.consume_blockquote_prefix
+calls = 0
+
+def count_blockquote_prefix(*args, **kwargs):
+    global calls
+    calls += 1
+    return consume_blockquote_prefix(*args, **kwargs)
+
+validator.consume_blockquote_prefix = count_blockquote_prefix
 text = "- > " * 25_000 + "@README\n"
 imports = validator.active_claude_imports("CLAUDE.md", text)
 assert [(item.line, item.target) for item in imports] == [(1, "README")]
+assert 0 < calls < 5000, f"Consumed {calls} blockquote prefixes"
 """
     result = subprocess.run(
         [sys.executable, "-c", program, str(SCRIPT_PATH.parent)],
         check=False,
         capture_output=True,
         text=True,
-        timeout=5,
+        timeout=60,
     )
     assert result.returncode == 0, result.stdout + result.stderr
 
@@ -6615,7 +6625,6 @@ def test_git_reader_failures_and_descendant_held_pipes_fail_boundedly(
 ) -> None:
     """Reader exceptions and inherited open pipes cannot admit partial output or hang."""
     program = r"""
-import io
 import sys
 import threading
 sys.path.insert(0, sys.argv[1])
@@ -6623,57 +6632,97 @@ import validate_instruction_contracts as validator
 validator = sys.modules.get("instruction_contract_core", validator)
 
 kind = sys.argv[2]
-closed = threading.Event()
+stop = threading.Event()
+native_error = OSError(5, "synthetic reader failure", "synthetic-private-reader")
+native_error.filename2 = "synthetic-private-reader-two"
 
-class BrokenStream:
+class FakeStream:
+    def __init__(self, behavior):
+        self.behavior = behavior
+        self.reader = None
+        self.started = threading.Event()
+        self.holding = threading.Event()
+        self.sent_partial = False
+
     def read(self, _size):
-        error = OSError(5, "synthetic reader failure", "synthetic-private-reader")
-        error.filename2 = "synthetic-private-reader-two"
-        raise error
+        self.reader = threading.current_thread()
+        self.started.set()
+        if self.behavior == "reader-error":
+            raise native_error
+        if self.behavior == "held-open":
+            if not self.sent_partial:
+                self.sent_partial = True
+                return b"partial stdout\n"
+            self.holding.set()
+            stop.wait()
+        return b""
+
     def close(self):
         pass
 
-class HeldStream:
-    def read(self, _size):
-        closed.wait()
-        return b""
-    def close(self):
-        closed.set()
+    def join_reader(self):
+        assert self.started.wait(20), f"{self.behavior} reader did not start"
+        self.reader.join(timeout=10)
+        assert not self.reader.is_alive(), f"{self.behavior} reader did not stop"
 
 class FakeProcess:
     returncode = 0
-    def __init__(self):
-        self.stdout = BrokenStream() if kind == "reader-error" else HeldStream()
-        self.stderr = io.BytesIO()
-    def wait(self, timeout=None):
-        return 0
-    def kill(self):
-        closed.set()
 
+    def __init__(self):
+        self.stdout = FakeStream(kind)
+        self.stderr = FakeStream("empty")
+
+    def wait(self, timeout=None):
+        self.stderr.join_reader()
+        if kind == "reader-error":
+            self.stdout.join_reader()
+        else:
+            assert self.stdout.holding.wait(20), "stdout never reached its held-pipe read"
+            watchdog.start()
+        return 0
+
+    def kill(self):
+        stop.set()
+
+process = FakeProcess()
+# This releases a mutant's unbounded join after it reaches the held read.
+watchdog = threading.Timer(15, stop.set)
+watchdog.daemon = True
 validator.run_bounded_git.__globals__["GIT_TIMEOUT_SECONDS"] = 0.05
-validator.subprocess.Popen = lambda *args, **kwargs: FakeProcess()
+validator.subprocess.Popen = lambda *args, **kwargs: process
 try:
     validator.run_bounded_git(validator.Path.cwd(), ["status"])
 except validator.InstructionContractValidationError as error:
     if kind == "reader-error":
-        assert isinstance(error.__cause__, OSError)
+        assert error.__cause__ is native_error
+        assert "OSError: synthetic reader failure" in str(error)
+    else:
+        assert not stop.is_set(), "A held stream had to be released before reporting the failure."
     print(error)
 else:
     raise AssertionError("Synthetic Git stream failure was accepted.")
+finally:
+    watchdog.cancel()
+    stop.set()
+    if watchdog.ident is not None:
+        watchdog.join(timeout=10)
+    for stream in (process.stdout, process.stderr):
+        if stream.started.is_set():
+            stream.join_reader()
 """
     result = subprocess.run(
         [sys.executable, "-c", program, str(SCRIPT_PATH.parent), kind],
         check=False,
         capture_output=True,
         text=True,
-        timeout=5,
+        timeout=60,
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert message in result.stdout
     assert "synthetic-private-reader" not in result.stdout + result.stderr
 
 
-def test_real_descendant_held_git_pipe_cannot_defeat_deadline() -> None:
+def test_real_descendant_held_git_pipe_cannot_defeat_deadline(tmp_path: Path) -> None:
     """A real inherited write handle must not block the validator's caller."""
     program = r"""
 import subprocess
@@ -6683,14 +6732,29 @@ import validate_instruction_contracts as validator
 validator = sys.modules.get("instruction_contract_core", validator)
 
 real_popen = subprocess.Popen
+holder = r'''
+import time
+import sys
+from pathlib import Path
+
+stop_file = Path(sys.argv[1])
+deadline = time.monotonic() + 120
+while not stop_file.exists() and time.monotonic() < deadline:
+    time.sleep(0.025)
+stop_file.with_suffix(".stopped").touch()
+'''
 git_parent = r'''
 import subprocess
 import sys
-subprocess.Popen([sys.executable, "-c", "import time; time.sleep(2)"])
+subprocess.Popen([sys.executable, "-c", sys.argv[1], sys.argv[2]], stdin=subprocess.DEVNULL)
 '''
 
-def spawn_git_parent(*args, **kwargs):
-    return real_popen([sys.executable, "-c", git_parent], **kwargs)
+def spawn_git_parent(command, **kwargs):
+    assert command == ["git", "-C", str(validator.Path.cwd()), "status"]
+    process = real_popen([sys.executable, "-c", git_parent, holder, sys.argv[2]], **kwargs)
+    # Start the validator's deadline only after the direct child has exited.
+    assert process.wait(timeout=25) == 0
+    return process
 
 validator.run_bounded_git.__globals__["GIT_TIMEOUT_SECONDS"] = 0.5
 validator.subprocess.Popen = spawn_git_parent
@@ -6701,13 +6765,18 @@ except validator.InstructionContractValidationError as error:
 else:
     raise AssertionError("A descendant-held Git pipe was accepted.")
 """
-    result = subprocess.run(
-        [sys.executable, "-c", program, str(SCRIPT_PATH.parent)],
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=1.5,
-    )
+    stop_file = tmp_path / "stop"
+    try:
+        result = subprocess.run(
+            [sys.executable, "-c", program, str(SCRIPT_PATH.parent), str(stop_file)],
+            stdin=subprocess.DEVNULL,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    finally:
+        stop_file.touch()
     assert result.returncode == 0, result.stdout + result.stderr
     assert "Git inventory streams did not close" in result.stdout
 
