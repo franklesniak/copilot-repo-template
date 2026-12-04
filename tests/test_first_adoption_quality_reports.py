@@ -2492,6 +2492,8 @@ def test_npm_checklist_rejects_an_indented_comment_after_a_paragraph(tmp_path: P
     (
         ("<PRE class='example'>", "</PRE>"),
         ("<textarea>", "</textarea>"),
+        ("<pre\f>", ""),
+        ("<pre\v>", ""),
         ("<DIV class=x", "</div>"),
         ("</div>", ""),
         ("<example-tag>", "</example-tag>"),
@@ -2534,6 +2536,11 @@ def test_npm_checklist_rejects_raw_html_block_layouts(
         "<!--\n<pre>\n-->",
         "<https://example.invalid/>",
         "<owner@example.invalid>",
+        "<a/b@example.invalid>",
+        "1. Step\n\n    ```markdown\n    <div>\n    ```",
+        "> <!-- owner note\n> details\n> -->",
+        "Use \\<!-- in a visible example.",
+        "-\n\n  <!-- a document comment\n  -->",
     ),
 )
 def test_npm_checklist_retains_rows_after_literal_html_or_autolinks(
@@ -2550,6 +2557,106 @@ def test_npm_checklist_retains_rows_after_literal_html_or_autolinks(
 
     assert checklist.recorded_checklist_items(tmp_path, (item,)) == (True,)
     assert checklist.plan_checklist_change(tmp_path, item).expected == baseline
+    assert target.read_bytes() == baseline
+
+
+@pytest.mark.parametrize(
+    ("example", "diagnostic"),
+    (
+        ("Note <!-- open\n<pre>\n-->\n", "ambiguous multiline inline comment"),
+        ("Note <!-- open\n```\n-->\n", "ambiguous multiline inline comment"),
+        ("- Step\n      <!-- open\n## Next Section\n-->\n", "ambiguous multiline inline comment"),
+        ("-\n  <!-- open\n## Next Section\n-->\n", "empty list marker"),
+        ("- Step\n-\n  <!-- open\n## Next Section\n-->\n", "empty list marker"),
+    ),
+)
+def test_npm_checklist_rejects_comments_with_ambiguous_block_boundaries(
+    tmp_path: Path, example: str, diagnostic: str
+) -> None:
+    checklist = importlib.import_module("first_adoption_checklist")
+    item = "- [ ] Example follow-up\n  - Evidence"
+    header = "# Repository Initialization Checklist\n\n## Unresolved Settings\n\n"
+    baseline = f"{header}{example}\n{item}\n".encode()
+    target = tmp_path / "_TODO-repo-init.md"
+    target.write_bytes(baseline)
+
+    with pytest.raises(quality_reports.TemplateSyncMaterializationError, match=diagnostic):
+        checklist.recorded_checklist_items(tmp_path, (item,))
+    with pytest.raises(quality_reports.TemplateSyncMaterializationError, match=diagnostic):
+        checklist.plan_checklist_change(tmp_path, item)
+    assert target.read_bytes() == baseline
+
+
+def test_npm_checklist_list_fence_ends_when_the_list_dedents(tmp_path: Path) -> None:
+    checklist = importlib.import_module("first_adoption_checklist")
+    item = "- [ ] Example follow-up\n  - Evidence"
+    baseline = (
+        "# Repository Initialization Checklist\n\n"
+        "## Unresolved Settings\n\n"
+        "- An example\n\n"
+        "  ```markdown\n"
+        "  Example without a closing fence\n"
+        "## Next Section\n\n"
+        f"{item}\n"
+    ).encode()
+    target = tmp_path / "_TODO-repo-init.md"
+    target.write_bytes(baseline)
+
+    assert checklist.recorded_checklist_items(tmp_path, (item,)) == (False,)
+    change = checklist.plan_checklist_change(tmp_path, item)
+    assert change.expected.index(item.encode()) < change.expected.index(b"## Next Section")
+    assert target.read_bytes() == baseline
+
+
+@pytest.mark.parametrize("marker", ("-", "-  "))
+def test_npm_checklist_empty_list_does_not_end_a_later_document_comment(
+    tmp_path: Path, marker: str
+) -> None:
+    checklist = importlib.import_module("first_adoption_checklist")
+    item = "- [ ] Example follow-up\n  - Evidence"
+    baseline = (
+        "# Repository Initialization Checklist\n\n"
+        f"## Unresolved Settings\n\n{marker}\n\n  <!-- document comment\n{item}\n-->\n"
+    ).encode()
+    target = tmp_path / "_TODO-repo-init.md"
+    target.write_bytes(baseline)
+
+    assert checklist.recorded_checklist_items(tmp_path, (item,)) == (False,)
+    assert target.read_bytes() == baseline
+
+
+def test_npm_checklist_cli_refuses_a_raw_html_example(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _write_npm_evidence_fixture(tmp_path, state="unavailable", exit_status=None, report=None)
+    audit_args = ["--audit-evidence", "npm-evidence.json"]
+    preview = _render_npm_dependency_evidence(tmp_path, *audit_args, "--checklist-preview")
+    matched = re.search(
+        r"Item SHA-256 `([0-9a-f]{64})`\n(- \[ \] [^\n]+(?:\n  - [^\n]+)*)", preview
+    )
+    assert matched is not None
+    item_sha256, item = matched.groups()
+    baseline = (
+        "# Repository Initialization Checklist\n\n"
+        f"## Unresolved Settings\n\n<pre>\n{item}\n</pre>\n"
+    ).encode()
+    target = tmp_path / "_TODO-repo-init.md"
+    target.write_bytes(baseline)
+    options = ["--repo-root", str(tmp_path), "npm-dependencies", *audit_args]
+
+    result = io.StringIO()
+    assert (
+        quality_reports.run_report(
+            quality_reports.parse_args([*options, "--verify-checklist"]), stdout=result
+        )
+        == 1
+    )
+    assert "The existing checklist could not be verified." in result.getvalue()
+    assert "known paths recorded." not in result.getvalue()
+    with pytest.raises(SystemExit) as error:
+        quality_reports.main([*options, "--plan-checklist-item", item_sha256])
+    assert error.value.code == 1
+    assert "raw HTML block" in capsys.readouterr().err
     assert target.read_bytes() == baseline
 
 

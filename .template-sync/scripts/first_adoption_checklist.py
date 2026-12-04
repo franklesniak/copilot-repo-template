@@ -23,11 +23,13 @@ from template_sync_materialization_helpers import (
     TemplateSyncMaterializationError,
     active_fence_content,
     classify_repository_file,
+    consume_blockquote_prefix,
     line_body,
     line_is_outside_list_item,
     markdown_lines,
     os_error_summary,
     parse_fence_close_from_content,
+    parse_fence_open_from_content,
     parse_markdown_fence_open,
     resolve_safe_repository_target_path,
 )
@@ -37,8 +39,9 @@ CHECKLIST_TITLE = "# Repository Initialization Checklist"
 _INLINE_MARKER = re.compile(r"<!--|`+")
 _RAW_HTML_BLOCK_START = re.compile(
     r"[ \t]*(?:>[ \t]*|(?:[-+*]|[0-9]{1,9}[.)])[ \t]+)*"
-    r"<(?:/?[A-Za-z][A-Za-z0-9-]*(?=[ \t/>]|$)|\?|![A-Za-z]|!\[CDATA\[)"
+    r"<(?:/?[A-Za-z][A-Za-z0-9-]*(?=[ \t\v\f>]|/>|$)|\?|![A-Za-z]|!\[CDATA\[)"
 )
+_BARE_LIST_MARKER = re.compile(r" {0,3}(?:[-+*]|[0-9]{1,9}[.)]) *")
 _NEIGHBORING_SECTION = re.compile(r" {0,3}#{1,2}(?:[ \t]+|$)")
 _ATX_HEADING = re.compile(r" {0,3}#{1,6}(?:[ \t]+|$)")
 _SETEXT_UNDERLINE = re.compile(r" {0,3}(?:=+|-+)[ \t]*")
@@ -329,15 +332,16 @@ def _visible_lines(text: str) -> tuple[str | None, ...]:
     fence: MarkdownFence | None = None
     in_comment = False
     comment_in_list = False
-    inline_comment = False
+    comment_quote_depth = 0
     in_indented_code = False
     can_start_indented_code = True
     list_indent = 0
+    bare_list_indent = 0
     for raw in markdown_lines(text):
         line = line_body(raw)
         expanded = line.expandtabs(4)
         if fence is not None:
-            content = active_fence_content(line, fence)
+            content = active_fence_content(expanded, fence)
             if content is not None:
                 lines.append(None)
                 if parse_fence_close_from_content(
@@ -350,24 +354,27 @@ def _visible_lines(text: str) -> tuple[str | None, ...]:
                     can_start_indented_code = True
                 continue
             fence = None
+        if (
+            bare_list_indent
+            and expanded.startswith(" " * bare_list_indent)
+            and expanded[bare_list_indent:].lstrip(" ").startswith("<!--")
+        ):
+            raise TemplateSyncMaterializationError(
+                "The checklist contains a comment immediately after an empty list marker."
+                " Use a nonempty list item or put the comment outside the list."
+            )
+        bare_list_indent = 0
         if list_indent and line_is_outside_list_item(expanded, list_indent):
             list_indent = 0
             if comment_in_list:
                 in_comment = False
                 comment_in_list = False
-        if (
-            in_comment
-            and inline_comment
-            and (
-                not expanded.strip()
-                or _ATX_HEADING.match(expanded) is not None
-                or _SETEXT_UNDERLINE.fullmatch(expanded) is not None
-            )
-        ):
-            raise TemplateSyncMaterializationError(
-                "The checklist contains an ambiguous multiline inline comment."
-            )
-        list_marker = LIST_MARKER_RE.match(line)
+        if in_comment and comment_quote_depth:
+            quote_depth, _ = consume_blockquote_prefix(expanded, allow_arbitrary_indent=False)
+            if quote_depth < comment_quote_depth:
+                in_comment = False
+                comment_in_list = False
+        list_marker = LIST_MARKER_RE.match(expanded)
         if not in_comment:
             content = expanded[list_indent:]
             if (in_indented_code or can_start_indented_code) and (
@@ -377,7 +384,19 @@ def _visible_lines(text: str) -> tuple[str | None, ...]:
                 lines.append(None)
                 continue
             in_indented_code = False
-            fence = parse_markdown_fence_open(line, MARKDOWN_FENCE_CONTEXT)
+            if list_indent:
+                relative_fence = parse_fence_open_from_content(
+                    content, allow_arbitrary_indent=False
+                )
+                if relative_fence is not None:
+                    fence = MarkdownFence(
+                        *relative_fence,
+                        quote_depth=0,
+                        list_content_indent=list_indent,
+                        allow_arbitrary_indent=False,
+                    )
+            if fence is None:
+                fence = parse_markdown_fence_open(expanded, MARKDOWN_FENCE_CONTEXT)
             if fence is not None:
                 lines.append(None)
                 continue
@@ -385,11 +404,14 @@ def _visible_lines(text: str) -> tuple[str | None, ...]:
                 raise TemplateSyncMaterializationError(
                     "The checklist contains a raw HTML block. Put HTML examples in fenced code blocks."
                 )
-            if list_marker is not None and not list_indent:
+            if _BARE_LIST_MARKER.fullmatch(expanded):
+                bare_list_indent = len(expanded.rstrip(" ")) + 1
+            elif list_marker is not None and not list_indent:
                 list_indent = list_marker.start("rest")
 
         visible = list(line)
         offset = 0
+        inline_comment = False
         while offset < len(line):
             if in_comment:
                 end = line.find("-->", offset)
@@ -402,20 +424,35 @@ def _visible_lines(text: str) -> tuple[str | None, ...]:
             if marker is None:
                 break
             offset = marker.end()
+            escape_start = marker.start()
+            while escape_start and line[escape_start - 1] == "\\":
+                escape_start -= 1
+            if (marker.start() - escape_start) % 2:
+                continue
             if marker.group() == "<!--":
                 in_comment = True
                 comment_in_list = list_indent > 0
-                start = list_marker.start("rest") if list_marker is not None else 0
-                # Indented paragraph continuations can begin with the comment marker.
-                inline_comment = bool(line[start : marker.start()].strip()) or (
-                    not comment_in_list and expanded.startswith("    ")
+                prefix = "".join(visible[: marker.start()]).expandtabs(4)
+                comment_quote_depth, quote_end = consume_blockquote_prefix(
+                    prefix, allow_arbitrary_indent=False
                 )
+                prefix = prefix[quote_end:]
+                if comment_in_list and not comment_quote_depth:
+                    prefix = prefix[list_indent:]
+                elif item_marker := LIST_MARKER_RE.match(prefix):
+                    prefix = item_marker["rest"]
+                inline_comment = bool(prefix.strip()) or prefix.startswith("    ")
                 offset = marker.start()
             else:
                 delimiter = marker.group()
                 closing_run = re.search(rf"(?<!`){delimiter}(?!`)", line[offset:])
                 if closing_run is not None:
                     offset += closing_run.end()
+        if in_comment and inline_comment:
+            raise TemplateSyncMaterializationError(
+                "The checklist contains an ambiguous multiline inline comment."
+                " Put multiline comments on their own lines."
+            )
         body = "".join(visible)
         can_start_indented_code = not body.strip() or _ATX_HEADING.match(body) is not None
         lines.append(body)
