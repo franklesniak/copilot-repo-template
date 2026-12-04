@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import errno
+import hashlib
 import importlib
 import io
 import json
+import re
 import shutil
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any, cast
 
@@ -1642,3 +1646,1020 @@ def test_ci_yaml_preserves_merges_and_reports_compatibility_errors(
         None,
         ("GitHub: workflow.yml is not valid YAML; manual review is required.",),
     )
+
+
+def _write_npm_evidence_fixture(
+    repo_root: Path, *, state: str, exit_status: int | None, report: object
+) -> None:
+    """Write a scope-bound npm capture and matching retained profile."""
+
+    _write_text(
+        repo_root, ".template-sync/marker.yml", "template_sync:\n  included_modules: [markdown]\n"
+    )
+    dependencies = {"example-cli": "1.0.0", "glob": "13.0.6"}
+    manifest = json.dumps({"devDependencies": dependencies}).encode()
+    lock = json.dumps(
+        {
+            "lockfileVersion": 3,
+            "packages": {
+                "": {"devDependencies": dependencies},
+                "node_modules/example-cli": {
+                    "version": "1.0.0",
+                    "dependencies": {"example-parser": "1.0.0", "glob": "10.5.0"},
+                },
+                "node_modules/example-cli/node_modules/example-parser": {"version": "1.0.0"},
+                "node_modules/example-cli/node_modules/glob": {
+                    "version": "10.5.0",
+                    "deprecated": "Example package deprecation declaration.",
+                },
+                "node_modules/glob": {"version": "13.0.6"},
+            },
+        }
+    ).encode()
+    _write_bytes(repo_root, "package.json", manifest)
+    _write_bytes(repo_root, "package-lock.json", lock)
+    capture = {
+        "observed_date": "2026-12-04",
+        "dependency_scope": ["prod", "dev"],
+        "node_version": "v26.14.0",
+        "npm_version": "11.7.0",
+        "manifest_sha256": hashlib.sha256(manifest).hexdigest(),
+        "lock_sha256": hashlib.sha256(lock).hexdigest(),
+        "threshold": "moderate",
+        "capture_state": state,
+        "exit_status": exit_status,
+        "report": report,
+    }
+    _write_text(repo_root, "npm-evidence.json", json.dumps(capture))
+
+
+def _npm_audit_payload(severity: str | None) -> dict[str, object]:
+    """Return a small npm v2 fixture with an optional reported package."""
+
+    counts = dict.fromkeys(("info", "low", "moderate", "high", "critical"), 0)
+    counts["total"] = int(severity is not None)
+    findings: dict[str, object] = {}
+    if severity is not None:
+        counts[severity] = 1
+        findings["example-parser"] = {
+            "name": "example-parser",
+            "severity": severity,
+            "nodes": ["node_modules/example-cli/node_modules/example-parser"],
+            "via": ["example-dependency"],
+        }
+    return {
+        "auditReportVersion": 2,
+        "vulnerabilities": findings,
+        "metadata": {"vulnerabilities": counts},
+    }
+
+
+def _render_npm_dependency_evidence(repo_root: Path, *options: str) -> str:
+    """Run the public read-only npm evidence command in the fixture."""
+
+    args = quality_reports.parse_args(["--repo-root", str(repo_root), "npm-dependencies", *options])
+    output = io.StringIO()
+    assert quality_reports.run_report(args, stdout=output) == 0
+    return output.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("report", "expected"),
+    (
+        (_npm_audit_payload("moderate"), "Usable audit report for the recorded scope."),
+        ({"error": {"code": "ELOCAL", "summary": "private fixture detail"}}, "Coverage unknown."),
+    ),
+)
+def test_npm_dependency_evidence_separates_same_exit_status(
+    tmp_path: Path, report: object, expected: str
+) -> None:
+    """A nonzero audit return preserves usable evidence or unknown coverage."""
+
+    _write_npm_evidence_fixture(tmp_path, state="captured", exit_status=1, report=report)
+    baseline = {path.name: path.read_bytes() for path in tmp_path.iterdir() if path.is_file()}
+    output = _render_npm_dependency_evidence(tmp_path, "--audit-evidence", "npm-evidence.json")
+
+    assert expected in output
+    assert "npm audit exit status 1" in output
+    assert "Configured severity threshold moderate" in output
+    assert "Dependency scope prod, dev" in output
+    assert "private fixture detail" not in output
+    assert baseline == {
+        path.name: path.read_bytes() for path in tmp_path.iterdir() if path.is_file()
+    }
+    if expected.startswith("Usable"):
+        assert "moderate 1" in output
+        assert "example-parser (moderate), advisory IDs unavailable" in output
+        assert "node_modules/example-cli/node_modules/example-parser" in output
+    else:
+        assert "Reported findings" not in output
+
+
+@pytest.mark.parametrize(
+    ("expectation_case", "expected"),
+    (
+        ("matching", "expected"),
+        ("none-expected", "unexpected"),
+        ("different-advisory", "unexpected"),
+        ("missing", "undetermined"),
+        ("different-scope", "undetermined"),
+        ("different-lock", "undetermined"),
+        ("invalid-entry", "undetermined"),
+        ("unverified-audit-location", "undetermined"),
+    ),
+)
+def test_npm_dependency_evidence_qualifies_moderate_expectedness(
+    tmp_path: Path, expectation_case: str, expected: str
+) -> None:
+    """A documented expectation classifies findings only within its scope."""
+
+    location = "node_modules/example-cli/node_modules/example-parser"
+    audit_payload = _npm_audit_payload("moderate")
+    if expectation_case == "unverified-audit-location":
+        audit_payload["vulnerabilities"] = {
+            "example-parser": {
+                "name": "example-parser",
+                "severity": "moderate",
+                "nodes": ["node_modules/example-parser"],
+                "via": ["example-dependency"],
+            }
+        }
+    _write_npm_evidence_fixture(tmp_path, state="captured", exit_status=1, report=audit_payload)
+    capture = json.loads((tmp_path / "npm-evidence.json").read_text(encoding="utf-8"))
+    expectation_rows = [
+        {
+            "package": "example-parser",
+            "locations": ["../example-parser" if expectation_case == "invalid-entry" else location],
+            "advisory_ids": ["12345"] if expectation_case == "different-advisory" else [],
+        }
+    ]
+    expectation = {
+        "manifest_sha256": capture["manifest_sha256"],
+        "lock_sha256": (
+            "0" * 64 if expectation_case == "different-lock" else capture["lock_sha256"]
+        ),
+        "dependency_scope": ["dev"] if expectation_case == "different-scope" else ["dev", "prod"],
+        "expected_moderate": [] if expectation_case == "none-expected" else expectation_rows,
+    }
+    options = ["--audit-evidence", "npm-evidence.json"]
+    if expectation_case != "missing":
+        _write_text(tmp_path, "npm-expectation.json", json.dumps(expectation))
+        options += ["--audit-expectation", "npm-expectation.json"]
+
+    before = {path.name: path.read_bytes() for path in tmp_path.iterdir() if path.is_file()}
+    output = _render_npm_dependency_evidence(tmp_path, *options)
+    after = {path.name: path.read_bytes() for path in tmp_path.iterdir() if path.is_file()}
+
+    assert f"Moderate expectedness {expected}." in output
+    assert ("Documented moderate expectation" in output) == (expected != "undetermined")
+    assert "Dependency scope prod, dev" in output
+    assert "Configured severity threshold moderate" in output
+    assert "npm audit exit status 1" in output
+    assert "moderate 1" in output
+    assert "example-parser (moderate), advisory IDs unavailable" in output
+    assert before == after
+
+
+@pytest.mark.parametrize("severity", (None, "low"))
+def test_npm_dependency_evidence_preserves_counts_below_threshold(
+    tmp_path: Path, severity: str | None
+) -> None:
+    """The recorded threshold leaves the reported findings intact."""
+
+    _write_npm_evidence_fixture(
+        tmp_path, state="captured", exit_status=0, report=_npm_audit_payload(severity)
+    )
+    output = _render_npm_dependency_evidence(tmp_path, "--audit-evidence", "npm-evidence.json")
+
+    assert "Usable audit report for the recorded scope." in output
+    assert "Configured severity threshold moderate" in output
+    assert f"low {int(severity == 'low')}" in output
+    assert f"total {int(severity == 'low')}" in output
+
+
+@pytest.mark.parametrize("state", ("unavailable", "skipped"))
+def test_npm_dependency_evidence_preserves_unrun_state(tmp_path: Path, state: str) -> None:
+    """Unrun captures keep their distinct state and unknown coverage."""
+
+    _write_npm_evidence_fixture(tmp_path, state=state, exit_status=None, report=None)
+    capture_path = tmp_path / "npm-evidence.json"
+    capture = json.loads(capture_path.read_text(encoding="utf-8"))
+    capture["npm_version"] = None
+    capture_path.write_text(json.dumps(capture), encoding="utf-8")
+    output = _render_npm_dependency_evidence(tmp_path, "--audit-evidence", "npm-evidence.json")
+
+    assert f"Audit {state}. Coverage unknown." in output
+    assert "npm unavailable" in output
+    assert "npm audit exit status" not in output
+
+
+def test_npm_dependency_evidence_does_not_apply_old_lock(tmp_path: Path) -> None:
+    """A usable capture remains attributable when the checked-in lock changes."""
+
+    _write_npm_evidence_fixture(
+        tmp_path, state="captured", exit_status=1, report=_npm_audit_payload("moderate")
+    )
+    _write_text(tmp_path, "package-lock.json", '{"lockfileVersion": 3, "packages": {"": {}}}')
+    output = _render_npm_dependency_evidence(tmp_path, "--audit-evidence", "npm-evidence.json")
+
+    assert "Audit capture is for different npm inputs. Current coverage unknown." in output
+    assert "moderate 1" in output
+
+
+def test_npm_dependency_evidence_requires_identified_applicability(tmp_path: Path) -> None:
+    """The tool distinguishes an omitted feature from an unidentified profile."""
+
+    assert "Applicability undetermined." in _render_npm_dependency_evidence(tmp_path)
+    _write_text(
+        tmp_path, ".template-sync/marker.yml", "template_sync:\n  included_modules: [yaml]\n"
+    )
+    assert "Nonapplicable." in _render_npm_dependency_evidence(tmp_path)
+    _write_text(
+        tmp_path, ".template-sync/marker.yml", "template_sync:\n  included_modules: [markdown]\n"
+    )
+    assert "Audit coverage unknown." in _render_npm_dependency_evidence(tmp_path)
+
+
+def test_npm_dependency_evidence_rejects_inconsistent_bucket_count(tmp_path: Path) -> None:
+    """Mismatched reported counts leave the audit evidence unverified."""
+
+    report = _npm_audit_payload("moderate")
+    report["metadata"] = {
+        "vulnerabilities": {
+            "info": 0,
+            "low": 0,
+            "moderate": 0,
+            "high": 1,
+            "critical": 0,
+            "total": 1,
+        }
+    }
+    _write_npm_evidence_fixture(tmp_path, state="captured", exit_status=1, report=report)
+    output = _render_npm_dependency_evidence(tmp_path, "--audit-evidence", "npm-evidence.json")
+
+    assert "npm audit exit status 1" in output
+    assert "Coverage unknown." in output
+    assert "Reported findings" not in output
+
+
+@pytest.mark.parametrize("capture_state", ("captured", "unavailable", "skipped"))
+def test_npm_dependency_evidence_keeps_nested_deprecation(
+    tmp_path: Path, capture_state: str
+) -> None:
+    """A nested declaration keeps its own path under clean or unknown audit coverage."""
+
+    captured = capture_state == "captured"
+    _write_npm_evidence_fixture(
+        tmp_path,
+        state=capture_state,
+        exit_status=0 if captured else None,
+        report=_npm_audit_payload(None) if captured else None,
+    )
+    output = _render_npm_dependency_evidence(tmp_path, "--audit-evidence", "npm-evidence.json")
+    inventory = output.split("Resolved npm paths from the local lockfile", 1)[1].split(
+        "Observation date", 1
+    )[0]
+
+    nested = inventory.split("glob@10.5.0 at node_modules/example-cli/node_modules/glob", 1)[1]
+    nested, direct = nested.split("glob@13.0.6 at node_modules/glob", 1)
+    assert "Path example-cli > glob" in nested
+    assert "marks this instance deprecated." in nested
+    assert "marks this instance deprecated." not in direct
+    if captured:
+        assert "Reported findings info 0, low 0, moderate 0, high 0, critical 0, total 0" in output
+    else:
+        assert f"Audit {capture_state}. Coverage unknown." in output
+
+
+def test_npm_dependency_evidence_retains_unmatched_audit_path(tmp_path: Path) -> None:
+    """A usable payload is kept when its path fails the current-scope check."""
+
+    report = _npm_audit_payload("moderate")
+    report["vulnerabilities"] = {
+        "example-parser": {
+            "name": "example-parser",
+            "severity": "moderate",
+            "nodes": ["node_modules/example-parser"],
+            "via": ["example-dependency"],
+        }
+    }
+    _write_npm_evidence_fixture(tmp_path, state="captured", exit_status=1, report=report)
+    output = _render_npm_dependency_evidence(tmp_path, "--audit-evidence", "npm-evidence.json")
+
+    assert "Audit locations could not be verified in the current lock. Coverage unknown." in output
+    assert "npm audit exit status 1" in output
+    assert "moderate 1" in output
+
+
+def _write_npm_advisory_fixture(
+    repo_root: Path,
+    *,
+    source_url: str = "https://advisories.example.invalid/items/fixture",
+    version: str = "1.0.0",
+    stale: bool = False,
+) -> None:
+    """Write a separately dated observation for an ordinary nested package."""
+
+    evidence = {
+        "manifest_sha256": hashlib.sha256((repo_root / "package.json").read_bytes()).hexdigest(),
+        "lock_sha256": (
+            "0" * 64
+            if stale
+            else hashlib.sha256((repo_root / "package-lock.json").read_bytes()).hexdigest()
+        ),
+        "observations": [
+            {
+                "observed_date": "2026-12-03",
+                "package": "example-parser",
+                "version": version,
+                "location": "node_modules/example-cli/node_modules/example-parser",
+                "severity": "moderate",
+                "advisory_id": None,
+                "source_url": source_url,
+            }
+        ],
+    }
+    _write_text(repo_root, "advisory-evidence.json", json.dumps(evidence))
+
+
+def test_npm_dependency_evidence_keeps_audit_zero_and_independent_finding(tmp_path: Path) -> None:
+    """A zero audit and independently recorded path both remain attributable."""
+
+    _write_npm_evidence_fixture(
+        tmp_path, state="captured", exit_status=0, report=_npm_audit_payload(None)
+    )
+    _write_npm_advisory_fixture(tmp_path)
+    output = _render_npm_dependency_evidence(
+        tmp_path,
+        "--audit-evidence",
+        "npm-evidence.json",
+        "--advisory-evidence",
+        "advisory-evidence.json",
+    )
+    independent, audit = output.split("Observation date 2026-12-04", 1)
+    independent = independent.split("Separately recorded npm advisory observations", 1)[1]
+    assert (
+        "example-parser@1.0.0 at node_modules/example-cli/node_modules/example-parser (moderate)"
+        in independent
+    )
+    assert "Observed 2026-12-03 at https://advisories.example.invalid/items/fixture" in independent
+    assert "Advisory ID unavailable" in independent
+    assert "Path example-cli > example-parser" in independent
+    assert "This finding remains open on the current lock." in independent
+    assert "Reported findings info 0, low 0, moderate 0, high 0, critical 0, total 0" in audit
+    assert "Separate findings on this lock remain open." in audit
+
+
+def test_npm_dependency_evidence_keeps_observation_when_audit_is_unavailable(
+    tmp_path: Path,
+) -> None:
+    """A separately observed path remains visible without a usable audit."""
+
+    _write_npm_evidence_fixture(tmp_path, state="unavailable", exit_status=None, report=None)
+    _write_npm_advisory_fixture(tmp_path)
+    output = _render_npm_dependency_evidence(
+        tmp_path,
+        "--audit-evidence",
+        "npm-evidence.json",
+        "--advisory-evidence",
+        "advisory-evidence.json",
+    )
+    assert "This finding remains open on the current lock." in output
+    assert "Audit unavailable. Coverage unknown." in output
+
+
+@pytest.mark.parametrize(("version", "stale"), (("1.0.0", True), ("2.0.0", False)))
+def test_npm_dependency_evidence_does_not_rebind_observation(
+    tmp_path: Path, version: str, stale: bool
+) -> None:
+    """Historical observations keep their original lock and package version."""
+
+    _write_npm_evidence_fixture(tmp_path, state="unavailable", exit_status=None, report=None)
+    _write_npm_advisory_fixture(tmp_path, version=version, stale=stale)
+    output = _render_npm_dependency_evidence(
+        tmp_path, "--advisory-evidence", "advisory-evidence.json"
+    )
+    assert f"example-parser@{version}" in output
+    assert "Current path applicability remains undetermined." in output
+    assert "This finding remains open on the current lock." not in output
+
+
+def test_npm_dependency_evidence_preserves_lock_when_observation_is_invalid(tmp_path: Path) -> None:
+    """An unusable separate capture leaves checked-in deprecation visible."""
+
+    _write_npm_evidence_fixture(tmp_path, state="unavailable", exit_status=None, report=None)
+    _write_npm_advisory_fixture(
+        tmp_path, source_url="http://advisories.example.invalid/items/fixture"
+    )
+    output = _render_npm_dependency_evidence(
+        tmp_path, "--advisory-evidence", "advisory-evidence.json"
+    )
+    assert "Unable to read the separate npm advisory observations." in output
+    assert "marks this instance deprecated." in output
+    assert "http://advisories.example.invalid" not in output
+
+
+@pytest.mark.parametrize("audit_result", ("zero", "low", "failed", "unavailable", "skipped"))
+def test_npm_dependency_checklist_routes_each_known_path(tmp_path: Path, audit_result: str) -> None:
+    """Audit uncertainty and independently documented paths keep separate items."""
+
+    known_audit = audit_result in {"zero", "low"}
+    captured = known_audit or audit_result == "failed"
+    report = None
+    if known_audit:
+        report = _npm_audit_payload("low" if audit_result == "low" else None)
+    elif captured:
+        report = {"error": {"code": "ELOCAL"}}
+    _write_npm_evidence_fixture(
+        tmp_path,
+        state="captured" if captured else audit_result,
+        exit_status=(0 if known_audit else 1) if captured else None,
+        report=report,
+    )
+    _write_npm_advisory_fixture(tmp_path)
+    checklist_bytes = b"# Owner notes\r\n\r\nPreserve these bytes  \n"
+    _write_bytes(tmp_path, "_TODO-repo-init.md", checklist_bytes)
+    output = _render_npm_dependency_evidence(
+        tmp_path,
+        "--audit-evidence",
+        "npm-evidence.json",
+        "--advisory-evidence",
+        "advisory-evidence.json",
+        "--checklist-preview",
+    )
+
+    preview = output.split("Proposed follow-ups for `_TODO-repo-init.md`", 1)[1]
+    advisory = (
+        "- [ ] Review `example-parser@1.0.0` at "
+        "`node_modules/example-cli/node_modules/example-parser`"
+        " via `example-cli > example-parser`."
+    )
+    deprecation = (
+        "- [ ] Review `glob@10.5.0` at `node_modules/example-cli/node_modules/glob`"
+        " via `example-cli > glob`."
+    )
+    assert preview.count(advisory) == preview.count(deprecation) == 1
+    assert "glob@13.0.6" not in preview
+    assert "Separate advisory observation on 2026-12-03" in preview
+    assert "reported moderate, advisory ID unavailable." in preview
+    assert "This install location has a deprecation declaration." in preview
+    assert preview.count("Owner disposition pending.") == 2
+    assert preview.count("Lock SHA-256") == 2
+    assert "Known dependency paths shown in this preview: 2." in preview
+    assert ("- [ ] Obtain a usable, dated npm audit capture" in preview) == (not known_audit)
+    assert ("Audit coverage remains unknown." in preview) == (not known_audit)
+    assert ("reported low, advisory IDs unavailable (prod, dev)" in preview) == (
+        audit_result == "low"
+    )
+    assert (tmp_path / "_TODO-repo-init.md").read_bytes() == checklist_bytes
+
+
+def test_npm_dependency_checklist_only_previews_for_a_retained_profile(tmp_path: Path) -> None:
+    """Omitted or unidentified applicability creates no follow-up item."""
+
+    _write_text(tmp_path, ".template-sync/marker.yml", "template_sync:\n  included_modules: []\n")
+    omitted = _render_npm_dependency_evidence(tmp_path, "--checklist-preview")
+    assert "Nonapplicable." in omitted
+    assert "- [ ] " not in omitted
+    _write_text(tmp_path, ".template-sync/marker.yml", "template_sync: {}\n")
+    unknown = _render_npm_dependency_evidence(tmp_path, "--checklist-preview")
+    assert "Applicability undetermined." in unknown
+    assert "- [ ] " not in unknown
+
+
+def test_npm_checklist_plan_binds_exact_item_and_preserves_surrounding_bytes(
+    tmp_path: Path,
+) -> None:
+    """Public plan and pure byte projection bind the same rendered unchecked item."""
+
+    _write_npm_evidence_fixture(
+        tmp_path, state="captured", exit_status=0, report=_npm_audit_payload(None)
+    )
+    before_heading = (
+        b"\xef\xbb\xbf# Repository Initialization Checklist\r\n\r\n"
+        b"```md\n## Unresolved Settings\n```\n"
+        b"<!--\r\n## Unresolved Settings\r\n-->\n"
+        b"\n## Unresolved Settings\r\n"
+    )
+    owner_text = b"\r\n- [x] Owner answered  \n\n## Resolution Evidence\r\nOwner text"
+    baseline = before_heading + owner_text
+    _write_bytes(tmp_path, "_TODO-repo-init.md", baseline)
+    audit = ["--audit-evidence", "npm-evidence.json"]
+    preview = _render_npm_dependency_evidence(tmp_path, *audit, "--checklist-preview")
+    match = re.search(
+        r"Item SHA-256 `([0-9a-f]{64})`\n(.+?)(?=\nKnown dependency)", preview, re.DOTALL
+    )
+    assert match is not None
+    item_sha256, item = match.groups()
+    assert hashlib.sha256(item.encode()).hexdigest() == item_sha256
+
+    plan = _render_npm_dependency_evidence(tmp_path, *audit, "--plan-checklist-item", item_sha256)
+    scope = json.loads(plan.split("Checklist change scope\n", maxsplit=1)[1])
+    expected = before_heading + b"\r\n" + item.replace("\n", "\r\n").encode() + b"\r\n" + owner_text
+    assert scope == {
+        "item_sha256": item_sha256,
+        "repository_root": str(tmp_path.resolve()),
+        "destination": "_TODO-repo-init.md",
+        "baseline_sha256": hashlib.sha256(baseline).hexdigest(),
+        "expected_sha256": hashlib.sha256(expected).hexdigest(),
+        "mechanism": "first-adoption-checklist-insert",
+    }
+    assert (tmp_path / "_TODO-repo-init.md").read_bytes() == baseline
+    with pytest.raises(quality_reports.FirstAdoptionQualityError, match="identify one current"):
+        _render_npm_dependency_evidence(tmp_path, *audit, "--plan-checklist-item", "0" * 64)
+
+    _write_bytes(tmp_path, "_TODO-repo-init.md", expected)
+    repeated = _render_npm_dependency_evidence(
+        tmp_path, *audit, "--plan-checklist-item", item_sha256
+    )
+    assert "The exact item is already present in the checklist." in repeated
+    assert (tmp_path / "_TODO-repo-init.md").read_bytes() == expected
+
+
+@pytest.mark.parametrize(
+    ("suffix", "message"),
+    (
+        (b"\n## Unresolved Settings\n", "one visible Unresolved Settings heading"),
+        (b"\n- [x] Example follow-up\n", "different details or status"),
+        (b"\n- [ ] Example follow-up\n  - Different evidence\n", "different details or status"),
+    ),
+)
+def test_npm_checklist_plan_refuses_ambiguous_owner_content(
+    tmp_path: Path, suffix: bytes, message: str
+) -> None:
+    """Planning preserves existing answers and ambiguous section layouts."""
+
+    checklist = importlib.import_module("first_adoption_checklist")
+    baseline = b"# Repository Initialization Checklist\n\n## Unresolved Settings\n" + suffix
+    _write_bytes(tmp_path, "_TODO-repo-init.md", baseline)
+    with pytest.raises(quality_reports.TemplateSyncMaterializationError, match=message):
+        checklist.plan_checklist_change(tmp_path, "- [ ] Example follow-up\n  - Evidence")
+    assert (tmp_path / "_TODO-repo-init.md").read_bytes() == baseline
+
+
+def test_npm_checklist_plan_preserves_unterminated_heading_line(tmp_path: Path) -> None:
+    """Inserting into the last section preserves its existing bytes and EOF style."""
+
+    checklist = importlib.import_module("first_adoption_checklist")
+    baseline = b"# Repository Initialization Checklist\r\n\r\n## Unresolved Settings"
+    _write_bytes(tmp_path, "_TODO-repo-init.md", baseline)
+    change = checklist.plan_checklist_change(tmp_path, "- [ ] Example follow-up")
+    assert change.expected == baseline + b"\r\n\r\n- [ ] Example follow-up"
+    assert (tmp_path / "_TODO-repo-init.md").read_bytes() == baseline
+
+
+@pytest.fixture
+def checklist_change(tmp_path: Path) -> tuple[Any, Path, Any]:
+    """Plan an insertion into a disposable checklist with owner content."""
+    checklist = importlib.import_module("first_adoption_checklist")
+    target = tmp_path / "_TODO-repo-init.md"
+    target.write_bytes(
+        b"\xef\xbb\xbf# Repository Initialization Checklist\r\n\r\n"
+        b"## Unresolved Settings\r\n\r\n"
+        b"- [x] Owner answered  \n\n## Resolution Evidence\r\nOwner text"
+    )
+    change = checklist.plan_checklist_change(tmp_path, "- [ ] Example follow-up\n  - Evidence")
+    return checklist, target, change
+
+
+def _unexpected_checklist_write(_change: object) -> str:
+    """Fail a test if the writer runs when the existing file must be kept."""
+    raise AssertionError("The checklist writer must not run.")
+
+
+@pytest.mark.parametrize(
+    "grant_modification",
+    (
+        None,
+        "expected_sha256",
+        {"item_sha256": "0" * 64},
+        {"repository_root": "wrong-repository"},
+        {"destination": "other-checklist.md"},
+        {"baseline_sha256": "0" * 64},
+        {"expected_sha256": "0" * 64},
+        {"mechanism": "wrong-mechanism"},
+        {"unrecognized_field": True},
+    ),
+)
+def test_npm_checklist_write_requires_exact_authorization(
+    checklist_change: tuple[Any, Path, Any],
+    monkeypatch: Any,
+    grant_modification: dict[str, object] | str | None,
+) -> None:
+    """Missing or mismatched authorization prevents invoking the writer."""
+    checklist, target, change = checklist_change
+    monkeypatch.setattr(checklist, "_replace_checklist", _unexpected_checklist_write)
+    authorization = None
+    if grant_modification is not None:
+        authorization = asdict(change.scope)
+        if isinstance(grant_modification, str):
+            del authorization[grant_modification]
+        else:
+            authorization.update(grant_modification)
+
+    attempt = checklist.apply_checklist_change(change, authorization)
+
+    assert attempt.writer_status == "not_authorized"
+    assert attempt.scope == change.scope
+    assert attempt.writer_return is None
+    assert target.read_bytes() == change.baseline
+
+
+def test_npm_checklist_write_rechecks_the_approved_baseline(
+    checklist_change: tuple[Any, Path, Any], monkeypatch: Any
+) -> None:
+    """Owner edits made since planning prevent even an authorized write."""
+    checklist, target, change = checklist_change
+    owner_edit = change.baseline + b"\nAdditional owner notes.\n"
+    target.write_bytes(owner_edit)
+    monkeypatch.setattr(checklist, "_replace_checklist", _unexpected_checklist_write)
+
+    attempt = checklist.apply_checklist_change(change, asdict(change.scope))
+
+    assert attempt.writer_status == "stale"
+    assert attempt.writer_return is None
+    assert target.read_bytes() == owner_edit
+
+
+def test_npm_checklist_write_preserves_exact_surrounding_bytes(
+    checklist_change: tuple[Any, Path, Any], monkeypatch: Any
+) -> None:
+    """The authorized replacement can be verified by a separate exact byte read."""
+    checklist, target, change = checklist_change
+    expected = (
+        b"\xef\xbb\xbf# Repository Initialization Checklist\r\n\r\n"
+        b"## Unresolved Settings\r\n\r\n"
+        b"- [ ] Example follow-up\r\n  - Evidence\r\n\r\n"
+        b"- [x] Owner answered  \n\n## Resolution Evidence\r\nOwner text"
+    )
+
+    def unexpected_readback(_attempt: object) -> None:
+        raise AssertionError("Applying the change must not reconcile its own result.")
+
+    with monkeypatch.context() as isolated:
+        isolated.setattr(checklist, "reconcile_checklist_write", unexpected_readback)
+        attempt = checklist.apply_checklist_change(change, asdict(change.scope))
+
+    assert attempt.writer_status == "returned"
+    assert attempt.writer_return == "replaced"
+    assert attempt.writer_error is None
+    assert attempt.scope == change.scope
+    readback = checklist.reconcile_checklist_write(attempt)
+    assert readback.attempt_id == attempt.attempt_id
+    assert readback.effect == "complete"
+    assert readback.observed_sha256 == hashlib.sha256(expected).hexdigest()
+    assert target.read_bytes() == expected
+
+
+def test_npm_checklist_write_leaves_another_writer_lock_untouched(
+    checklist_change: tuple[Any, Path, Any],
+) -> None:
+    """A cooperating writer's existing lock prevents replacement and remains intact."""
+    checklist, target, change = checklist_change
+    lock = target.with_name(f".{target.name}.checklist-write.lock")
+    lock_contents = b"Existing writer lock"
+    lock.write_bytes(lock_contents)
+
+    attempt = checklist.apply_checklist_change(change, asdict(change.scope))
+
+    assert attempt.writer_status == "raised"
+    assert attempt.writer_return is None
+    readback = checklist.reconcile_checklist_write(attempt)
+    assert readback.effect == "unchanged"
+    assert readback.observed_sha256 == change.scope.baseline_sha256
+    assert target.read_bytes() == change.baseline
+    assert lock.read_bytes() == lock_contents
+
+
+@pytest.mark.parametrize("writer_status", ("returned", "raised"))
+@pytest.mark.parametrize("readback_effect", ("unchanged", "different", "complete"))
+def test_npm_checklist_readback_reconciles_a_writer_failure(
+    checklist_change: tuple[Any, Path, Any],
+    monkeypatch: Any,
+    writer_status: str,
+    readback_effect: str,
+) -> None:
+    """Failure returns and exceptions leave the file effect to a fresh read."""
+    checklist, target, change = checklist_change
+    observed = {
+        "unchanged": change.baseline,
+        "different": change.expected.replace(b"  - Evidence\r\n", b"", 1),
+        "complete": change.expected,
+    }[readback_effect]
+    writer_calls: list[object] = []
+
+    def fail_write(planned_change: object) -> str:
+        writer_calls.append(planned_change)
+        if readback_effect != "unchanged":
+            target.write_bytes(observed)
+        if writer_status == "raised":
+            raise OSError(errno.EIO, "Injected writer failure")
+        return "failed"
+
+    monkeypatch.setattr(checklist, "_replace_checklist", fail_write)
+    attempt = checklist.apply_checklist_change(change, asdict(change.scope))
+
+    assert attempt.writer_status == writer_status
+    if writer_status == "raised":
+        assert "Injected writer failure" in str(attempt.writer_error)
+        assert attempt.writer_return is None
+    else:
+        assert attempt.writer_return == "failed"
+        assert attempt.writer_error is None
+    readback = checklist.reconcile_checklist_write(attempt)
+    assert readback.attempt_id == attempt.attempt_id
+    assert readback.effect == readback_effect
+    assert readback.observed_sha256 == hashlib.sha256(observed).hexdigest()
+    assert writer_calls == [change]
+
+
+def test_npm_checklist_delayed_readback_does_not_repeat_the_write(
+    checklist_change: tuple[Any, Path, Any], monkeypatch: Any
+) -> None:
+    """An unavailable first observation can be refreshed without calling the writer again."""
+    checklist, target, change = checklist_change
+    attempt = checklist.apply_checklist_change(change, asdict(change.scope))
+    assert attempt.writer_status == "returned"
+    monkeypatch.setattr(checklist, "_replace_checklist", _unexpected_checklist_write)
+
+    def unavailable_read(_scope: object) -> bytes:
+        raise OSError(errno.EIO, "Injected readback failure")
+
+    with monkeypatch.context() as isolated:
+        isolated.setattr(checklist, "_read_checklist", unavailable_read)
+        unavailable = checklist.reconcile_checklist_write(attempt)
+
+    assert unavailable.attempt_id == attempt.attempt_id
+    assert unavailable.effect == "unknown"
+    assert unavailable.observed_sha256 is None
+    delayed = checklist.reconcile_checklist_write(attempt)
+    assert delayed.attempt_id == attempt.attempt_id
+    assert delayed.effect == "complete"
+    assert delayed.observed_sha256 == hashlib.sha256(change.expected).hexdigest()
+    assert target.read_bytes() == change.expected
+
+
+def test_npm_checklist_write_recognizes_an_already_present_item(
+    checklist_change: tuple[Any, Path, Any], monkeypatch: Any
+) -> None:
+    """Existing exact items remain intact and are recognized as preexisting."""
+    checklist, target, change = checklist_change
+    target.write_bytes(change.expected)
+    repeated = checklist.plan_checklist_change(
+        target.parent, "- [ ] Example follow-up\n  - Evidence"
+    )
+    monkeypatch.setattr(checklist, "_replace_checklist", _unexpected_checklist_write)
+
+    attempt = checklist.apply_checklist_change(repeated, asdict(repeated.scope))
+
+    assert attempt.writer_status == "already_present"
+    assert attempt.writer_return is None
+    readback = checklist.reconcile_checklist_write(attempt)
+    assert readback.attempt_id == attempt.attempt_id
+    assert readback.effect == "preexisting"
+    assert readback.observed_sha256 == hashlib.sha256(change.expected).hexdigest()
+    assert target.read_bytes() == change.expected
+
+
+@pytest.mark.parametrize(
+    "decision_kind", ("approved", "declined", "deferred", "stale", "ambiguous")
+)
+def test_npm_checklist_cli_preserves_decision_and_attempt(
+    tmp_path: Path, decision_kind: str, monkeypatch: Any
+) -> None:
+    """The visible owner decision binds any write and later readback to one attempt."""
+
+    root_checklist = "_TODO-repo-init.md"
+    initial = b"# Repository Initialization Checklist\r\n\r\n## Unresolved Settings\r\n"
+    _write_bytes(tmp_path, root_checklist, initial)
+    _write_npm_evidence_fixture(
+        tmp_path, state="captured", exit_status=0, report=_npm_audit_payload(None)
+    )
+    audit = ["--audit-evidence", "npm-evidence.json"]
+    preview = _render_npm_dependency_evidence(tmp_path, *audit, "--checklist-preview")
+    item_sha = re.search(r"Item SHA-256 `([0-9a-f]{64})`", preview)
+    assert item_sha is not None
+    plan = _render_npm_dependency_evidence(tmp_path, *audit, "--plan-checklist-item", item_sha[1])
+    scope = json.loads(plan.split("Checklist change scope\n", maxsplit=1)[1])
+    decision = {
+        "decision": "approved" if decision_kind in {"stale", "ambiguous"} else decision_kind,
+        "owner": "fixture-owner",
+        "decided_on": "2026-12-04",
+        "reference": "Fixture owner's recorded decision about the exact item",
+        "scope": scope,
+    }
+    encoded_decision = json.dumps(decision)
+    if decision_kind == "ambiguous":
+        encoded_decision = '{"decision": "declined", ' + encoded_decision[1:]
+    _write_text(tmp_path, "owner-decision.json", encoded_decision)
+    checklist = importlib.import_module("first_adoption_checklist")
+    if decision_kind != "approved":
+        monkeypatch.setattr(checklist, "_replace_checklist", _unexpected_checklist_write)
+    target = tmp_path / root_checklist
+    if decision_kind == "stale":
+        target.write_bytes(initial + b"\r\nOwner edited the checklist.\r\n")
+    starting_bytes = target.read_bytes()
+    args = quality_reports.parse_args(
+        [
+            "--repo-root",
+            str(tmp_path),
+            "npm-dependencies",
+            *audit,
+            "--apply-checklist-decision",
+            "owner-decision.json",
+        ]
+    )
+    stdout = io.StringIO()
+    if decision_kind == "ambiguous":
+        with pytest.raises(quality_reports.FirstAdoptionQualityError, match="unique keys"):
+            quality_reports.run_report(args, stdout=stdout)
+        assert target.read_bytes() == starting_bytes
+        return
+    assert quality_reports.run_report(args, stdout=stdout) == int(decision_kind == "stale")
+    result = stdout.getvalue()
+    if decision_kind in ("declined", "deferred"):
+        assert f"Checklist write {decision_kind} by the recorded owner." in result
+        assert "Checklist attempt receipt" not in result
+        assert target.read_bytes() == starting_bytes
+        return
+
+    receipt = json.loads(result.split("Checklist attempt receipt\n", maxsplit=1)[1])
+    assert receipt["owner_decision"] == decision
+    if decision_kind == "stale":
+        assert receipt["attempt"]["writer_status"] == "not_authorized"
+        assert receipt["readbacks"][0]["effect"] == "unknown"
+        assert target.read_bytes() == starting_bytes
+        return
+
+    applied = target.read_bytes()
+    assert receipt["attempt"]["writer_return"] == "replaced"
+    assert receipt["readbacks"][0]["effect"] == "complete"
+    assert hashlib.sha256(applied).hexdigest() == scope["expected_sha256"]
+    saved_receipt = json.dumps(receipt)
+    _write_text(tmp_path, "attempt-receipt.json", saved_receipt)
+    monkeypatch.setattr(checklist, "_replace_checklist", _unexpected_checklist_write)
+    delayed = _render_npm_dependency_evidence(
+        tmp_path, "--reconcile-checklist-attempt", "attempt-receipt.json"
+    )
+    updated = json.loads(delayed)
+    assert updated["attempt"] == receipt["attempt"]
+    assert updated["owner_decision"] == decision
+    assert updated["readbacks"][0] == receipt["readbacks"][0]
+    assert updated["readbacks"][1]["attempt_id"] == receipt["attempt"]["attempt_id"]
+    assert updated["readbacks"][1]["effect"] == "complete"
+    assert target.read_bytes() == applied
+    assert (tmp_path / "attempt-receipt.json").read_text(encoding="utf-8") == saved_receipt
+
+
+@pytest.mark.parametrize(
+    ("checklist_state", "expected_count"),
+    (
+        ("coverage-only", 0),
+        ("one-path", 1),
+        ("all-paths", 2),
+        ("previous-inspection", 2),
+        ("checked", 1),
+        ("wrong-lock", 1),
+        ("fenced", 0),
+    ),
+)
+def test_npm_checklist_reports_only_matching_actual_followups(
+    tmp_path: Path, checklist_state: str, expected_count: int
+) -> None:
+    """Each actual visible unresolved row must match its evidence-bound path."""
+
+    _write_npm_evidence_fixture(tmp_path, state="unavailable", exit_status=None, report=None)
+    _write_npm_advisory_fixture(tmp_path)
+    evidence_args = [
+        "--audit-evidence",
+        "npm-evidence.json",
+        "--advisory-evidence",
+        "advisory-evidence.json",
+    ]
+    preview = _render_npm_dependency_evidence(tmp_path, *evidence_args, "--checklist-preview")
+    advisory, deprecation, coverage = re.findall(
+        r"Item SHA-256 `[0-9a-f]{64}`\n(- \[ \] [^\n]+(?:\n  - [^\n]+)*)", preview
+    )
+    actual_rows = [advisory, deprecation]
+    if checklist_state == "coverage-only":
+        actual_rows = []
+    elif checklist_state == "one-path":
+        actual_rows = [advisory]
+    elif checklist_state == "previous-inspection":
+        actual_rows[1] = re.sub(
+            r"Local lockfile inspected [0-9-]+",
+            "Local lockfile inspected 2000-01-01",
+            deprecation,
+        )
+    elif checklist_state == "checked":
+        actual_rows[1] = deprecation.replace("- [ ] ", "- [x] ", 1)
+    elif checklist_state == "wrong-lock":
+        actual_rows[1] = re.sub(
+            r"Lock SHA-256 `[0-9a-f]{64}`", f"Lock SHA-256 `{'0' * 64}`", deprecation
+        )
+    elif checklist_state == "fenced":
+        actual_rows = ["```markdown\n" + "\n\n".join(actual_rows) + "\n```"]
+
+    actual_rows.append(coverage)
+    target = tmp_path / "_TODO-repo-init.md"
+    checklist_bytes = (
+        "# Repository Initialization Checklist\r\n\r\n## Unresolved Settings\r\n\r\n"
+        + "\r\n\r\n".join(actual_rows)
+        + "\r\n"
+    ).encode()
+    target.write_bytes(checklist_bytes)
+    args = quality_reports.parse_args(
+        ["--repo-root", str(tmp_path), "npm-dependencies", *evidence_args, "--verify-checklist"]
+    )
+    output = io.StringIO()
+    assert quality_reports.run_report(args, stdout=output) == int(expected_count != 2)
+    report = output.getvalue()
+    assert f"{expected_count} of 2 known paths recorded." in report
+    assert "Audit unavailable. Coverage unknown." in report
+    assert "Obtain a usable, dated npm audit capture" not in report
+    assert target.read_bytes() == checklist_bytes
+
+
+@pytest.mark.parametrize("compatible_parent_update", (False, True))
+def test_npm_checklist_keeps_each_dependency_remedy_independent(
+    tmp_path: Path, compatible_parent_update: bool
+) -> None:
+    """A direct-only refresh and override removal can leave nested paths open."""
+
+    _write_text(
+        tmp_path, ".template-sync/marker.yml", "template_sync:\n  included_modules: [markdown]\n"
+    )
+    cli_version = "0.24.2" if compatible_parent_update else "0.23.3"
+    cli = "node_modules/markdownlint-cli2"
+    dependencies = {"markdown-it": "15.0.3", "markdownlint-cli2": cli_version}
+    toml_version = "1.9.1" if compatible_parent_update else "1.7.1"
+    manifest = json.dumps({"devDependencies": dependencies}).encode()
+    packages = {
+        "": {"devDependencies": dependencies},
+        "node_modules/markdown-it": {"version": "15.0.3"},
+        cli: {
+            "version": cli_version,
+            "dependencies": {
+                "markdown-it": "15.0.3" if compatible_parent_update else "15.0.1",
+                "smol-toml": toml_version,
+                "braces": "3.0.3",
+                "fixture-math-tokenizer": "1.0.0",
+            },
+        },
+        "node_modules/smol-toml": {"version": toml_version},
+        "node_modules/braces": {"version": "3.0.3"},
+        "node_modules/fixture-math-tokenizer": {
+            "version": "1.0.0",
+            "dependencies": {"katex": "0.16.27"},
+        },
+        "node_modules/katex": {"version": "0.16.27"},
+    }
+    if not compatible_parent_update:
+        packages[f"{cli}/node_modules/markdown-it"] = {"version": "15.0.1"}
+    lock = json.dumps({"lockfileVersion": 3, "packages": packages}).encode()
+    _write_bytes(tmp_path, "package.json", manifest)
+    _write_bytes(tmp_path, "package-lock.json", lock)
+
+    # These are hypothetical observations from a fixture source with no live advisory claim.
+    affected = [
+        ("braces", "3.0.3", "node_modules/braces"),
+        ("katex", "0.16.27", "node_modules/katex"),
+    ]
+    if not compatible_parent_update:
+        affected += [
+            ("markdown-it", "15.0.1", f"{cli}/node_modules/markdown-it"),
+            ("smol-toml", "1.7.1", "node_modules/smol-toml"),
+        ]
+    observations = []
+    for package, version, location in affected:
+        observation = {
+            "observed_date": "2026-12-04",
+            "package": package,
+            "version": version,
+            "location": location,
+            "severity": "moderate",
+            "source_url": f"https://advisories.example.invalid/fixtures/{package}",
+        }
+        if package == "braces":
+            observation["patched_version_listing"] = "none-listed"
+        observations.append(observation)
+    evidence = {
+        "manifest_sha256": hashlib.sha256(manifest).hexdigest(),
+        "lock_sha256": hashlib.sha256(lock).hexdigest(),
+        "observations": observations,
+    }
+    _write_text(tmp_path, "advisory-evidence.json", json.dumps(evidence))
+    report = _render_npm_dependency_evidence(
+        tmp_path, "--advisory-evidence", "advisory-evidence.json", "--checklist-preview"
+    )
+    preview = report.split("Proposed follow-ups", 1)[1]
+    assert "- [ ] Review `markdown-it@15.0.3`" not in preview
+    assert ("- [ ] Review `markdown-it@15.0.1`" in preview) == (not compatible_parent_update)
+    assert ("- [ ] Review `smol-toml@1.7.1`" in preview) == (not compatible_parent_update)
+    assert "- [ ] Review `braces@3.0.3`" in preview
+    assert "via `markdownlint-cli2 > braces`" in preview
+    assert "The recorded advisory lists no patched version." in preview
+    assert "- [ ] Review `katex@0.16.27`" in preview
+    assert "via `markdownlint-cli2 > fixture-math-tokenizer > katex`" in preview
+    assert preview.count("Owner disposition pending.") == len(affected)
+    assert "Audit coverage remains unknown." in preview
