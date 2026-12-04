@@ -465,6 +465,12 @@ On the "Create a new repository" page:
 
 You will be redirected to your new repository's page. The URL will be something like `https://github.com/YOUR-USERNAME/your-repo-name`.
 
+<!-- template-sync: begin github-actions-only -->
+
+If you use GitHub Actions, review the [GitHub Actions Repository Settings](OPTIONAL_CONFIGURATIONS.md#github-actions-repository-settings) before relying on CI.
+
+<!-- template-sync: end github-actions-only -->
+
 ---
 
 ## Cloning Your New Repository
