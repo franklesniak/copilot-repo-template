@@ -1118,10 +1118,10 @@ The template includes an MIT License file with the template author's name as the
 
 **Steps:**
 
-1. **If you want to use the MIT License:**
-   - Copy `LICENSE` from the template to your repository root
-   - Replace `Frank Lesniak` with your name or organization name (the copyright holder)
-   - Optionally update the copyright year to the current year or your project's start year
+1. **If the owner chooses the template's MIT terms for a repository without an existing license:**
+   - Copy the template's `LICENSE` to the repository root when the owner authorizes its adoption.
+   - Replace `Frank Lesniak` with the verified and authorized copyright holder.
+   - Apply any authorized copyright year change.
 
 2. **If you already have a LICENSE file:**
    - Keep your existing license text unless the repository owner explicitly requests a license-text edit
