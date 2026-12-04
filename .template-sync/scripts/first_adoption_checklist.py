@@ -7,7 +7,8 @@ import os
 import re
 import stat
 from codecs import BOM_UTF8
-from dataclasses import asdict, dataclass, fields
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, fields, replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -17,18 +18,21 @@ from uuid import UUID, uuid4
 from first_adoption_state import DEFAULT_ADOPTION_TODO_PATH
 from template_sync_materialization_helpers import (
     MARKDOWN_FENCE_CONTEXT,
+    MarkdownFence,
     TemplateSyncMaterializationError,
+    active_fence_content,
     classify_repository_file,
     line_body,
-    markdown_line_states,
     markdown_lines,
     os_error_summary,
+    parse_fence_close_from_content,
+    parse_markdown_fence_open,
     resolve_safe_repository_target_path,
 )
 
 CHECKLIST_CHANGE_MECHANISM = "first-adoption-checklist-insert"
 CHECKLIST_TITLE = "# Repository Initialization Checklist"
-_HTML_COMMENT = re.compile(r"<!--[\s\S]*?(?:-->|\Z)")
+_INLINE_MARKER = re.compile(r"<!--|`+")
 _NEIGHBORING_SECTION = re.compile(r" {0,3}#{1,2}(?:[ \t]+|$)")
 _SETEXT_UNDERLINE = re.compile(r" {0,3}(?:=+|-+)[ \t]*")
 _UNRESOLVED_ATX = re.compile(r" {0,3}##[ \t]+Unresolved Settings(?:[ \t]+#+)?[ \t]*")
@@ -37,7 +41,9 @@ _DEPRECATION_LINE = re.compile(
     r"  - Local lockfile inspected (?P<observed>[0-9]{4}-[0-9]{2}-[0-9]{2}) \(UTC\)\."
     r" This install location has a deprecation declaration\."
 )
-WriterStatus = Literal["not_authorized", "already_present", "stale", "returned", "raised"]
+WriterStatus = Literal[
+    "not_authorized", "already_present", "stale", "unknown", "returned", "raised"
+]
 OwnerDecision = Literal["approved", "declined", "deferred"]
 ReadbackEffect = Literal["unknown", "unchanged", "different", "complete", "preexisting"]
 
@@ -135,7 +141,9 @@ def parse_checklist_date(value: object) -> date | None:
     return None
 
 
-def decode_checklist_decision(raw: object, repo_root: Path) -> ChecklistOwnerDecision:
+def decode_checklist_decision(
+    raw: object, repo_root: Path, *, today: date
+) -> ChecklistOwnerDecision:
     """Decode an explicitly supplied caller record of the actual owner's decision."""
 
     if not isinstance(raw, dict) or raw.keys() != {
@@ -159,14 +167,22 @@ def decode_checklist_decision(raw: object, repo_root: Path) -> ChecklistOwnerDec
         or not isinstance(decided_on, str)
     ):
         raise TemplateSyncMaterializationError("The checklist decision requires attribution.")
-    if parse_checklist_date(decided_on) is None:
-        raise TemplateSyncMaterializationError("The checklist decision requires an ISO date.")
+    decision_date = parse_checklist_date(decided_on)
+    scope = _decode_scope(raw["scope"], repo_root)
+    if (
+        decision_date is None
+        or decision_date > today
+        or scope.lock_inspected_on > today.isoformat()
+    ):
+        raise TemplateSyncMaterializationError(
+            "The checklist decision and lock inspection require ISO dates no later than today."
+        )
     return ChecklistOwnerDecision(
         cast(OwnerDecision, decision),
         owner,
         decided_on,
         reference,
-        _decode_scope(raw["scope"], repo_root),
+        scope,
     )
 
 
@@ -186,7 +202,8 @@ def decode_checklist_attempt(raw: object, repo_root: Path) -> ChecklistWriteAtte
         not isinstance(attempt_id, str)
         or not _is_attempt_id(attempt_id)
         or not _is_observed_at(observed_at)
-        or writer_status not in ("not_authorized", "already_present", "stale", "returned", "raised")
+        or writer_status
+        not in ("not_authorized", "already_present", "stale", "unknown", "returned", "raised")
         or (writer_return is not None and not isinstance(writer_return, str))
         or (writer_error is not None and not isinstance(writer_error, str))
     ):
@@ -219,7 +236,12 @@ def _is_attempt_id(value: str) -> bool:
 def _is_observed_at(value: object) -> bool:
     if isinstance(value, str):
         try:
-            return datetime.fromisoformat(value).tzinfo is not None
+            observed = datetime.fromisoformat(value)
+            return (
+                observed.tzinfo is UTC
+                and observed.isoformat() == value
+                and observed <= datetime.now(UTC)
+            )
         except ValueError:
             pass
     return False
@@ -251,18 +273,56 @@ def validate_checklist_readback(raw: object, attempt: ChecklistWriteAttempt) -> 
 
 
 def _visible_lines(text: str) -> tuple[str | None, ...]:
-    """Mask HTML comments and preserve physical line positions before fence detection."""
+    """Keep physical lines while treating fences and HTML comments as opaque."""
 
-    def mask_comment(match: re.Match[str]) -> str:
-        return re.sub(r"[^\r\n]", " ", match.group())
+    lines: list[str | None] = []
+    fence: MarkdownFence | None = None
+    in_comment = False
+    for raw in markdown_lines(text):
+        line = line_body(raw)
+        if fence is not None:
+            content = active_fence_content(line, fence)
+            if content is not None:
+                lines.append(None)
+                if parse_fence_close_from_content(
+                    content,
+                    fence_character=fence.character,
+                    minimum_length=fence.length,
+                    allow_arbitrary_indent=fence.allow_arbitrary_indent,
+                ):
+                    fence = None
+                continue
+            fence = None
+        if not in_comment:
+            fence = parse_markdown_fence_open(line, MARKDOWN_FENCE_CONTEXT)
+            if fence is not None:
+                lines.append(None)
+                continue
 
-    masked = _HTML_COMMENT.sub(mask_comment, text)
-    return tuple(
-        None if state.is_fenced else line_body(state.line)
-        for state in markdown_line_states(
-            markdown_lines(masked, keepends=True), fence_context=MARKDOWN_FENCE_CONTEXT
-        )
-    )
+        visible = list(line)
+        offset = 0
+        while offset < len(line):
+            if in_comment:
+                end = line.find("-->", offset)
+                in_comment = end == -1
+                stop = len(line) if in_comment else end + 3
+                visible[offset:stop] = " " * (stop - offset)
+                offset = stop
+                continue
+            marker = _INLINE_MARKER.search(line, offset)
+            if marker is None:
+                break
+            offset = marker.end()
+            if marker.group() == "<!--":
+                in_comment = True
+                offset = marker.start()
+            else:
+                delimiter = marker.group()
+                closing_run = re.search(rf"(?<!`){delimiter}(?!`)", line[offset:])
+                if closing_run is not None:
+                    offset += closing_run.end()
+        lines.append("".join(visible))
+    return tuple(lines)
 
 
 def _unresolved_section(
@@ -496,12 +556,19 @@ def _replace_checklist(change: ChecklistChange) -> str:
     finally:
         try:
             if temporary is not None:
+                if os.name == "nt":
+                    temporary.chmod(stat.S_IWRITE)
                 temporary.unlink()
         finally:
             lock.unlink()
 
 
-def apply_checklist_change(change: ChecklistChange, authorization: object) -> ChecklistWriteAttempt:
+def apply_checklist_change(
+    change: ChecklistChange,
+    authorization: object,
+    *,
+    before_write: Callable[[ChecklistWriteAttempt], None] | None = None,
+) -> ChecklistWriteAttempt:
     """Apply once after receiving the complete owner-approved scope from the caller."""
 
     attempt_id = str(uuid4())
@@ -525,12 +592,15 @@ def apply_checklist_change(change: ChecklistChange, authorization: object) -> Ch
         return ChecklistWriteAttempt(attempt_id, scope, when, "stale")
     if change.baseline == change.expected:
         return ChecklistWriteAttempt(attempt_id, scope, when, "already_present")
+    attempt = ChecklistWriteAttempt(attempt_id, scope, when, "unknown")
+    if before_write is not None:
+        before_write(attempt)
     try:
         result = _replace_checklist(change)
     except (OSError, TemplateSyncMaterializationError) as error:
         detail = os_error_summary(error) if isinstance(error, OSError) else str(error)
-        return ChecklistWriteAttempt(attempt_id, scope, when, "raised", writer_error=detail)
-    return ChecklistWriteAttempt(attempt_id, scope, when, "returned", writer_return=result)
+        return replace(attempt, writer_status="raised", writer_error=detail)
+    return replace(attempt, writer_status="returned", writer_return=result)
 
 
 def reconcile_checklist_write(attempt: ChecklistWriteAttempt) -> ChecklistReadback:

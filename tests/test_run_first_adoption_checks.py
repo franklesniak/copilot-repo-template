@@ -937,6 +937,10 @@ def test_npm_dependency_preview_remains_read_only_in_the_quality_plan(
 
     _write_text(tmp_path, ".template-sync/scripts/first_adoption_quality_reports.py")
     _write_text(tmp_path, ".template-sync/scripts/first_adoption_npm_evidence.py")
+    partial_commands = first_adoption.quality_report_commands(tmp_path, (), run_mode=run_mode)
+    assert all("npm-dependencies" not in planned.command for planned in partial_commands)
+
+    _write_text(tmp_path, ".template-sync/scripts/first_adoption_checklist.py")
     commands = first_adoption.quality_report_commands(tmp_path, (), run_mode=run_mode)
 
     assert commands[-2].group_label == first_adoption.QUALITY_REPORT_GROUP

@@ -1715,6 +1715,22 @@ def _npm_audit_payload(severity: str | None) -> dict[str, object]:
     }
 
 
+@pytest.mark.parametrize("observed_date", ("20261204", "2099-12-31"))
+def test_npm_audit_rejects_noncanonical_and_future_dates(
+    tmp_path: Path, observed_date: str
+) -> None:
+    _write_npm_evidence_fixture(
+        tmp_path, state="captured", exit_status=0, report=_npm_audit_payload(None)
+    )
+    capture = tmp_path / "npm-evidence.json"
+    evidence = json.loads(capture.read_text(encoding="utf-8"))
+    evidence["observed_date"] = observed_date
+    _write_text(tmp_path, "npm-evidence.json", json.dumps(evidence))
+    report = _render_npm_dependency_evidence(tmp_path, "--audit-evidence", "npm-evidence.json")
+    assert "requires an ISO observed_date no later than today" in report
+    assert "Audit coverage unknown" in report
+
+
 def _render_npm_dependency_evidence(repo_root: Path, *options: str) -> str:
     """Run the public read-only npm evidence command in the fixture."""
 
@@ -1855,6 +1871,60 @@ def test_npm_audit_threshold_rejects_conflicting_exit_status(
     assert "disagrees with the findings at the configured threshold." in output
     assert "Audit coverage remains unknown." in output
     assert "Usable audit report for the recorded scope." not in output
+
+
+@pytest.mark.parametrize(
+    ("missing_kind", "nested_group"),
+    (("dev", None), ("optional", "optionalDependencies"), ("peer", "peerDependencies")),
+)
+def test_npm_audit_keeps_narrow_capture_separate_from_adoption_coverage(
+    tmp_path: Path, missing_kind: str, nested_group: str | None
+) -> None:
+    """A usable zero for a narrower scope cannot establish complete adoption coverage."""
+
+    _write_npm_evidence_fixture(
+        tmp_path, state="captured", exit_status=0, report=_npm_audit_payload(None)
+    )
+    audit_path = tmp_path / "npm-evidence.json"
+    audit = json.loads(audit_path.read_text(encoding="utf-8"))
+    lock_path = tmp_path / "package-lock.json"
+    if nested_group is None:
+        audit["dependency_scope"] = ["prod"]
+    else:
+        lock = json.loads(lock_path.read_bytes())
+        lock["packages"]["node_modules/example-cli"][nested_group] = {"fixture-extra": "1.0.0"}
+        lock["packages"]["node_modules/fixture-extra"] = {"version": "1.0.0"}
+        written = json.dumps(lock).encode()
+        lock_path.write_bytes(written)
+        audit["lock_sha256"] = hashlib.sha256(written).hexdigest()
+    audit_path.write_text(json.dumps(audit), encoding="utf-8")
+
+    report = _render_npm_dependency_evidence(
+        tmp_path, "--audit-evidence", "npm-evidence.json", "--checklist-preview"
+    )
+    assert "Usable audit report for the recorded scope." in report
+    assert "total 0" in report
+    assert f"Dependency kinds absent from the audit scope: {missing_kind}." in report
+    assert "Adoption audit coverage remains unknown." in report
+    assert "- [ ] Obtain a usable, dated npm audit capture" in report
+
+
+def test_npm_verify_checklist_fails_when_the_dependency_inventory_is_unavailable(
+    tmp_path: Path,
+) -> None:
+    """An unsupported lock keeps path verification undetermined and exits nonzero."""
+
+    _write_npm_evidence_fixture(tmp_path, state="unavailable", exit_status=None, report=None)
+    _write_text(tmp_path, "package-lock.json", '{"lockfileVersion":2,"packages":{}}')
+    initial = b"# Repository Initialization Checklist\n\n## Unresolved Settings\n\nNotes."
+    _write_bytes(tmp_path, "_TODO-repo-init.md", initial)
+    args = quality_reports.parse_args(
+        ["--repo-root", str(tmp_path), "npm-dependencies", "--verify-checklist"]
+    )
+    stdout = io.StringIO()
+    assert quality_reports.run_report(args, stdout=stdout) == 1
+    assert "The lock inventory is unavailable." in stdout.getvalue()
+    assert (tmp_path / "_TODO-repo-init.md").read_bytes() == initial
 
 
 def test_npm_dependency_report_keeps_saved_evidence_when_lock_read_fails(
@@ -2428,6 +2498,24 @@ def test_npm_checklist_readback_reconciles_a_writer_failure(
     assert writer_calls == [change]
 
 
+def test_npm_checklist_emits_intent_before_writing(
+    checklist_change: tuple[Any, Path, Any],
+    monkeypatch: Any,
+) -> None:
+    checklist, target, change = checklist_change
+    monkeypatch.setattr(checklist, "_replace_checklist", _unexpected_checklist_write)
+
+    def fail_to_save(attempt: Any) -> None:
+        assert attempt.writer_status == "unknown"
+        assert attempt.scope == change.scope
+        assert target.read_bytes() == change.baseline
+        raise OSError(errno.EIO, "Unable to retain intent")
+
+    with pytest.raises(OSError, match="Unable to retain intent"):
+        checklist.apply_checklist_change(change, asdict(change.scope), before_write=fail_to_save)
+    assert target.read_bytes() == change.baseline
+
+
 def test_npm_checklist_delayed_readback_does_not_repeat_the_write(
     checklist_change: tuple[Any, Path, Any], monkeypatch: Any
 ) -> None:
@@ -2547,12 +2635,29 @@ def test_npm_checklist_cli_preserves_decision_and_attempt(
         return
 
     applied = target.read_bytes()
+    saved_intent = result.split("Checklist write intent\n", maxsplit=1)[1].split(
+        "\nChecklist attempt receipt\n", maxsplit=1
+    )[0]
+    intent = json.loads(saved_intent)
+    assert intent["attempt"]["attempt_id"] == receipt["attempt"]["attempt_id"]
+    assert intent["attempt"]["writer_status"] == "unknown"
+    assert intent["attempt"]["writer_return"] is None
+    assert intent["readbacks"] == []
+    _write_text(tmp_path, "write-intent.json", saved_intent)
     assert receipt["attempt"]["writer_return"] == "replaced"
     assert receipt["readbacks"][0]["effect"] == "complete"
     assert hashlib.sha256(applied).hexdigest() == scope["expected_sha256"]
     saved_receipt = json.dumps(receipt)
     _write_text(tmp_path, "attempt-receipt.json", saved_receipt)
     monkeypatch.setattr(checklist, "_replace_checklist", _unexpected_checklist_write)
+    interrupted = json.loads(
+        _render_npm_dependency_evidence(
+            tmp_path, "--reconcile-checklist-attempt", "write-intent.json"
+        )
+    )
+    assert interrupted["attempt"] == intent["attempt"]
+    assert interrupted["readbacks"][0]["effect"] == "complete"
+    assert interrupted["readbacks"][0]["attempt_id"] == intent["attempt"]["attempt_id"]
     delayed = _render_npm_dependency_evidence(
         tmp_path, "--reconcile-checklist-attempt", "attempt-receipt.json"
     )
@@ -2652,6 +2757,9 @@ def test_npm_checklist_reuses_preview_date_across_plan_and_approval(
         ("checked", 1),
         ("wrong-lock", 1),
         ("fenced", 0),
+        ("fenced-comment-literal", 2),
+        ("inline-comment-literal", 2),
+        ("commented-fence", 2),
         ("indented-heading", 1),
         ("setext-heading", 1),
     ),
@@ -2692,6 +2800,12 @@ def test_npm_checklist_reports_only_matching_actual_followups(
         )
     elif checklist_state == "fenced":
         actual_rows = ["```markdown\n" + "\n\n".join(actual_rows) + "\n```"]
+    elif checklist_state == "fenced-comment-literal":
+        actual_rows.insert(0, "```markdown\n<!--\n```")
+    elif checklist_state == "inline-comment-literal":
+        actual_rows.insert(0, "Use ``<!--`` to start an HTML comment.")
+    elif checklist_state == "commented-fence":
+        actual_rows.insert(0, "<!--\n```markdown\n-->")
     elif checklist_state == "indented-heading":
         actual_rows[1] = "   ## Resolution Evidence\n\n" + deprecation
     elif checklist_state == "setext-heading":

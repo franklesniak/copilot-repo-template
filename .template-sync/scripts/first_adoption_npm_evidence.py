@@ -87,6 +87,14 @@ class NpmLockInstance:
 
 
 @dataclass(frozen=True)
+class NpmLockInventory:
+    """Keep reported instances and the verified graph's required audit scope."""
+
+    instances: tuple[NpmLockInstance, ...]
+    dependency_kinds: frozenset[str]
+
+
+@dataclass(frozen=True)
 class NpmAdvisoryObservation:
     """One supplied advisory observation for an exact npm install instance."""
 
@@ -551,13 +559,13 @@ def _resolve_lock_edges(
     dependencies: dict[str, dict[str, str]],
     optional_peers: set[str],
     instances: dict[str, NpmLockInstance],
-) -> tuple[str, ...] | None:
+) -> dict[str, str] | None:
     declarations: dict[str, tuple[str, str]] = {}
     for group, entries in dependencies.items():
         for name, spec in entries.items():
             declarations[name] = (group, spec)
 
-    locations: list[str] = []
+    locations: dict[str, str] = {}
     for name, (group, spec) in declarations.items():
         expected_name = name
         if spec.startswith("npm:"):
@@ -577,8 +585,33 @@ def _resolve_lock_edges(
             return None
         if instances[location].package != expected_name:
             return None
-        locations.append(location)
-    return tuple(locations)
+        locations[location] = group
+    return locations
+
+
+def _required_dependency_kinds(edges: dict[str, dict[str, str]]) -> frozenset[str]:
+    """Collect direct dependency kinds and optional and peer paths from the root."""
+
+    kinds_by_group = {
+        "dependencies": "prod",
+        "devDependencies": "dev",
+        "optionalDependencies": "optional",
+        "peerDependencies": "peer",
+    }
+    root_edges = edges[""]
+    kinds = {kinds_by_group[group] for group in root_edges.values()}
+    seen: set[str] = set()
+    pending = list(root_edges)
+    while pending:
+        owner = pending.pop()
+        if owner in seen:
+            continue
+        seen.add(owner)
+        for location, group in edges[owner].items():
+            if group in {"optionalDependencies", "peerDependencies"}:
+                kinds.add(kinds_by_group[group])
+            pending.append(location)
+    return frozenset(kinds)
 
 
 def _collect_lock_chains(
@@ -636,7 +669,7 @@ def _collect_lock_chains(
 
 def parse_npm_lock_inventory(
     lock_payload: object, manifest_payload: object, *, focus_packages: frozenset[str]
-) -> tuple[NpmLockInstance, ...] | None:
+) -> NpmLockInventory | None:
     """Return checked-in v3 instances for focus packages and deprecation declarations.
 
     Each chain starts with a direct dependency and ends at the instance's package.
@@ -709,10 +742,14 @@ def parse_npm_lock_inventory(
         for location, instance in instances.items()
         if instance.package in focus_packages or instance.deprecated
     }
-    chains = _collect_lock_chains(edges, instances, selected)
+    chains = _collect_lock_chains(
+        {owner: tuple(destinations) for owner, destinations in edges.items()},
+        instances,
+        selected,
+    )
     if chains is None:
         return None
-    return tuple(
+    focused_instances = tuple(
         NpmLockInstance(
             instance.package,
             instance.version,
@@ -725,3 +762,4 @@ def parse_npm_lock_inventory(
             key=lambda instance: (instance.package, instance.location),
         )
     )
+    return NpmLockInventory(focused_instances, _required_dependency_kinds(edges))
