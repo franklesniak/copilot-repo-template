@@ -3,7 +3,7 @@
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-03
+- **Last Updated:** 2026-12-04
 - **Scope:** Optional agent-assisted first adoption in a new repository created from this template.
 - **Related:** [Maintainer setup checklist](pre-run-setup.md) and [canonical specification guidance](../../OPTIONAL_CONFIGURATIONS.md#customizing-canonical-source-of-truth).
 
@@ -51,7 +51,11 @@ After verifying the destination, finish all preflight reads before composing one
 
 Read the retained `.github/template-placeholders.json` and affected community and package files even when scan or dry-run output is supplied. Use that output to check the map's approved patterns, paths, and applicable context. Cite the governing mapping or report that you could not verify it. State which results are unverified and what that means for the dependent work.
 
-Classify each candidate by the retained token, path, and matching rule. Honor the retained rules for didactic contexts, exclusions, and waivers. When the live-match rule still applies, a token in a comment or example remains live. Use the retained file, map, and matcher to verify the result if current scan evidence is unavailable. Keep didactic tokens, excluded-module tokens, and deferred policy distinct from live matches. For each live match, state the affected path and field, its verified replacement or exact missing input or marker field, and the proposed disposition. An existing file that differs from a settled input has a known replacement. Record any required write grant separately. Check the applicable rule before classifying the file as protected. Preserve the applicable URL form. Check the retained renderer when the result depends on a provider or reporting mode. Verify a mode decision independently of the contact address. Inspect related retained text, such as commands paired with a mapped URL. Record any known manual follow-up and the authority it still needs.
+Classify each candidate by the retained token, path, and matching rule. Honor the retained rules for didactic contexts, exclusions, and waivers. When the live-match rule still applies, a token in a comment or example remains live. Use the retained file, map, and matcher to verify the result if current scan evidence is unavailable. Keep didactic tokens, excluded-module tokens, and deferred policy distinct from live matches. For a retained didactic example, cite a concrete path and token and explain why the matching rules leave it untouched. Identify the affected path or decision for each applicable module exclusion or deferral.
+
+Cite the scanner run or an attributable receipt for the current checkout for observed findings. Label source-only classifications as inferred and cite their basis. Record manual prose and command follow-ups separately from observed scan findings.
+
+For each live match, state the affected path and field, its verified replacement or exact missing input or marker field, and the proposed disposition. Trace the value through its replacement source in the map. When the source is computed, check the retained implementation and its required inputs before calling it missing. Report an unverified computation as a technical limitation. An existing file that differs from a settled input has a known replacement. Record any required write grant separately. Check the applicable rule before classifying the file as protected. Preserve the applicable URL form. Check the retained renderer when the result depends on a provider or reporting mode. Verify a mode decision independently of the contact address. Inspect related retained text, such as commands paired with a mapped URL. Record any known manual follow-up and the authority it still needs.
 
 Account for repository owner and name, package and tool identity, `CODEOWNERS`, security and Code of Conduct contacts, copyright for the selected license, Discussions, labels, and branch-policy deferrals. Leave excluded files alone and use only verified contacts and policy. Report missing technical evidence and its impact as status. Put any necessary request for an owner decision or evidence only in the active Q&A. Report the plan without substituting anything during preflight.
 
