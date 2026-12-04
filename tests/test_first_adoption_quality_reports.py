@@ -2090,6 +2090,52 @@ def test_excluded_vendored_removal_needs_attributable_observed_absence(tmp_path:
 
 
 @pytest.mark.upstream_template_only
+@pytest.mark.parametrize(
+    ("present", "expected"),
+    [
+        pytest.param(
+            True,
+            "Excluded, recorded decision to keep the local destination",
+            id="present",
+        ),
+        pytest.param(False, "Excluded, destination absent, removal unverified", id="absent"),
+    ],
+)
+def test_excluded_vendored_skip_preserves_the_recorded_disposition(
+    tmp_path: Path, present: bool, expected: str
+) -> None:
+    """A recorded skip keeps a present guide and leaves any removal unverified."""
+    root, evidence, source, _ = _vendored_checkout(tmp_path)
+    marker = (
+        "template_sync:\n"
+        "  included_modules: [agent-instructions]\n"
+        "  protected_file_decisions:\n"
+        f"    - path: {VENDORED_GUIDE_PATH}\n"
+        "      decision: SKIP\n"
+    ).encode()
+    _write_bytes(root, ".template-sync/marker.yml", marker)
+    target = root / VENDORED_GUIDE_PATH
+    if not present:
+        target.unlink()
+    head = _run_git(root, "rev-parse", "HEAD")
+    index = (root / ".git/index").read_bytes()
+
+    report = _vendored_report(root, evidence, [])
+
+    assert "module selection from the repository marker" in report
+    assert expected in report
+    assert "Verified authorized removal" not in report
+    assert "Verified unchanged retention" not in report
+    if present:
+        assert target.read_bytes() == source
+    else:
+        assert not target.exists()
+    assert (root / ".template-sync/marker.yml").read_bytes() == marker
+    assert _run_git(root, "rev-parse", "HEAD") == head
+    assert (root / ".git/index").read_bytes() == index
+
+
+@pytest.mark.upstream_template_only
 def test_vendored_refresh_binds_new_pin_origin_and_worktree(tmp_path: Path) -> None:
     """Report the refreshed working guide only when exact new source and effect agree."""
     root, evidence, source, origin = _vendored_checkout(tmp_path)
