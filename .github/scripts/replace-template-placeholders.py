@@ -2893,7 +2893,24 @@ def config_contact_list(text: str, source: Sequence[str]) -> ConfigContactList |
     if not contact_fields:
         return None
     key, links = contact_fields[0]
-    if not isinstance(links, yaml_module.SequenceNode) or not links.value:
+    header_row = key.end_mark.line
+    implicit_empty_list = (
+        not document.flow_style
+        and isinstance(links, yaml_module.ScalarNode)
+        and links.tag == "tag:yaml.org,2002:null"
+        and not links.value
+        and links.start_mark.index == links.end_mark.index
+        and links.start_mark.line == header_row
+        and header_row < len(source)
+        and re.fullmatch(
+            r"""(?:contact_links|"contact_links"|'contact_links')[ \t]*:[ \t]*(?:#.*)?""",
+            source[header_row],
+        )
+        is not None
+    )
+    if not implicit_empty_list and (
+        not isinstance(links, yaml_module.SequenceNode) or not links.value
+    ):
         return None
     marker_indices = {document.start_mark.index, links.start_mark.index}
     events = tuple(yaml_module.parse(text, Loader=yaml_module.SafeLoader))
@@ -2909,6 +2926,16 @@ def config_contact_list(text: str, source: Sequence[str]) -> ConfigContactList |
         for event in events
     ):
         raise PlaceholderError(f"{ISSUE_CHOOSER_CONFIG}: contact_links is shared by a YAML alias.")
+    if implicit_empty_list:
+        # A comment-only block has no sequence coordinates. Use the physical
+        # rows after the literal key, stopping before the next semantic line.
+        first = header_row + 1
+        end = first
+        while end < len(source) and (
+            not source[end].strip() or source[end].lstrip(" ").startswith("#")
+        ):
+            end += 1
+        return ConfigContactList(first, end, {}, ())
     if links.flow_style or links.start_mark.column != 2:
         raise PlaceholderError(
             f"{ISSUE_CHOOSER_CONFIG}: managed contact links require a block list indented two spaces."

@@ -3110,6 +3110,92 @@ def test_collaboration_policy_can_omit_labels_and_disable_discussions(
     assert_issue_form_shape(bug_report)
 
 
+@pytest.mark.parametrize("header", ["contact_links:", '"contact_links": # keep this'])
+@pytest.mark.parametrize("eol", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_empty_chooser_fallback_enables_and_restores_discussions(
+    tmp_path: Path, header: str, eol: str
+) -> None:
+    """An empty managed list remains editable across the full Discussions lifecycle."""
+    prefix = "blank_issues_enabled: true # adopter preference\n" + header + "\n"
+    section = "\n".join(
+        (
+            placeholder_helper.CONFIG_SECTION_RULE,
+            placeholder_helper.CONFIG_DISCUSSIONS_TITLE,
+            placeholder_helper.CONFIG_SECTION_RULE,
+            placeholder_helper.CONFIG_DISCUSSIONS_SHORT_EXAMPLE,
+        )
+    )
+    suffix = "\n  # Keep local OWNER/REPO guidance.\nlocal_preference: keep-this\n"
+    chooser = tmp_path / ".github/ISSUE_TEMPLATE/config.yml"
+    chooser.parent.mkdir(parents=True)
+    chooser.write_bytes((prefix + section + suffix).replace("\n", eol).encode())
+    enabled = placeholder_helper.build_replacement_context(
+        repository="synthetic/chooser",
+        security_contact="ops@example.invalid",
+        discussions_policy="enabled",
+    )
+    disabled = placeholder_helper.build_replacement_context(
+        repository="synthetic/chooser",
+        security_contact="ops@example.invalid",
+        discussions_policy="disabled",
+    )
+
+    assert placeholder_helper.replace_placeholders(tmp_path, enabled)
+    active = chooser.read_bytes()
+    link = contact_link_by_name(load_yaml(chooser), "Questions & Discussions")
+    assert link["url"] == "https://github.com/synthetic/chooser/discussions"
+    assert active.startswith(prefix.replace("\n", eol).encode())
+    assert active.endswith(suffix.replace("\n", eol).encode())
+    assert not placeholder_helper.replace_placeholders(tmp_path, enabled)
+    assert chooser.read_bytes() == active
+
+    assert placeholder_helper.replace_placeholders(tmp_path, disabled)
+    inactive = chooser.read_bytes()
+    assert b"Discussions policy: disabled" in inactive
+    assert b"https://github.com/synthetic/chooser/discussions" not in inactive
+    assert not placeholder_helper.replace_placeholders(tmp_path, disabled)
+    assert chooser.read_bytes() == inactive
+    assert placeholder_helper.replace_placeholders(tmp_path, enabled)
+    assert chooser.read_bytes() == active
+
+
+@pytest.mark.parametrize("value", ["null", "[]", "!!null", "&links"])
+def test_chooser_fallback_does_not_rewrite_an_explicit_empty_value(value: str) -> None:
+    """The empty-list fallback does not treat authored YAML values as unowned comments."""
+    lines = (
+        "blank_issues_enabled: true # adopter preference",
+        f"contact_links: {value}",
+        placeholder_helper.CONFIG_SECTION_RULE,
+        placeholder_helper.CONFIG_DISCUSSIONS_TITLE,
+        placeholder_helper.CONFIG_SECTION_RULE,
+        placeholder_helper.CONFIG_DISCUSSIONS_SHORT_EXAMPLE,
+        "local_preference: keep-this",
+        "",
+    )
+    text = "\n".join(lines)
+    enabled = placeholder_helper.build_replacement_context(discussions_policy="enabled")
+
+    assert placeholder_helper.replace_config_discussions_block(text, enabled) == (text, 0)
+
+
+def test_empty_chooser_disallows_managed_lookalike_in_next_root_scalar() -> None:
+    """A following scalar never becomes part of the empty chooser block."""
+    lines = (
+        "blank_issues_enabled: true # adopter preference",
+        "contact_links:",
+        "local_preference: |",
+        placeholder_helper.CONFIG_SECTION_RULE,
+        placeholder_helper.CONFIG_DISCUSSIONS_TITLE,
+        placeholder_helper.CONFIG_SECTION_RULE,
+        placeholder_helper.CONFIG_DISCUSSIONS_SHORT_EXAMPLE,
+        "",
+    )
+    text = "\n".join(lines)
+    enabled = placeholder_helper.build_replacement_context(discussions_policy="enabled")
+
+    assert placeholder_helper.replace_config_discussions_block(text, enabled) == (text, 0)
+
+
 def test_replace_config_discussions_block_preserves_trailing_content() -> None:
     """Rendering the Discussions policy keeps contact-link content after Support/FAQ."""
     text = (
