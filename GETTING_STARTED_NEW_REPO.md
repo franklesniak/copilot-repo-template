@@ -1682,7 +1682,7 @@ Edit `.pre-commit-config.yaml` to remove Python-specific hooks. Delete or commen
 #        args: [--line-length=100]
 #
 #  - repo: https://github.com/astral-sh/ruff-pre-commit
-#    rev: v0.16.6
+#    rev: v0.17.0
 #    hooks:
 #      - id: ruff-check
 #        args:
