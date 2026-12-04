@@ -1,7 +1,7 @@
 <!-- markdownlint-disable MD013 -->
 # Downstream Template Update Procedure
 
-**Version:** 1.3.20261204.0
+**Version:** 1.3.20261204.1
 
 ## Metadata
 
@@ -1473,13 +1473,15 @@ A deprecation declaration in a lock entry with no chain from the project root re
 
 If the lock or dated evidence changes and an older item with the same title stays open, preserve its history. Have the owner review and revise or archive the superseded item before planning a replacement.
 
-To record one follow-up in the existing `_TODO-repo-init.md` checklist, use the same repository and evidence as the preview.
+To record one follow-up in the existing `_TODO-repo-init.md` checklist, use the same repository and evidence as the preview. When an agent-assisted handoff reserves the checklist, the initializing agent can prepare the read-only preview and leaves the checklist untouched. The maintainer applies the approved edit. A separately authorized setup operator can apply it only when the handoff permits that operator and the grant covers the exact write.
 
 1. Pass `--plan-checklist-item SHA256` with the selected item's exact digest. For a preview from a previous UTC day, also pass `--lock-inspected-on YYYY-MM-DD` using the inspection date shown in that preview. Review the rendered item and the scope of its insertion under `Unresolved Settings`. The plan binds the original inspection date, repository, destination, item, full baseline and expected file digests, and write mechanism.
 2. Record the owner's actual decision in repository-relative JSON with `decision` (`approved`, `declined`, or `deferred`), `owner`, `decided_on` (YYYY-MM-DD), `reference`, and `scope`. Copy the exact scope object from the plan. Preserve refusals and deferrals as owner decisions without writing the checklist. Use `--apply-checklist-decision PATH` to write only when the owner explicitly approves that exact change.
 3. Retain the output before applying the decision. When a write is about to start, the command flushes a JSON intent with the attempt ID and a writer status of `unknown`. Save the final JSON attempt receipt when available. It records the writer's return or error and a separate readback of the target file. If the run is interrupted and the retained output contains a complete intent, use that JSON for reconciliation. A readback of `complete` observes the expected bytes. It cannot recover the writer's return. For an unchanged, different, or unknown effect, preserve the original attempt and avoid automatic retries or repairs. Use `--reconcile-checklist-attempt PATH` with the repository-relative record to print a fresh, read-only observation of the same target. The output keeps the original attempt and prior observations.
 
-Apply one checklist write at a time. After interruption, the writer may leave `._TODO-repo-init.md.checklist-write.lock` or a same-directory temporary file named `._TODO-repo-init.md.checklist-write-<unique>.tmp`. First reconcile the original attempt read-only. Before any cleanup, have the owner confirm no writer remains active and identify the exact stale file. Keep the original decision and receipt private if they include the absolute checkout path. Use a sanitized summary for public records. Prepare a new plan and obtain approval for that checkout before writing from another clone.
+Before making the checklist or report public, including through a commit, have the maintainer review the exact content for the intended audience. The report and row can include the source URL supplied in the evidence. Keep evidence that contains a private source in the maintainer-held record. If a public reference can support the observation, verify it and prepare a new preview. Otherwise keep the follow-up pending in the maintainer-held record and withhold the affected row and report from publication. Share a safe summary only when the maintainer verifies that the audience may know the underlying fact. Obtain separate authorization before publishing private evidence.
+
+Apply one checklist write at a time, including manual edits, bootstrap updates, and dependency follow-ups. If another write changes the baseline, preview the current file and obtain approval for a fresh plan before applying the dependency row. After interruption, the writer may leave `._TODO-repo-init.md.checklist-write.lock` or a same-directory temporary file named `._TODO-repo-init.md.checklist-write-<unique>.tmp`. First reconcile the original attempt read-only. Before any cleanup, have the owner confirm no writer remains active and identify the exact stale file. Keep the original decision and receipt private if they include the absolute checkout path. Use a sanitized summary for public records. Prepare a new plan and obtain approval for that checkout before writing from another clone.
 
 When the approved bytes are still in memory and the readback differs, the receipt records the first differing byte offset, both lengths, and whether only line endings changed. The receipt omits the checklist text. Later reconciliation can confirm the effect from the saved hashes. To inspect the changed text after an interruption, compare the exact approved and observed files privately if both are available.
 

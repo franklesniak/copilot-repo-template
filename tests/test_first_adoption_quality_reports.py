@@ -15,9 +15,12 @@ from collections.abc import Mapping, Sequence
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from tests._pytest_compat import pytest
+
+if TYPE_CHECKING:
+    from pytest import CaptureFixture
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT_PATH = REPO_ROOT / ".template-sync" / "scripts" / "first_adoption_quality_reports.py"
@@ -1745,7 +1748,7 @@ def test_installed_npm_preview_keeps_a_cold_checkout_unchanged(
 def _npm_audit_payload(severity: str | None) -> dict[str, object]:
     """Return a small npm v2 fixture with an optional reported package."""
 
-    counts = dict.fromkeys(("info", "low", "moderate", "high", "critical"), 0)
+    counts: dict[str, int] = dict.fromkeys(("info", "low", "moderate", "high", "critical"), 0)
     counts["total"] = int(severity is not None)
     findings: dict[str, object] = {}
     if severity is not None:
@@ -4065,7 +4068,7 @@ def test_npm_checklist_empty_list_does_not_end_a_later_document_comment(
 
 
 def test_npm_checklist_cli_refuses_a_raw_html_example(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: CaptureFixture[str]
 ) -> None:
     _write_npm_evidence_fixture(tmp_path, state="unavailable", exit_status=None, report=None)
     audit_args = ["--audit-evidence", "npm-evidence.json"]
