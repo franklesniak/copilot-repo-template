@@ -201,6 +201,9 @@ INLINE_BLOCK_ANY_MODULES = {
     "azure-devops-guide-reference-only": frozenset(
         {"azure-devops-platform", "azure-pipelines", "azure-devops-collaboration"}
     ),
+    "instruction-contract-schemas-reference-only": frozenset(
+        {"instruction-enforcement", "template-sync-support"}
+    ),
     "pip-dependencies-only": frozenset({"baseline", "python"}),
 }
 
