@@ -3645,6 +3645,43 @@ def test_ordinary_tabbed_fence_preserves_source_rows(monkeypatch: Any) -> None:
     assert [row.value for row in rows] == [None, None, None, "", "A path."]
 
 
+@pytest.mark.parametrize("quote", ["", "> "], ids=["list", "quoted-list"])
+@pytest.mark.parametrize(
+    ("padding", "fenced"),
+    [(" ", True), ("    ", True), ("     ", False), ("\t", True), (" \t  ", False)],
+    ids=["one-space", "four-spaces", "five-spaces", "tab", "mixed-padding"],
+)
+def test_markdown_fence_rows_respect_list_padding(
+    monkeypatch: Any, quote: str, padding: str, fenced: bool
+) -> None:
+    """Preserve physical rows while distinguishing fences from indented list prose."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    support = importlib.import_module("instruction_contract_support")
+    opener = quote + "-" + padding + "~~~text"
+    margin = support.expand_markdown_tabs(opener).index("~~~") - len(quote)
+    prefix = quote + " " * margin
+    lines = [opener + "\r\n", prefix + "Garden notes.\r\n", prefix + "~~~\r\n", "A path."]
+
+    rows = support.markdown_line_states(lines, fence_context=support.MARKDOWN_FENCE_CONTEXT)
+
+    assert [row.line for row in rows] == lines
+    assert [row.is_fenced for row in rows] == [fenced, fenced, fenced, False]
+
+
+def test_embedded_fence_rows_preserve_existing_large_list_padding(monkeypatch: Any) -> None:
+    """Keep the embedded scalar convention for wider indentation."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    support = importlib.import_module("instruction_contract_support")
+    lines = ["    -     ~~~text", "          Garden notes.", "          ~~~", "A path."]
+
+    rows = support.markdown_line_states(
+        lines, fence_context=support.EMBEDDED_MARKDOWN_FENCE_CONTEXT
+    )
+
+    assert [row.line for row in rows] == lines
+    assert [row.is_fenced for row in rows] == [True, True, True, False]
+
+
 @pytest.mark.parametrize("marker", ["- ", "10. "], ids=["bullet", "ordered"])
 @pytest.mark.parametrize("anchor_view", [False, True], ids=["policy", "anchor"])
 def test_list_footnote_fence_keeps_following_nested_heading(
