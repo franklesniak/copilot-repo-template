@@ -818,11 +818,13 @@ For GitHub Enterprise Server, add `"github_host": "github.company.com"` to the a
 
 For simple values, direct flags remain supported. CLI flags take precedence over values from `--args-file`, so you can override one field without editing the file.
 
-The helper leaves `LICENSE` untouched. If you retain the template's MIT terms, update the copyright holder manually. For owner-supplied content terms, begin the [content license and attribution review](OPTIONAL_CONFIGURATIONS.md#review-content-license-and-attribution-changes) before changing any affected material.
+The helper leaves `LICENSE` untouched. When the owner chooses to keep the template's MIT terms, make the authorized copyright notice changes manually. For owner-supplied content terms, begin the [content license and attribution review](OPTIONAL_CONFIGURATIONS.md#review-content-license-and-attribution-changes) before changing any affected material.
 
 ### Option B: Exact Find and Replace Fallbacks
 
 The platform-specific commands below remain available as visible fallbacks. Keep them scoped to the exact placeholders shown here; do not run a broad replacement for `REPO`, because that can corrupt normal words such as `REPORT`, `REPOSITORY`, and `REPOSITORIES`. For GHES host substitution, prefer Option A with `--github-host`. If you use Option B on GHES, run the *GHES Host Substitution (GHES Adopters Only)* commands below after the platform-specific commands; they rewrite only the approved `https://github.com/OWNER/REPO...` URLs the template emits, never every `github.com` occurrence in a file. Option B's commands assume contact-based security reporting and use a single contact value for both the `[INSERT CONTACT METHOD]` Code of Conduct placeholder and the `[security contact email]` placeholder; if you want `github-private-only` or a distinct Code of Conduct contact, prefer Option A.
+
+When the owner chooses to keep the template's MIT terms, update the copyright holder and year only as authorized. For owner-supplied content terms, follow the [content license and attribution review](OPTIONAL_CONFIGURATIONS.md#review-content-license-and-attribution-changes).
 
 #### Windows (PowerShell)
 
@@ -869,8 +871,6 @@ $SecurityEmail = "security@example.com"
 #### macOS/Linux/FreeBSD (Bash)
 
 Open Terminal in your repository directory and run the commands below. Replace the placeholder values with your actual information.
-
-> **Note:** If you keep the template's MIT terms, update the template copyright notice with your name or organization and, if applicable, the year. For owner-supplied content terms, follow the [content license and attribution review](OPTIONAL_CONFIGURATIONS.md#review-content-license-and-attribution-changes).
 
 **Step 1: Define your values** (all platforms):
 
@@ -1047,7 +1047,7 @@ If you prefer, you can open each file in a text editor and manually find and rep
    - Replace with: your repository name (e.g., `my-awesome-project`)
 
 9. **`LICENSE`:**
-   - When the owner chooses to keep the template's MIT terms, find `Frank Lesniak` in the copyright notice and replace it with the copyright holder's name. Update the year if applicable.
+   - When the owner chooses to keep the template's MIT terms, verify the authorized replacement for `Frank Lesniak` in the copyright notice. Apply that replacement and any authorized year change.
    - When adopting owner-supplied terms for content, complete the [content license and attribution review](OPTIONAL_CONFIGURATIONS.md#review-content-license-and-attribution-changes) before changing the license or related notices.
 
 ### Understanding the CODEOWNERS File
