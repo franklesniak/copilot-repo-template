@@ -629,7 +629,8 @@ def _visible_lines(
     after_reference = False
     uncertain_ordered_indent = 0
     opaque_until = -1
-    possible_table_header: tuple[tuple[int, int], int] | None = None
+    # Owner, column count, and whether Markdown-it can recognize the header.
+    possible_table_header: tuple[tuple[int, int], int, bool] | None = None
     active_table: tuple[int, int] | None = None
     physical = tuple(line_body(raw) for raw in markdown_lines(text))
     first_target = len(physical)
@@ -676,15 +677,14 @@ def _visible_lines(
             )
         )
         compare_block_views |= reference_then_noninterrupting_list
-        reference_then_owned_dash = (
+        reference_then_dash = (
             previous_reference
-            and bool(matched_container)
             and same_owner
             and _THEMATIC_BREAK.fullmatch(container_line) is not None
             and _SETEXT_UNDERLINE.fullmatch(container_line) is not None
         )
-        compare_block_views |= reference_then_owned_dash
-        gfm_reference_dash = reference_then_owned_dash and gfm_blocks
+        compare_block_views |= reference_then_dash
+        gfm_reference_dash = reference_then_dash and gfm_blocks
         # A definition can leave a following lazy line in different blocks across renderers.
         reference_laziness = (
             previous_reference
@@ -799,6 +799,7 @@ def _visible_lines(
                 thematic_table = alignment > 0 and previous_table_header == (
                     (list_indent, 0),
                     alignment,
+                    True,
                 )
                 compare_block_views = compare_block_views or thematic_table
                 thematic_table = tables and not gfm_blocks and thematic_table
@@ -907,7 +908,16 @@ def _visible_lines(
                 raise ChecklistStructureError(
                     "The checklist contains a raw HTML block. Put HTML examples in fenced code blocks."
                 )
-            bare_marker = not same_leaf and _BARE_LIST_MARKER.fullmatch(expanded) is not None
+            reference_continues_document = (
+                reference_then_noninterrupting_list
+                and not open_container
+                and not markdown_it_blocks
+            )
+            bare_marker = (
+                not same_leaf
+                and not reference_continues_document
+                and _BARE_LIST_MARKER.fullmatch(expanded) is not None
+            )
             if bare_marker:
                 bare_list_indent = len(expanded.rstrip(" ")) + 1
             elif list_marker is not None and not list_indent:
@@ -1000,9 +1010,13 @@ def _visible_lines(
         )
         owner = list_indent, quote_depth
         alignment = _table_alignment_width(leaf)
-        begins_table = (
-            not marker_starts_leaf and alignment > 0 and previous_table_header == (owner, alignment)
+        piped_header = previous_table_header == (owner, alignment, True)
+        plain_header = (
+            previous_table_header == (owner, alignment, False)
+            and _SETEXT_UNDERLINE.fullmatch(leaf) is None
         )
+        begins_table = not marker_starts_leaf and alignment > 0 and (piped_header or plain_header)
+        renders_table = tables and begins_table and (piped_header or gfm_blocks)
         if not in_container:
             if _NEIGHBORING_SECTION.match(body):
                 latest_section = index
@@ -1012,7 +1026,7 @@ def _visible_lines(
                     targets.add(index)
             elif (
                 previous_document_paragraph is not None
-                and not (tables and begins_table)
+                and not renders_table
                 and _SETEXT_UNDERLINE.fullmatch(body)
             ):
                 latest_section = previous_document_paragraph
@@ -1047,7 +1061,7 @@ def _visible_lines(
                 document_paragraph = index
         elif begins_table:
             compare_block_views = True
-            if tables:
+            if renders_table:
                 active_table = owner
                 paragraph_context = "closed"
                 can_start_indented_code = True
@@ -1118,9 +1132,11 @@ def _visible_lines(
             paragraph_context in ("document", "container")
             and not begins_table
             and not leaf.startswith("    ")
-            and "|" in leaf
+            and leaf.strip()
         ):
-            possible_table_header = owner, len(_table_cells(leaf))
+            has_pipe = "|" in leaf
+            columns = len(_table_cells(leaf)) if has_pipe else 1
+            possible_table_header = owner, columns, has_pipe
         lines.append(body)
     return tuple(lines), targets, document_sections, compare_block_views
 

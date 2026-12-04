@@ -3292,6 +3292,146 @@ def test_npm_checklist_does_not_count_a_row_hidden_by_document_markup(
             False,
             id="fable-list-later-heading",
         ),
+        pytest.param(
+            "[r]: /u\n---\n---",
+            None,
+            id="r16-root-ref-three-dash",
+        ),
+        pytest.param(
+            "[r]: /u\n---\n===",
+            None,
+            id="r16-root-ref-three-equals",
+        ),
+        pytest.param(
+            "[r]: /u\n---\n2. x\n===",
+            None,
+            id="r16-root-ref-three-ordered-equals",
+        ),
+        pytest.param(
+            "[r]: /u\n-\n===",
+            None,
+            id="r16-root-ref-empty-dash-equals",
+        ),
+        pytest.param(
+            "[r]: /u\n-\n---",
+            None,
+            id="r16-root-ref-empty-dash-three",
+        ),
+        pytest.param(
+            "[r]: /u\n2.\n===",
+            None,
+            id="r16-root-ref-empty-number",
+        ),
+        pytest.param(
+            "[r]: /u\n* \n===",
+            None,
+            id="r16-root-ref-empty-star",
+        ),
+        pytest.param(
+            "Topic\n:-\n===",
+            None,
+            id="r16-unpiped-left",
+        ),
+        pytest.param(
+            "Topic\n|-\nNext\n---",
+            None,
+            id="r16-unpiped-prefix-pipe",
+        ),
+        pytest.param(
+            "Topic\n-:\n===",
+            None,
+            id="r16-unpiped-right",
+        ),
+        pytest.param(
+            "Topic\n:-:\n===",
+            None,
+            id="r16-unpiped-centered",
+        ),
+        pytest.param(
+            "Topic\n:--\n===",
+            None,
+            id="r16-unpiped-short-lead",
+        ),
+        pytest.param(
+            "Topic\n-| \n===",
+            None,
+            id="r16-unpiped-trailing-pipe",
+        ),
+        pytest.param(
+            "Topic\n| - |\n===",
+            None,
+            id="r16-unpiped-spaced-outer-pipes",
+        ),
+        pytest.param(
+            "A paragraph line\nTopic\n:-\n===",
+            None,
+            id="r16-unpiped-prior-paragraph-text",
+        ),
+        pytest.param(
+            "Topic\n-\n===",
+            False,
+            id="r16-unpiped-setext-single",
+        ),
+        pytest.param(
+            "Topic\n---",
+            False,
+            id="r16-unpiped-setext-triple",
+        ),
+        pytest.param(
+            "Topic\n:--x\n===",
+            False,
+            id="r16-unpiped-malformed-tail",
+        ),
+        pytest.param(
+            "Topic\n: -\n===",
+            False,
+            id="r16-unpiped-alignment-space",
+        ),
+        pytest.param(
+            "Topic\n    :-\n===",
+            False,
+            id="r16-unpiped-indent-four",
+        ),
+        pytest.param(
+            "Topic\n| - | - |\n===",
+            False,
+            id="r16-unpiped-column-mismatch",
+        ),
+        pytest.param(
+            "[r]: /u\n---",
+            True,
+            id="r16-root-ref-dash-no-boundary",
+        ),
+        pytest.param(
+            "[r]: /u\n-",
+            True,
+            id="r16-root-ref-empty-no-boundary",
+        ),
+        pytest.param(
+            "Topic\n:-",
+            True,
+            id="r16-unpiped-table-no-boundary",
+        ),
+        pytest.param(
+            "[r]: /u\n---\n---\n\n## Other",
+            False,
+            id="r16-root-ref-three-dash-consensus",
+        ),
+        pytest.param(
+            "[r]: /u\n-\n===\n\n## Other",
+            False,
+            id="r16-root-ref-empty-dash-equals-consensus",
+        ),
+        pytest.param(
+            "Topic\n:-\n===\n\n## Other",
+            False,
+            id="r16-unpiped-left-consensus",
+        ),
+        pytest.param(
+            "Topic\n|-\nNext\n---\n\n## Other",
+            False,
+            id="r16-unpiped-prefix-pipe-consensus",
+        ),
     ),
 )
 def test_npm_checklist_rows_after_list_boundaries(
