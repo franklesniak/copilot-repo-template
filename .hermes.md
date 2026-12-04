@@ -47,7 +47,7 @@ Do not create, edit, delete, rename, or otherwise change any path listed above o
 
 If a style-guide update appears warranted but has not been explicitly authorized, propose it separately and wait for approval before editing protected instruction files.
 
-During downstream template adoption and stack selection, perform non-protected cleanup first, record the protected instruction-file edits needed to remove references to deleted tools or stacks, obtain explicit maintainer authorization, then update `.github/copilot-instructions.md`, remaining root agent files, and relevant `.github/instructions/*.instructions.md` files. Bump `Last Updated` and `Version` metadata where present, and avoid temporary migration wording in durable governance docs.
+During downstream template adoption and stack selection, perform non-protected cleanup first, record the protected instruction-file edits needed to remove references to deleted tools or stacks, obtain explicit maintainer authorization, then update `.github/copilot-instructions.md`, remaining root agent files, and relevant `.github/instructions/*.instructions.md` files. With the cleanup and with each update, make the record updates that [Template Sync Marker Records](.github/copilot-instructions.md#template-sync-marker-records) requires, in the same change. Bump `Last Updated` and `Version` metadata where present, and avoid temporary migration wording in durable governance docs.
 
 ## Essential Repository Summary
 

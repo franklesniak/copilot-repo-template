@@ -413,6 +413,7 @@ REFERENCE_ONLY_INLINE_BLOCK_COUNTS = {
         ".github/pull_request_template.md": 1,
     },
     "template-sync-support-reference-only": {
+        ".github/copilot-instructions.md": 1,
         "README.md": 2,
         "CONTRIBUTING.md": 1,
     },
