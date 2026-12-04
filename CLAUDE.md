@@ -1,13 +1,13 @@
 <!-- markdownlint-disable MD013 -->
 # Agent Instructions for Claude Code
 
-**Version:** 1.7.20261203.0
+**Version:** 1.7.20261204.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-03
+- **Last Updated:** 2026-12-04
 - **Scope:** Agent-specific entry point for Claude Code and compatible AI coding agents operating in this repository. Mirrors a minimal inline summary of the highest-priority shared rules; `.github/copilot-instructions.md` remains the canonical source of truth.
 <!-- template-sync: begin markdown-reference-only -->
 - **Related:** [Repository Copilot Instructions](.github/copilot-instructions.md), [Documentation Writing Style](.github/instructions/docs.instructions.md)
@@ -292,7 +292,6 @@ When this active session creates a pull request, or a supported runtime route de
 
 1. **Request the reviewer pair.** Capture complete native request, review, inline-comment, conversation, and relevant-run baselines, the head and material PR description for each service. Prefer supported Copilot Balanced selection and accept Lite fallback. Use `request_copilot_review` or a supported equivalent; CLI fallback is `gh pr edit PR-NUMBER --add-reviewer '@copilot'`. Confirm delivery through fresh authenticated evidence before sending the exact remote Codex trigger `@codex review`. Follow the shared serialization and bounded recovery table; an accepted request is not completion.
 2. **Wait for both reviews (active polling).** Apply the shared independent per-service counters, five-observation body limit, attribution, and terminal-failure recovery rules. Immediately after requesting the reviews, begin an active poll loop — do **not** rely solely on webhook delivery, which may be delayed or never arrive. The poll loop **MUST** follow Polling protocol below.
-
 3. **Check review bodies and coverage.** Retrieve both submitted review bodies, suppressed/advisory findings, all-state inline threads, and attributable conversation results. Reconcile declared counts. Apply the shared five-observation missing-body bound; an unavailable summary is not zero findings. Report partial file coverage when known, for example, `Copilot reviewed 7 of 9 changed files; the remaining files need additional inspection.` Partial coverage alone does not require another request.
 4. **Check completion.** One zero-comment review does not complete the loop. Require both attributable clean reviews on the final unchanged input, complete earlier dispositions, successful required CI, and any required independent checks. An acknowledgment, failed service, unknown result, timeout, or exhausted retry remains incomplete. Review completion grants no new merge authority.
 5. **Process each finding.** Follow Handling Code Review Comments and the shared decision process for every real finding. A protected-content authorization question pauses only the dependent action; continue independent findings and CI repair. Resolve completed threads or state the manual action when tooling is absent. Clean up temporary processing reactions.
