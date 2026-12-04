@@ -79,19 +79,28 @@ _RAW_HTML_JS_SPACE_TAG = re.compile(
     r"(?P<opener></?[A-Za-z][A-Za-z0-9-]*)"
     rf"(?=[{re.escape(_JAVASCRIPT_WHITESPACE)}])"
 )
-# Markdown-it can start a type 7 block after a definition even when only
-# JavaScript whitespace separates the tag name and the rest of the tag.
-_JS_HTML_SPACE = rf"[{re.escape(_JAVASCRIPT_WHITESPACE)}]"
-_JS_HTML_VALUE = r"""(?:[^"'=<>`\x00-\x20]+|'[^']*'|"[^"]*")"""
-_JS_HTML_ATTRIBUTE = (
-    rf"{_JS_HTML_SPACE}+[A-Za-z_:][A-Za-z0-9:._-]*"
-    rf"(?:{_JS_HTML_SPACE}*={_JS_HTML_SPACE}*{_JS_HTML_VALUE})?"
-)
-_REFERENCE_CUSTOM_HTML = re.compile(
-    rf" {{0,3}}<(?:/[A-Za-z][A-Za-z0-9-]*{_JS_HTML_SPACE}*>"
-    rf"|[A-Za-z][A-Za-z0-9-]*(?:{_JS_HTML_ATTRIBUTE})*{_JS_HTML_SPACE}*/?>)"
-    rf"{_JS_HTML_SPACE}*"
-)
+# Character classes can overlap when a space can also belong to an unquoted value.
+# Share each grammar state at each input position, so no parse is revisited.
+_HTML_TAG_END = ((">", "ended"), ("/", "slash"))
+_HTML_TAG_SPACE = ("space", "between")
+_HTML_TAG_VALUE_END = (_HTML_TAG_SPACE, *_HTML_TAG_END)
+_HTML_TAG_TRANSITIONS = {
+    "between": (_HTML_TAG_SPACE, ("name_start", "name"), *_HTML_TAG_END),
+    "name": (
+        ("name_continue", "name"),
+        ("=", "before_value"),
+        ("space", "after_name"),
+        *_HTML_TAG_VALUE_END,
+    ),
+    "after_name": (("space", "after_name"), ("=", "before_value")),
+    "before_value": (("space", "before_value"), ("'", "single"), ('"', "double"), ("bare", "bare")),
+    "single": (("non_single", "single"), ("'", "after_value")),
+    "double": (("non_double", "double"), ('"', "after_value")),
+    "bare": (("bare", "bare"), *_HTML_TAG_VALUE_END),
+    "after_value": _HTML_TAG_VALUE_END,
+    "slash": ((">", "ended"),),
+    "ended": (("space", "ended"),),
+}
 _NEIGHBORING_SECTION = re.compile(r" {0,3}#{1,2}(?:[ \t]+|$)")
 _ATX_HEADING = re.compile(r" {0,3}#{1,6}(?:[ \t]+|$)")
 _SETEXT_UNDERLINE = re.compile(r" {0,3}(?:=+|-+)[ \t]*")
@@ -514,11 +523,35 @@ def _continues_table_row(line: str, *, gfm_blocks: bool) -> bool:
     return not _starts_list_boundary(line)
 
 
-def _reference_line(line: str, owner: _ParagraphOwner) -> str:
-    if not owner:
-        return line.strip(" \t")
-    content, matched = _match_container_prefix(line.expandtabs(4), owner)
-    return content.strip(" \t") if matched == owner else ""
+def _complete_reference_custom_tag(tail: str, *, closing: bool) -> bool:
+    """Recognize a complete Markdown-it tag with fixed work per source character."""
+
+    if closing:
+        return tail.strip(_JAVASCRIPT_WHITESPACE) == ">"
+    states = {"between"}
+    for char in tail:
+        classes = {char}
+        if char in _JAVASCRIPT_WHITESPACE:
+            classes.add("space")
+        if (char.isascii() and char.isalpha()) or char in "_:":
+            classes.add("name_start")
+        if "name_start" in classes or (char.isascii() and char.isdigit()) or char in ".-":
+            classes.add("name_continue")
+        if ord(char) > 32 and char not in "\"'=<>\x60":
+            classes.add("bare")
+        if char != "'":
+            classes.add("non_single")
+        if char != '"':
+            classes.add("non_double")
+        states = {
+            next_state
+            for state in states
+            for char_class, next_state in _HTML_TAG_TRANSITIONS[state]
+            if char_class in classes
+        }
+        if not states:
+            return False
+    return "ended" in states
 
 
 def _html_tag_terminates(
@@ -685,16 +718,17 @@ def _reference_title_end(
     if closer is None:
         return None
     for current in range(index, len(physical)):
-        content = title[1:] if current == index else _reference_line(physical[current], owner)
+        content = title[1:]
         if current > index:
             raw, matched = _match_container_prefix(physical[current].expandtabs(4), owner)
-            if not content or matched != owner:
+            content = raw.strip(" \t")
+            if not content:
                 return None
             if _reference_continuation_ends(
                 physical,
                 current,
                 raw,
-                owner,
+                matched,
                 html_spans,
                 markdown_it_blocks=markdown_it_blocks,
                 gfm_blocks=gfm_blocks,
@@ -807,17 +841,17 @@ def _reference_block(
         if index == len(physical):
             return None
         raw, matched = _match_container_prefix(physical[index].expandtabs(4), owner)
-        if matched != owner or _reference_continuation_ends(
+        if _reference_continuation_ends(
             physical,
             index,
             raw,
-            owner,
+            matched,
             html_spans,
             markdown_it_blocks=markdown_it_blocks,
             gfm_blocks=gfm_blocks,
         ):
             return None
-        rest = _reference_line(physical[index], owner)
+        rest = raw.strip(" \t")
         if _starts_list_boundary(rest) and not rest.startswith("<"):
             return None
     destination = (_GFM_REFERENCE_DESTINATION if gfm_blocks else _REFERENCE_DESTINATION).match(rest)
@@ -857,7 +891,8 @@ def _reference_block(
         )
         return (after, grammar) if after is not None else None
     if index + 1 < len(physical):
-        title = _reference_line(physical[index + 1], owner)
+        raw, _ = _match_container_prefix(physical[index + 1].expandtabs(4), owner)
+        title = raw.strip(" \t")
         after = _reference_title_end(
             physical,
             index + 1,
@@ -978,6 +1013,7 @@ def _visible_lines(
     paragraph_context: Literal["closed", "document", "container", "uncertain"] = "closed"
     open_container: _ParagraphOwner = ()
     after_reference = False
+    after_lazy_reference = False
     uncertain_ordered_indent = 0
     opaque_until = -1
     reference_html_spans: dict[int, int] = {}
@@ -1006,6 +1042,7 @@ def _visible_lines(
         expanded = line.expandtabs(4)
         prior_paragraph = paragraph_context
         previous_reference, after_reference = after_reference, False
+        previous_lazy_reference, after_lazy_reference = after_lazy_reference, False
         if parent_table_header is not None and markdown_it_blocks and tables:
             open_container = parent_table_header[0]
             previous_table_header = parent_table_header
@@ -1211,7 +1248,8 @@ def _visible_lines(
                         end_line = physical[reference_end].expandtabs(4)
                         header = reference_line
                         if reference_end != index:
-                            header, _ = _match_container_prefix(end_line, reference_owner)
+                            header, last_owner = _match_container_prefix(end_line, reference_owner)
+                            after_lazy_reference = last_owner != reference_owner
                         indented_header = header.startswith("    ")
                         if not indented_header or not markdown_it_blocks:
                             has_pipe = "|" in header
@@ -1352,14 +1390,30 @@ def _visible_lines(
                 continue
             js_space_tag = _RAW_HTML_JS_SPACE_TAG.match(expanded)
             raw_html = _RAW_HTML_BLOCK_START.match(expanded)
-            if (
-                previous_reference
-                and not open_container
-                and js_space_tag
+            tag_opener = expanded[js_space_tag.start("opener") :] if js_space_tag else ""
+            interrupting_tag = tag_opener and (
+                _reference_html_tag(tag_opener, markdown_it_blocks=True, gfm_blocks=False)
+                or _reference_raw_tag(tag_opener, markdown_it_blocks=True, gfm_blocks=False)
+            )
+            # A lazy last row may have exited the physical reference owner already.
+            # Keep the existing raw-HTML guard after explicitly owned definitions.
+            reference_ended_outside_container = previous_reference and (
+                not open_container or previous_lazy_reference
+            )
+            custom_tag_after_reference = (
+                reference_ended_outside_container
+                and not matched_container
+                and js_space_tag is not None
+                and expanded[: js_space_tag.start("opener")] in ("", " ", "  ", "   ")
                 and not raw_html
-                and _REFERENCE_CUSTOM_HTML.fullmatch(expanded)
-                and not _reference_html_tag(expanded, markdown_it_blocks=True, gfm_blocks=False)
-                and not _reference_raw_tag(expanded, markdown_it_blocks=True, gfm_blocks=False)
+                and not interrupting_tag
+            )
+            if (
+                custom_tag_after_reference
+                and js_space_tag is not None
+                and _complete_reference_custom_tag(
+                    expanded[js_space_tag.end() :], closing=tag_opener.startswith("</")
+                )
             ):
                 compare_block_views = True
                 if markdown_it_blocks:
@@ -1375,18 +1429,9 @@ def _visible_lines(
             if raw_html or (
                 js_space_tag
                 and (
-                    paragraph_context == "closed"
+                    (paragraph_context == "closed" and not custom_tag_after_reference)
                     or reference_prefixes
-                    or _reference_html_tag(
-                        expanded[js_space_tag.start("opener") :],
-                        markdown_it_blocks=True,
-                        gfm_blocks=False,
-                    )
-                    or _reference_raw_tag(
-                        expanded[js_space_tag.start("opener") :],
-                        markdown_it_blocks=True,
-                        gfm_blocks=False,
-                    )
+                    or interrupting_tag
                 )
             ):
                 raise ChecklistStructureError(

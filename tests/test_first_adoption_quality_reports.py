@@ -3762,6 +3762,36 @@ def test_npm_checklist_does_not_count_a_row_hidden_by_document_markup(
             id="custom-html-after-reference-views-rejoin",
         ),
         pytest.param("[r]: /u\n<z\u00a0?>\n## Other", False, id="malformed-custom-html-is-text"),
+        pytest.param(
+            '> [ref]: /help\n"title"\n<widget\u00a0>\n## Other',
+            None,
+            id="root-html-after-lazy-quote-title",
+        ),
+        pytest.param(
+            "- [ref]:\n/help\n<widget\u00a0>\n## Other",
+            None,
+            id="root-html-after-lazy-list-destination",
+        ),
+        pytest.param(
+            '> [ref]: /help "a\nreport"\n<widget\u00a0>\n## Other\n\n## Later',
+            False,
+            id="root-html-after-lazy-title-later-heading",
+        ),
+        pytest.param(
+            '> [ref]: /help\n"title"\n<widget\u00a0> Example text\n## Other',
+            False,
+            id="lazy-reference-followed-by-inline-tag",
+        ),
+        pytest.param(
+            '[ref]: /help\n<widget\u00a0aria-label="Example report" />\n## Other',
+            None,
+            id="custom-html-attributes-after-reference",
+        ),
+        pytest.param(
+            '[ref]: /help\n</widget\u2003title="Example report">\n## Other',
+            False,
+            id="custom-closing-tag-with-attribute-is-text",
+        ),
     ),
 )
 def test_npm_checklist_rows_after_list_boundaries(
@@ -3819,6 +3849,9 @@ def test_npm_checklist_reference_title_html_hides_unseparated_task_row(tmp_path:
         ("- [a\n<div>", False),
         ("> [a\n<div>", False),
         ("[r]: /u\n<z\u00a0>", True),
+        ("> [r]:\n/u\n<z\u00a0>", True),
+        ('- [r]: /u\n"title"\n<z\u00a0>', True),
+        ('> [r]: /u "a\ntitle"\n<z\u00a0>', True),
     ),
 )
 def test_npm_checklist_html_after_reference_can_hide_adjacent_task(
