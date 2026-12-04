@@ -2127,6 +2127,20 @@ def test_template_manifest_maps_azure_repos_pr_template_to_collaboration_module(
     )
 
 
+def test_instruction_schema_marker_matches_manifest_retention() -> None:
+    """Prune protection references only when neither schema owner is retained."""
+    mappings = _path_mapping_by_pattern()
+    marker_modules = INLINE_BLOCK_ANY_MODULES["instruction-contract-schemas-reference-only"]
+
+    for path in (
+        "schemas/instruction-contracts.schema.json",
+        "schemas/instruction-profile.schema.json",
+    ):
+        mapping = mappings[path]
+        assert _relation_modules(mapping, "requires_all") == ()
+        assert frozenset(_relation_modules(mapping, "requires_any")) == marker_modules
+
+
 def test_template_manifest_azure_support_guide_uses_any_azure_module_relation() -> None:
     """The durable Azure DevOps guide survives any Azure host module selection."""
     guide_mapping = _path_mapping_by_pattern()["docs/azure-devops-support.md"]
