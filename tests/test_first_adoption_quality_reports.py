@@ -2427,6 +2427,10 @@ def test_npm_checklist_plan_binds_exact_item_and_preserves_surrounding_bytes(
     ("suffix", "message"),
     (
         (b"\n## Unresolved Settings\n", "one visible Unresolved Settings heading"),
+        (
+            b"\n## Other notes\n\n## Unresolved Settings <!-- updated -->\n",
+            "one visible Unresolved Settings heading",
+        ),
         (b"\n- [x] Example follow-up\n", "different details or status"),
         (b"\n- [ ] Example follow-up\n  - Different evidence\n", "different details or status"),
     ),
@@ -2461,7 +2465,7 @@ def test_npm_checklist_plan_refuses_an_insertion_hidden_by_a_heading_comment(
     assert (tmp_path / "_TODO-repo-init.md").read_bytes() == baseline
 
 
-def test_npm_checklist_rejects_an_indented_comment_after_a_paragraph(tmp_path: Path) -> None:
+def test_npm_checklist_keeps_heading_after_an_indented_inline_comment(tmp_path: Path) -> None:
     """An inline continuation cannot hide the next section from checklist matching."""
 
     checklist = importlib.import_module("first_adoption_checklist")
@@ -2476,15 +2480,15 @@ def test_npm_checklist_rejects_an_indented_comment_after_a_paragraph(tmp_path: P
     ).encode()
     target = tmp_path / "_TODO-repo-init.md"
     target.write_bytes(baseline)
-    with pytest.raises(
-        quality_reports.TemplateSyncMaterializationError, match="ambiguous multiline inline comment"
-    ):
-        checklist.recorded_checklist_items(tmp_path, (item,))
-    with pytest.raises(
-        quality_reports.TemplateSyncMaterializationError, match="ambiguous multiline inline comment"
-    ):
-        checklist.plan_checklist_change(tmp_path, item)
+    assert checklist.recorded_checklist_items(tmp_path, (item,)) == (False,)
+    change = checklist.plan_checklist_change(tmp_path, item)
+    heading = b"## Unresolved Settings\n"
+    expected = baseline.replace(heading, heading + f"\n{item}\n\n".encode(), 1)
+    assert change.expected == expected
     assert target.read_bytes() == baseline
+    target.write_bytes(expected)
+    assert checklist.recorded_checklist_items(tmp_path, (item,)) == (True,)
+    assert checklist.plan_checklist_change(tmp_path, item).expected == expected
 
 
 @pytest.mark.parametrize(
@@ -2584,15 +2588,6 @@ def test_npm_checklist_retains_rows_after_literal_html_or_autolinks(
         ("- Step\n-\n  <!-- open\n## Next Section\n-->\n", "empty list marker"),
         ("-\n  ```\n## Next Section\n```\n", "empty list marker"),
         ("-\n  Note\n  <!-- open\n## Next Section\n-->\n", "empty list marker"),
-        (
-            "1. First\nlazy text\n3. Step\n   <!-- note\n## Next Section\n-->\n",
-            "ambiguous ordered list",
-        ),
-        pytest.param(
-            "1. First\nlazy text\n3. Step\nmore lazy\n   <!-- note\n## Next Section\n-->\n",
-            "ambiguous ordered list",
-            id="numbered-item-with-two-lazy-continuations",
-        ),
         pytest.param(
             "[info]: /about\n2. Step\n   ```\n",
             "ambiguous ordered list",
@@ -2662,6 +2657,14 @@ def test_npm_checklist_rejects_ambiguous_block_boundaries(
         "Plain paragraph\n2. ```\n   ```\n",
         "Plain paragraph\n[info]: /about\n2. Step\n   ```\n",
         "Plain paragraph\n+\n2. Step\n   ```\n",
+        pytest.param(
+            "1. First\nlazy text\n3. Step\n   <!-- note\n## Next Section\n-->\n",
+            id="numbered-sibling-after-lazy-continuation",
+        ),
+        pytest.param(
+            "1. First\nlazy text\n3. Step\nmore lazy\n   <!-- note\n## Next Section\n-->\n",
+            id="numbered-sibling-between-lazy-continuations",
+        ),
         "=\n2. Step\n   ```\n",
         "-\n2. Step\n   <!-- note\n## Next Section\n-->\n",
         "-\n2. Step\n   ```\n## Next Section\n```\n",
@@ -2714,6 +2717,98 @@ def test_npm_checklist_does_not_count_a_row_hidden_by_document_markup(
     assert target.read_bytes() == change.expected
 
 
+@pytest.mark.parametrize(
+    ("owner_text", "recorded"),
+    (
+        pytest.param("- First\n2. Step\n  <!-- note", False, id="dedented-numbered-sibling"),
+        pytest.param("- Step\nlazy\n2. More\n  <!-- note", False, id="sibling-after-lazy-text"),
+        pytest.param("- Step\n-\n\n  <!-- document comment", False, id="empty-sibling"),
+        pytest.param("9. Ninth\n10. Tenth\n   <!-- note", False, id="wider-sibling"),
+        pytest.param(
+            "1. First\n2. Second\n3. Third\n   ```bash\n   # note\n   ```",
+            True,
+            id="fence-in-third-item",
+        ),
+        pytest.param(
+            "8. Eighth\n9. Ninth\n10. Tenth\n    ```bash\n    # note\n    ```",
+            True,
+            id="fence-in-tenth-item",
+        ),
+        pytest.param("- ### Topic\nlazy\n  <!-- note", False, id="dedent-after-item-heading"),
+        pytest.param(
+            "- ### Topic\nlazy\n  <!-- note\n## Next Section\n-->\n",
+            True,
+            id="document-comment-hides-next-heading",
+        ),
+        pytest.param(
+            "20. Text\n    ### Heading\nlazy\n    <!-- note", True, id="wide-item-heading"
+        ),
+        pytest.param(
+            "- Step\n      <!-- a -->\nlazy\n  <!-- note\n## Next Section\n-->\n",
+            False,
+            id="indented-inline-comment-in-item",
+        ),
+        pytest.param(
+            "[info]: /about\n    <!-- note -->\n2. Step\n   ```", None, id="definition-before-fence"
+        ),
+        pytest.param("- | a |\n  | - |\nlazy\n  <!-- note", None, id="nested-table-before-comment"),
+        pytest.param(
+            "- | a |\n  | - |\n  | b |\nlazy\n  <!-- note",
+            None,
+            id="nested-table-with-body-before-comment",
+        ),
+        pytest.param("- | a |\n  | - |\nlazy", True, id="nested-table-before-ordinary-row"),
+        pytest.param(
+            "- Step\n===\n  <!-- note\n## Next Section\n-->\n", False, id="dedented-equals"
+        ),
+        pytest.param(
+            "- Step\n--\n  <!-- note\n## Next Section\n-->\n", False, id="dedented-dashes"
+        ),
+        pytest.param("- Step\n---\n  <!-- note\n## Next Section\n-->\n", True, id="thematic-break"),
+        pytest.param("- Parent\n  ## Inner topic", True, id="nested-atx-heading"),
+        pytest.param("- Parent\n  ## Unresolved Settings", True, id="nested-target-heading"),
+        pytest.param("- Parent\n  Child topic\n  ----------", True, id="nested-setext-heading"),
+        pytest.param("> Notes\nNext section\n---", True, id="setext-after-lazy-quote-text"),
+        pytest.param("[documentation]: /docs\n---", True, id="rule-after-reference-definition"),
+        pytest.param("Next topic\n    continuation\n---", False, id="multiline-document-setext"),
+        pytest.param("<https://example.invalid>\n---", False, id="setext-autolink"),
+        pytest.param("#topic\n---", False, id="setext-inline-hash"),
+    ),
+)
+def test_npm_checklist_rows_after_list_boundaries(
+    tmp_path: Path, owner_text: str, recorded: bool | None
+) -> None:
+    """Count and plan the same row according to its actual document section."""
+
+    checklist = importlib.import_module("first_adoption_checklist")
+    header = b"# Repository Initialization Checklist\n\n## Unresolved Settings\n"
+    item = "- [ ] Example adoption follow-up\n  - Example evidence"
+    suffix = f"\n{owner_text}\n\n{item}\n".encode()
+    baseline = header + suffix
+    target = tmp_path / "_TODO-repo-init.md"
+    target.write_bytes(baseline)
+
+    if recorded is None:
+        with pytest.raises(checklist.ChecklistStructureError):
+            checklist.recorded_checklist_items(tmp_path, (item,))
+        with pytest.raises(checklist.ChecklistStructureError):
+            checklist.plan_checklist_change(tmp_path, item)
+        assert target.read_bytes() == baseline
+        return
+
+    assert checklist.recorded_checklist_items(tmp_path, (item,)) == (recorded,)
+    change = checklist.plan_checklist_change(tmp_path, item)
+    assert change.baseline == target.read_bytes() == baseline
+    if recorded:
+        assert change.expected == baseline
+    else:
+        assert change.expected == header + f"\n{item}\n".encode() + suffix
+        target.write_bytes(change.expected)
+        assert checklist.recorded_checklist_items(tmp_path, (item,)) == (True,)
+        assert checklist.plan_checklist_change(tmp_path, item).expected == change.expected
+        assert target.read_bytes() == change.expected
+
+
 def test_npm_checklist_list_fence_ends_when_the_list_dedents(tmp_path: Path) -> None:
     checklist = importlib.import_module("first_adoption_checklist")
     item = "- [ ] Example follow-up\n  - Evidence"
@@ -2732,6 +2827,21 @@ def test_npm_checklist_list_fence_ends_when_the_list_dedents(tmp_path: Path) -> 
     assert checklist.recorded_checklist_items(tmp_path, (item,)) == (False,)
     change = checklist.plan_checklist_change(tmp_path, item)
     assert change.expected.index(item.encode()) < change.expected.index(b"## Next Section")
+    assert target.read_bytes() == baseline
+
+
+def test_npm_checklist_ignores_ambiguous_blocks_after_the_target_section(tmp_path: Path) -> None:
+    checklist = importlib.import_module("first_adoption_checklist")
+    item = "- [ ] Example follow-up\n  - Evidence"
+    baseline = (
+        "# Repository Initialization Checklist\n\n## Unresolved Settings\n\n"
+        f"{item}\n\n## Other notes\n\n"
+        "[info]: /about\n2. Example\n   ```sh\n   # Notes\n   ```\n"
+    ).encode()
+    target = tmp_path / "_TODO-repo-init.md"
+    target.write_bytes(baseline)
+    assert checklist.recorded_checklist_items(tmp_path, (item,)) == (True,)
+    assert checklist.plan_checklist_change(tmp_path, item).expected == baseline
     assert target.read_bytes() == baseline
 
 
@@ -3261,7 +3371,8 @@ def test_npm_checklist_reuses_preview_date_across_plan_and_approval(
         ("indented-code-before-section", 1),
         ("list-comment-before-section", 1),
         ("commented-fence", 2),
-        ("indented-heading", 1),
+        ("indented-item-heading", 2),
+        ("indented-document-heading", 1),
         ("setext-heading", 1),
     ),
 )
@@ -3330,8 +3441,12 @@ def test_npm_checklist_reports_only_matching_actual_followups(
         )
     elif checklist_state == "commented-fence":
         actual_rows.insert(0, "<!--\n```markdown\n-->")
-    elif checklist_state == "indented-heading":
+    elif checklist_state == "indented-item-heading":
         actual_rows[1] = "   ## Resolution Evidence\n\n" + deprecation
+    elif checklist_state == "indented-document-heading":
+        actual_rows[1] = (
+            "End of checklist follow-ups.\n\n   ## Resolution Evidence\n\n" + deprecation
+        )
     elif checklist_state == "setext-heading":
         actual_rows[1] = "Resolution Evidence\n-------------------\n\n" + deprecation
 

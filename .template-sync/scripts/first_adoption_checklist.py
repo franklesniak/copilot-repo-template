@@ -48,11 +48,17 @@ _PIPE_TABLE_DELIMITER = re.compile(r" {0,3}(?=[ :|\-]*\|)\|? *:?-+:? *(?:\| *:?-
 _NEIGHBORING_SECTION = re.compile(r" {0,3}#{1,2}(?:[ \t]+|$)")
 _ATX_HEADING = re.compile(r" {0,3}#{1,6}(?:[ \t]+|$)")
 _SETEXT_UNDERLINE = re.compile(r" {0,3}(?:=+|-+)[ \t]*")
+_LAZY_SETEXT_LIKE_LINE = re.compile(r" {0,3}(?:=+|--) *")
 _UNRESOLVED_ATX = re.compile(r" {0,3}##[ \t]+Unresolved Settings(?:[ \t]+#+)?[ \t]*")
+_POSSIBLE_TARGET_HEADING = re.compile(r" {0,3}##[ \t]+.*Unresolved Settings")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _AMBIGUOUS_ORDERED_BOUNDARY = (
     "The checklist contains an ambiguous ordered list boundary."
     " Put a blank line before the numbered list."
+)
+_AMBIGUOUS_SECTION = (
+    "Markdown structure makes the unresolved checklist item ambiguous."
+    " Separate the surrounding table or list with blank lines."
 )
 _NEW_FOLLOW_UP_STATE = "  - Owner follow-up state: `not yet asked`."
 _FOLLOW_UP_STATE_PREFIX = "  - Owner follow-up state:"
@@ -355,14 +361,25 @@ def _starts_list_boundary(line: str) -> bool:
 def _may_continue_list_paragraph(line: str) -> bool:
     """Identify lines that can lazily continue an open list paragraph."""
 
-    marker = LIST_MARKER_RE.match(line)
-    label = marker["marker"] if marker is not None else ""
     return bool(
         _REFERENCE_DEFINITION.match(line)
-        or _BARE_LIST_MARKER.fullmatch(line)
-        or (len(label) > 1 and label[:-1].lstrip("0") != "1")
+        or _LAZY_SETEXT_LIKE_LINE.fullmatch(line)
         or not _starts_list_boundary(line)
     )
+
+
+def _item_leaf_content(line: str) -> str:
+    """Find the first block text within explicit list and quotation prefixes."""
+
+    while line:
+        _, end = consume_blockquote_prefix(line, allow_arbitrary_indent=False)
+        if end:
+            line = line[end:]
+        elif marker := LIST_MARKER_RE.match(line):
+            line = marker["rest"]
+        else:
+            break
+    return line
 
 
 def _uncertain_ordered_block_end(
@@ -421,10 +438,17 @@ def _uncertain_ordered_block_end(
     raise ChecklistStructureError(_AMBIGUOUS_ORDERED_BOUNDARY)
 
 
-def _visible_lines(text: str) -> tuple[str | None, ...]:
+def _visible_lines(
+    text: str, *, container_tables: bool = False
+) -> tuple[tuple[str | None, ...], set[int], set[int], bool]:
     """Keep physical lines while treating fences and HTML comments as opaque."""
 
     lines: list[str | None] = []
+    targets: set[int] = set()
+    document_sections: set[int] = set()
+    document_paragraph: int | None = None
+    latest_section = -1
+    ambiguous_table = False
     fence: MarkdownFence | None = None
     in_comment = False
     comment_in_list = False
@@ -436,12 +460,27 @@ def _visible_lines(text: str) -> tuple[str | None, ...]:
     paragraph_context: Literal["closed", "document", "container", "uncertain"] = "closed"
     uncertain_ordered_indent = 0
     opaque_until = -1
+    possible_table_header: tuple[int, int] | None = None
+    active_table: tuple[int, int] | None = None
     physical = tuple(line_body(raw) for raw in markdown_lines(text))
+    first_target = len(physical)
+    last_possible_target = max(
+        (index for index, line in enumerate(physical) if _POSSIBLE_TARGET_HEADING.match(line)),
+        default=-1,
+    )
     for index, line in enumerate(physical):
+        if latest_section > first_target and index > last_possible_target:
+            # The remaining blocks cannot change the target or any item in its section.
+            lines.extend([None] * (len(physical) - index))
+            break
+        previous_document_paragraph, document_paragraph = document_paragraph, None
+        previous_table_header, possible_table_header = possible_table_header, None
+        previous_table, active_table = active_table, None
         if index <= opaque_until:
             lines.append(None)
             continue
         expanded = line.expandtabs(4)
+        prior_paragraph = paragraph_context
         lazy_continuation = (
             paragraph_context in ("container", "uncertain")
             and fence is None
@@ -506,6 +545,13 @@ def _visible_lines(text: str) -> tuple[str | None, ...]:
         opened_in_comment = in_comment
         if not in_comment:
             if _THEMATIC_BREAK.fullmatch(expanded):
+                if (
+                    not list_indent
+                    and previous_document_paragraph is not None
+                    and _SETEXT_UNDERLINE.fullmatch(expanded)
+                ):
+                    latest_section = previous_document_paragraph
+                    document_sections.add(latest_section)
                 paragraph_context = "closed"
                 in_indented_code = False
                 can_start_indented_code = True
@@ -520,7 +566,7 @@ def _visible_lines(text: str) -> tuple[str | None, ...]:
                 lines.append(None)
                 continue
             in_indented_code = False
-            if list_indent:
+            if list_indent and not line_is_outside_list_item(expanded, list_indent):
                 relative_fence = parse_fence_open_from_content(
                     content, allow_arbitrary_indent=False
                 )
@@ -541,13 +587,9 @@ def _visible_lines(text: str) -> tuple[str | None, ...]:
                         if list_marker["rest"].startswith(" ")
                         else list_marker.start("rest")
                     )
-                    end = _uncertain_ordered_block_end(
+                    _uncertain_ordered_block_end(
                         list_marker["rest"], physical, index, uncertain_ordered_indent
                     )
-                    if end is not None:
-                        opaque_until = end
-                        lines.append(None)
-                        continue
                 if paragraph_context in ("document", "uncertain"):
                     list_marker = None
             if (
@@ -558,7 +600,7 @@ def _visible_lines(text: str) -> tuple[str | None, ...]:
                 # Five or more spaces leave the first block as indented code.
                 list_indent = list_indent or list_marker.end("marker") + 1
                 in_indented_code = True
-                paragraph_context = "container"
+                paragraph_context = "closed"
                 lines.append(None)
                 continue
             if fence is None and (not list_label or list_marker is not None):
@@ -620,31 +662,92 @@ def _visible_lines(text: str) -> tuple[str | None, ...]:
                 closing_run = re.search(rf"(?<!`){delimiter}(?!`)", line[offset:])
                 if closing_run is not None:
                     offset += closing_run.end()
+        if (
+            in_comment
+            and inline_comment
+            and prior_paragraph == "document"
+            and not list_indent
+            and re.match(r" {4,}<!--", expanded)
+            and (index + 1 == len(physical) or not physical[index + 1].strip())
+        ):
+            # An unclosed inline comment cannot cross the paragraph boundary.
+            in_comment = False
         if in_comment and inline_comment:
             raise ChecklistStructureError(
                 "The checklist contains an ambiguous multiline inline comment."
                 " Put multiline comments on their own lines."
             )
         body = "".join(visible)
-        can_start_indented_code = not body.strip() or _ATX_HEADING.match(body) is not None
         quote_depth, _ = consume_blockquote_prefix(expanded, allow_arbitrary_indent=False)
+        in_container = bool(list_indent or quote_depth)
+        if not in_container:
+            if _NEIGHBORING_SECTION.match(body):
+                latest_section = index
+                document_sections.add(index)
+                if _UNRESOLVED_ATX.fullmatch(body):
+                    first_target = min(first_target, index)
+                    targets.add(index)
+            elif previous_document_paragraph is not None and _SETEXT_UNDERLINE.fullmatch(body):
+                latest_section = previous_document_paragraph
+                document_sections.add(latest_section)
+        item_line = (
+            body.expandtabs(4)[list_indent:]
+            if list_indent and not line_is_outside_list_item(expanded, list_indent)
+            else body.expandtabs(4)
+        )
+        leaf = _item_leaf_content(item_line) if in_container else item_line
+        marker_starts_leaf = list_marker is not None and list_marker.start("rest") == list_indent
+        if list_marker is not None and marker_starts_leaf:
+            leaf = _item_leaf_content(list_marker["rest"])
+        owner = list_indent, quote_depth
+        begins_table = (
+            in_container
+            and not marker_starts_leaf
+            and previous_table_header == owner
+            and _PIPE_TABLE_DELIMITER.fullmatch(leaf)
+        )
+        continues_table = (
+            previous_table == owner
+            and not lazy_continuation
+            and not marker_starts_leaf
+            and bool(leaf.strip())
+            and not _starts_list_boundary(leaf)
+        )
+        can_start_indented_code = not body.strip() or _ATX_HEADING.match(leaf) is not None
         if (
-            paragraph_context == "document"
-            and expanded.startswith("    ")
-            and expanded.lstrip(" ").startswith("<!--")
+            prior_paragraph in ("document", "container", "uncertain")
+            and not opened_in_comment
+            and not in_comment
+            and re.match(r" {4,}<!--", expanded[list_indent:])
         ):
+            paragraph_context = prior_paragraph
             can_start_indented_code = False
+        elif begins_table:
+            ambiguous_table = True
+            if container_tables:
+                active_table = owner
+                paragraph_context = "closed"
+            else:
+                paragraph_context = "container"
+        elif container_tables and continues_table:
+            active_table = owner
+            paragraph_context = "closed"
         elif (
             can_start_indented_code
-            or (bare_marker and paragraph_context == "closed")
+            or (bare_marker and prior_paragraph != "document")
             or opened_in_comment
-            or re.match(r" {0,3}<!--", expanded)
-            or (paragraph_context == "document" and _SETEXT_UNDERLINE.fullmatch(expanded))
+            or in_comment
+            or re.match(r" {0,3}<!--", expanded[list_indent:])
+            or (not lazy_continuation and _THEMATIC_BREAK.fullmatch(leaf))
+            or (
+                not lazy_continuation
+                and not marker_starts_leaf
+                and prior_paragraph in ("document", "container")
+                and _SETEXT_UNDERLINE.fullmatch(leaf)
+            )
         ):
             paragraph_context = "closed"
-        elif lazy_continuation and list_indent and line_is_outside_list_item(expanded, list_indent):
-            paragraph_context = "uncertain"
-        elif list_indent or quote_depth:
+        elif in_container:
             paragraph_context = "container"
         elif _PIPE_TABLE_DELIMITER.fullmatch(expanded) or (
             paragraph_context != "document" and _REFERENCE_DEFINITION.match(expanded)
@@ -655,14 +758,20 @@ def _visible_lines(text: str) -> tuple[str | None, ...]:
             paragraph_context = "uncertain"
         else:
             paragraph_context = "document"
+        if paragraph_context == "document":
+            document_paragraph = (
+                index if previous_document_paragraph is None else previous_document_paragraph
+            )
+        if paragraph_context == "container" and "|" in leaf and not begins_table:
+            possible_table_header = owner
         lines.append(body)
-    return tuple(lines)
+    return tuple(lines), targets, document_sections, ambiguous_table
 
 
-def _unresolved_section(
+def _unresolved_sections(
     baseline: bytes,
-) -> tuple[list[str], tuple[str | None, ...], int, int]:
-    """Return physical and visible lines and the single unresolved section's bounds."""
+) -> tuple[list[str], int, tuple[tuple[tuple[str | None, ...], int], ...]]:
+    """Locate the same document-level target under applicable block interpretations."""
 
     try:
         text = baseline.decode("utf-8-sig")
@@ -674,42 +783,30 @@ def _unresolved_section(
     lines = markdown_lines(text, keepends=True)
     if next((line.strip() for line in lines if line.strip()), "") != CHECKLIST_TITLE:
         raise TemplateSyncMaterializationError("The checklist must have its documented title.")
-    visible = _visible_lines(text)
-    headings = [
-        index
-        for index, body in enumerate(visible)
-        if body is not None and _UNRESOLVED_ATX.fullmatch(body)
-    ]
-    if len(headings) != 1:
-        raise TemplateSyncMaterializationError(
-            "The checklist must have one visible Unresolved Settings heading."
+    visible, targets, boundaries, compare_container_tables = _visible_lines(text)
+    views = [(visible, targets, boundaries)]
+    if compare_container_tables:
+        table_visible, table_targets, table_boundaries, _ = _visible_lines(
+            text, container_tables=True
         )
-    heading = headings[0]
-    section_end = next(
-        (
-            index
-            for index in range(heading + 1, len(lines))
-            if _starts_neighboring_section(visible, index)
-        ),
-        len(lines),
-    )
-    return lines, visible, heading, section_end
-
-
-def _starts_neighboring_section(visible: tuple[str | None, ...], index: int) -> bool:
-    """Recognize live level-one and level-two Markdown headings."""
-
-    line = visible[index]
-    if line is None or not line.strip():
-        return False
-    if _NEIGHBORING_SECTION.match(line):
-        return True
-    if line.startswith(("    ", "\t")) or re.match(
-        r" {0,3}(?:[#><]|[-+*][ \t]|[0-9]{1,9}[.)][ \t])", line
-    ):
-        return False
-    next_line = visible[index + 1] if index + 1 < len(visible) else None
-    return next_line is not None and _SETEXT_UNDERLINE.fullmatch(next_line) is not None
+        views.append((table_visible, table_targets, table_boundaries))
+    sections = []
+    target = None
+    for visible, headings, boundaries in views:
+        if len(headings) != 1:
+            if len(views) > 1:
+                raise ChecklistStructureError(_AMBIGUOUS_SECTION)
+            raise TemplateSyncMaterializationError(
+                "The checklist must have one visible Unresolved Settings heading."
+            )
+        (heading,) = headings
+        if target is not None and target != heading:
+            raise ChecklistStructureError(_AMBIGUOUS_SECTION)
+        target = heading
+        section_end = min((index for index in boundaries if index > heading), default=len(lines))
+        sections.append((visible, section_end))
+    assert target is not None
+    return lines, target, tuple(sections)
 
 
 def _task_rows(visible: tuple[str | None, ...], heading: int, end: int) -> dict[str, list[int]]:
@@ -774,30 +871,55 @@ def recorded_checklist_items(repo_root: Path, rendered_items: tuple[str, ...]) -
     """Compare the known paths against one independent read of the actual checklist."""
 
     target = classify_repository_file(repo_root, DEFAULT_ADOPTION_TODO_PATH)
-    _, visible, heading, end = _unresolved_section(target.bytes_content)
-    rows = _task_rows(visible, heading, end)
-    matches = []
-    for item in rendered_items:
-        item_lines = item.split("\n")
-        matches.append(
-            _row_matches(
-                visible,
-                end,
-                rows.get(item_lines[0][6:], []),
-                item_lines,
-                recorded_follow_up=True,
-            )
+    item_lines = tuple(item.split("\n") for item in rendered_items)
+    _, _, observations = _checklist_observations(
+        target.bytes_content, item_lines, recorded_follow_up=True
+    )
+    return tuple(matches for _, matches in observations)
+
+
+def _checklist_row(
+    visible: tuple[str | None, ...],
+    end: int,
+    rows: dict[str, list[int]],
+    item_lines: list[str],
+    *,
+    recorded_follow_up: bool = False,
+) -> tuple[tuple[int, ...], bool]:
+    positions = rows.get(item_lines[0][6:], [])
+    return tuple(positions), _row_matches(
+        visible, end, positions, item_lines, recorded_follow_up=recorded_follow_up
+    )
+
+
+def _checklist_observations(
+    baseline: bytes,
+    items: tuple[list[str], ...],
+    *,
+    recorded_follow_up: bool = False,
+) -> tuple[list[str], int, tuple[tuple[tuple[int, ...], bool], ...]]:
+    """Prove the requested rows have the same positions and evidence in each view."""
+
+    lines, heading, sections = _unresolved_sections(baseline)
+    views = []
+    for visible, end in sections:
+        rows = _task_rows(visible, heading, end)
+        observations = tuple(
+            _checklist_row(visible, end, rows, item, recorded_follow_up=recorded_follow_up)
+            for item in items
         )
-    return tuple(matches)
+        views.append(observations)
+    if any(view != views[0] for view in views[1:]):
+        raise ChecklistStructureError(_AMBIGUOUS_SECTION)
+    return lines, heading, views[0]
 
 
 def _expected_checklist_bytes(baseline: bytes, item_lines: list[str]) -> bytes:
     """Splice one visible unchecked item into the unresolved section."""
 
-    lines, visible, heading, section_end = _unresolved_section(baseline)
-    positions = _task_rows(visible, heading, section_end).get(item_lines[0][6:], [])
+    lines, heading, ((positions, matches),) = _checklist_observations(baseline, (item_lines,))
     if positions:
-        if _row_matches(visible, section_end, positions, item_lines):
+        if matches:
             return baseline
         raise TemplateSyncMaterializationError(
             "The unresolved section already contains this item title with different details or status."
@@ -822,11 +944,8 @@ def _expected_checklist_bytes(baseline: bytes, item_lines: list[str]) -> bytes:
         after += ending
     insertion = (before + ending.join(item_lines) + after).encode("utf-8")
     expected = baseline[:offset] + insertion + suffix
-    _, expected_visible, expected_heading, expected_end = _unresolved_section(expected)
-    expected_rows = _task_rows(expected_visible, expected_heading, expected_end)
-    if not _row_matches(
-        expected_visible, expected_end, expected_rows.get(item_lines[0][6:], []), item_lines
-    ):
+    _, expected_heading, ((_, expected_matches),) = _checklist_observations(expected, (item_lines,))
+    if expected_heading != heading or not expected_matches:
         raise TemplateSyncMaterializationError(
             "The plan would not create one visible unchecked item in the unresolved section."
         )
