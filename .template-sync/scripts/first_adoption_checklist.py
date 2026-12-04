@@ -104,7 +104,7 @@ _HTML_TAG_TRANSITIONS = {
 _NEIGHBORING_SECTION = re.compile(r" {0,3}#{1,2}(?:[ \t]+|$)")
 _ATX_HEADING = re.compile(r" {0,3}#{1,6}(?:[ \t]+|$)")
 _SETEXT_UNDERLINE = re.compile(r" {0,3}(?:=+|-+)[ \t]*")
-_LAZY_SETEXT_LIKE_LINE = re.compile(r" {0,3}(?:=+|--) *")
+_SETEXT_LIKE_CONTINUATION = re.compile(r" {0,3}(?:=+|--) *")
 _UNRESOLVED_ATX = re.compile(r" {0,3}##[ \t]+Unresolved Settings(?:[ \t]+#+)?[ \t]*")
 _POSSIBLE_TARGET_HEADING = re.compile(r" {0,3}##[ \t]+.*Unresolved Settings")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -419,7 +419,7 @@ def _may_continue_list_paragraph(line: str) -> bool:
 
     return bool(
         _REFERENCE_DEFINITION.match(line)
-        or _LAZY_SETEXT_LIKE_LINE.fullmatch(line)
+        or _SETEXT_LIKE_CONTINUATION.fullmatch(line)
         or not _starts_list_boundary(line)
     )
 
@@ -841,7 +841,12 @@ def _reference_block(
         if index == len(physical):
             return None
         raw, matched = _match_container_prefix(physical[index].expandtabs(4), owner)
-        if _reference_continuation_ends(
+        # Markdown-it can read an owned setext-like row as a destination. A lazy row
+        # cannot underline a heading in the container it no longer explicitly marks.
+        literal_destination = (
+            markdown_it_blocks or matched != owner
+        ) and _SETEXT_LIKE_CONTINUATION.fullmatch(raw) is not None
+        if not literal_destination and _reference_continuation_ends(
             physical,
             index,
             raw,
@@ -852,7 +857,7 @@ def _reference_block(
         ):
             return None
         rest = raw.strip(" \t")
-        if _starts_list_boundary(rest) and not rest.startswith("<"):
+        if not literal_destination and _starts_list_boundary(rest) and not rest.startswith("<"):
             return None
     destination = (_GFM_REFERENCE_DESTINATION if gfm_blocks else _REFERENCE_DESTINATION).match(rest)
     if destination is None:
@@ -1422,6 +1427,7 @@ def _visible_lines(
                         " \t"
                     ):
                         opaque_until += 1
+                    open_container = matched_container
                     paragraph_context = "closed"
                     can_start_indented_code = True
                     lines.append(None)

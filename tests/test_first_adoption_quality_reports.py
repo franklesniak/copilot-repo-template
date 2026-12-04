@@ -3828,6 +3828,73 @@ def test_npm_checklist_rows_after_list_boundaries(
         assert target.read_bytes() == change.expected
 
 
+@pytest.mark.parametrize(
+    ("prefix", "continuation_prefix", "owner"),
+    [
+        ("", "", ()),
+        ("> ", "> ", (("quote", 1),)),
+        ("- ", "  ", (("list", 2),)),
+        ("> ", "", (("quote", 1),)),
+        ("- ", "", (("list", 2),)),
+    ],
+    ids=["document", "owned-quote", "owned-list", "lazy-quote", "lazy-list"],
+)
+@pytest.mark.parametrize("destination", ["===", "--", "---", "-"])
+def test_next_line_reference_preserves_literal_destinations_and_block_boundaries(
+    prefix: str,
+    continuation_prefix: str,
+    owner: tuple[tuple[str, int], ...],
+    destination: str,
+) -> None:
+    """Resolve ordinary reference destinations under each modeled block grammar."""
+    checklist = importlib.import_module("first_adoption_checklist")
+    physical = (prefix + "[map]:", continuation_prefix + destination)
+    lazy = bool(prefix and not continuation_prefix)
+    for markdown_it, gfm in [(False, False), (True, False), (False, True)]:
+        expected = (1, "all") if destination in ("===", "--") and (lazy or markdown_it) else None
+        assert (
+            checklist._reference_block(
+                physical, 0, "[map]:", owner, {}, markdown_it_blocks=markdown_it, gfm_blocks=gfm
+            )
+            == expected
+        )
+
+
+@pytest.mark.parametrize("underline", ["===", "--"])
+def test_document_reference_retains_setext_view_difference(underline: str) -> None:
+    """Keep both interpretations and converge at the next ordinary section."""
+    checklist = importlib.import_module("first_adoption_checklist")
+    document = f"[map]:\n{underline}\n\n## Garden path\n"
+    _, _, commonmark_sections, compare = checklist._visible_lines(document)
+    _, _, markdown_it_sections, _ = checklist._visible_lines(document, markdown_it_blocks=True)
+
+    assert compare is True
+    assert commonmark_sections == {0, 3}
+    assert markdown_it_sections == {3}
+
+
+@pytest.mark.parametrize(
+    "reference",
+    ["> [map]:\n/maps", '> [map]: /maps "Garden\npath"'],
+    ids=["destination-continuation", "title-continuation"],
+)
+def test_existing_checklist_row_survives_ordinary_reference_continuation(
+    tmp_path: Path, reference: str
+) -> None:
+    """A normal reference continuation leaves an existing item and its bytes intact."""
+    checklist = importlib.import_module("first_adoption_checklist")
+    item = "- [ ] Label the garden map\n  - Include the orchard path."
+    baseline = (
+        f"{checklist.CHECKLIST_TITLE}\n\n## Unresolved Settings\n\n{reference}\n\n{item}\n"
+    ).encode()
+    target = tmp_path / "_TODO-repo-init.md"
+    target.write_bytes(baseline)
+
+    assert checklist.recorded_checklist_items(tmp_path, (item,)) == (True,)
+    change = checklist.plan_checklist_change(tmp_path, item)
+    assert change.expected == change.baseline == target.read_bytes() == baseline
+
+
 def test_npm_checklist_reference_title_html_hides_unseparated_task_row(tmp_path: Path) -> None:
     checklist = importlib.import_module("first_adoption_checklist")
     item = "- [ ] Example adoption follow-up\n  - Example evidence"
