@@ -6,6 +6,10 @@ The retained language instruction files are reviewed, vendored snapshots of gene
 
 Template maintainers refresh these snapshots. Downstream owners normally review later changes through their existing selective template-update process, preserving local ownership, overrides, and explicit protected-file decisions. A direct upstream refresh is a separate owner-chosen action. This origin record does not replace `.template-sync/marker.yml` ownership or decision records when sync support is retained. Each source blob identifies the imported upstream content, not any later locally customized destination bytes; record deliberate local differences alongside the affected entry.
 
+From the candidate repository root, run `python .github/scripts/verify_vendored_style_guide.py {powershell|terraform}` with the retained language name. The verifier compares the working files in their Git storage representation. Pass `--revision <commit>` to check exactly the stored origin and guide bytes at a commit.
+
+After specific approval for a local metadata-only edit, pass `--metadata-only` to check that restoring just the recorded source Version and Last Updated values reproduces the complete imported blob. Keep those values stable until the next upstream refresh. Record the document-level fields approved for the local change and any deliberate body customization alongside the entry. Read the current local values from the candidate header. The result describes the candidate's relationship to the recorded import. Protected-file authorization and ownership decisions follow the repository's existing process.
+
 <!-- template-sync: begin powershell-reference-only -->
 
 ## PowerShell
@@ -14,6 +18,8 @@ Template maintainers refresh these snapshots. Downstream owners normally review 
 - **Source commit:** `986a78cfad02abe9698ee258735d8451abeb9249`.
 - **Imported consumer path:** [`powershell.instructions.md`](https://github.com/franklesniak/PSStyleGuide/blob/986a78cfad02abe9698ee258735d8451abeb9249/powershell.instructions.md).
 - **Imported consumer Git blob:** `534762988c0634d34c01059c9acb310e14c24371`.
+- **Imported Version:** `2.23.20260726.0`.
+- **Imported Last Updated:** `2026-07-26`.
 - **Generated status:** Upstream generates the consumer from normative `STYLE_GUIDE.md`; see its [source-ownership instructions](https://github.com/franklesniak/PSStyleGuide/blob/986a78cfad02abe9698ee258735d8451abeb9249/AGENTS.md).
 - **Destination:** [`.github/instructions/powershell.instructions.md`](../.github/instructions/powershell.instructions.md).
 - **Deliberate local content differences:** None at import. The destination is a protected vendored snapshot, not a locally generated file.
@@ -28,6 +34,8 @@ Template maintainers refresh these snapshots. Downstream owners normally review 
 - **Source commit:** `757059637ad94854c31d64eca35436a0c36c9a1c`.
 - **Imported consumer path:** [`terraform.instructions.md`](https://github.com/franklesniak/TerraformStyleGuide/blob/757059637ad94854c31d64eca35436a0c36c9a1c/terraform.instructions.md).
 - **Imported consumer Git blob:** `df24a7ec737ee085e8880d55a0e7fc7cfaaf8489`.
+- **Imported Version:** `2.8.20261122.0`.
+- **Imported Last Updated:** `2026-11-22`.
 - **Generated status:** Upstream generates the consumer from normative `STYLE_GUIDE.md`; see its [source-ownership instructions](https://github.com/franklesniak/TerraformStyleGuide/blob/757059637ad94854c31d64eca35436a0c36c9a1c/AGENTS.md).
 - **Destination:** [`.github/instructions/terraform.instructions.md`](../.github/instructions/terraform.instructions.md).
 - **Deliberate local content differences:** None at import. The destination is a protected vendored snapshot, not a locally generated file.
