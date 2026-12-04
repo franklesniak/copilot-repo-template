@@ -7,13 +7,13 @@ description: "Python coding standards:  portability-first by default, modern-adv
 
 # Python Writing Style
 
-**Version:** 1.11.20261201.0
+**Version:** 1.12.20261204.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-01
+- **Last Updated:** 2026-12-04
 - **Scope:** Defines Python coding standards for all Python files in this repository, including modules, scripts, tests, and tooling. Covers style, structure, error handling, testing, and documentation requirements.
 - **Related:** [Repository Copilot Instructions](../copilot-instructions.md)
 
@@ -460,6 +460,7 @@ def load_args_file(path: Path) -> dict[str, object]:
 
 - Non-trivial logic **MUST** have tests.
 - Tests **MUST** be deterministic and **MUST NOT** depend on network unless explicitly marked/integration-only.
+- On Windows, an open file below a folder can block a rename of that folder, even when the program that holds the file shares read, write and delete access. A test **SHOULD NOT** rename a folder that holds files that the test or its fixture wrote when the rename is only a step to prepare the test. Create the folder with its final name, or reach the required state in another way that preserves what the test proves, such as changing a test repository's remote URL or damaging its index file. When the folder rename is the behavior under test, the test **SHOULD** retry a rename that fails with `PermissionError` and `winerror` 5 or 32, with a short wait and a finite bound well above the expected temporary block. The test **MUST** propagate every other error and **MUST** fail if the retry bound is exhausted. These error numbers do not by themselves prove that another program caused the failure.
 - **SHOULD** use table-driven tests for parsing/validation logic.
 - Tests for non-trivial CLI behavior **SHOULD** exercise at least one observable difference for each meaningful mode or flag family, especially for mutually exclusive modes and for flags that choose between reporting-only and writing behavior.
 - A test that calls `pytest.skip()` or uses `@pytest.mark.skipif` because an external, provisionable prerequisite is unavailable, such as a Node toolchain, `node_modules`, a compiled binary, or another language runtime, **MUST** have at least one CI path that provisions that prerequisite and exercises the protected behavior without taking the skip. Otherwise CI can pass while the behavior the test is meant to protect remains unenforced.
