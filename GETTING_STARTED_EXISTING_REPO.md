@@ -21,6 +21,7 @@ This guide walks you through adopting features from `franklesniak/copilot-repo-t
 - [Planning Your Adoption](#planning-your-adoption)
   - [Feature Decision Matrix](#feature-decision-matrix)
   - [First-Adoption Preflight Checklist](#first-adoption-preflight-checklist)
+  - [Classify Planning Documents Before Import](#classify-planning-documents-before-import)
   - [Structural Convention Assessment](#structural-convention-assessment)
   - [Required Structural Alignment Catalog](#required-structural-alignment-catalog)
   - [Post-Adoption Issue Drafting](#post-adoption-issue-drafting)
@@ -405,6 +406,22 @@ Tag each unresolved item with exactly one deferral state:
 ```
 
 Downstream work may assume a checklist item is complete only after it is recorded as resolved, or after the owner intentionally chooses `asked and deferred` with dependent-file status, in `_TODO-repo-init.md`, `.template-sync/marker.yml`, or the equivalent committed adoption note named by the adoption procedure. Items tagged `not yet asked` or `unavailable through current safe tooling / manual review required` keep dependent files unfinalized.
+
+### Classify Planning Documents Before Import
+
+Before copying or generating planning Markdown for adoption, classify it by its current purpose and framing. Record the intended audience, which work it governs, and which other documents take precedence.
+
+- **Active contract.** Keep requirements used for current implementation, review, or operation under the repository's current validators. A copied `Archived` label has no effect on the classification.
+- **Draft work.** State the decisions that are still open and when the draft takes effect. Apply ordinary validation to new guidance and to any requirements already used to govern work.
+- **Historical provenance.** Apply the non-normative historical-artifact rules for the H1 marker, adjacent explanatory note, source attribution, and safety checks. For mixed material, keep the active requirements in a validated document and place historical excerpts with their framing and attribution intact. [Historical-artifact rules](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/instructions/docs.instructions.md#non-normative-historical-artifacts)
+
+Keep uncertain-origin material, private plans, local paths, and sensitive identifiers in a restricted intake location outside the public working tree. This includes customer and device identifiers. Ask the responsible owner for a privacy decision about the exact material and proposed public destination. Describe the scope without repeating sensitive text in a shared question, log, or report.
+
+Before including any affected material in a public file, commit, or review artifact, record both the attributable owner decision allowing that inclusion and applicable source permission. Require both records for artifacts labeled `Archived` as well. Preserve the license and required attribution. Continue classification and validation on independent material while either prerequisite is outstanding. Apply the existing safety rules to every artifact, including approved history. Before committing or publishing, inspect the staged diff, rendered documents, and public reports for restricted or unapproved material.
+
+Keep lint, link, placeholder, security, and privacy checks active for repository instructions, contributor documentation, product content, and new guidance. When the responsible authority approves a validator exception for preserved history, record the exact repository-relative file, validator and rule, reason, and checks that still apply. Keep any corresponding validator configuration limited to the approved file and rule. A directory containing both history and current guidance needs individual decisions. Withdraw the exception when the artifact moves, the path is reused for different content, or the file becomes active. Keep the old record as provenance and reassess any new exception on its own scope. First-adoption path-reference suppressions apply only to quality-debt reporting. Continue to run the retained validators and privacy checks.
+
+State what end users need to read or use the adopted material. Qualify claims of no or minimal tooling for that audience. Separately name the package, hook, schema, template-sync, and Markdown tools the maintainers actually keep. Open the rendered Markdown and check its headings and adjacent labels. Use a readable list or equivalent layout for labels such as status, participation, and artifact. Check moved links and anchors, and record the disposition of any you cannot resolve. Preserve bytes verbatim when required by the source agreement and compare them before publishing. Record accepted legacy formatting alongside its reason and scope.
 
 ### Structural Convention Assessment
 
