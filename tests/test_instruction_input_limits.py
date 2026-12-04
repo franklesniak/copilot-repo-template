@@ -20,9 +20,13 @@ from tests.test_validate_instruction_contracts import (
 )
 
 SCRIPT_DIR = SCRIPT_PATH.parent
+SHARED_SCRIPT_DIR = SCRIPT_PATH.parents[2] / ".github" / "scripts"
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
+if str(SHARED_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SHARED_SCRIPT_DIR))
 
+import instruction_contract_core as core  # noqa: E402
 import validate_instruction_contracts as validator  # noqa: E402
 from template_sync_materialization_helpers import (  # noqa: E402
     TemplateSyncMaterializationError,
@@ -178,6 +182,113 @@ def test_reader_preserves_absence_kind_containment_and_io_error(tmp_path: Path) 
         read_repository_text(tmp_path / "absent.md", tmp_path, maximum_bytes=128)
     assert isinstance(caught.value.__cause__, OSError)
     assert str(tmp_path) not in str(caught.value)
+
+
+def _stale_guide_report(repo_root: Path) -> core.InstructionContractReport:
+    """Run the real stale-section loop with the guide registered and no required anchors."""
+    return core.validate_contracts(
+        mode="downstream",
+        repo_root=repo_root,
+        contracts=(core.InstructionContract("AGENTS.md", ("agent-instructions",), (), ()),),
+        protected_guide_section_obligations=(
+            core.ProtectedGuideSectionObligation(
+                "retired-guide",
+                "AGENTS.md",
+                ("azure-pipelines",),
+                ("## Retired guide",),
+                ("Retired guide phrase.",),
+            ),
+        ),
+        included_modules={"agent-instructions"},
+    )
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
+@pytest.mark.parametrize(
+    ("rows", "mark_count", "headings", "phrases"),
+    [
+        (("## Retired guide", "Retired guide phrase."), 0, True, True),
+        (("## Retired guide", "Retired guide phrase."), 1, True, True),
+        (("## Retired guide", "Retired guide phrase."), 2, False, True),
+        (("```text", "## Retired guide", "Retired guide phrase.", "```"), 0, False, False),
+        (("```text", "## Retired guide", "Retired guide phrase.", "```"), 1, False, False),
+        (("```text", "## Retired guide", "Retired guide phrase.", "```"), 2, True, True),
+        (("```text", "```", "\ufeff## Retired guide", "Retired guide phrase."), 1, False, True),
+        (("## Retired\ufeff guide", "Retired guide\ufeff phrase."), 1, False, False),
+    ],
+)
+def test_stale_guide_consumes_only_one_original_document_mark(
+    tmp_path: Path,
+    newline: str,
+    rows: tuple[str, ...],
+    mark_count: int,
+    headings: bool,
+    phrases: bool,
+) -> None:
+    """Check live and fenced anchors without invoking required-anchor matching."""
+    path = tmp_path / "AGENTS.md"
+    original = ("\ufeff" * mark_count + newline.join(rows) + newline).encode("utf-8")
+    path.write_bytes(original)
+    expected = []
+    if headings:
+        expected.append(
+            ("AGENTS.md", "retired-guide", "heading", "## Retired guide", ("azure-pipelines",))
+        )
+    if phrases:
+        expected.append(
+            ("AGENTS.md", "retired-guide", "phrase", "Retired guide phrase.", ("azure-pipelines",))
+        )
+
+    report = _stale_guide_report(tmp_path)
+
+    assert report.missing_anchors == ()
+    assert [
+        (item.path, item.contract_key, item.anchor_type, item.anchor, item.target_modules)
+        for item in report.stale_protected_guide_sections
+    ] == expected
+    assert path.read_bytes() == original
+
+
+def _protected_token_findings(repo_root: Path) -> tuple[core.ProtectedGuideReferenceFinding, ...]:
+    """Exercise the shared token branch directly with original file bytes."""
+    return core.protected_guide_reference_findings(
+        repo_root=repo_root,
+        obligation=core.ProtectedGuideReferenceObligation(
+            "retired-reference",
+            "AGENTS.md",
+            "prose-reference",
+            ("azure-pipelines",),
+            None,
+            ("Retired guide phrase.",),
+        ),
+    )
+
+
+@pytest.mark.parametrize("reader", [_stale_guide_report, _protected_token_findings])
+def test_protected_guide_mark_is_counted_before_strict_decoding(
+    tmp_path: Path, reader: Any
+) -> None:
+    """The raw mark contributes three bytes and stays in UTF-8 error offsets."""
+    path = tmp_path / "AGENTS.md"
+    prefix = b"\xef\xbb\xbf## Retired guide\nRetired guide phrase.\n"
+    exact = prefix + b" " * (ACCEPTED_LIMIT - len(prefix))
+    path.write_bytes(exact)
+    reader(tmp_path)
+    assert path.read_bytes() == exact
+
+    path.write_bytes(exact + b" ")
+    with pytest.raises(TemplateSyncMaterializationError, match="exceeds the 1048576-byte"):
+        reader(tmp_path)
+    assert path.read_bytes() == exact + b" "
+
+    malformed = b"\xef\xbb\xbf\xc3("
+    path.write_bytes(malformed)
+    with pytest.raises(TemplateSyncMaterializationError, match="Invalid utf-8") as caught:
+        reader(tmp_path)
+    cause = caught.value.__cause__
+    assert isinstance(cause, UnicodeDecodeError)
+    assert (cause.start, cause.end) == (3, 4)
+    assert path.read_bytes() == malformed
 
 
 def test_reader_bounds_the_actual_stream_request(tmp_path: Path, monkeypatch: Any) -> None:
