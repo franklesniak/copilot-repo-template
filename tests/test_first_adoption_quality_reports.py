@@ -2867,6 +2867,106 @@ def test_npm_checklist_does_not_count_a_row_hidden_by_document_markup(
         pytest.param("- Step\nA <!-- c -->\nmore\n---", True, id="lazy-text-before-thematic-break"),
         pytest.param("<!-- note\n-->## Next Section", True, id="heading-on-comment-closer"),
         pytest.param("<!-- note\n-->## Unresolved Settings", True, id="target-on-comment-closer"),
+        pytest.param(
+            "- A\n  - B\n  ---\n    C\n  ===\nlazy\n  <!-- note",
+            False,
+            id="rule-closes-inner-before-comment",
+        ),
+        pytest.param(
+            "- A\n  - B\n  ---\n    C\n  ===\nNext topic\n---",
+            False,
+            id="rule-closes-inner-before-heading",
+        ),
+        pytest.param(
+            "- A\n  - B\n  ```\n  x\n  ```\n    C\n  ===\nlazy\n  <!-- note",
+            False,
+            id="fence-closes-inner",
+        ),
+        pytest.param(
+            "- A\n  2. # B\n  ===\nlazy\n  <!-- note",
+            False,
+            id="noninterrupting-marker-heading",
+        ),
+        pytest.param(
+            "- A\n  2. ---\n  ===\nNext topic\n---",
+            False,
+            id="noninterrupting-marker-rule",
+        ),
+        pytest.param(
+            "> A\n> 2. # B\n> ===\nlazy\n---",
+            False,
+            id="noninterrupting-marker-in-quote",
+        ),
+        pytest.param(
+            "- A\n  2. ```\n  ===\nlazy\n  <!-- note",
+            False,
+            id="noninterrupting-marker-fence",
+        ),
+        pytest.param(
+            "- A\n  01. B\n  ===\nlazy\n  <!-- note\n\n- | a |\n  | - |\nlazy\n  <!-- note",
+            None,
+            id="independent-table-and-order-rules",
+        ),
+        pytest.param(
+            "[info]: /about\n    <!-- note -->\n---",
+            None,
+            id="indented-comment-after-reference-then-rule",
+        ),
+        pytest.param(
+            "- A\n  *\n  ===\nlazy\n  <!-- note",
+            False,
+            id="noninterrupting-empty-bullet",
+        ),
+        pytest.param(
+            "- A\n  1.\n  ===\nlazy\n  <!-- note",
+            False,
+            id="noninterrupting-empty-number",
+        ),
+        pytest.param(
+            "- A\n  - B\n\n      C\nlazy\n  <!-- note",
+            True,
+            id="nested-prose-six-columns",
+        ),
+        pytest.param(
+            "- A\n  - B\n\n        C\nlazy\n  <!-- note",
+            False,
+            id="nested-indented-code-eight-columns",
+        ),
+        pytest.param(
+            "- A\n  - B\n    - C\n\n      D\nNext\n---",
+            True,
+            id="three-level-loose-list",
+        ),
+        pytest.param(
+            "> a\nlazy\n> ===\nmore\n---",
+            False,
+            id="quoted-heading-after-lazy",
+        ),
+        pytest.param(
+            "> a\n\nlazy\n> ===\nmore\n---",
+            True,
+            id="quoted-line-after-real-blank",
+        ),
+        pytest.param(
+            "plain\n> ===\nmore\n---",
+            True,
+            id="new-quote-with-underline-shaped-text",
+        ),
+        pytest.param(
+            "[a]: /x\\ y\n---",
+            False,
+            id="reference-backslash-space",
+        ),
+        pytest.param(
+            "[a]: /x\\\n---",
+            True,
+            id="reference-trailing-backslash",
+        ),
+        pytest.param(
+            "> [r]: /u\n> ===\nlazy\n---",
+            True,
+            id="reference-in-quote",
+        ),
     ),
 )
 def test_npm_checklist_rows_after_list_boundaries(
