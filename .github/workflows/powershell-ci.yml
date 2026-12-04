@@ -186,7 +186,16 @@ jobs:
       PESTER_TEST_ROOT: tests/
     strategy:
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # PRs and main retain macOS coverage. Other repositories keep the full matrix.
+        os: >-
+          ${{ fromJSON(
+          github.repository_id == '1132324336'
+          && github.event_name == 'push'
+          && github.ref_type == 'branch'
+          && github.ref != 'refs/heads/main'
+          && '["ubuntu-latest","windows-latest"]'
+          || '["ubuntu-latest","windows-latest","macos-latest"]'
+          ) }}
 
     steps:
       - name: Checkout repository
