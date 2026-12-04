@@ -3753,6 +3753,15 @@ def test_npm_checklist_does_not_count_a_row_hidden_by_document_markup(
             None,
             id="r21-micromark-label-counts-expanded-tab",
         ),
+        pytest.param("- [a\n<div>\n## Other", True, id="html-exits-wrapped-list-label"),
+        pytest.param("> [a\n<div>\n## Other", True, id="html-exits-wrapped-quote-label"),
+        pytest.param("[r]: /u\n<z\u00a0>\n## Other", None, id="custom-html-after-reference"),
+        pytest.param(
+            "[r]: /u\n<z\u00a0>\n## Other\n\n## Later",
+            False,
+            id="custom-html-after-reference-views-rejoin",
+        ),
+        pytest.param("[r]: /u\n<z\u00a0?>\n## Other", False, id="malformed-custom-html-is-text"),
     ),
 )
 def test_npm_checklist_rows_after_list_boundaries(
@@ -3802,6 +3811,37 @@ def test_npm_checklist_reference_title_html_hides_unseparated_task_row(tmp_path:
     plan = checklist.plan_checklist_change(tmp_path, item)
     assert plan.baseline == target.read_bytes() == baseline
     assert plan.expected == header + f"\n{item}\n".encode() + owner
+
+
+@pytest.mark.parametrize(
+    ("owner_text", "ambiguous"),
+    (
+        ("- [a\n<div>", False),
+        ("> [a\n<div>", False),
+        ("[r]: /u\n<z\u00a0>", True),
+    ),
+)
+def test_npm_checklist_html_after_reference_can_hide_adjacent_task(
+    tmp_path: Path, owner_text: str, ambiguous: bool
+) -> None:
+    checklist = importlib.import_module("first_adoption_checklist")
+    item = "- [ ] Example adoption follow-up\n  - Example evidence"
+    header = b"# Repository Initialization Checklist\n\n## Unresolved Settings\n"
+    suffix = f"\n{owner_text}\n{item}\n".encode()
+    baseline = header + suffix
+    target = tmp_path / "_TODO-repo-init.md"
+    target.write_bytes(baseline)
+
+    if ambiguous:
+        with pytest.raises(checklist.ChecklistStructureError, match="ambiguous"):
+            checklist.recorded_checklist_items(tmp_path, (item,))
+        with pytest.raises(checklist.ChecklistStructureError, match="ambiguous"):
+            checklist.plan_checklist_change(tmp_path, item)
+    else:
+        assert checklist.recorded_checklist_items(tmp_path, (item,)) == (False,)
+        plan = checklist.plan_checklist_change(tmp_path, item)
+        assert plan.expected == header + f"\n{item}\n".encode() + suffix
+    assert target.read_bytes() == baseline
 
 
 def test_npm_checklist_indented_code_followed_by_non_ascii_text(tmp_path: Path) -> None:

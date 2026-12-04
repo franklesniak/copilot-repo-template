@@ -79,6 +79,19 @@ _RAW_HTML_JS_SPACE_TAG = re.compile(
     r"(?P<opener></?[A-Za-z][A-Za-z0-9-]*)"
     rf"(?=[{re.escape(_JAVASCRIPT_WHITESPACE)}])"
 )
+# Markdown-it can start a type 7 block after a definition even when only
+# JavaScript whitespace separates the tag name and the rest of the tag.
+_JS_HTML_SPACE = rf"[{re.escape(_JAVASCRIPT_WHITESPACE)}]"
+_JS_HTML_VALUE = r"""(?:[^"'=<>`\x00-\x20]+|'[^']*'|"[^"]*")"""
+_JS_HTML_ATTRIBUTE = (
+    rf"{_JS_HTML_SPACE}+[A-Za-z_:][A-Za-z0-9:._-]*"
+    rf"(?:{_JS_HTML_SPACE}*={_JS_HTML_SPACE}*{_JS_HTML_VALUE})?"
+)
+_REFERENCE_CUSTOM_HTML = re.compile(
+    rf" {{0,3}}<(?:/[A-Za-z][A-Za-z0-9-]*{_JS_HTML_SPACE}*>"
+    rf"|[A-Za-z][A-Za-z0-9-]*(?:{_JS_HTML_ATTRIBUTE})*{_JS_HTML_SPACE}*/?>)"
+    rf"{_JS_HTML_SPACE}*"
+)
 _NEIGHBORING_SECTION = re.compile(r" {0,3}#{1,2}(?:[ \t]+|$)")
 _ATX_HEADING = re.compile(r" {0,3}#{1,6}(?:[ \t]+|$)")
 _SETEXT_UNDERLINE = re.compile(r" {0,3}(?:=+|-+)[ \t]*")
@@ -609,13 +622,13 @@ def _reference_definition(
         return None
     parts = [line]
     for current in range(index + 1, len(physical)):
-        raw, _ = _match_container_prefix(physical[current].expandtabs(4), owner)
+        raw, matched = _match_container_prefix(physical[current].expandtabs(4), owner)
         content = raw.strip(" \t")
         if not content or _reference_continuation_ends(
             physical,
             current,
             raw,
-            owner,
+            matched,
             html_spans,
             markdown_it_blocks=markdown_it_blocks,
             gfm_blocks=gfm_blocks,
@@ -1338,7 +1351,28 @@ def _visible_lines(
                 lines.append(None)
                 continue
             js_space_tag = _RAW_HTML_JS_SPACE_TAG.match(expanded)
-            if _RAW_HTML_BLOCK_START.match(expanded) or (
+            raw_html = _RAW_HTML_BLOCK_START.match(expanded)
+            if (
+                previous_reference
+                and not open_container
+                and js_space_tag
+                and not raw_html
+                and _REFERENCE_CUSTOM_HTML.fullmatch(expanded)
+                and not _reference_html_tag(expanded, markdown_it_blocks=True, gfm_blocks=False)
+                and not _reference_raw_tag(expanded, markdown_it_blocks=True, gfm_blocks=False)
+            ):
+                compare_block_views = True
+                if markdown_it_blocks:
+                    opaque_until = index
+                    while opaque_until + 1 < len(physical) and physical[opaque_until + 1].strip(
+                        " \t"
+                    ):
+                        opaque_until += 1
+                    paragraph_context = "closed"
+                    can_start_indented_code = True
+                    lines.append(None)
+                    continue
+            if raw_html or (
                 js_space_tag
                 and (
                     paragraph_context == "closed"
