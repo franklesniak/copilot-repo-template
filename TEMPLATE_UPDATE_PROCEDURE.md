@@ -945,7 +945,13 @@ Most markers in both families use AND-retention; a single-module marker requires
 
 The `instruction-enforcement-only` and `instruction-enforcement-reference-only` markers require both `agent-instructions` and `instruction-enforcement`. The former guards the local `validate-instruction-profile` hook inside the baseline-owned pre-commit configuration; the latter guards optional enforcement guidance in retained documents. The `copilot-setup-reference-only` marker requires `agent-instructions`, `agent-copilot` and `github-actions`. The `claude-review-command-reference-only` marker requires `agent-instructions`, `agent-claude` and `github-actions` and guards the command section in `docs/PR_REVIEW_PROMPTS.md`. All use AND-retention.
 
-Two marker families use OR-retention: `azure-devops-guide-reference-only` requires any of `azure-devops-platform`, `azure-pipelines`, or `azure-devops-collaboration`; `pip-dependencies-only` requires `baseline` or `python`. Each is retained when at least one named module is adopted and stripped only when all are excluded.
+The following marker families use OR-retention. Each stays when at least one of its named modules is adopted. Strip it when all of its named modules are excluded.
+
+- `azure-devops-guide-reference-only` requires `azure-devops-platform`, `azure-pipelines`, or `azure-devops-collaboration`.
+- `instruction-contract-schemas-reference-only` requires `instruction-enforcement` or `template-sync-support`.
+- `pip-dependencies-only` requires `baseline` or `python`.
+
+If an incoming protected document uses a newly registered marker, review and apply the matching template-sync helper update before running downstream validation on that document. Follow Step 9 for the helper and protected-document commits. For first adoption, run the matching reviewed materializer bundle. Selecting a newer source checkout, ref, or revision does not upgrade the installed materializer or its helpers.
 
 These inline blocks let a downstream repository keep the containing baseline or cross-module file while removing toolchain assumptions for a module it did not adopt. During Step 6, after path mapping decides whether the containing file itself is in scope, apply these rules:
 
