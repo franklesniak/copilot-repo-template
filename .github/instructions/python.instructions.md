@@ -7,13 +7,13 @@ description: "Python coding standards:  portability-first by default, modern-adv
 
 # Python Writing Style
 
-**Version:** 1.11.20261201.0
+**Version:** 1.11.20261203.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-01
+- **Last Updated:** 2026-12-03
 - **Scope:** Defines Python coding standards for all Python files in this repository, including modules, scripts, tests, and tooling. Covers style, structure, error handling, testing, and documentation requirements.
 - **Related:** [Repository Copilot Instructions](../copilot-instructions.md)
 
@@ -348,6 +348,8 @@ A flag that only validates or echoes its own parsed value, such as printing `mod
 A flag's advertised help or usage text **MUST** accurately describe the flag's actual runtime effect and **MUST NOT** imply a different command plan, output, side effect, validation scope, or exit behavior than the code implements. This applies however the help or usage text is produced: an `argparse` `help=` string, the equivalent in `click` or `typer`, generated command help, or any other usage text the program presents.
 
 When mutually exclusive modes, such as `--check` / `--fix` or planning versus writing modes, differ in user-facing meaning, that difference **MUST** be reachable in the runtime code path through output, side effects, exit code, or validation scope, whether produced immediately or through a command plan acted on later. Using `argparse`'s `add_mutually_exclusive_group()`, even when created with `required=True`, enforces only parse-time exclusivity and does not by itself satisfy this runtime-difference requirement. Mode-dependent guidance printed by the tool **SHOULD** reflect the active mode.
+
+When a command reports a result through a nonzero exit status, such as "files changed" or "decisions required", that status **MUST NOT** be a value that the command also uses for a usage error. By default, `argparse` exits with status 2 for a usage error, such as an unknown option, a mutually exclusive pair, or a value that the option type refuses. Choose another value for the result, or give the parser an `error()` override that preserves usage and error output and exits with the code of the command's other input errors. The help text **SHOULD** list each exit status, and tests **SHOULD** show that a usage error and each result status differ.
 
 Informational and diagnostic flags satisfy the observable-effect rule only when their documented effect is implemented. `--help` and `--version` are compliant when they print the requested information and exit. `--dry-run` is compliant when it reports the plan without performing the normal side effects. `--verbose` is compliant when it changes verbosity or diagnostics. Such a flag is non-compliant if it is parsed but does not produce its documented behavior.
 
