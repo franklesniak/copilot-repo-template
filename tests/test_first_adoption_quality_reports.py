@@ -13,6 +13,7 @@ import subprocess
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
@@ -1837,6 +1838,59 @@ def test_npm_dependency_evidence_preserves_counts_below_threshold(
     assert f"total {int(severity == 'low')}" in output
 
 
+@pytest.mark.parametrize(("severity", "exit_status"), (("moderate", 0), (None, 1)))
+def test_npm_audit_threshold_rejects_conflicting_exit_status(
+    tmp_path: Path, severity: str | None, exit_status: int
+) -> None:
+    """Keep captured counts and status visible while conflicting coverage stays unknown."""
+
+    _write_npm_evidence_fixture(
+        tmp_path, state="captured", exit_status=exit_status, report=_npm_audit_payload(severity)
+    )
+    output = _render_npm_dependency_evidence(
+        tmp_path, "--audit-evidence", "npm-evidence.json", "--checklist-preview"
+    )
+    assert f"npm audit exit status {exit_status}" in output
+    assert f"moderate {int(severity == 'moderate')}" in output
+    assert "disagrees with the findings at the configured threshold." in output
+    assert "Audit coverage remains unknown." in output
+    assert "Usable audit report for the recorded scope." not in output
+
+
+def test_npm_dependency_report_keeps_saved_evidence_when_lock_read_fails(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """A local input access failure preserves saved observations and their limits."""
+
+    _write_npm_evidence_fixture(
+        tmp_path, state="captured", exit_status=1, report=_npm_audit_payload("moderate")
+    )
+    _write_npm_advisory_fixture(tmp_path)
+    lock = tmp_path / "package-lock.json"
+    original = Path.read_bytes
+
+    def read_bytes(path: Path) -> bytes:
+        if path == lock.resolve():
+            raise PermissionError(13, "Permission denied")
+        return original(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    output = _render_npm_dependency_evidence(
+        tmp_path,
+        "--audit-evidence",
+        "npm-evidence.json",
+        "--advisory-evidence",
+        "advisory-evidence.json",
+        "--checklist-preview",
+    )
+    assert "Unable to read package-lock.json" in output
+    assert "reported findings" in output.lower()
+    assert "npm audit exit status 1" in output
+    assert "Separate" in output
+    assert "Current path applicability remains undetermined." in output
+    assert "Audit coverage remains unknown." in output
+
+
 @pytest.mark.parametrize("state", ("unavailable", "skipped"))
 def test_npm_dependency_evidence_preserves_unrun_state(tmp_path: Path, state: str) -> None:
     """Unrun captures keep their distinct state and unknown coverage."""
@@ -2163,6 +2217,7 @@ def test_npm_checklist_plan_binds_exact_item_and_preserves_surrounding_bytes(
         "baseline_sha256": hashlib.sha256(baseline).hexdigest(),
         "expected_sha256": hashlib.sha256(expected).hexdigest(),
         "mechanism": "first-adoption-checklist-insert",
+        "lock_inspected_on": datetime.now(UTC).date().isoformat(),
     }
     assert (tmp_path / "_TODO-repo-init.md").read_bytes() == baseline
     with pytest.raises(quality_reports.FirstAdoptionQualityError, match="identify one current"):
@@ -2510,6 +2565,82 @@ def test_npm_checklist_cli_preserves_decision_and_attempt(
     assert target.read_bytes() == applied
     assert (tmp_path / "attempt-receipt.json").read_text(encoding="utf-8") == saved_receipt
 
+    for kind, message in (
+        ("other decision", "apply to different changes"),
+        ("incomplete readback", "complete checklist observation"),
+        ("wrong observed effect", "observation and attempt disagree"),
+        ("inconsistent writer result", "writer status and result disagree"),
+    ):
+        copied = json.loads(saved_receipt)
+        if kind == "other decision":
+            copied["owner_decision"]["scope"]["item_sha256"] = "0" * 64
+        elif kind == "incomplete readback":
+            copied["readbacks"][0].pop("observed_at")
+        elif kind == "wrong observed effect":
+            copied["readbacks"][0]["effect"] = "unchanged"
+        else:
+            copied["attempt"]["writer_return"] = None
+        _write_text(tmp_path, "attempt-receipt.json", json.dumps(copied))
+        with pytest.raises(quality_reports.FirstAdoptionQualityError, match=message):
+            _render_npm_dependency_evidence(
+                tmp_path, "--reconcile-checklist-attempt", "attempt-receipt.json"
+            )
+        assert target.read_bytes() == applied
+
+
+def test_npm_checklist_reuses_preview_date_across_plan_and_approval(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """A delayed owner can approve the same evidence-bound item on later UTC days."""
+
+    class FixtureClock:
+        now_on = datetime(2026, 12, 4, tzinfo=UTC)
+
+        @classmethod
+        def now(cls, _timezone: object) -> datetime:
+            return cls.now_on
+
+    monkeypatch.setattr(quality_reports, "datetime", FixtureClock)
+    checklist = tmp_path / "_TODO-repo-init.md"
+    initial = b"# Repository Initialization Checklist\n\n## Unresolved Settings\n"
+    checklist.write_bytes(initial)
+    _write_npm_evidence_fixture(
+        tmp_path, state="captured", exit_status=0, report=_npm_audit_payload(None)
+    )
+    evidence = ["--audit-evidence", "npm-evidence.json"]
+    preview = _render_npm_dependency_evidence(tmp_path, *evidence, "--checklist-preview")
+    assert "Checklist lock inspection date 2026-12-04" in preview
+    item_sha = re.search(r"Item SHA-256 `([0-9a-f]{64})`", preview)
+    assert item_sha is not None
+
+    FixtureClock.now_on = datetime(2026, 12, 5, tzinfo=UTC)
+    plan = _render_npm_dependency_evidence(
+        tmp_path,
+        *evidence,
+        "--plan-checklist-item",
+        item_sha[1],
+        "--lock-inspected-on",
+        "2026-12-04",
+    )
+    scope = json.loads(plan.split("Checklist change scope\n", maxsplit=1)[1])
+    assert scope["lock_inspected_on"] == "2026-12-04"
+    decision = {
+        "decision": "approved",
+        "owner": "fixture-owner",
+        "decided_on": "2026-12-06",
+        "reference": "Fixture owner's exact scoped approval",
+        "scope": scope,
+    }
+    _write_text(tmp_path, "owner-decision.json", json.dumps(decision))
+    assert checklist.read_bytes() == initial
+    FixtureClock.now_on = datetime(2026, 12, 6, tzinfo=UTC)
+    written = _render_npm_dependency_evidence(
+        tmp_path, *evidence, "--apply-checklist-decision", "owner-decision.json"
+    )
+    receipt = json.loads(written.split("Checklist attempt receipt\n", maxsplit=1)[1])
+    assert receipt["readbacks"][0]["effect"] == "complete"
+    assert b"Local lockfile inspected 2026-12-04" in checklist.read_bytes()
+
 
 @pytest.mark.parametrize(
     ("checklist_state", "expected_count"),
@@ -2521,6 +2652,8 @@ def test_npm_checklist_cli_preserves_decision_and_attempt(
         ("checked", 1),
         ("wrong-lock", 1),
         ("fenced", 0),
+        ("indented-heading", 1),
+        ("setext-heading", 1),
     ),
 )
 def test_npm_checklist_reports_only_matching_actual_followups(
@@ -2559,6 +2692,10 @@ def test_npm_checklist_reports_only_matching_actual_followups(
         )
     elif checklist_state == "fenced":
         actual_rows = ["```markdown\n" + "\n\n".join(actual_rows) + "\n```"]
+    elif checklist_state == "indented-heading":
+        actual_rows[1] = "   ## Resolution Evidence\n\n" + deprecation
+    elif checklist_state == "setext-heading":
+        actual_rows[1] = "Resolution Evidence\n-------------------\n\n" + deprecation
 
     actual_rows.append(coverage)
     target = tmp_path / "_TODO-repo-init.md"

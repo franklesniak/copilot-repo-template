@@ -12,7 +12,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Literal, cast
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from first_adoption_state import DEFAULT_ADOPTION_TODO_PATH
 from template_sync_materialization_helpers import (
@@ -28,9 +28,10 @@ from template_sync_materialization_helpers import (
 
 CHECKLIST_CHANGE_MECHANISM = "first-adoption-checklist-insert"
 CHECKLIST_TITLE = "# Repository Initialization Checklist"
-UNRESOLVED_HEADING = "## Unresolved Settings"
 _HTML_COMMENT = re.compile(r"<!--[\s\S]*?(?:-->|\Z)")
-_NEIGHBORING_SECTION = re.compile(r"#{1,2}(?:[ \t]+|$)")
+_NEIGHBORING_SECTION = re.compile(r" {0,3}#{1,2}(?:[ \t]+|$)")
+_SETEXT_UNDERLINE = re.compile(r" {0,3}(?:=+|-+)[ \t]*")
+_UNRESOLVED_ATX = re.compile(r" {0,3}##[ \t]+Unresolved Settings(?:[ \t]+#+)?[ \t]*")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _DEPRECATION_LINE = re.compile(
     r"  - Local lockfile inspected (?P<observed>[0-9]{4}-[0-9]{2}-[0-9]{2}) \(UTC\)\."
@@ -38,6 +39,7 @@ _DEPRECATION_LINE = re.compile(
 )
 WriterStatus = Literal["not_authorized", "already_present", "stale", "returned", "raised"]
 OwnerDecision = Literal["approved", "declined", "deferred"]
+ReadbackEffect = Literal["unknown", "unchanged", "different", "complete", "preexisting"]
 
 
 @dataclass(frozen=True)
@@ -50,6 +52,7 @@ class ChecklistChangeScope:
     baseline_sha256: str
     expected_sha256: str
     mechanism: str
+    lock_inspected_on: str
 
 
 @dataclass(frozen=True)
@@ -79,7 +82,7 @@ class ChecklistReadback:
 
     attempt_id: str
     observed_at: str
-    effect: Literal["unknown", "unchanged", "different", "complete", "preexisting"]
+    effect: ReadbackEffect
     observed_sha256: str | None = None
     read_error: str | None = None
 
@@ -109,6 +112,7 @@ def _decode_scope(raw: object, repo_root: Path) -> ChecklistChangeScope:
         scope.repository_root != str(repo_root.resolve())
         or scope.destination != DEFAULT_ADOPTION_TODO_PATH
         or scope.mechanism != CHECKLIST_CHANGE_MECHANISM
+        or parse_checklist_date(scope.lock_inspected_on) is None
         or any(
             _SHA256.fullmatch(value) is None
             for value in (scope.item_sha256, scope.baseline_sha256, scope.expected_sha256)
@@ -116,6 +120,19 @@ def _decode_scope(raw: object, repo_root: Path) -> ChecklistChangeScope:
     ):
         raise TemplateSyncMaterializationError("The record does not identify this checklist scope.")
     return scope
+
+
+def parse_checklist_date(value: object) -> date | None:
+    """Parse an exact calendar date from a stored record or CLI input."""
+
+    if isinstance(value, str):
+        try:
+            parsed = date.fromisoformat(value)
+            if parsed.isoformat() == value:
+                return parsed
+        except ValueError:
+            pass
+    return None
 
 
 def decode_checklist_decision(raw: object, repo_root: Path) -> ChecklistOwnerDecision:
@@ -142,11 +159,7 @@ def decode_checklist_decision(raw: object, repo_root: Path) -> ChecklistOwnerDec
         or not isinstance(decided_on, str)
     ):
         raise TemplateSyncMaterializationError("The checklist decision requires attribution.")
-    try:
-        valid_date = date.fromisoformat(decided_on).isoformat() == decided_on
-    except ValueError:
-        valid_date = False
-    if not valid_date:
+    if parse_checklist_date(decided_on) is None:
         raise TemplateSyncMaterializationError("The checklist decision requires an ISO date.")
     return ChecklistOwnerDecision(
         cast(OwnerDecision, decision),
@@ -171,22 +184,70 @@ def decode_checklist_attempt(raw: object, repo_root: Path) -> ChecklistWriteAtte
     writer_error = raw["writer_error"]
     if (
         not isinstance(attempt_id, str)
-        or not attempt_id
-        or not isinstance(observed_at, str)
-        or not observed_at
+        or not _is_attempt_id(attempt_id)
+        or not _is_observed_at(observed_at)
         or writer_status not in ("not_authorized", "already_present", "stale", "returned", "raised")
         or (writer_return is not None and not isinstance(writer_return, str))
         or (writer_error is not None and not isinstance(writer_error, str))
     ):
         raise TemplateSyncMaterializationError("The checklist attempt receipt is invalid.")
+    scope = _decode_scope(raw["scope"], repo_root)
+    if (
+        (writer_status == "returned") != (writer_return is not None)
+        or (writer_status == "raised" and writer_error is None)
+        or (writer_error is not None and writer_status not in ("raised", "stale"))
+        or (writer_status == "already_present" and scope.baseline_sha256 != scope.expected_sha256)
+    ):
+        raise TemplateSyncMaterializationError("The saved writer status and result disagree.")
     return ChecklistWriteAttempt(
         attempt_id,
-        _decode_scope(raw["scope"], repo_root),
-        observed_at,
+        scope,
+        cast(str, observed_at),
         cast(WriterStatus, writer_status),
         writer_return,
         writer_error,
     )
+
+
+def _is_attempt_id(value: str) -> bool:
+    try:
+        return str(UUID(value)) == value
+    except ValueError:
+        return False
+
+
+def _is_observed_at(value: object) -> bool:
+    if isinstance(value, str):
+        try:
+            return datetime.fromisoformat(value).tzinfo is not None
+        except ValueError:
+            pass
+    return False
+
+
+def validate_checklist_readback(raw: object, attempt: ChecklistWriteAttempt) -> None:
+    """Reject a saved observation that disagrees with the exact attempt."""
+
+    if not isinstance(raw, dict) or raw.keys() != {
+        field.name for field in fields(ChecklistReadback)
+    }:
+        raise TemplateSyncMaterializationError("Expected a complete checklist observation.")
+    digest = raw["observed_sha256"]
+    effect = raw["effect"]
+    error = raw["read_error"]
+    if (
+        raw["attempt_id"] != attempt.attempt_id
+        or not _is_observed_at(raw["observed_at"])
+        or (error is not None and not isinstance(error, str))
+        or (
+            digest is not None
+            and (not isinstance(digest, str) or _SHA256.fullmatch(digest) is None)
+        )
+        or effect != _observed_effect(attempt, digest)
+        or (effect != "unknown" and error is not None)
+        or (attempt.writer_status == "not_authorized" and digest is not None)
+    ):
+        raise TemplateSyncMaterializationError("Checklist observation and attempt disagree.")
 
 
 def _visible_lines(text: str) -> tuple[str | None, ...]:
@@ -223,7 +284,7 @@ def _unresolved_section(
     headings = [
         index
         for index, body in enumerate(visible)
-        if body is not None and body.rstrip(" \t") == UNRESOLVED_HEADING
+        if body is not None and _UNRESOLVED_ATX.fullmatch(body)
     ]
     if len(headings) != 1:
         raise TemplateSyncMaterializationError(
@@ -234,11 +295,27 @@ def _unresolved_section(
         (
             index
             for index in range(heading + 1, len(lines))
-            if (body := visible[index]) is not None and _NEIGHBORING_SECTION.match(body)
+            if _starts_neighboring_section(visible, index)
         ),
         len(lines),
     )
     return lines, visible, heading, section_end
+
+
+def _starts_neighboring_section(visible: tuple[str | None, ...], index: int) -> bool:
+    """Recognize live level-one and level-two Markdown headings."""
+
+    line = visible[index]
+    if line is None or not line.strip():
+        return False
+    if _NEIGHBORING_SECTION.match(line):
+        return True
+    if line.startswith(("    ", "\t")) or re.match(
+        r" {0,3}(?:[#><]|[-+*][ \t]|[0-9]{1,9}[.)][ \t])", line
+    ):
+        return False
+    next_line = visible[index + 1] if index + 1 < len(visible) else None
+    return next_line is not None and _SETEXT_UNDERLINE.fullmatch(next_line) is not None
 
 
 def _task_rows(visible: tuple[str | None, ...], heading: int, end: int) -> dict[str, list[int]]:
@@ -343,7 +420,9 @@ def _expected_checklist_bytes(baseline: bytes, item_lines: list[str]) -> bytes:
     return baseline[:offset] + insertion + suffix
 
 
-def plan_checklist_change(repo_root: Path, rendered_item: str) -> ChecklistChange:
+def plan_checklist_change(
+    repo_root: Path, rendered_item: str, *, lock_inspected_on: date | None = None
+) -> ChecklistChange:
     """Read the existing checklist and plan one exact insertion without writing."""
 
     item_lines = rendered_item.split("\n")
@@ -363,6 +442,7 @@ def plan_checklist_change(repo_root: Path, rendered_item: str) -> ChecklistChang
         baseline_sha256=hashlib.sha256(target.bytes_content).hexdigest(),
         expected_sha256=hashlib.sha256(expected).hexdigest(),
         mechanism=CHECKLIST_CHANGE_MECHANISM,
+        lock_inspected_on=(lock_inspected_on or datetime.now(UTC).date()).isoformat(),
     )
     return ChecklistChange(scope=scope, baseline=target.bytes_content, expected=expected)
 
@@ -465,12 +545,15 @@ def reconcile_checklist_write(attempt: ChecklistWriteAttempt) -> ChecklistReadba
         detail = os_error_summary(error) if isinstance(error, OSError) else str(error)
         return ChecklistReadback(attempt.attempt_id, when, "unknown", read_error=detail)
     digest = hashlib.sha256(current).hexdigest()
+    return ChecklistReadback(attempt.attempt_id, when, _observed_effect(attempt, digest), digest)
+
+
+def _observed_effect(attempt: ChecklistWriteAttempt, digest: str | None) -> ReadbackEffect:
+    """Classify the observed bytes against the original baseline and intended change."""
+
+    if digest is None or attempt.writer_status == "not_authorized":
+        return "unknown"
     scope = attempt.scope
-    effect: Literal["unchanged", "different", "complete", "preexisting"]
     if digest == scope.baseline_sha256:
-        effect = "preexisting" if digest == scope.expected_sha256 else "unchanged"
-    elif digest == scope.expected_sha256:
-        effect = "complete"
-    else:
-        effect = "different"
-    return ChecklistReadback(attempt.attempt_id, when, effect, digest)
+        return "preexisting" if digest == scope.expected_sha256 else "unchanged"
+    return "complete" if digest == scope.expected_sha256 else "different"
