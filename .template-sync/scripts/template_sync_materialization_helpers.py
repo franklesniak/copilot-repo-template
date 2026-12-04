@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import fnmatch
+import ntpath
 import os
 import re
 import subprocess
@@ -1766,6 +1767,12 @@ def resolve_safe_repository_target_path(
     if is_directory:
         raise RepositoryPathError(
             f"{field_name} must reference a file, not a directory: {raw_path}"
+        )
+    if os.name == "nt" and any(
+        ":" in component or ntpath.isreserved(component) for component in normalized_path.split("/")
+    ):
+        raise RepositoryPathError(
+            f"{field_name} must not contain Windows-reserved path components: {raw_path!r}"
         )
     if path_has_symlink_component(repo_root, normalized_path):
         raise RepositoryPathError(f"{field_name} must not traverse a symlink: {raw_path}")
