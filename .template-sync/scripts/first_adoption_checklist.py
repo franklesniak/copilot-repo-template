@@ -604,6 +604,9 @@ def _uncertain_ordered_block_end(
     raise ChecklistStructureError(_AMBIGUOUS_ORDERED_BOUNDARY)
 
 
+_TableHeader = tuple[tuple[int, int], int, bool]
+
+
 def _visible_lines(
     text: str, *, markdown_it_blocks: bool = False, tables: bool = False, gfm_blocks: bool = False
 ) -> tuple[tuple[str | None, ...], set[int], set[int], bool]:
@@ -630,7 +633,8 @@ def _visible_lines(
     uncertain_ordered_indent = 0
     opaque_until = -1
     # Owner, column count, and whether Markdown-it can recognize the header.
-    possible_table_header: tuple[tuple[int, int], int, bool] | None = None
+    possible_table_header: _TableHeader | None = None
+    reference_header: tuple[int, _ParagraphOwner, _TableHeader] | None = None
     active_table: tuple[int, int] | None = None
     physical = tuple(line_body(raw) for raw in markdown_lines(text))
     first_target = len(physical)
@@ -653,6 +657,10 @@ def _visible_lines(
         prior_paragraph = paragraph_context
         previous_reference, after_reference = after_reference, False
         container_line, matched_container = _match_container_prefix(expanded, open_container)
+        if reference_header is not None and index == reference_header[0] + 1:
+            if matched_container == reference_header[1]:
+                previous_table_header = reference_header[2]
+            reference_header = None
         same_owner = matched_container == open_container
         same_leaf = (
             bool(open_container)
@@ -786,6 +794,28 @@ def _visible_lines(
                         open_container = reference_owner
                         if reference_owner and reference_owner[0][0] == "list":
                             list_indent = reference_owner[0][1]
+                        # The final physical row of a definition can instead be the
+                        # header of a table that begins at the next owned delimiter.
+                        end_line = physical[reference_end].expandtabs(4)
+                        header = reference_line
+                        if reference_end != index:
+                            header, _ = _match_container_prefix(end_line, reference_owner)
+                        indented_header = header.startswith("    ")
+                        if not indented_header or not markdown_it_blocks:
+                            quote_count, _ = consume_blockquote_prefix(
+                                end_line, allow_arbitrary_indent=False
+                            )
+                            has_pipe = "|" in header
+                            columns = len(_table_cells(header)) if has_pipe else 1
+                            reference_header = (
+                                reference_end,
+                                reference_owner,
+                                (
+                                    (list_indent, quote_count),
+                                    columns,
+                                    has_pipe and not indented_header,
+                                ),
+                            )
                         paragraph_context = (
                             "closed" if reference_owner and markdown_it_blocks else "uncertain"
                         )
@@ -1038,7 +1068,7 @@ def _visible_lines(
             and _continues_table_row(leaf)
         )
         can_start_indented_code = (
-            not leaf.strip()
+            not leaf.strip(" \t")
             or _ATX_HEADING.match(leaf) is not None
             or explicit_item_boundary
             or (
@@ -1128,15 +1158,19 @@ def _visible_lines(
             document_paragraph = (
                 index if previous_document_paragraph is None else previous_document_paragraph
             )
+        indented_header = leaf.startswith("    ")
         if (
             paragraph_context in ("document", "container")
             and not begins_table
-            and not leaf.startswith("    ")
-            and leaf.strip()
+            and leaf.strip(" \t")
+            and (
+                not indented_header
+                or (not markdown_it_blocks and (prior_paragraph == "document" or same_leaf))
+            )
         ):
             has_pipe = "|" in leaf
             columns = len(_table_cells(leaf)) if has_pipe else 1
-            possible_table_header = owner, columns, has_pipe
+            possible_table_header = owner, columns, has_pipe and not indented_header
         lines.append(body)
     return tuple(lines), targets, document_sections, compare_block_views
 

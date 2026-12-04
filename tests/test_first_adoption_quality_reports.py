@@ -3432,6 +3432,151 @@ def test_npm_checklist_does_not_count_a_row_hidden_by_document_markup(
             False,
             id="r16-unpiped-prefix-pipe-consensus",
         ),
+        pytest.param(
+            "[r]: /u\n:-\n===",
+            None,
+            id="r17-reference-plain-header",
+        ),
+        pytest.param(
+            "[a|b]: /u\n:-|-\n===",
+            None,
+            id="r17-reference-piped-header",
+        ),
+        pytest.param(
+            "[a\\|b]: /u\n:-|-\n===",
+            False,
+            id="r17-reference-escaped-pipe",
+        ),
+        pytest.param(
+            "[r]:\n/u\n:-\n===",
+            None,
+            id="r17-reference-destination-line",
+        ),
+        pytest.param(
+            '[r]: /u\n"Title"\n:-\n===',
+            None,
+            id="r17-reference-title-line",
+        ),
+        pytest.param(
+            "[r]:\n/a|b\n:-|-\n===",
+            None,
+            id="r17-reference-piped-destination-line",
+        ),
+        pytest.param(
+            '[r]: /u\n"Head | value"\n:-|-\n===',
+            None,
+            id="r17-reference-piped-title-line",
+        ),
+        pytest.param(
+            '[a|b]: /u\n"Title"\n:-|-\n===',
+            False,
+            id="r17-reference-last-line-width-mismatch",
+        ),
+        pytest.param(
+            '[r]: /u\n"plain\nHead | value"\n:-|-\n===',
+            None,
+            id="r17-reference-multiline-title-last-row",
+        ),
+        pytest.param(
+            "[r]: /u\n\n:-\n===",
+            False,
+            id="r17-reference-before-blank-delimiter",
+        ),
+        pytest.param(
+            "[r]: /u\n: -\n===",
+            False,
+            id="r17-reference-before-malformed-delimiter",
+        ),
+        pytest.param(
+            "[r]: /u\n:-\n===\n\n## Other",
+            False,
+            id="r17-reference-plain-consensus",
+        ),
+        pytest.param(
+            "- [r]: /u\n  :-\n  ===\nlazy\n---",
+            False,
+            id="r17-reference-contained",
+        ),
+        pytest.param(
+            "> [r]: /u\n> :-\n> ===\nlazy\n---",
+            False,
+            id="r17-reference-quoted",
+        ),
+        pytest.param(
+            "text\n    Topic\n:-\n===",
+            None,
+            id="r17-continued-header",
+        ),
+        pytest.param(
+            "text\n    | Topic |\n| - |\n===",
+            None,
+            id="r17-continued-piped-header",
+        ),
+        pytest.param(
+            "text\n\tTopic\n:-\n===",
+            None,
+            id="r17-tab-continuation",
+        ),
+        pytest.param(
+            "text\n\n    Topic\n:-\n===",
+            False,
+            id="r17-true-indented-code",
+        ),
+        pytest.param(
+            "text\n    Topic\n\n:-\n===",
+            False,
+            id="r17-blank-before-delimiter",
+        ),
+        pytest.param(
+            "text\n    Topic\n:-\n===\n\n## Other",
+            False,
+            id="r17-continued-header-consensus",
+        ),
+        pytest.param(
+            "- text\n      Topic\n  :-\n  ===\nlazy\n---",
+            False,
+            id="r17-owned-header-continuation",
+        ),
+        pytest.param(
+            "Topic\n\u00a0\n===",
+            False,
+            id="r17-nbsp",
+        ),
+        pytest.param(
+            "Topic\n\f\n===",
+            False,
+            id="r17-form-feed",
+        ),
+        pytest.param(
+            "Topic\n\u000b\n===",
+            False,
+            id="r17-vertical-tab",
+        ),
+        pytest.param(
+            "Topic\n\u0085\n===",
+            False,
+            id="r17-next-line-space",
+        ),
+        pytest.param(
+            "Topic\n\u2003\n===",
+            False,
+            id="r17-em-space",
+        ),
+        pytest.param(
+            "Topic\n\u2028\n===",
+            False,
+            id="r17-unicode-line-separator",
+        ),
+        pytest.param(
+            "Topic\n \n===",
+            True,
+            id="r17-ascii-space",
+        ),
+        pytest.param(
+            "Topic\n\t\n===",
+            True,
+            id="r17-ascii-tab",
+        ),
     ),
 )
 def test_npm_checklist_rows_after_list_boundaries(
