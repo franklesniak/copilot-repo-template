@@ -841,11 +841,18 @@ def _reference_block(
         if index == len(physical):
             return None
         raw, matched = _match_container_prefix(physical[index].expandtabs(4), owner)
-        # Markdown-it can read an owned setext-like row as a destination. A lazy row
-        # cannot underline a heading in the container it no longer explicitly marks.
-        literal_destination = (
-            markdown_it_blocks or matched != owner
-        ) and _SETEXT_LIKE_CONTINUATION.fullmatch(raw) is not None
+        rest = raw.strip(" \t")
+        setext_like = _SETEXT_LIKE_CONTINUATION.fullmatch(rest) is not None
+        indented = raw.startswith("    ")
+        if (
+            indented
+            and markdown_it_blocks
+            and any(kind == "list" for kind, _ in owner[len(matched) :])
+        ):
+            # The missing list margin can leave a block terminator active.
+            indented = setext_like or rest == "-"
+        # An explicitly owned underline competes with a destination in CommonMark.
+        literal_destination = indented or (setext_like and (markdown_it_blocks or matched != owner))
         if not literal_destination and _reference_continuation_ends(
             physical,
             index,
@@ -856,7 +863,6 @@ def _reference_block(
             gfm_blocks=gfm_blocks,
         ):
             return None
-        rest = raw.strip(" \t")
         if not literal_destination and _starts_list_boundary(rest) and not rest.startswith("<"):
             return None
     destination = (_GFM_REFERENCE_DESTINATION if gfm_blocks else _REFERENCE_DESTINATION).match(rest)

@@ -3835,29 +3835,77 @@ def test_npm_checklist_rows_after_list_boundaries(
         ("> ", "> ", (("quote", 1),)),
         ("- ", "  ", (("list", 2),)),
         ("> ", "", (("quote", 1),)),
-        ("- ", "", (("list", 2),)),
+        ("10.    ", "", (("list", 7),)),
     ],
     ids=["document", "owned-quote", "owned-list", "lazy-quote", "lazy-list"],
 )
-@pytest.mark.parametrize("destination", ["===", "--", "---", "-"])
+@pytest.mark.parametrize("destination", ["===", "--", "---", "-", "#"])
+@pytest.mark.parametrize("columns", [3, 4])
 def test_next_line_reference_preserves_literal_destinations_and_block_boundaries(
     prefix: str,
     continuation_prefix: str,
     owner: tuple[tuple[str, int], ...],
     destination: str,
+    columns: int,
 ) -> None:
-    """Resolve ordinary reference destinations under each modeled block grammar."""
+    """Resolve ordinary reference destinations without trimming their block context."""
     checklist = importlib.import_module("first_adoption_checklist")
-    physical = (prefix + "[map]:", continuation_prefix + destination)
+    physical = (prefix + "[map]:", continuation_prefix + " " * columns + destination)
     lazy = bool(prefix and not continuation_prefix)
     for markdown_it, gfm in [(False, False), (True, False), (False, True)]:
-        expected = (1, "all") if destination in ("===", "--") and (lazy or markdown_it) else None
+        if columns == 3:
+            is_destination = destination in ("===", "--") and (lazy or markdown_it)
+        else:
+            is_destination = not (
+                markdown_it and prefix == "10.    " and destination in ("---", "#")
+            )
+        expected = (1, "all") if is_destination else None
         assert (
             checklist._reference_block(
                 physical, 0, "[map]:", owner, {}, markdown_it_blocks=markdown_it, gfm_blocks=gfm
             )
             == expected
         )
+
+
+@pytest.mark.parametrize("prefix", ["> ", "- "], ids=["quote", "list"])
+def test_lazy_reference_leaves_a_later_document_heading(prefix: str) -> None:
+    """A plain lazy reference destination is opaque in both source views."""
+    checklist = importlib.import_module("first_adoption_checklist")
+    document = f"{prefix}[map]:\n===\n\n## Garden path\n"
+    for markdown_it, gfm in [(False, False), (True, False), (False, True)]:
+        visible, _, sections, _ = checklist._visible_lines(
+            document, markdown_it_blocks=markdown_it, gfm_blocks=gfm
+        )
+        assert visible[:2] == (None, None)
+        assert sections == {3}
+
+
+def test_opaque_example_span_releases_previous_list_owner(monkeypatch: Any) -> None:
+    """Observe ownership at the separator after an opaque example block."""
+    checklist = importlib.import_module("first_adoption_checklist")
+    # Treat the plain example element as recognized by the alternate view.
+    # This keeps the test focused on parser state after the opaque span.
+    ordinary_html = checklist._RAW_HTML_BLOCK_START
+    example_tag = '<garden-card data-name="orchard">'
+    matcher = re.compile(r"(?!<garden-card )" + ordinary_html.pattern)
+    monkeypatch.setattr(checklist, "_RAW_HTML_BLOCK_START", matcher)
+    match_prefix = checklist._match_container_prefix
+    separator_owners: list[tuple[tuple[str, int], ...]] = []
+
+    def observe(line: str, owner: tuple[tuple[str, int], ...], **kwargs: Any) -> Any:
+        if line == "    ":
+            separator_owners.append(owner)
+        return match_prefix(line, owner, **kwargs)
+
+    monkeypatch.setattr(checklist, "_match_container_prefix", observe)
+    document = f"- [map]:\n/maps\n{example_tag}\nGarden notes.\n\t\n## A path\n"
+    visible, _, sections, compare = checklist._visible_lines(document, markdown_it_blocks=True)
+
+    assert compare
+    assert visible[2:4] == (None, None)
+    assert separator_owners == [()]
+    assert sections == {5}
 
 
 @pytest.mark.parametrize("underline", ["===", "--"])
