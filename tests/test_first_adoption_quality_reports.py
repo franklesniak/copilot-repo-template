@@ -3675,6 +3675,37 @@ def test_npm_checklist_does_not_count_a_row_hidden_by_document_markup(
         ),
         pytest.param('[r]: /u\v"title"\n---', None, id="r19-gfm-vertical-tab-destination"),
         pytest.param('[r]: /u\f"title"\n---', None, id="r19-gfm-form-feed-destination"),
+        pytest.param('[r]: /u\n"a\n<div>\nb"\n## Other', True, id="r20-title-block-tag"),
+        pytest.param('[r]: /u\n"a\n</DIV>\nb"\n## Other', True, id="r20-title-end-tag"),
+        pytest.param('[r]: /u\n"a\n<divx>\nb"\n## Other', False, id="r20-title-tag-prefix"),
+        pytest.param('[r]: /u\n"a\n    <div>\nb"\n## Other', False, id="r20-title-indented-tag"),
+        pytest.param('[r]: /u\n"a\n<search>\nb"\n## Other', None, id="r20-gfm-search-tag"),
+        pytest.param('[r]: /u\n"a\n<div\v>\nb"\n## Other', None, id="r20-tag-vertical-tab"),
+        pytest.param('[r]: /u\n"a\n<div\u00a0>\nb"\n## Other', None, id="r20-tag-nbsp"),
+        pytest.param('[r]: /u\n"a\n<!x>\nb"\n===', None, id="r20-title-lower-declaration"),
+        pytest.param(
+            '[r]: /u\n"a\n<!x>\nb"\n===\n\n## Other',
+            False,
+            id="r20-title-later-section",
+        ),
+        pytest.param("[r]:\n<z>\n---", True, id="r20-angle-destination-type-seven"),
+        pytest.param("[a\nb]: /u\n---", True, id="r20-wrapped-label"),
+        pytest.param("[a\\]\nb]: /u\n---", True, id="r20-wrapped-escaped-label"),
+        pytest.param("[a\\\nb]: /u\n---", True, id="r20-wrapped-after-backslash"),
+        pytest.param("[a\n\nb]: /u\n---", False, id="r20-blank-breaks-label"),
+        pytest.param("[a\n## Other\nb]: /u\n---", False, id="r20-heading-breaks-label"),
+        pytest.param("[\u00a0\n\u00a0]: /u\n---", None, id="r20-wrapped-nbsp-label"),
+        pytest.param("> [a\nb]: /u\nlazy\n---", None, id="r20-wrapped-lazy-quote-label"),
+        pytest.param(
+            "[" + "a" * 998 + "\nb]: /u\n---",
+            True,
+            id="r20-label-limit-excludes-line-feed",
+        ),
+        pytest.param(
+            "[" + "a" * 998 + "\nbc]: /u\n---",
+            None,
+            id="r20-label-limit-renderer-disagreement",
+        ),
     ),
 )
 def test_npm_checklist_rows_after_list_boundaries(
@@ -3709,6 +3740,21 @@ def test_npm_checklist_rows_after_list_boundaries(
         assert checklist.recorded_checklist_items(tmp_path, (item,)) == (True,)
         assert checklist.plan_checklist_change(tmp_path, item).expected == change.expected
         assert target.read_bytes() == change.expected
+
+
+def test_npm_checklist_reference_title_html_hides_unseparated_task_row(tmp_path: Path) -> None:
+    checklist = importlib.import_module("first_adoption_checklist")
+    item = "- [ ] Example adoption follow-up\n  - Example evidence"
+    header = b"# Repository Initialization Checklist\n\n## Unresolved Settings\n"
+    owner = f'\n[r]: /u\n"a\n<div>\nb"\n{item}\n'.encode()
+    baseline = header + owner
+    target = tmp_path / "_TODO-repo-init.md"
+    target.write_bytes(baseline)
+
+    assert checklist.recorded_checklist_items(tmp_path, (item,)) == (False,)
+    plan = checklist.plan_checklist_change(tmp_path, item)
+    assert plan.baseline == target.read_bytes() == baseline
+    assert plan.expected == header + f"\n{item}\n".encode() + owner
 
 
 def test_npm_checklist_indented_code_followed_by_non_ascii_text(tmp_path: Path) -> None:

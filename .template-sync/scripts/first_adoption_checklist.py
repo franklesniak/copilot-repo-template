@@ -43,7 +43,20 @@ _RAW_HTML_BLOCK_START = re.compile(
 )
 _BARE_LIST_MARKER = re.compile(r" {0,3}(?:[-+*]|[0-9]{1,9}[.)]) *")
 _THEMATIC_BREAK = re.compile(r" {0,3}([-*_])(?: *\1){2,} *")
-_REFERENCE_DEFINITION = re.compile(r" {0,3}\[(?P<label>(?:\\.|[^\[\]\\\n])+)\]:")
+_REFERENCE_LABEL_PART = r"(?:\\[^\n]|\\(?=\n)|[^\[\]\\])"
+_REFERENCE_DEFINITION = re.compile(rf" {{0,3}}\[(?P<label>{_REFERENCE_LABEL_PART}+)\]:")
+_OPEN_REFERENCE_LABEL = re.compile(rf" {{0,3}}\[{_REFERENCE_LABEL_PART}*\\?")
+_REFERENCE_LABEL_CONTINUATION = re.compile(rf"{_REFERENCE_LABEL_PART}*\\?")
+_REFERENCE_LABEL_END = re.compile(rf"{_REFERENCE_LABEL_PART}*\]:")
+_REFERENCE_HTML_TAG = re.compile(
+    r" {0,3}</?(address|article|aside|base|basefont|blockquote|body|caption|center|col|"
+    r"colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|"
+    r"frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|"
+    r"ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|"
+    r"tr|track|ul)(?![A-Za-z0-9-])",
+    re.IGNORECASE | re.ASCII,
+)
+_REFERENCE_LOWER_DECLARATION = re.compile(r" {0,3}<![a-z]")
 _REFERENCE_ANGLE_DESTINATION = r"<(?:\\[<>\\]|\\(?![<>\\])|[^<>\\])*>"
 _REFERENCE_DESTINATION = re.compile(_REFERENCE_ANGLE_DESTINATION + r"|(?!<)[^\x00-\x20\x7f]+")
 _GFM_REFERENCE_DESTINATION = re.compile(_REFERENCE_ANGLE_DESTINATION + r"|(?!<)[^\x00 \t\r\n]+")
@@ -491,6 +504,104 @@ def _reference_line(line: str, owner: _ParagraphOwner) -> str:
     return content.strip(" \t") if matched == owner else ""
 
 
+def _reference_html_tag(content: str, *, markdown_it_blocks: bool, gfm_blocks: bool) -> bool:
+    """Identify a named block tag with a terminator accepted by this grammar."""
+
+    tag = _REFERENCE_HTML_TAG.match(content)
+    if tag is None:
+        return False
+    name = tag[1].lower()
+    suffix = content[tag.end() :]
+    space = _JAVASCRIPT_WHITESPACE if markdown_it_blocks else (" \t\v\f" if gfm_blocks else " \t")
+    return (not gfm_blocks or name != "search") and (
+        not suffix or suffix.startswith((">", "/>")) or suffix[0] in space
+    )
+
+
+def _interrupts_reference(content: str, *, markdown_it_blocks: bool, gfm_blocks: bool) -> bool:
+    """Apply the active grammar's paragraph interruption rules to a continuation."""
+
+    if content.startswith("    "):
+        return False
+    marker = LIST_MARKER_RE.match(content)
+    return bool(
+        _ATX_HEADING.match(content)
+        or _THEMATIC_BREAK.fullmatch(content)
+        or _REFERENCE_TITLE_BLOCK_OPENER.match(content)
+        or _reference_html_tag(
+            content, markdown_it_blocks=markdown_it_blocks, gfm_blocks=gfm_blocks
+        )
+        or (not gfm_blocks and _REFERENCE_LOWER_DECLARATION.match(content))
+        or parse_fence_open_from_content(content, allow_arbitrary_indent=False)
+        or (not markdown_it_blocks and _SETEXT_UNDERLINE.fullmatch(content))
+        or (markdown_it_blocks and _BARE_LIST_MARKER.fullmatch(content))
+        or (
+            marker
+            and (
+                markdown_it_blocks or _list_interrupts_paragraph(marker, allow_padded_ordered=False)
+            )
+        )
+    )
+
+
+def _reference_definition(
+    physical: tuple[str, ...],
+    index: int,
+    line: str,
+    owner: _ParagraphOwner,
+    *,
+    markdown_it_blocks: bool,
+    gfm_blocks: bool,
+) -> tuple[int, re.Match[str]] | None:
+    """Locate a reference label's closing line without absorbing other blocks."""
+
+    if definition := _REFERENCE_DEFINITION.match(line):
+        return index, definition
+    if not _OPEN_REFERENCE_LABEL.fullmatch(line):
+        return None
+    parts = [line]
+    for current in range(index + 1, len(physical)):
+        raw, _ = _match_container_prefix(physical[current].expandtabs(4), owner)
+        content = raw.strip(" \t")
+        if not content or _interrupts_reference(
+            raw, markdown_it_blocks=markdown_it_blocks, gfm_blocks=gfm_blocks
+        ):
+            break
+        parts.append(content)
+        if _REFERENCE_LABEL_END.match(content):
+            definition = _REFERENCE_DEFINITION.match("\n".join(parts))
+            return (current, definition) if definition is not None else None
+        if not _REFERENCE_LABEL_CONTINUATION.fullmatch(content):
+            break
+    return None
+
+
+def _reference_html_span(
+    physical: tuple[str, ...],
+    index: int,
+    content: str,
+    owner: _ParagraphOwner,
+    *,
+    markdown_it_blocks: bool,
+    gfm_blocks: bool,
+) -> int | None:
+    """Track a paragraph-interrupting HTML block inside reference title lookahead."""
+
+    declaration = not gfm_blocks and _REFERENCE_LOWER_DECLARATION.match(content) is not None
+    if not declaration and not _reference_html_tag(
+        content, markdown_it_blocks=markdown_it_blocks, gfm_blocks=gfm_blocks
+    ):
+        return None
+    end = index
+    while end + 1 < len(physical) and (not declaration or ">" not in content):
+        following, matched = _match_container_prefix(physical[end + 1].expandtabs(4), owner)
+        if matched != owner or (not declaration and not following.strip(" \t")):
+            break
+        end += 1
+        content = following
+    return end
+
+
 def _reference_title_end(
     physical: tuple[str, ...],
     index: int,
@@ -498,6 +609,8 @@ def _reference_title_end(
     owner: _ParagraphOwner,
     *,
     markdown_it_blocks: bool,
+    gfm_blocks: bool,
+    html_spans: dict[int, int],
 ) -> int | None:
     """Find a complete optional reference title, including nonblank continuations."""
 
@@ -510,24 +623,20 @@ def _reference_title_end(
             raw, matched = _match_container_prefix(physical[current].expandtabs(4), owner)
             if not content or matched != owner:
                 return None
-            if not raw.startswith("    "):
-                marker = LIST_MARKER_RE.match(raw)
-                if (
-                    _ATX_HEADING.match(raw)
-                    or _THEMATIC_BREAK.fullmatch(raw)
-                    or _REFERENCE_TITLE_BLOCK_OPENER.match(raw)
-                    or parse_fence_open_from_content(raw, allow_arbitrary_indent=False)
-                    or (not markdown_it_blocks and _SETEXT_UNDERLINE.fullmatch(raw))
-                    or (markdown_it_blocks and _BARE_LIST_MARKER.fullmatch(raw))
-                    or (
-                        marker
-                        and (
-                            markdown_it_blocks
-                            or _list_interrupts_paragraph(marker, allow_padded_ordered=False)
-                        )
-                    )
-                ):
-                    return None
+            if _interrupts_reference(
+                raw, markdown_it_blocks=markdown_it_blocks, gfm_blocks=gfm_blocks
+            ):
+                html_end = _reference_html_span(
+                    physical,
+                    current,
+                    raw,
+                    owner,
+                    markdown_it_blocks=markdown_it_blocks,
+                    gfm_blocks=gfm_blocks,
+                )
+                if html_end is not None:
+                    html_spans[current] = html_end
+                return None
         closing = closer.match(content)
         if closing is not None:
             return current if not content[closing.end() :].strip(" \t") else None
@@ -537,16 +646,25 @@ def _reference_title_end(
 def _reference_block(
     physical: tuple[str, ...],
     index: int,
-    definition: re.Match[str],
+    line: str,
     owner: _ParagraphOwner,
+    html_spans: dict[int, int],
     *,
     markdown_it_blocks: bool = False,
     gfm_blocks: bool = False,
 ) -> tuple[int, _ReferenceGrammar] | None:
     """Find a reference's end and the destination grammar that admits it."""
 
+    parsed = _reference_definition(
+        physical, index, line, owner, markdown_it_blocks=markdown_it_blocks, gfm_blocks=gfm_blocks
+    )
+    if parsed is None:
+        return None
+    index, definition = parsed
     label = definition["label"]
-    if not label.strip(_JAVASCRIPT_WHITESPACE if markdown_it_blocks else " \t") or len(label) > 999:
+    if not label.strip(_JAVASCRIPT_WHITESPACE if markdown_it_blocks else " \t\n") or (
+        not markdown_it_blocks and len(label.replace("\n", "")) > 999
+    ):
         return None
     rest = definition.string[definition.end() :].strip(" \t")
     if not rest:
@@ -555,7 +673,11 @@ def _reference_block(
             return None
         rest = _reference_line(physical[index], owner)
         if _starts_list_boundary(rest):
-            return None
+            raw, _ = _match_container_prefix(physical[index].expandtabs(4), owner)
+            if not rest.startswith("<") or _interrupts_reference(
+                raw, markdown_it_blocks=markdown_it_blocks, gfm_blocks=gfm_blocks
+            ):
+                return None
     destination = (_GFM_REFERENCE_DESTINATION if gfm_blocks else _REFERENCE_DESTINATION).match(rest)
     if destination is None:
         return None
@@ -583,13 +705,25 @@ def _reference_block(
         if trailing[0] not in " \t":
             return None
         after = _reference_title_end(
-            physical, index, trailing.lstrip(" \t"), owner, markdown_it_blocks=markdown_it_blocks
+            physical,
+            index,
+            trailing.lstrip(" \t"),
+            owner,
+            markdown_it_blocks=markdown_it_blocks,
+            gfm_blocks=gfm_blocks,
+            html_spans=html_spans,
         )
         return (after, grammar) if after is not None else None
     if index + 1 < len(physical):
         title = _reference_line(physical[index + 1], owner)
         after = _reference_title_end(
-            physical, index + 1, title, owner, markdown_it_blocks=markdown_it_blocks
+            physical,
+            index + 1,
+            title,
+            owner,
+            markdown_it_blocks=markdown_it_blocks,
+            gfm_blocks=gfm_blocks,
+            html_spans=html_spans,
         )
         if after is not None:
             return after, grammar
@@ -704,6 +838,7 @@ def _visible_lines(
     after_reference = False
     uncertain_ordered_indent = 0
     opaque_until = -1
+    reference_html_spans: dict[int, int] = {}
     # Owner, column count, and whether Markdown-it can recognize the header.
     possible_table_header: _TableHeader | None = None
     reference_header: tuple[int, _ParagraphOwner, _TableHeader] | None = None
@@ -855,30 +990,41 @@ def _visible_lines(
                 allow_padded_ordered=allow_padded_ordered,
             )
             reference_owner = matched_container + reference_prefixes
-            definition = _REFERENCE_DEFINITION.match(reference_line)
             if (
-                definition is not None
-                and previous_table is None
+                previous_table is None
+                and reference_line.lstrip(" ").startswith("[")
                 and (paragraph_context == "closed" or previous_reference or reference_prefixes)
             ):
+                commonmark_html: dict[int, int] = {}
+                markdown_it_html: dict[int, int] = {}
+                gfm_html: dict[int, int] = {}
                 commonmark_reference = _reference_block(
-                    physical, index, definition, reference_owner
+                    physical, index, reference_line, reference_owner, commonmark_html
                 )
                 markdown_it_reference = _reference_block(
-                    physical, index, definition, reference_owner, markdown_it_blocks=True
+                    physical,
+                    index,
+                    reference_line,
+                    reference_owner,
+                    markdown_it_html,
+                    markdown_it_blocks=True,
                 )
                 gfm_reference = _reference_block(
-                    physical, index, definition, reference_owner, gfm_blocks=True
+                    physical, index, reference_line, reference_owner, gfm_html, gfm_blocks=True
                 )
                 compare_block_views |= (
                     commonmark_reference != markdown_it_reference
                     or commonmark_reference != gfm_reference
+                    or commonmark_html != markdown_it_html
+                    or commonmark_html != gfm_html
                 )
                 reference = commonmark_reference
+                html_spans = commonmark_html
                 if markdown_it_blocks:
-                    reference = markdown_it_reference
+                    reference, html_spans = markdown_it_reference, markdown_it_html
                 elif gfm_blocks:
-                    reference = gfm_reference
+                    reference, html_spans = gfm_reference, gfm_html
+                reference_html_spans.update(html_spans)
                 if reference is not None:
                     reference_end, grammar = reference
                     compare_block_views |= grammar != "all"
@@ -1053,6 +1199,13 @@ def _visible_lines(
                     list_indent = list_indent or fence.list_content_indent
                 open_container = matched_container
                 paragraph_context = "closed"
+                lines.append(None)
+                continue
+            if index in reference_html_spans:
+                opaque_until = reference_html_spans.pop(index)
+                open_container = matched_container
+                paragraph_context = "closed"
+                can_start_indented_code = True
                 lines.append(None)
                 continue
             if _RAW_HTML_BLOCK_START.match(expanded):
