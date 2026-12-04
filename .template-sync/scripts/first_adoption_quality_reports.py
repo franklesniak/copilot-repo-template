@@ -461,6 +461,38 @@ def format_command(command: Sequence[str]) -> str:
     return shlex.join(command_parts)
 
 
+def _run_capture_bytes(
+    command: Sequence[str],
+    repo_root: Path,
+    *,
+    env: Mapping[str, str] | None = None,
+    input: str | None = None,
+) -> subprocess.CompletedProcess[bytes]:
+    """Capture both child streams and preserve native UTF-8 stdin newlines."""
+    input_bytes = input.replace("\n", os.linesep).encode("utf-8") if input is not None else None
+    try:
+        return subprocess.run(
+            list(command),
+            cwd=repo_root,
+            check=False,
+            capture_output=True,
+            env=env,
+            input=input_bytes,
+        )
+    except OSError as error:
+        error_summary = f"{type(error).__name__}: {error.strerror or 'I/O error'}"
+        raise FirstAdoptionQualityError(f"Unable to run {command[0]} ({error_summary}).") from error
+
+
+def _display_capture_text(output: bytes | str) -> str:
+    """Render captured bytes for display, preserving already-decoded text."""
+    if isinstance(output, str):
+        return output
+    return (
+        output.decode("utf-8", errors="backslashreplace").replace("\r\n", "\n").replace("\r", "\n")
+    )
+
+
 def run_capture(
     command: Sequence[str],
     repo_root: Path,
@@ -468,47 +500,32 @@ def run_capture(
     env: Mapping[str, str] | None = None,
     input: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """Run ``command`` in ``repo_root`` and capture text output."""
-    try:
-        return subprocess.run(
-            list(command),
-            cwd=repo_root,
-            check=False,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            env=env,
-            input=input,
-        )
-    except OSError as error:
-        error_summary = f"{type(error).__name__}: {error.strerror or 'I/O error'}"
-        raise FirstAdoptionQualityError(f"Unable to run {command[0]} ({error_summary}).") from error
+    """Return escaped child streams for display. Use raw bytes for structured decoding."""
+    result = _run_capture_bytes(command, repo_root, env=env, input=input)
+    return subprocess.CompletedProcess(
+        result.args,
+        result.returncode,
+        _display_capture_text(result.stdout),
+        _display_capture_text(result.stderr),
+    )
 
 
 def git_capture(repo_root: Path, args: Sequence[str]) -> str:
-    """Run a Git command and return stdout, raising on failure."""
-    result = run_capture(("git", *args), repo_root)
-    if result.returncode != 0:
-        message = result.stderr.strip() or result.stdout.strip() or "git command failed"
-        raise FirstAdoptionQualityError(f"Unable to inspect repository with git: {message}")
-    return result.stdout
+    """Decode successful Git stdout without changing record contents."""
+    try:
+        return git_capture_bytes(repo_root, args).decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise FirstAdoptionQualityError(
+            "Git returned repository records that are not valid UTF-8; manual review is required."
+        ) from error
 
 
 def git_capture_bytes(repo_root: Path, args: Sequence[str]) -> bytes:
     """Run a Git command and return raw stdout bytes, raising on failure."""
-    try:
-        result = subprocess.run(
-            ["git", *args],
-            cwd=repo_root,
-            check=False,
-            capture_output=True,
-        )
-    except OSError as error:
-        error_summary = f"{type(error).__name__}: {error.strerror or 'I/O error'}"
-        raise FirstAdoptionQualityError(f"Unable to run git ({error_summary}).") from error
+    result = _run_capture_bytes(("git", *args), repo_root)
     if result.returncode != 0:
-        stderr = result.stderr.decode("utf-8", errors="replace").strip()
-        stdout = result.stdout.decode("utf-8", errors="replace").strip()
+        stderr = _display_capture_text(result.stderr).strip()
+        stdout = _display_capture_text(result.stdout).strip()
         message = stderr or stdout or "git command failed"
         raise FirstAdoptionQualityError(f"Unable to inspect repository with git: {message}")
     return result.stdout
@@ -1151,6 +1168,15 @@ def parse_markdownlint_findings(output: str) -> tuple[MarkdownlintFinding, ...]:
     return tuple(findings)
 
 
+def _markdownlint_utf8_lines(output: bytes) -> str:
+    """Keep complete UTF-8 lines with the text parser's line boundaries."""
+    return "\n".join(
+        line
+        for line in output.decode("utf-8", errors="surrogateescape").splitlines()
+        if not any("\udc80" <= character <= "\udcff" for character in line)
+    )
+
+
 def git_status_files(repo_root: Path) -> tuple[str, ...]:
     """Return changed Git status paths for fixer summaries."""
     output = git_capture(repo_root, ("status", "--porcelain=v1", "--untracked-files=all"))
@@ -1198,8 +1224,17 @@ def build_markdownlint_report(
             MARKDOWN_PACKAGE_SCRIPT,
         )
     )
-    result = runner(command, repo_root)
-    combined_output = "\n".join(part for part in (result.stdout, result.stderr) if part)
+    result: subprocess.CompletedProcess[bytes] | subprocess.CompletedProcess[str]
+    if runner is run_capture:
+        result = _run_capture_bytes(command, repo_root)
+        output_parts = (
+            _markdownlint_utf8_lines(result.stdout),
+            _markdownlint_utf8_lines(result.stderr),
+        )
+    else:
+        result = runner(command, repo_root)
+        output_parts = (result.stdout, result.stderr)
+    combined_output = "\n".join(part for part in output_parts if part)
     findings = parse_markdownlint_findings(combined_output)
     changed_files: tuple[str, ...] = ()
     if fix:
@@ -2440,23 +2475,35 @@ try {
     exit 1
 }
 """
-    result = runner(
-        (executable, "-NoProfile", "-Command", command_script),
-        repo_root,
-        input=powershell_candidate_stdin(script_paths),
+    command = (executable, "-NoProfile", "-Command", command_script)
+    candidate_stdin = powershell_candidate_stdin(script_paths)
+    result = (
+        _run_capture_bytes(command, repo_root, input=candidate_stdin)
+        if runner is run_capture
+        else runner(command, repo_root, input=candidate_stdin)
     )
 
     try:
-        result_data = json.loads(result.stdout)
-    except json.JSONDecodeError as error:
+        output = result.stdout
+        structured_stdout = output.decode("utf-8") if isinstance(output, bytes) else output
+        result_data = json.loads(structured_stdout)
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        diagnostic = _display_capture_text(result.stderr or "").strip()
         if result.returncode != 0:
             diagnostic = (
-                result.stderr.strip() or result.stdout.strip() or "PowerShell command failed"
+                diagnostic
+                or _display_capture_text(result.stdout).strip()
+                or "PowerShell command failed"
             )
             raise FirstAdoptionQualityError(
                 "PSScriptAnalyzer report runner failed before structured output "
                 f"was available: {single_line_text(diagnostic)}"
             ) from error
+        if isinstance(error, UnicodeDecodeError):
+            encoding_message = "PSScriptAnalyzer report stdout is not valid UTF-8."
+            if diagnostic:
+                encoding_message += f" Diagnostic: {single_line_text(diagnostic)}"
+            raise FirstAdoptionQualityError(encoding_message) from error
         raise FirstAdoptionQualityError(
             "PSScriptAnalyzer report returned non-JSON output."
         ) from error
