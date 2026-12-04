@@ -44,12 +44,16 @@ _RAW_HTML_BLOCK_START = re.compile(
 _BARE_LIST_MARKER = re.compile(r" {0,3}(?:[-+*]|[0-9]{1,9}[.)]) *")
 _THEMATIC_BREAK = re.compile(r" {0,3}([-*_])(?: *\1){2,} *")
 _REFERENCE_DEFINITION = re.compile(r" {0,3}\[(?:\\.|[^\]\n])+\]:")
-_SIMPLE_REFERENCE_DEFINITION = re.compile(r" {0,3}\[[\w .-]+\]: +[^ <>()\x22']+ *")
+_PIPE_TABLE_DELIMITER = re.compile(r" {0,3}(?=[ :|\-]*\|)\|? *:?-+:? *(?:\| *:?-+:? *)*\|? *")
 _NEIGHBORING_SECTION = re.compile(r" {0,3}#{1,2}(?:[ \t]+|$)")
 _ATX_HEADING = re.compile(r" {0,3}#{1,6}(?:[ \t]+|$)")
 _SETEXT_UNDERLINE = re.compile(r" {0,3}(?:=+|-+)[ \t]*")
 _UNRESOLVED_ATX = re.compile(r" {0,3}##[ \t]+Unresolved Settings(?:[ \t]+#+)?[ \t]*")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
+_AMBIGUOUS_ORDERED_BOUNDARY = (
+    "The checklist contains an ambiguous ordered list boundary."
+    " Put a blank line before the numbered list."
+)
 _NEW_FOLLOW_UP_STATE = "  - Owner follow-up state: `not yet asked`."
 _FOLLOW_UP_STATE_PREFIX = "  - Owner follow-up state:"
 _FOLLOW_UP_STATES = (
@@ -332,22 +336,89 @@ def _valid_difference(raw: object) -> bool:
     )
 
 
-def _check_uncertain_ordered_content(content: str) -> None:
-    """Refuse markup whose ordering may change which checklist rows are live."""
+def _starts_list_boundary(line: str) -> bool:
+    """Identify possible block boundaries."""
 
-    if (
-        content.startswith("    ")
-        or parse_fence_open_from_content(content, allow_arbitrary_indent=False) is not None
-        or _RAW_HTML_BLOCK_START.match(content)
-        or _ATX_HEADING.match(content)
-        or _THEMATIC_BREAK.fullmatch(content)
-        or "<!--" in content
-        or _SETEXT_UNDERLINE.fullmatch(content)
-    ):
-        raise ChecklistStructureError(
-            "The checklist contains an ambiguous ordered list boundary."
-            " Put a blank line before the numbered list."
+    return bool(
+        _ATX_HEADING.match(line)
+        or _SETEXT_UNDERLINE.fullmatch(line)
+        or _THEMATIC_BREAK.fullmatch(line)
+        or _REFERENCE_DEFINITION.match(line)
+        or LIST_MARKER_RE.match(line)
+        or _BARE_LIST_MARKER.fullmatch(line)
+        or _RAW_HTML_BLOCK_START.match(line)
+        or line.lstrip(" ").startswith((">", "<!--"))
+        or parse_fence_open_from_content(line, allow_arbitrary_indent=False)
+    )
+
+
+def _may_continue_list_paragraph(line: str) -> bool:
+    """Identify lines that can lazily continue an open list paragraph."""
+
+    marker = LIST_MARKER_RE.match(line)
+    label = marker["marker"] if marker is not None else ""
+    return bool(
+        _REFERENCE_DEFINITION.match(line)
+        or _BARE_LIST_MARKER.fullmatch(line)
+        or (len(label) > 1 and label[:-1].lstrip("0") != "1")
+        or not _starts_list_boundary(line)
+    )
+
+
+def _uncertain_ordered_block_end(
+    content: str, physical: tuple[str, ...], index: int, item_indent: int
+) -> int | None:
+    """Keep harmless literal blocks and refuse an ambiguous structural boundary."""
+
+    fence = parse_fence_open_from_content(content, allow_arbitrary_indent=False)
+    comment = content.lstrip(" ").startswith("<!--")
+    if not fence and not comment:
+        if (
+            content.startswith("    ")
+            or _RAW_HTML_BLOCK_START.match(content)
+            or _ATX_HEADING.match(content)
+            or _THEMATIC_BREAK.fullmatch(content)
+            or "<!--" in content
+            or _SETEXT_UNDERLINE.fullmatch(content)
+        ):
+            raise ChecklistStructureError(_AMBIGUOUS_ORDERED_BOUNDARY)
+        return None
+
+    physical_open = physical[index].expandtabs(4)
+    if comment:
+        common_opener = re.match(r" {0,3}<!--", physical_open) is not None
+    else:
+        common_opener = (
+            parse_fence_open_from_content(physical_open, allow_arbitrary_indent=False) == fence
         )
+    if not common_opener:
+        raise ChecklistStructureError(_AMBIGUOUS_ORDERED_BOUNDARY)
+
+    for end in range(index, len(physical)):
+        candidate = content if end == index else physical[end].expandtabs(4)
+        if end > index and candidate.strip() and not candidate.startswith(" " * item_indent):
+            break
+        if comment:
+            before, close, after = candidate.partition("-->")
+            if (
+                close
+                and not after.strip()
+                and (end == index or not _starts_list_boundary(before.lstrip(" ")))
+            ):
+                return end
+        elif fence is not None and end > index:
+            indentation = len(candidate) - len(candidate.lstrip(" "))
+            if item_indent <= indentation <= 3 and parse_fence_close_from_content(
+                candidate,
+                fence_character=fence[0],
+                minimum_length=fence[1],
+                allow_arbitrary_indent=False,
+            ):
+                return end
+        if end > index and _starts_list_boundary(candidate.lstrip(" ")):
+            break
+
+    raise ChecklistStructureError(_AMBIGUOUS_ORDERED_BOUNDARY)
 
 
 def _visible_lines(text: str) -> tuple[str | None, ...]:
@@ -364,14 +435,32 @@ def _visible_lines(text: str) -> tuple[str | None, ...]:
     bare_list_indent = 0
     paragraph_context: Literal["closed", "document", "container", "uncertain"] = "closed"
     uncertain_ordered_indent = 0
-    for raw in markdown_lines(text):
-        line = line_body(raw)
+    opaque_until = -1
+    physical = tuple(line_body(raw) for raw in markdown_lines(text))
+    for index, line in enumerate(physical):
+        if index <= opaque_until:
+            lines.append(None)
+            continue
         expanded = line.expandtabs(4)
+        lazy_continuation = (
+            paragraph_context in ("container", "uncertain")
+            and fence is None
+            and not in_comment
+            and _may_continue_list_paragraph(expanded)
+        )
         if uncertain_ordered_indent and expanded.strip():
             if line_is_outside_list_item(expanded, uncertain_ordered_indent):
-                uncertain_ordered_indent = 0
+                if not lazy_continuation:
+                    uncertain_ordered_indent = 0
             else:
-                _check_uncertain_ordered_content(expanded[uncertain_ordered_indent:])
+                end = _uncertain_ordered_block_end(
+                    expanded[uncertain_ordered_indent:], physical, index, uncertain_ordered_indent
+                )
+                if end is not None:
+                    opaque_until = end
+                    paragraph_context = "uncertain"
+                    lines.append(None)
+                    continue
         if fence is not None:
             content = active_fence_content(expanded, fence)
             if content is not None:
@@ -397,7 +486,11 @@ def _visible_lines(text: str) -> tuple[str | None, ...]:
                 " Put the first item text on the marker line or separate the following block."
             )
         bare_list_indent = 0
-        if list_indent and line_is_outside_list_item(expanded, list_indent):
+        if (
+            list_indent
+            and not lazy_continuation
+            and line_is_outside_list_item(expanded, list_indent)
+        ):
             list_indent = 0
             if comment_in_list:
                 in_comment = False
@@ -443,12 +536,18 @@ def _visible_lines(text: str) -> tuple[str | None, ...]:
                 len(list_label) > 1 and list_label[:-1].lstrip("0") != "1"
             ):
                 if paragraph_context == "uncertain":
-                    _check_uncertain_ordered_content(list_marker["rest"])
                     uncertain_ordered_indent = (
                         list_marker.end("marker") + 1
                         if list_marker["rest"].startswith(" ")
                         else list_marker.start("rest")
                     )
+                    end = _uncertain_ordered_block_end(
+                        list_marker["rest"], physical, index, uncertain_ordered_indent
+                    )
+                    if end is not None:
+                        opaque_until = end
+                        lines.append(None)
+                        continue
                 if paragraph_context in ("document", "uncertain"):
                     list_marker = None
             if (
@@ -457,7 +556,7 @@ def _visible_lines(text: str) -> tuple[str | None, ...]:
                 and list_marker["rest"].strip(" ")
             ):
                 # Five or more spaces leave the first block as indented code.
-                list_indent = list_marker.end("marker") + 1
+                list_indent = list_indent or list_marker.end("marker") + 1
                 in_indented_code = True
                 paragraph_context = "container"
                 lines.append(None)
@@ -465,6 +564,8 @@ def _visible_lines(text: str) -> tuple[str | None, ...]:
             if fence is None and (not list_label or list_marker is not None):
                 fence = parse_markdown_fence_open(expanded, MARKDOWN_FENCE_CONTEXT)
             if fence is not None:
+                if fence.list_content_indent is not None and not fence.quote_depth:
+                    list_indent = list_indent or fence.list_content_indent
                 paragraph_context = "closed"
                 lines.append(None)
                 continue
@@ -528,23 +629,27 @@ def _visible_lines(text: str) -> tuple[str | None, ...]:
         can_start_indented_code = not body.strip() or _ATX_HEADING.match(body) is not None
         quote_depth, _ = consume_blockquote_prefix(expanded, allow_arbitrary_indent=False)
         if (
+            paragraph_context == "document"
+            and expanded.startswith("    ")
+            and expanded.lstrip(" ").startswith("<!--")
+        ):
+            can_start_indented_code = False
+        elif (
             can_start_indented_code
             or (bare_marker and paragraph_context == "closed")
             or opened_in_comment
-            or expanded.lstrip(" ").startswith("<!--")
+            or re.match(r" {0,3}<!--", expanded)
             or (paragraph_context == "document" and _SETEXT_UNDERLINE.fullmatch(expanded))
         ):
             paragraph_context = "closed"
+        elif lazy_continuation and list_indent and line_is_outside_list_item(expanded, list_indent):
+            paragraph_context = "uncertain"
         elif list_indent or quote_depth:
             paragraph_context = "container"
-        elif _REFERENCE_DEFINITION.match(expanded):
-            if paragraph_context != "document":
-                paragraph_context = (
-                    "closed"
-                    if paragraph_context == "closed"
-                    and _SIMPLE_REFERENCE_DEFINITION.fullmatch(expanded)
-                    else "uncertain"
-                )
+        elif _PIPE_TABLE_DELIMITER.fullmatch(expanded) or (
+            paragraph_context != "document" and _REFERENCE_DEFINITION.match(expanded)
+        ):
+            paragraph_context = "uncertain"
         elif paragraph_context in ("container", "uncertain"):
             # A dedented line may still lazily continue the preceding container.
             paragraph_context = "uncertain"

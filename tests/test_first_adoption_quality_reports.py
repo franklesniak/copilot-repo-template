@@ -2547,6 +2547,14 @@ def test_npm_checklist_rejects_raw_html_block_layouts(
         "1. First\nlazy text\n3. Another ordinary item",
         "-     ```\n\n  ```html\n  <pre>\n  ```",
         "-     <!--\n\n  ```html\n  <pre>\n  ```",
+        pytest.param(
+            "1. First\nlazy text\n3. Step\nmore lazy\n   <!-- Example note\n   -->",
+            id="balanced-comment-after-lazy-numbered-item",
+        ),
+        pytest.param(
+            "[info]: /about\n2. Step\n   ```\n\n   Example text\n   ```",
+            id="balanced-fence-after-reference-definition",
+        ),
     ),
 )
 def test_npm_checklist_retains_rows_after_literal_html_or_autolinks(
@@ -2580,6 +2588,52 @@ def test_npm_checklist_retains_rows_after_literal_html_or_autolinks(
             "1. First\nlazy text\n3. Step\n   <!-- note\n## Next Section\n-->\n",
             "ambiguous ordered list",
         ),
+        pytest.param(
+            "1. First\nlazy text\n3. Step\nmore lazy\n   <!-- note\n## Next Section\n-->\n",
+            "ambiguous ordered list",
+            id="numbered-item-with-two-lazy-continuations",
+        ),
+        pytest.param(
+            "[info]: /about\n2. Step\n   ```\n",
+            "ambiguous ordered list",
+            id="reference-definition-before-fence",
+        ),
+        pytest.param(
+            "[info]: /about\n2. Step\n   ```\n\nExample text\n   ```\n",
+            "ambiguous ordered list",
+            id="reference-definition-before-fence-with-dedented-text",
+        ),
+        pytest.param(
+            "> Quote\nlazy paragraph continuation\n2. ```\n   ```\n",
+            "ambiguous ordered list",
+            id="marker-line-fence-after-lazy-quote-continuation",
+        ),
+        pytest.param(
+            "[info]: /about\n2. Step\n   <!-- note\n## Next Section\n-->\n",
+            "ambiguous ordered list",
+            id="reference-definition-before-comment",
+        ),
+        pytest.param(
+            '[info]: /about\n"title"\n2. Step\n   <!-- note\n## Next Section\n-->\n',
+            "ambiguous ordered list",
+            id="reference-definition-with-title",
+        ),
+        pytest.param(
+            "| a | b |\n| - | - |\n2. Step\n   <!-- note\n## Next Section\n-->\n",
+            "ambiguous ordered list",
+            id="table-border-before-comment",
+        ),
+        pytest.param(
+            "| Name |\n| --- |\n2. Step\n   <!-- note\n## Next Section\n-->\n",
+            "ambiguous ordered list",
+            id="one-column-table-border-before-comment",
+        ),
+        pytest.param(
+            "## Other Settings\n\n[info]: /about\n2. Step\n   ```\n\n"
+            "## Unresolved Settings\n\n   ```\n",
+            "ambiguous ordered list",
+            id="possible-duplicate-heading-beyond-blank-line",
+        ),
     ),
 )
 def test_npm_checklist_rejects_ambiguous_block_boundaries(
@@ -2592,9 +2646,9 @@ def test_npm_checklist_rejects_ambiguous_block_boundaries(
     target = tmp_path / "_TODO-repo-init.md"
     target.write_bytes(baseline)
 
-    with pytest.raises(quality_reports.TemplateSyncMaterializationError, match=diagnostic):
+    with pytest.raises(checklist.ChecklistStructureError, match=diagnostic):
         checklist.recorded_checklist_items(tmp_path, (item,))
-    with pytest.raises(quality_reports.TemplateSyncMaterializationError, match=diagnostic):
+    with pytest.raises(checklist.ChecklistStructureError, match=diagnostic):
         checklist.plan_checklist_change(tmp_path, item)
     assert target.read_bytes() == baseline
 
@@ -2613,9 +2667,28 @@ def test_npm_checklist_rejects_ambiguous_block_boundaries(
         "-\n2. Step\n   ```\n## Next Section\n```\n",
         "1.\n2. Step\n   <!-- note\n## Next Section\n-->\n",
         "> Note\n2. Step\n   <!-- note\n## Next Section\n-->\n",
-        "[info]: /about\n2. Step\n   <!-- note\n## Next Section\n-->\n",
         "-     code\n  ```\n## Next Section\n```\n",
         "-     code\n  <!-- note\n## Next Section\n-->\n",
+        pytest.param(
+            "- Outer\n  -     code\n  <!-- note\n## Next Section\n-->\n",
+            id="nested-wide-list-padding",
+        ),
+        pytest.param(
+            "- Step\nlazy\n  <!-- note\n## Next Section\n-->\n",
+            id="bullet-with-lazy-continuation",
+        ),
+        pytest.param(
+            "- Step\n[info]: /about\n  <!-- note\n## Next Section\n-->\n",
+            id="bullet-with-reference-shaped-lazy-continuation",
+        ),
+        pytest.param(
+            "Plain paragraph\n    <!-- note -->\n2. Step\n   ```\n",
+            id="inline-comment-continuing-paragraph",
+        ),
+        pytest.param(
+            "- ```\n  code\n  ```\n  <!-- note\n## Next Section\n-->\n",
+            id="marker-line-fence",
+        ),
     ),
 )
 def test_npm_checklist_does_not_count_a_row_hidden_by_document_markup(
@@ -2623,17 +2696,22 @@ def test_npm_checklist_does_not_count_a_row_hidden_by_document_markup(
 ) -> None:
     checklist = importlib.import_module("first_adoption_checklist")
     item = "- [ ] Example follow-up\n  - Evidence"
-    baseline = (
-        f"# Repository Initialization Checklist\n\n## Unresolved Settings\n\n{example}\n{item}\n"
-    ).encode()
+    header = b"# Repository Initialization Checklist\n\n## Unresolved Settings\n"
+    original_body = f"\n{example}\n{item}\n".encode()
+    baseline = header + original_body
     target = tmp_path / "_TODO-repo-init.md"
     target.write_bytes(baseline)
 
     assert checklist.recorded_checklist_items(tmp_path, (item,)) == (False,)
     change = checklist.plan_checklist_change(tmp_path, item)
-    assert change.expected != baseline
-    assert change.expected.count(item.encode()) == 2
+    assert change.baseline == baseline
+    assert change.expected == header + f"\n{item}\n".encode() + original_body
     assert target.read_bytes() == baseline
+
+    target.write_bytes(change.expected)
+    assert checklist.recorded_checklist_items(tmp_path, (item,)) == (True,)
+    assert checklist.plan_checklist_change(tmp_path, item).expected == change.expected
+    assert target.read_bytes() == change.expected
 
 
 def test_npm_checklist_list_fence_ends_when_the_list_dedents(tmp_path: Path) -> None:
