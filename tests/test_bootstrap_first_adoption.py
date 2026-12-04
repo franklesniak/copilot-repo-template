@@ -285,6 +285,7 @@ def test_privacy_checkpoint_reuses_the_same_state_in_all_views(
         assert "Status: `resolved`." not in resumed
 
 
+@pytest.mark.parametrize("has_prior_privacy_block", (False, True))
 @pytest.mark.parametrize(
     ("bootstrap_mode", "flags"),
     (
@@ -296,16 +297,28 @@ def test_privacy_checkpoint_reuses_the_same_state_in_all_views(
     ),
 )
 def test_invalid_privacy_fields_never_reach_preview_or_write(
-    tmp_path: Path, capsys: Any, bootstrap_mode: bool, flags: tuple[str, ...]
+    tmp_path: Path,
+    capsys: Any,
+    bootstrap_mode: bool,
+    flags: tuple[str, ...],
+    has_prior_privacy_block: bool,
 ) -> None:
-    """Reject the closed record before any preview, generated file, or logging."""
+    """Reject unsafe privacy in either block before previews, writes, or logging."""
     _init_fixture_repo(tmp_path)
     privacy = bootstrap.first_adoption_state
     record = privacy.default_privacy_checkpoint()
     record["synthetic-private-field"] = "fictional-unsafe-value"
     state_json = json.dumps({"schema_version": 1, "decisions": [record]})
     raw = f"{bootstrap.BOOTSTRAP_STATE_BEGIN}\n{state_json}\n{bootstrap.BOOTSTRAP_STATE_END}\n"
+    if has_prior_privacy_block:
+        safe_state = {"schema_version": 1, "decisions": [privacy.default_privacy_checkpoint()]}
+        raw = f"{bootstrap.state_block_text(safe_state)}\n\n{raw}"
     _write_text(tmp_path, "_TODO-repo-init.md", raw)
+    todo = tmp_path / "_TODO-repo-init.md"
+    original = todo.read_bytes()
+    index_entries = _run_git(tmp_path, "ls-files", "--stage")
+    status_args = ("status", "--porcelain=v1", "--untracked-files=all")
+    original_status = _run_git(tmp_path, *status_args)
     entry_point = bootstrap.main if bootstrap_mode else bootstrap.sync_candidates.main
     printed = io.StringIO()
 
@@ -320,9 +333,12 @@ def test_invalid_privacy_fields_never_reach_preview_or_write(
     captured = capsys.readouterr()
     assert printed.getvalue() == captured.out == ""
     assert captured.err == "ERROR: Invalid first-adoption privacy checkpoint.\n"
-    assert (tmp_path / "_TODO-repo-init.md").read_text(encoding="utf-8") == raw
+    assert todo.read_bytes() == original
+    assert _run_git(tmp_path, "ls-files", "--stage") == index_entries
+    assert _run_git(tmp_path, *status_args) == original_status
     assert not (tmp_path / "ledger.md").exists()
     assert not (tmp_path / "_ADOPTION-DIFFICULTIES.md").exists()
+    assert not (tmp_path / ".template-sync" / "marker.yml").exists()
 
 
 def test_default_mode_prints_artifacts_without_writing(

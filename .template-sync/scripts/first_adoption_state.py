@@ -165,9 +165,7 @@ class _DecodedStateObject(dict[str, object]):
         self.is_privacy_record = any(_is_privacy_identity(key, value) for key, value in pairs)
         decision_lists = [value for key, value in pairs if key == "decisions"]
         self.has_duplicate_privacy_lists = len(decision_lists) > 1 and any(
-            _is_privacy_record(items)
-            or (isinstance(items, list) and any(_is_privacy_record(item) for item in items))
-            for items in decision_lists
+            _contains_privacy_record(items) for items in decision_lists
         )
 
 
@@ -178,6 +176,12 @@ def _is_privacy_record(record: object) -> bool:
         record.get("key") == PRIVACY_KEY
         or record.get("category") == PRIVACY_CATEGORY
         or record.get("question") == PRIVACY_QUESTION
+    )
+
+
+def _contains_privacy_record(records: object) -> bool:
+    return _is_privacy_record(records) or (
+        isinstance(records, list) and any(_is_privacy_record(record) for record in records)
     )
 
 
@@ -236,6 +240,32 @@ def privacy_checkpoint(state: dict[str, Any] | None) -> dict[str, object]:
     return dict(record)
 
 
+def _reject_later_privacy_blocks(text: str, marker: int) -> None:
+    """Keep the first owned block authoritative and reject a later privacy decision."""
+
+    decoder = json.JSONDecoder(object_pairs_hook=_DecodedStateObject)
+    while marker != -1:
+        line_end = text.find("\n", marker + 1)
+        if line_end == -1:
+            return
+        marker = text.find(f"\n{BOOTSTRAP_STATE_BEGIN}", line_end)
+        limit = marker + 1 if marker != -1 else len(text)
+        payload = text[line_end + 1 : limit].lstrip()
+        try:
+            block, end = decoder.raw_decode(payload)
+        except ValueError, RecursionError:
+            continue
+        if (
+            isinstance(block, _DecodedStateObject)
+            and payload[end:].lstrip().startswith(BOOTSTRAP_STATE_END)
+            and (
+                block.has_duplicate_privacy_lists
+                or _contains_privacy_record(block.get("decisions"))
+            )
+        ):
+            raise PrivacyCheckpointError()
+
+
 def find_bootstrap_state(text: str) -> ExistingBootstrapState:
     """Parse the owned block and validate its privacy record before returning it."""
     begin = text.find(BOOTSTRAP_STATE_BEGIN)
@@ -263,6 +293,8 @@ def find_bootstrap_state(text: str) -> ExistingBootstrapState:
         raise BootstrapStateError(
             f"Unsupported bootstrap state schema_version: {state.get('schema_version')!r}"
         )
+    if next_line_marker != -1:
+        _reject_later_privacy_blocks(text, next_line_marker)
     return ExistingBootstrapState(state=state, start=begin, end=end + len(BOOTSTRAP_STATE_END))
 
 

@@ -74,6 +74,45 @@ def test_privacy_state_rejects_duplicates_before_last_value_can_win() -> None:
         assert str(exc.value) == "Invalid first-adoption privacy checkpoint."
 
 
+@pytest.mark.parametrize("has_prior_privacy_block", (False, True))
+def test_privacy_state_rejects_a_valid_record_in_a_later_block(
+    has_prior_privacy_block: bool,
+) -> None:
+    """A later privacy record cannot replace or duplicate the primary decision."""
+    record = first_adoption_state.default_privacy_checkpoint()
+    first_decisions = [record] if has_prior_privacy_block else []
+    input_text = (
+        _privacy_input(json.dumps(first_decisions))
+        + _privacy_input(json.dumps([{"key": "custom.intervening.choice"}]))
+        + _privacy_input(json.dumps([record]))
+        + f"Maintainer prose mentions `{first_adoption_state.BOOTSTRAP_STATE_END}`.\n"
+    )
+
+    with pytest.raises(first_adoption_state.PrivacyCheckpointError) as exc:
+        first_adoption_state.find_bootstrap_state(input_text)
+
+    assert str(exc.value) == "Invalid first-adoption privacy checkpoint."
+
+
+def test_privacy_state_ignores_unrelated_later_blocks_and_marker_literals() -> None:
+    """Preserve ordinary legacy state and the primary block's replacement offsets."""
+    record = first_adoption_state.default_privacy_checkpoint()
+    legacy = {
+        "key": "custom.downstream.choice",
+        "notes": f"Literal {first_adoption_state.BOOTSTRAP_STATE_BEGIN} in an ordinary answer.",
+    }
+    primary = _privacy_input(json.dumps([record, legacy]))
+    later = _privacy_input(json.dumps([{"key": "custom.other.choice", "extra": "legacy"}]))
+    prefix = "Maintainer-owned prose.\n\n"
+    input_text = f"{prefix}{primary}\n{later}"
+
+    parsed = first_adoption_state.find_bootstrap_state(input_text)
+
+    assert parsed.state["decisions"] == [record, legacy]
+    assert parsed.start == len(prefix)
+    assert parsed.end == len(prefix) + len(primary.rstrip("\n"))
+
+
 def test_privacy_state_preserves_generic_extensions() -> None:
     """The closed privacy shape does not constrain ordinary checklist decisions."""
     original = {"key": "custom.downstream.choice", "extra": {"example": "examples/tile-game"}}
