@@ -2802,6 +2802,30 @@ def test_npm_checklist_does_not_count_a_row_hidden_by_document_markup(
             "- Outer\n  > Topic\n  > ===\nlazy\n  <!-- note", False, id="underline-inside-quote"
         ),
         pytest.param("> Notes\nNext section\n---", True, id="setext-after-lazy-quote-text"),
+        pytest.param("> Notes\n>\nNext topic\n---", False, id="heading-after-quoted-blank"),
+        pytest.param(
+            "- Step\n  > q\n  >\nlazy\n  <!-- note", False, id="document-comment-after-quoted-blank"
+        ),
+        pytest.param("> a\n>\n> ===\nlazy\n---", True, id="new-paragraph-after-quoted-blank"),
+        pytest.param(
+            "- A\n  2. B\n  ===\nlazy\n  <!-- note", False, id="noninterrupting-item-with-comment"
+        ),
+        pytest.param(
+            "- A\n  2. B\n  ===\nNext topic\n---", False, id="noninterrupting-item-before-heading"
+        ),
+        pytest.param(
+            "- A\n  01. B\n  ===\nlazy\n  <!-- note", None, id="padded-marker-interruption"
+        ),
+        pytest.param(
+            "- A\n  - B\n\n    C\n  ===\nlazy\n  <!-- note",
+            True,
+            id="nested-paragraph-after-blank-before-comment",
+        ),
+        pytest.param(
+            "- A\n  - B\n\n    C\n  ===\nlazy\n---",
+            True,
+            id="nested-paragraph-after-blank-before-heading",
+        ),
         pytest.param("[documentation]: /docs\n---", True, id="rule-after-reference-definition"),
         pytest.param(
             "[info]: /about\nNext topic\n---", False, id="setext-after-reference-definition"
@@ -2815,11 +2839,24 @@ def test_npm_checklist_does_not_count_a_row_hidden_by_document_markup(
             '[info]: /about\n"Title"\n---', True, id="rule-after-multiline-reference-title"
         ),
         pytest.param("[info]:\n/about\n---", True, id="rule-after-multiline-reference-destination"),
+        pytest.param("[ ]: /url\n---", False, id="reference-label-cannot-be-blank"),
+        pytest.param("[a[b]: /url\n---", False, id="reference-label-unescaped-bracket"),
+        pytest.param("[a\\[b]: /url\n---", True, id="reference-label-escaped-bracket"),
+        pytest.param("[a]: /x>y\n---", True, id="bare-reference-destination-closing-angle"),
+        pytest.param("[a]: /x<y\n---", True, id="bare-reference-destination-opening-angle"),
+        pytest.param(
+            "[info]: /about\n    indented\n---", None, id="indented-block-after-reference"
+        ),
         pytest.param("Next topic\n    continuation\n---", False, id="multiline-document-setext"),
         pytest.param("<https://example.invalid>\n---", False, id="setext-autolink"),
         pytest.param("#topic\n---", False, id="setext-inline-hash"),
         pytest.param("| a |\n---", None, id="root-one-column-table-or-setext"),
         pytest.param("| a |\n| - |\nNext topic\n---", None, id="root-table-body-or-setext"),
+        pytest.param("| a |\n| - |\n===\n---", None, id="root-table-equals-body"),
+        pytest.param("| a |\n| - |\n[x]: /y\nNext\n---", None, id="root-table-reference-body"),
+        pytest.param("| a |\n| - |\n--\n---", None, id="root-table-short-dashes-body"),
+        pytest.param("| a |\n| - |\n    indented\n---", None, id="indented-block-after-table"),
+        pytest.param("| a |\n| - |\n## Other section", False, id="ordinary-heading-after-table"),
         pytest.param("| a | b |\n---", False, id="two-column-header-and-one-delimiter"),
         pytest.param(
             "| a |\n| - | - |\nNext topic\n---", False, id="one-column-header-and-two-delimiters"

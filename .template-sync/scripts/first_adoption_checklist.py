@@ -43,8 +43,8 @@ _RAW_HTML_BLOCK_START = re.compile(
 )
 _BARE_LIST_MARKER = re.compile(r" {0,3}(?:[-+*]|[0-9]{1,9}[.)]) *")
 _THEMATIC_BREAK = re.compile(r" {0,3}([-*_])(?: *\1){2,} *")
-_REFERENCE_DEFINITION = re.compile(r" {0,3}\[(?:\\.|[^\]\n])+\]:")
-_REFERENCE_DESTINATION = re.compile(r"(?:<(?:\\.|[^<>\\])*>|(?:\\.|[^<>\\ \t])+)")
+_REFERENCE_DEFINITION = re.compile(r" {0,3}\[(?P<label>(?:\\.|[^\[\]\\\n])+)\]:")
+_REFERENCE_DESTINATION = re.compile(r"<(?:\\.|[^<>\\])*>|(?!<)(?:\\.|[^\\\x00-\x20\x7f])+")
 _REFERENCE_PARENTHESIS = re.compile(r"\\[()]|[()]")
 _REFERENCE_TITLE_CLOSERS = {
     '"': re.compile(r'(?:\\.|[^"\\])*"'),
@@ -66,7 +66,7 @@ _AMBIGUOUS_ORDERED_BOUNDARY = (
 )
 _AMBIGUOUS_SECTION = (
     "Markdown structure makes the unresolved checklist item ambiguous."
-    " Separate the surrounding table or list with blank lines."
+    " Separate the surrounding Markdown blocks with blank lines."
 )
 _NEW_FOLLOW_UP_STATE = "  - Owner follow-up state: `not yet asked`."
 _FOLLOW_UP_STATE_PREFIX = "  - Owner follow-up state:"
@@ -379,7 +379,22 @@ def _may_continue_list_paragraph(line: str) -> bool:
 _ParagraphOwner = tuple[tuple[Literal["list", "quote"], int], ...]
 
 
-def _item_leaf_content(line: str) -> tuple[str, _ParagraphOwner]:
+def _padded_ordered_one(marker: str) -> bool:
+    number = marker[:-1]
+    return number.startswith("0") and number.lstrip("0") == "1"
+
+
+def _list_interrupts_paragraph(marker: str, *, markdown_it_blocks: bool) -> bool:
+    return (
+        len(marker) == 1
+        or marker[:-1] == "1"
+        or (markdown_it_blocks and _padded_ordered_one(marker))
+    )
+
+
+def _item_leaf_content(
+    line: str, *, continuing_paragraph: bool = False, markdown_it_blocks: bool = False
+) -> tuple[str, _ParagraphOwner]:
     """Find the block text and the explicit containers introducing it."""
 
     owner: list[tuple[Literal["list", "quote"], int]] = []
@@ -389,30 +404,41 @@ def _item_leaf_content(line: str) -> tuple[str, _ParagraphOwner]:
             owner.append(("quote", depth))
             line = line[end:]
         elif marker := LIST_MARKER_RE.match(line):
+            if continuing_paragraph and not _list_interrupts_paragraph(
+                marker["marker"], markdown_it_blocks=markdown_it_blocks
+            ):
+                break
             owner.append(("list", marker.start("rest")))
             line = marker["rest"]
         else:
             break
+        continuing_paragraph = False
     return line, tuple(owner)
 
 
-def _owned_paragraph_line(line: str, owner: _ParagraphOwner) -> str | None:
-    """Return the text explicitly inside every container of the open paragraph."""
+def _match_container_prefix(line: str, owner: _ParagraphOwner) -> tuple[str, _ParagraphOwner]:
+    """Return the line and the deepest existing container it explicitly continues."""
 
-    if not owner:
-        return None
+    matched: list[tuple[Literal["list", "quote"], int]] = []
     for kind, width in owner:
         if kind == "list":
-            if not line.startswith(" " * width):
-                return None
+            if line.strip() and not line.startswith(" " * width):
+                break
+            matched.append(("list", width))
             line = line[width:]
         else:
+            consumed = 0
             for _ in range(width):
                 quote = re.match(r" {0,3}> ?", line)
                 if quote is None:
-                    return None
+                    break
+                consumed += 1
                 line = line[quote.end() :]
-    return line
+            if consumed:
+                matched.append(("quote", consumed))
+            if consumed < width:
+                break
+    return line, tuple(matched)
 
 
 def _table_cells(line: str) -> list[str]:
@@ -429,6 +455,18 @@ def _table_alignment_width(line: str) -> int:
         return 0
     cells = _table_cells(line)
     return len(cells) if all(_TABLE_ALIGNMENT_CELL.fullmatch(cell.strip()) for cell in cells) else 0
+
+
+def _continues_table_row(line: str) -> bool:
+    """Recognize body rows in a Markdown-it table."""
+
+    if not line.strip() or line.startswith("    "):
+        return False
+    if _REFERENCE_DEFINITION.match(line):
+        return True
+    if _SETEXT_UNDERLINE.fullmatch(line):
+        return not (_THEMATIC_BREAK.fullmatch(line) or _BARE_LIST_MARKER.fullmatch(line))
+    return not _starts_list_boundary(line)
 
 
 def _reference_title_end(physical: tuple[str, ...], index: int, title: str) -> int | None:
@@ -452,6 +490,9 @@ def _reference_block_end(
 ) -> int | None:
     """Distinguish a complete root reference block from reference-shaped prose."""
 
+    label = definition["label"]
+    if not label.strip() or len(label) > 999:
+        return None
     rest = definition.string[definition.end() :].strip()
     if not rest:
         index += 1
@@ -543,7 +584,7 @@ def _uncertain_ordered_block_end(
 
 
 def _visible_lines(
-    text: str, *, container_tables: bool = False
+    text: str, *, markdown_it_blocks: bool = False
 ) -> tuple[tuple[str | None, ...], set[int], set[int], bool]:
     """Keep physical lines while treating fences and HTML comments as opaque."""
 
@@ -552,7 +593,7 @@ def _visible_lines(
     document_sections: set[int] = set()
     document_paragraph: int | None = None
     latest_section = -1
-    ambiguous_table = False
+    compare_block_views = False
     fence: MarkdownFence | None = None
     in_comment = False
     comment_in_list = False
@@ -562,7 +603,7 @@ def _visible_lines(
     list_indent = 0
     bare_list_indent = 0
     paragraph_context: Literal["closed", "document", "container", "uncertain"] = "closed"
-    paragraph_owner: _ParagraphOwner = ()
+    open_container: _ParagraphOwner = ()
     after_reference = False
     uncertain_ordered_indent = 0
     opaque_until = -1
@@ -658,7 +699,9 @@ def _visible_lines(
             )
             root_reference = (
                 _REFERENCE_DEFINITION.match(expanded)
-                if not list_indent and (paragraph_context == "closed" or previous_reference)
+                if not list_indent
+                and previous_table != (0, 0)
+                and (paragraph_context == "closed" or previous_reference)
                 else None
             )
             if root_reference is not None:
@@ -676,25 +719,34 @@ def _visible_lines(
                     (list_indent, 0),
                     alignment,
                 )
-                ambiguous_table = ambiguous_table or thematic_table
+                compare_block_views = compare_block_views or thematic_table
                 if (
                     not list_indent
-                    and not (container_tables and thematic_table)
+                    and not (markdown_it_blocks and thematic_table)
                     and previous_document_paragraph is not None
                     and _SETEXT_UNDERLINE.fullmatch(expanded)
                 ):
                     latest_section = previous_document_paragraph
                     document_sections.add(latest_section)
-                if container_tables and thematic_table:
+                if markdown_it_blocks and thematic_table:
                     active_table = list_indent, 0
                 paragraph_context = "closed"
                 in_indented_code = False
                 can_start_indented_code = True
                 lines.append(line)
                 continue
-            if (in_indented_code or can_start_indented_code) and (
-                content.startswith("    ") or (in_indented_code and not content.strip())
-            ):
+            reference_then_indented_prose = (
+                previous_reference
+                and content.startswith("    ")
+                and bool(content.strip())
+                and not content.lstrip(" ").startswith("<!--")
+            )
+            compare_block_views = compare_block_views or reference_then_indented_prose
+            if (
+                in_indented_code
+                or can_start_indented_code
+                or (markdown_it_blocks and reference_then_indented_prose)
+            ) and (content.startswith("    ") or (in_indented_code and not content.strip())):
                 in_indented_code = True
                 paragraph_context = "closed"
                 lines.append(None)
@@ -712,8 +764,10 @@ def _visible_lines(
                         allow_arbitrary_indent=False,
                     )
             # An ordered marker other than one cannot interrupt document prose.
-            if list_marker is not None and (
-                len(list_label) > 1 and list_label[:-1].lstrip("0") != "1"
+            if list_marker is not None and paragraph_context in ("document", "uncertain"):
+                compare_block_views = compare_block_views or _padded_ordered_one(list_label)
+            if list_marker is not None and not _list_interrupts_paragraph(
+                list_label, markdown_it_blocks=markdown_it_blocks
             ):
                 if paragraph_context == "uncertain":
                     uncertain_ordered_indent = (
@@ -824,14 +878,15 @@ def _visible_lines(
         in_container = bool(list_indent or quote_depth)
         item_line = body.expandtabs(4)[content_column:]
         leaf, explicit_prefixes = _item_leaf_content(item_line) if in_container else (item_line, ())
-        owned_line = (
-            _owned_paragraph_line(expanded, paragraph_owner)
-            if prior_paragraph == "container"
-            else None
+        container_line, matched_container = _match_container_prefix(expanded, open_container)
+        same_leaf = (
+            bool(open_container)
+            and matched_container == open_container
+            and prior_paragraph == "container"
         )
-        explicit_item_boundary = owned_line is not None and (
-            _SETEXT_UNDERLINE.fullmatch(owned_line) is not None
-            or _THEMATIC_BREAK.fullmatch(owned_line) is not None
+        explicit_item_boundary = same_leaf and (
+            _SETEXT_UNDERLINE.fullmatch(container_line) is not None
+            or _THEMATIC_BREAK.fullmatch(container_line) is not None
         )
         owner = list_indent, quote_depth
         alignment = _table_alignment_width(leaf)
@@ -847,7 +902,7 @@ def _visible_lines(
                     targets.add(index)
             elif (
                 previous_document_paragraph is not None
-                and not (container_tables and begins_table)
+                and not (markdown_it_blocks and begins_table)
                 and _SETEXT_UNDERLINE.fullmatch(body)
             ):
                 latest_section = previous_document_paragraph
@@ -856,10 +911,9 @@ def _visible_lines(
             previous_table == owner
             and not lazy_continuation
             and not marker_starts_leaf
-            and bool(leaf.strip())
-            and not _starts_list_boundary(leaf)
+            and _continues_table_row(leaf)
         )
-        can_start_indented_code = not body.strip() or _ATX_HEADING.match(leaf) is not None
+        can_start_indented_code = not leaf.strip() or _ATX_HEADING.match(leaf) is not None
         if (
             prior_paragraph in ("document", "container", "uncertain")
             and not opened_in_comment
@@ -870,15 +924,17 @@ def _visible_lines(
             after_reference = previous_reference
             can_start_indented_code = False
         elif begins_table:
-            ambiguous_table = True
-            if container_tables:
+            compare_block_views = True
+            if markdown_it_blocks:
                 active_table = owner
                 paragraph_context = "closed"
+                can_start_indented_code = True
             else:
                 paragraph_context = "container" if in_container else "document"
-        elif container_tables and continues_table:
+        elif markdown_it_blocks and continues_table:
             active_table = owner
             paragraph_context = "closed"
+            can_start_indented_code = True
         elif (
             can_start_indented_code
             or (bare_marker and prior_paragraph != "document")
@@ -904,18 +960,28 @@ def _visible_lines(
             paragraph_context = "uncertain"
         else:
             paragraph_context = "document"
-        if paragraph_context != "container":
-            paragraph_owner = ()
-        elif owned_line is not None and not marker_starts_leaf:
-            _, inner_prefixes = _item_leaf_content(owned_line)
-            paragraph_owner += inner_prefixes
-        elif (
-            marker_starts_leaf
-            or prior_paragraph != "container"
-            or (explicit_prefixes and not _SETEXT_UNDERLINE.fullmatch(leaf))
-        ):
+        if marker_starts_leaf or (in_container and not matched_container and not open_container):
             outer_owner: _ParagraphOwner = (("list", content_column),) if content_column else ()
-            paragraph_owner = outer_owner + explicit_prefixes
+            open_container = outer_owner + explicit_prefixes
+        elif same_leaf or (matched_container and prior_paragraph != "container"):
+            nested_marker = LIST_MARKER_RE.match(container_line) if same_leaf else None
+            if nested_marker is not None:
+                compare_block_views = compare_block_views or _padded_ordered_one(
+                    nested_marker["marker"]
+                )
+            _, inner_prefixes = _item_leaf_content(
+                container_line,
+                continuing_paragraph=same_leaf,
+                markdown_it_blocks=markdown_it_blocks,
+            )
+            open_container = matched_container + inner_prefixes
+        elif paragraph_context != "container" or not _may_continue_list_paragraph(container_line):
+            outer_owner = (("list", content_column),) if content_column else ()
+            if matched_container:
+                _, inner_prefixes = _item_leaf_content(container_line)
+                open_container = matched_container + inner_prefixes
+            else:
+                open_container = outer_owner + explicit_prefixes
         if paragraph_context == "document":
             document_paragraph = (
                 index if previous_document_paragraph is None else previous_document_paragraph
@@ -928,7 +994,7 @@ def _visible_lines(
         ):
             possible_table_header = owner, len(_table_cells(leaf))
         lines.append(body)
-    return tuple(lines), targets, document_sections, ambiguous_table
+    return tuple(lines), targets, document_sections, compare_block_views
 
 
 def _unresolved_sections(
@@ -946,13 +1012,13 @@ def _unresolved_sections(
     lines = markdown_lines(text, keepends=True)
     if next((line.strip() for line in lines if line.strip()), "") != CHECKLIST_TITLE:
         raise TemplateSyncMaterializationError("The checklist must have its documented title.")
-    visible, targets, boundaries, compare_container_tables = _visible_lines(text)
+    visible, targets, boundaries, compare_block_views = _visible_lines(text)
     views = [(visible, targets, boundaries)]
-    if compare_container_tables:
-        table_visible, table_targets, table_boundaries, _ = _visible_lines(
-            text, container_tables=True
+    if compare_block_views:
+        alternate_visible, alternate_targets, alternate_boundaries, _ = _visible_lines(
+            text, markdown_it_blocks=True
         )
-        views.append((table_visible, table_targets, table_boundaries))
+        views.append((alternate_visible, alternate_targets, alternate_boundaries))
     if any(view[1] != targets for view in views[1:]):
         raise ChecklistStructureError(_AMBIGUOUS_SECTION)
     if len(targets) != 1:
