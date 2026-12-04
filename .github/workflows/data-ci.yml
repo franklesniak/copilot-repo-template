@@ -119,7 +119,7 @@
 #    of this workflow. It is an optional read-only fix preview scoped to
 #    Copilot-agent pushes on `copilot/**` branches. It records hook failures
 #    and publishes an untrusted patch; its wrapper does not commit or push.
-#    `data-ci.yml` is a contract enforcement gate for all PRs and pushes.
+#    `data-ci.yml` is a contract enforcement gate for qualifying PRs and pushes to main.
 #
 # 3. Template Repository Trigger Policy:
 #    This workflow does NOT use path-based filtering. This repository is a
@@ -127,9 +127,8 @@
 #    (precommit-ci.yml, python-ci.yml, powershell-ci.yml, terraform-ci.yml)
 #    intentionally avoid path filters so the workflow itself is exercised on
 #    every change and copied accurately by downstream consumers. This workflow
-#    mirrors that convention by running on all pushes and pull requests, plus
-#    `workflow_dispatch` to match `precommit-ci.yml`, `python-ci.yml`, and
-#    `terraform-ci.yml`.
+#    follows that convention for qualifying PRs, pushes to main, and manual
+#    dispatch. New PR runs can cancel older runs for the same workflow and PR.
 #
 # 4. Job and Workflow Naming:
 #    The workflow name (`Data file linting`) and job name (`Data file
@@ -141,10 +140,17 @@ name: Data file linting
 
 on:
   push:
-    branches: ["**"]
+    branches: ["main"]
   pull_request:
     branches: ["**"]
   workflow_dispatch:
+
+concurrency:
+  group: >-
+    ${{ github.event_name == 'pull_request'
+    && format('{0}-pr-{1}', github.workflow, github.ref)
+    || format('{0}-run-{1}', github.workflow, github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
