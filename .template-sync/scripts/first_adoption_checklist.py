@@ -377,6 +377,7 @@ def _may_continue_list_paragraph(line: str) -> bool:
 
 
 _ParagraphOwner = tuple[tuple[Literal["list", "quote"], int], ...]
+_ReferenceGrammar = Literal["all", "gfm", "micromark"]
 
 
 def _padded_ordered_one(marker: str) -> bool:
@@ -384,17 +385,17 @@ def _padded_ordered_one(marker: str) -> bool:
     return number.startswith("0") and number.lstrip("0") == "1"
 
 
-def _list_interrupts_paragraph(item: re.Match[str], *, markdown_it_blocks: bool) -> bool:
+def _list_interrupts_paragraph(item: re.Match[str], *, allow_padded_ordered: bool) -> bool:
     marker = item["marker"]
     return bool(item["rest"].strip(" ")) and (
         len(marker) == 1
         or marker[:-1] == "1"
-        or (markdown_it_blocks and _padded_ordered_one(marker))
+        or (allow_padded_ordered and _padded_ordered_one(marker))
     )
 
 
 def _item_leaf_content(
-    line: str, *, continuing_paragraph: bool = False, markdown_it_blocks: bool = False
+    line: str, *, continuing_paragraph: bool = False, allow_padded_ordered: bool = False
 ) -> tuple[str, _ParagraphOwner]:
     """Find the block text and the explicit containers introducing it."""
 
@@ -406,7 +407,7 @@ def _item_leaf_content(
             line = line[end:]
         elif marker := LIST_MARKER_RE.match(line):
             if continuing_paragraph and not _list_interrupts_paragraph(
-                marker, markdown_it_blocks=markdown_it_blocks
+                marker, allow_padded_ordered=allow_padded_ordered
             ):
                 break
             owner.append(("list", marker.start("rest")))
@@ -495,10 +496,10 @@ def _reference_title_end(
     return None
 
 
-def _reference_block_end(
+def _reference_block(
     physical: tuple[str, ...], index: int, definition: re.Match[str], owner: _ParagraphOwner
-) -> int | None:
-    """Distinguish a complete reference block from reference-shaped prose."""
+) -> tuple[int, _ReferenceGrammar] | None:
+    """Find a reference's end and the destination grammar that admits it."""
 
     label = definition["label"]
     if not label.strip() or len(label) > 999:
@@ -514,28 +515,37 @@ def _reference_block_end(
     destination = _REFERENCE_DESTINATION.match(rest)
     if destination is None:
         return None
+    depth = 0
+    deepest = 0
     if not destination[0].startswith("<"):
-        depth = 0
         for mark in _REFERENCE_PARENTHESIS.findall(destination[0]):
             if mark == "(":
                 depth += 1
+                deepest = max(deepest, depth)
             elif mark == ")":
                 depth -= 1
                 if depth < 0:
                     return None
-        if depth:
-            return None
+    # cmark-gfm and Markdown-it cap unescaped destination nesting at 32.
+    if depth and deepest > 32:
+        return None
+    grammar: _ReferenceGrammar = "all"
+    if depth:
+        grammar = "gfm"
+    elif deepest > 32:
+        grammar = "micromark"
     trailing = rest[destination.end() :]
     if trailing:
         if not trailing[0].isspace():
             return None
-        return _reference_title_end(physical, index, trailing.lstrip(), owner)
+        after = _reference_title_end(physical, index, trailing.lstrip(), owner)
+        return (after, grammar) if after is not None else None
     if index + 1 < len(physical):
         title = _reference_line(physical[index + 1], owner)
         after = _reference_title_end(physical, index + 1, title, owner)
         if after is not None:
-            return after
-    return index
+            return after, grammar
+    return index, grammar
 
 
 def _uncertain_ordered_block_end(
@@ -595,7 +605,7 @@ def _uncertain_ordered_block_end(
 
 
 def _visible_lines(
-    text: str, *, markdown_it_blocks: bool = False, tables: bool = False
+    text: str, *, markdown_it_blocks: bool = False, tables: bool = False, gfm_blocks: bool = False
 ) -> tuple[tuple[str | None, ...], set[int], set[int], bool]:
     """Keep physical lines while treating fences and HTML comments as opaque."""
 
@@ -605,6 +615,7 @@ def _visible_lines(
     document_paragraph: int | None = None
     latest_section = -1
     compare_block_views = False
+    allow_padded_ordered = markdown_it_blocks or gfm_blocks
     fence: MarkdownFence | None = None
     in_comment = False
     comment_in_list = False
@@ -641,12 +652,39 @@ def _visible_lines(
         prior_paragraph = paragraph_context
         previous_reference, after_reference = after_reference, False
         container_line, matched_container = _match_container_prefix(expanded, open_container)
+        same_owner = matched_container == open_container
         same_leaf = (
             bool(open_container)
-            and matched_container == open_container
+            and same_owner
             and prior_paragraph in ("container", "uncertain")
-            and not previous_reference
+            and not (previous_reference and markdown_it_blocks)
         )
+        # Definition-only paragraphs and list markers can share a physical owner
+        # while different Markdown grammars disagree about the paragraph.
+        reference_marker = LIST_MARKER_RE.match(container_line) if previous_reference else None
+        reference_then_noninterrupting_list = (
+            previous_reference
+            and same_owner
+            and (
+                _BARE_LIST_MARKER.fullmatch(container_line) is not None
+                or (
+                    reference_marker is not None
+                    and not _list_interrupts_paragraph(
+                        reference_marker, allow_padded_ordered=allow_padded_ordered
+                    )
+                )
+            )
+        )
+        compare_block_views |= reference_then_noninterrupting_list
+        reference_then_owned_dash = (
+            previous_reference
+            and bool(matched_container)
+            and same_owner
+            and _THEMATIC_BREAK.fullmatch(container_line) is not None
+            and _SETEXT_UNDERLINE.fullmatch(container_line) is not None
+        )
+        compare_block_views |= reference_then_owned_dash
+        gfm_reference_dash = reference_then_owned_dash and gfm_blocks
         # A definition can leave a following lazy line in different blocks across renderers.
         reference_laziness = (
             previous_reference
@@ -726,7 +764,7 @@ def _visible_lines(
             reference_line, reference_prefixes = _item_leaf_content(
                 container_line,
                 continuing_paragraph=same_leaf or paragraph_context == "document",
-                markdown_it_blocks=markdown_it_blocks,
+                allow_padded_ordered=allow_padded_ordered,
             )
             reference_owner = matched_container + reference_prefixes
             definition = _REFERENCE_DEFINITION.match(reference_line)
@@ -735,35 +773,45 @@ def _visible_lines(
                 and previous_table is None
                 and (paragraph_context == "closed" or previous_reference or reference_prefixes)
             ):
-                reference_end = _reference_block_end(physical, index, definition, reference_owner)
-                if reference_end is not None:
-                    opaque_until = reference_end
-                    open_container = reference_owner
-                    if reference_owner and reference_owner[0][0] == "list":
-                        list_indent = reference_owner[0][1]
-                    paragraph_context = (
-                        "closed" if reference_owner and markdown_it_blocks else "uncertain"
-                    )
-                    after_reference = True
-                    can_start_indented_code = False
-                    lines.append(None)
-                    continue
-            if _THEMATIC_BREAK.fullmatch(expanded):
+                reference = _reference_block(physical, index, definition, reference_owner)
+                if reference is not None:
+                    reference_end, grammar = reference
+                    compare_block_views |= grammar != "all"
+                    if (
+                        grammar == "all"
+                        or (grammar == "gfm" and gfm_blocks)
+                        or (grammar == "micromark" and not allow_padded_ordered)
+                    ):
+                        opaque_until = reference_end
+                        open_container = reference_owner
+                        if reference_owner and reference_owner[0][0] == "list":
+                            list_indent = reference_owner[0][1]
+                        paragraph_context = (
+                            "closed" if reference_owner and markdown_it_blocks else "uncertain"
+                        )
+                        after_reference = True
+                        can_start_indented_code = False
+                        lines.append(None)
+                        continue
+            thematic_line = container_line if matched_container else expanded
+            if not gfm_reference_dash and _THEMATIC_BREAK.fullmatch(thematic_line):
                 alignment = _table_alignment_width(content)
                 thematic_table = alignment > 0 and previous_table_header == (
                     (list_indent, 0),
                     alignment,
                 )
                 compare_block_views = compare_block_views or thematic_table
+                thematic_table = tables and not gfm_blocks and thematic_table
                 if (
                     not list_indent
-                    and not (tables and thematic_table)
+                    and not matched_container
+                    and not thematic_table
                     and previous_document_paragraph is not None
                     and _SETEXT_UNDERLINE.fullmatch(expanded)
                 ):
                     latest_section = previous_document_paragraph
                     document_sections.add(latest_section)
-                if tables and thematic_table:
+                if thematic_table:
                     active_table = list_indent, 0
                 open_container = matched_container
                 paragraph_context = "closed"
@@ -804,12 +852,19 @@ def _visible_lines(
                         allow_arbitrary_indent=False,
                     )
             # An ordered marker other than one cannot interrupt document prose.
-            if list_marker is not None and paragraph_context in ("document", "uncertain"):
+            marker_can_interrupt = paragraph_context not in ("document", "uncertain") or (
+                reference_then_noninterrupting_list and markdown_it_blocks
+            )
+            if list_marker is not None and not marker_can_interrupt:
                 compare_block_views = compare_block_views or _padded_ordered_one(list_label)
             if list_marker is not None and not _list_interrupts_paragraph(
-                list_marker, markdown_it_blocks=markdown_it_blocks
+                list_marker, allow_padded_ordered=allow_padded_ordered
             ):
-                if paragraph_context == "uncertain" and list_marker["rest"].strip(" "):
+                if (
+                    paragraph_context == "uncertain"
+                    and not marker_can_interrupt
+                    and list_marker["rest"].strip(" ")
+                ):
                     uncertain_ordered_indent = (
                         list_marker.end("marker") + 1
                         if list_marker["rest"].startswith(" ")
@@ -818,7 +873,7 @@ def _visible_lines(
                     _uncertain_ordered_block_end(
                         list_marker["rest"], physical, index, uncertain_ordered_indent
                     )
-                if paragraph_context in ("document", "uncertain"):
+                if not marker_can_interrupt:
                     list_marker = None
             if (
                 list_marker is not None
@@ -833,7 +888,7 @@ def _visible_lines(
                 continue
             leaf_marker = LIST_MARKER_RE.match(container_line) if same_leaf else None
             marker_continues_prose = leaf_marker is not None and not _list_interrupts_paragraph(
-                leaf_marker, markdown_it_blocks=markdown_it_blocks
+                leaf_marker, allow_padded_ordered=allow_padded_ordered
             )
             if (
                 fence is None
@@ -933,11 +988,15 @@ def _visible_lines(
             leaf, _ = _item_leaf_content(
                 masked_container_line,
                 continuing_paragraph=True,
-                markdown_it_blocks=markdown_it_blocks,
+                allow_padded_ordered=allow_padded_ordered,
             )
-        explicit_item_boundary = same_leaf and (
-            _SETEXT_UNDERLINE.fullmatch(container_line) is not None
-            or _THEMATIC_BREAK.fullmatch(container_line) is not None
+        explicit_item_boundary = (
+            same_leaf
+            and not gfm_reference_dash
+            and (
+                (not previous_reference and _SETEXT_UNDERLINE.fullmatch(container_line) is not None)
+                or _THEMATIC_BREAK.fullmatch(container_line) is not None
+            )
         )
         owner = list_indent, quote_depth
         alignment = _table_alignment_width(leaf)
@@ -968,7 +1027,11 @@ def _visible_lines(
             not leaf.strip()
             or _ATX_HEADING.match(leaf) is not None
             or explicit_item_boundary
-            or (not lazy_continuation and _THEMATIC_BREAK.fullmatch(leaf) is not None)
+            or (
+                not lazy_continuation
+                and not gfm_reference_dash
+                and _THEMATIC_BREAK.fullmatch(leaf) is not None
+            )
         )
         if (
             prior_paragraph in ("document", "container", "uncertain")
@@ -1012,7 +1075,9 @@ def _visible_lines(
         elif in_container:
             paragraph_context = "container"
         elif (
-            previous_reference and not list_label and (not reference_laziness or markdown_it_blocks)
+            previous_reference
+            and list_marker is None
+            and (not reference_laziness or markdown_it_blocks)
         ):
             paragraph_context = "document"
         elif paragraph_context in ("container", "uncertain"):
@@ -1023,7 +1088,7 @@ def _visible_lines(
         if marker_starts_leaf or (in_container and not matched_container and not open_container):
             outer_owner: _ParagraphOwner = (("list", content_column),) if content_column else ()
             open_container = outer_owner + explicit_prefixes
-        elif same_leaf or (matched_container and prior_paragraph != "container"):
+        elif same_leaf or (matched_container and prior_paragraph not in ("container", "uncertain")):
             nested_marker = LIST_MARKER_RE.match(container_line) if same_leaf else None
             if nested_marker is not None:
                 compare_block_views = compare_block_views or _padded_ordered_one(
@@ -1032,7 +1097,7 @@ def _visible_lines(
             _, inner_prefixes = _item_leaf_content(
                 container_line,
                 continuing_paragraph=same_leaf,
-                markdown_it_blocks=markdown_it_blocks,
+                allow_padded_ordered=allow_padded_ordered,
             )
             open_container = matched_container + inner_prefixes
         elif paragraph_context not in (
@@ -1083,6 +1148,10 @@ def _unresolved_sections(
                 text, markdown_it_blocks=True, tables=tables
             )
             views.append((alternate_visible, alternate_targets, alternate_boundaries))
+        gfm_visible, gfm_targets, gfm_boundaries, _ = _visible_lines(
+            text, tables=True, gfm_blocks=True
+        )
+        views.append((gfm_visible, gfm_targets, gfm_boundaries))
     if any(view[1] != targets for view in views[1:]):
         raise ChecklistStructureError(_AMBIGUOUS_SECTION)
     if len(targets) != 1:

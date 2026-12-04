@@ -3057,6 +3057,241 @@ def test_npm_checklist_does_not_count_a_row_hidden_by_document_markup(
             False,
             id="control-three-columns-after-item-setext",
         ),
+        pytest.param(
+            "[info]: /about(\n---",
+            None,
+            id="root-reference-invalid-unbalanced-destination",
+        ),
+        pytest.param(
+            "[info]: /about((\n---",
+            None,
+            id="gfm-two-open-delimiters",
+        ),
+        pytest.param(
+            "[info]: /about(a\\)\n---",
+            None,
+            id="gfm-escaped-close-leaves-depth",
+        ),
+        pytest.param(
+            '[info]: /about( "Title"\n---',
+            None,
+            id="gfm-inline-title-with-open-destination",
+        ),
+        pytest.param(
+            "[info]:\n/about(\n---",
+            None,
+            id="gfm-continuation-destination",
+        ),
+        pytest.param(
+            "> [info]: /about(\n> ===\nlazy\n---",
+            None,
+            id="gfm-quoted-open-destination",
+        ),
+        pytest.param(
+            "- [info]: /about(\n  ===\nlazy\n---",
+            None,
+            id="gfm-list-open-destination",
+        ),
+        pytest.param(
+            "[info]: /about)\n---",
+            False,
+            id="gfm-unmatched-close-control",
+        ),
+        pytest.param(
+            "[info]: /about)(\n---",
+            False,
+            id="gfm-close-before-open-control",
+        ),
+        pytest.param(
+            "[info]: /about(a)\n---",
+            True,
+            id="gfm-balanced-control",
+        ),
+        pytest.param(
+            "[info]: /about\\(\n---",
+            True,
+            id="gfm-escaped-opener-control",
+        ),
+        pytest.param(
+            "[info]: </about(>\n---",
+            True,
+            id="gfm-angle-destination-control",
+        ),
+        pytest.param(
+            "[info]: /about( extra\n---",
+            False,
+            id="gfm-extraneous-trailing-control",
+        ),
+        pytest.param(
+            "[info]: /about(",
+            True,
+            id="gfm-unchanged-item-without-underline",
+        ),
+        pytest.param(
+            "[info]: /about(\n---\n\n## Other",
+            False,
+            id="gfm-irrelevant-disagreement-before-heading",
+        ),
+        pytest.param(
+            "[info]: /about(\n---\n\nNext topic\n---",
+            False,
+            id="gfm-irrelevant-disagreement-before-setext",
+        ),
+        pytest.param(
+            "| a |\n| - |\nNext topic\n---\n\n> [r]: /u\nlazy\n---",
+            None,
+            id="gfm-table-before-quoted-reference",
+        ),
+        pytest.param(
+            "> [r]: /u\nlazy\n---\n\n| a |\n| - |\nNext topic\n---",
+            None,
+            id="gfm-quoted-reference-before-table",
+        ),
+        pytest.param(
+            "| a |\n| - |\nNext topic\n---\n\n[info]: /about(\n---",
+            None,
+            id="gfm-table-before-open-destination",
+        ),
+        pytest.param(
+            "[info]: /about(\n---\n\n| a |\n| - |\nNext topic\n---",
+            None,
+            id="gfm-open-destination-before-table",
+        ),
+        pytest.param(
+            "| a |\n| - |\nNext topic\n---\n\n> [r]: /u\nlazy\n---\n\n## Other",
+            False,
+            id="gfm-table-reference-before-unambiguous-heading",
+        ),
+        pytest.param(
+            "[info]: /about((((((((((((((((((((((((((((((((\n---",
+            None,
+            id="gfm-open-depth-32",
+        ),
+        pytest.param(
+            "[info]: /about(((((((((((((((((((((((((((((((((\n---",
+            False,
+            id="gfm-open-depth-33",
+        ),
+        pytest.param(
+            "[info]: /about(((((((((((((((((((((((((((((((())))))))))))))))))))))))))))))))\n---",
+            True,
+            id="gfm-balanced-depth-32",
+        ),
+        pytest.param(
+            "[info]: /about((((((((((((((((((((((((((((((((()))))))))))))))))))))))))))))))))\n---",
+            None,
+            id="gfm-balanced-depth-33",
+        ),
+        pytest.param(
+            "[info]: /about((((((((((((((((((((((((((((((((()))))))))))))))))))))))))))))))))\n---\n\n## Other",
+            False,
+            id="gfm-balanced-depth-before-later-heading",
+        ),
+        pytest.param(
+            "> > A\nlazy\n> B\n> ===\nmore\n---",
+            True,
+            id="fable-owner-two-quotes",
+        ),
+        pytest.param(
+            "> - A\nlazy\n> B\n> ===\nmore\n---",
+            True,
+            id="fable-owner-quote-list",
+        ),
+        pytest.param(
+            "> > [r]: /u\n> B\n> ===\nmore\n---",
+            None,
+            id="fable-owner-reference",
+        ),
+        pytest.param(
+            "10. A\n    - B\n    ---\nNext topic\n---",
+            False,
+            id="fable-rule-wide-list",
+        ),
+        pytest.param(
+            "- A\n  - B\n    - C\n    ---\nNext topic\n---",
+            False,
+            id="fable-rule-deep-list",
+        ),
+        pytest.param(
+            "10. A\n    - B\n    * * *\nNext topic\n---",
+            False,
+            id="fable-rule-spaced-wide",
+        ),
+        pytest.param(
+            "> > A\nlazy\n> * * *\nmore\n---",
+            False,
+            id="fable-rule-partial-quote",
+        ),
+        pytest.param(
+            "10. [r]: /u\n    ---\nNext\n---",
+            None,
+            id="fable-rule-wide-reference",
+        ),
+        pytest.param(
+            "- [r]: /u\n  ---\nNext\n---",
+            None,
+            id="fable-rule-simple-reference",
+        ),
+        pytest.param(
+            "10. [r]: /u\n    ***\nNext\n---",
+            False,
+            id="fable-rule-reference-asterisks",
+        ),
+        pytest.param(
+            "10. [r]: /u\n\n    ---\nNext\n---",
+            False,
+            id="fable-rule-reference-blank-line",
+        ),
+        pytest.param(
+            "[r]: /u\n---\nNext\n---",
+            False,
+            id="fable-rule-document-reference",
+        ),
+        pytest.param(
+            "- [r]: /u\n  -\nNext\n---",
+            None,
+            id="fable-rule-reference-short-dash",
+        ),
+        pytest.param(
+            "- [r]: /u\n  2. x\n  ===\nlazy\n  <!-- note",
+            None,
+            id="fable-list-contained-second-item",
+        ),
+        pytest.param(
+            "- [r]: /u\n  * \n  ===\nlazy\n  <!-- note",
+            None,
+            id="fable-list-contained-empty-marker",
+        ),
+        pytest.param(
+            "[r]: /u\n2. x\n===",
+            None,
+            id="fable-list-document-second-item",
+        ),
+        pytest.param(
+            "> [r]: /u\n> 2. x\n> ===\nlazy\n---",
+            None,
+            id="fable-list-quoted-second-item",
+        ),
+        pytest.param(
+            "- [r]: /u\n  1. x\n  ===\nlazy\n  <!-- note",
+            True,
+            id="fable-list-contained-first-item",
+        ),
+        pytest.param(
+            "- [r]: /u\n\n  2. x\n  ===\nlazy\n  <!-- note",
+            True,
+            id="fable-list-blank-line",
+        ),
+        pytest.param(
+            "[r]: /u\n2. x",
+            True,
+            id="fable-list-no-later-boundary",
+        ),
+        pytest.param(
+            "[r]: /u\n2. x\n## Other",
+            False,
+            id="fable-list-later-heading",
+        ),
     ),
 )
 def test_npm_checklist_rows_after_list_boundaries(
