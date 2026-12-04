@@ -2543,6 +2543,10 @@ def test_npm_checklist_rejects_raw_html_block_layouts(
         "-\n\n  <!-- a document comment\n  -->",
         "*\t*\t*\n  ```html\n  <pre>\n  ```",
         "1. First item\n2. ```html\n   <pre>\n   ```",
+        "> Note\n2. Ordinary second item",
+        "1. First\nlazy text\n3. Another ordinary item",
+        "-     ```\n\n  ```html\n  <pre>\n  ```",
+        "-     <!--\n\n  ```html\n  <pre>\n  ```",
     ),
 )
 def test_npm_checklist_retains_rows_after_literal_html_or_autolinks(
@@ -2572,6 +2576,10 @@ def test_npm_checklist_retains_rows_after_literal_html_or_autolinks(
         ("- Step\n-\n  <!-- open\n## Next Section\n-->\n", "empty list marker"),
         ("-\n  ```\n## Next Section\n```\n", "empty list marker"),
         ("-\n  Note\n  <!-- open\n## Next Section\n-->\n", "empty list marker"),
+        (
+            "1. First\nlazy text\n3. Step\n   <!-- note\n## Next Section\n-->\n",
+            "ambiguous ordered list",
+        ),
     ),
 )
 def test_npm_checklist_rejects_ambiguous_block_boundaries(
@@ -2598,6 +2606,16 @@ def test_npm_checklist_rejects_ambiguous_block_boundaries(
         "- - -\n  <!-- document comment\n",
         "Plain paragraph\n2. Continuation\n   ```\n",
         "Plain paragraph\n2. ```\n   ```\n",
+        "Plain paragraph\n[info]: /about\n2. Step\n   ```\n",
+        "Plain paragraph\n+\n2. Step\n   ```\n",
+        "=\n2. Step\n   ```\n",
+        "-\n2. Step\n   <!-- note\n## Next Section\n-->\n",
+        "-\n2. Step\n   ```\n## Next Section\n```\n",
+        "1.\n2. Step\n   <!-- note\n## Next Section\n-->\n",
+        "> Note\n2. Step\n   <!-- note\n## Next Section\n-->\n",
+        "[info]: /about\n2. Step\n   <!-- note\n## Next Section\n-->\n",
+        "-     code\n  ```\n## Next Section\n```\n",
+        "-     code\n  <!-- note\n## Next Section\n-->\n",
     ),
 )
 def test_npm_checklist_does_not_count_a_row_hidden_by_document_markup(
