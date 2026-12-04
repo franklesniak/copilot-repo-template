@@ -7,13 +7,13 @@ description: "YAML authoring standards: explicit, conservative, schema-backed, a
 
 # YAML Writing Style
 
-**Version:** 1.7.20260923.0
+**Version:** 1.8.20261204.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-09-23
+- **Last Updated:** 2026-12-04
 - **Scope:** Defines authoring standards for all YAML files in this repository, including GitHub Actions workflows, Azure Pipelines YAML, pre-commit configuration, linter configuration, and any other human-authored YAML configuration. Does not cover JSON files (covered by the companion JSON guide, if present) or generated YAML artifacts that are owned by another tool's serializer.
 - **Related:** [Repository Copilot Instructions](../copilot-instructions.md)
 <!-- template-sync: begin baseline-reference-only -->
@@ -153,6 +153,14 @@ on:
 ```
 
 This rule applies to GitHub Actions push events only. It does not prescribe GitHub trigger syntax for Azure Pipelines or require adding path filters, tag triggers, or a workflow-policy engine. Preserve the separate completeness requirements for privileged verification.
+
+## GitHub Actions Runs for Both Push and Pull Request Events
+
+The two-run case below assumes that the push and pull request each match the workflow's configured event conditions.
+
+When a workflow runs on both `push` and `pull_request`, a push to the head branch of a same-repository pull request starts two runs for one commit. Authors SHOULD limit `push` to the default branch and other long-lived branches that receive commits without a pull request, and SHOULD keep `pull_request` for review branches. Authors MUST NOT remove the duplicate with a job-level `if:` that skips a required job, because GitHub reports a skipped job as successful for a required check. When a workflow keeps both events, it SHOULD declare a workflow-level `concurrency` group that includes the workflow name and, for pull request runs, the pull request ref, and SHOULD set `cancel-in-progress` only for pull request runs.
+
+A push to the head branch of a same-repository pull request can trigger both runs when their event filters match and the pull request has no merge conflicts. For that update, `github.sha` identifies the pushed head commit in the push run and the test merge commit in the pull request run. For a push that advances a branch or creates a tag, `github.ref` is the branch or tag ref. For a `pull_request` run triggered by `opened`, `reopened`, or `synchronize`, it is the pull request merge ref. Grouping by workflow name and `github.ref` puts the head-branch push and pull request runs in separate groups, so both can proceed. If the workflow also handles `closed`, a merged pull request uses the base branch ref and can cancel an in-progress push run on that branch if they share a group and the pull request run enables `cancel-in-progress`. Including `github.event_name` in the group separates those events. By default, a group permits at most one in-progress run and one pending run, and a newly queued run can replace the pending run even when `cancel-in-progress` is `false`. To keep separately triggered push runs independent, the workflow-level group expression can include `github.run_id` for `push` runs only. This removes serialization by that workflow-level group. Giving each pull request run its own group would also prevent later runs from canceling earlier ones for the same pull request through that group.
 
 ## GitHub Actions Setup Version Pins
 
