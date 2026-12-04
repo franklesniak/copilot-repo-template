@@ -2062,6 +2062,18 @@ def test_vendored_metadata_failure_preserves_independently_documented_fork(tmp_p
     assert _run_git(root, "rev-parse", "HEAD") == head
 
 
+def _powershell_vendored_report_lines(report: str) -> list[str]:
+    """Read the fields belonging to the PowerShell guide."""
+    _, heading, fields = report.partition(f"  {VENDORED_GUIDE_PATH} (powershell)\n")
+    assert heading
+    lines = []
+    for line in fields.splitlines():
+        if not line.startswith("    "):
+            break
+        lines.append(line.strip())
+    return lines
+
+
 @pytest.mark.upstream_template_only
 def test_excluded_vendored_removal_needs_attributable_observed_absence(tmp_path: Path) -> None:
     """Recorded or planned deletion remains distinct from an observed effect."""
@@ -2081,7 +2093,9 @@ def test_excluded_vendored_removal_needs_attributable_observed_absence(tmp_path:
     (root / VENDORED_GUIDE_PATH).unlink()
     receipt = action.pop("receipt")
     missing_receipt = _vendored_report(root, evidence, [action], modules=excluded)
-    assert "Excluded, destination absent, removal unverified" in missing_receipt
+    assert "Disposition: Excluded, destination absent, removal unverified" in (
+        _powershell_vendored_report_lines(missing_receipt)
+    )
     action["receipt"] = receipt
     observed = _vendored_report(root, root / ".." / evidence.name, [action], modules=excluded)
     assert "Verified authorized removal" in observed
@@ -2123,9 +2137,10 @@ def test_excluded_vendored_skip_preserves_the_recorded_disposition(
     report = _vendored_report(root, evidence, [])
 
     assert "module selection from the repository marker" in report
-    assert expected in report
-    assert "Verified authorized removal" not in report
-    assert "Verified unchanged retention" not in report
+    lines = _powershell_vendored_report_lines(report)
+    dispositions = [line for line in lines if line.startswith("Disposition: ")]
+    assert dispositions == [f"Disposition: {expected}"]
+    assert "Recorded protected decision: SKIP" in lines
     if present:
         assert target.read_bytes() == source
     else:
