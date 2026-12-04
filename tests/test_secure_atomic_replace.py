@@ -1069,6 +1069,99 @@ def test_recovery_discards_only_recorded_unpublished_partial_bytes(
 
 
 @requires_linux
+def test_stage_allocation_interruption_retains_pending_name(
+    tmp_path: Path, verified_test_root: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    interruption = KeyboardInterrupt()
+
+    def interrupt_after_mkdir(path: str, mode: int, *, dir_fd: int) -> None:
+        os.mkdir(path, mode, dir_fd=dir_fd)
+        raise interruption
+
+    monkeypatch.setattr(publication, "os", _OsView(mkdir=interrupt_after_mkdir))
+    with pytest.raises(KeyboardInterrupt) as caught:
+        publication.publish_file(verified_test_root, "report.txt", b"complete")
+
+    (stage,) = tmp_path.iterdir()
+    assert caught.value is interruption
+    assert caught.value.__notes__ == [f"Reconcile the private stage before cleanup: {stage.name}"]
+    assert stage.is_dir()
+    assert not list(stage.iterdir())
+
+
+@requires_linux
+def test_stage_allocation_collision_preserves_existing_directory(
+    tmp_path: Path, verified_test_root: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    token = "a" * 32
+    stage = tmp_path / f".atomic-publication-{token}"
+    stage.mkdir(mode=0o700)
+    sentinel = stage / "local.txt"
+    sentinel.write_bytes(b"retain")
+    monkeypatch.setattr(publication, "secrets", SimpleNamespace(token_hex=lambda _count: token))
+
+    with pytest.raises(FileExistsError):
+        publication.publish_file(verified_test_root, "report.txt", b"complete")
+
+    assert list(tmp_path.iterdir()) == [stage]
+    assert list(stage.iterdir()) == [sentinel]
+    assert sentinel.read_bytes() == b"retain"
+
+
+@requires_linux
+@pytest.mark.parametrize("readback", ["absent", "present", "denied", "interrupted"])
+def test_stage_allocation_error_distinguishes_verified_absence(
+    tmp_path: Path, verified_test_root: int, monkeypatch: pytest.MonkeyPatch, readback: str
+) -> None:
+    allocation_error = OSError(errno.ENOSPC, "fixture allocation stopped")
+    interruption = KeyboardInterrupt()
+    staging_name: str | None = None
+
+    def allocate(path: str, mode: int, *, dir_fd: int) -> None:
+        nonlocal staging_name
+        staging_name = path
+        if readback == "present":
+            os.mkdir(path, mode, dir_fd=dir_fd)
+        raise allocation_error
+
+    def inspect_entry(path: str, **kwargs: Any) -> os.stat_result:
+        if path == staging_name:
+            if readback == "denied":
+                raise PermissionError(errno.EACCES, "fixture readback unavailable")
+            if readback == "interrupted":
+                raise interruption
+        return os.stat(path, **kwargs)
+
+    monkeypatch.setattr(publication, "os", _OsView(mkdir=allocate, stat=inspect_entry))
+    if readback == "absent":
+        with pytest.raises(OSError) as absent:
+            publication.publish_file(verified_test_root, "report.txt", b"complete")
+        assert absent.value is allocation_error
+        assert not list(tmp_path.iterdir())
+    elif readback == "interrupted":
+        with pytest.raises(KeyboardInterrupt) as interrupted:
+            publication.publish_file(verified_test_root, "report.txt", b"complete")
+        assert interrupted.value is interruption
+        assert interruption.__cause__ is allocation_error
+        assert interruption.__notes__ == [
+            f"Reconcile the private stage before cleanup: {staging_name}"
+        ]
+    else:
+        with pytest.raises(publication.PublicationUncertain) as result:
+            publication.publish_file(verified_test_root, "report.txt", b"complete")
+        assert result.value.__cause__ is allocation_error
+        assert result.value.publication_may_have_occurred is False
+        assert result.value.staging_name == staging_name
+        assert staging_name is not None
+        assert (tmp_path / staging_name).is_dir() == (readback == "present")
+        if readback == "denied":
+            assert allocation_error.__notes__ == [
+                "Unable to verify staging absence: PermissionError."
+            ]
+    assert not (tmp_path / "report.txt").exists()
+
+
+@requires_linux
 @pytest.mark.parametrize("cleanup_interrupted", [False, True])
 def test_prepublication_cleanup_retains_stage_name_and_initiating_error(
     tmp_path: Path,

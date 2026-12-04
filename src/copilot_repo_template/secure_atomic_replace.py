@@ -598,6 +598,8 @@ def publish_file(
     notes identify the staging name.
     An interruption while verifying the commit outcome also retains the
     staging name and requires reconciliation before cleanup.
+    An interruption during stage allocation records the candidate name for
+    inspection without removing an entry whose ownership has not been verified.
     """
     published_staging: str | None = None
     cleanup_staging: str | None = None
@@ -614,7 +616,23 @@ def publish_file(
             )
             filesystem = _receipt_filesystem_id(parent)
             staging_name = _STAGE_PREFIX + secrets.token_hex(16)
-            os.mkdir(staging_name, 0o700, dir_fd=parent)
+            cleanup_staging = staging_name
+            try:
+                os.mkdir(staging_name, 0o700, dir_fd=parent)
+            except FileExistsError:
+                cleanup_staging = None
+                raise
+            except OSError as allocation_error:
+                try:
+                    if _find_entry(parent, staging_name) is None:
+                        cleanup_staging = None
+                except BaseException as inspection_error:
+                    if not isinstance(inspection_error, Exception):
+                        raise inspection_error from allocation_error
+                    allocation_error.add_note(
+                        f"Unable to verify staging absence: {type(inspection_error).__name__}."
+                    )
+                raise
             created = None
             stage = None
             stage_verified = False
