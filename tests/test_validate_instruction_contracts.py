@@ -14,7 +14,7 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import yaml  # type: ignore[import-untyped]
 
@@ -6352,147 +6352,230 @@ def test_tracked_claude_local_memory_rejects_index_paths_without_reading_worktre
     assert relative_path in result.stdout
 
 
-def _fsmonitor_fixture(root: Path, *, tracked_memory: bool = False) -> Path:
-    """Create a native hook whose only effect is a sentinel inside the isolated Git dir."""
-    _initialize_git_repository(root)
-    relative_path = "tools/CLAUDE.LOCAL.md" if tracked_memory else "ordinary.txt"
-    _write_text(root, relative_path, "fixture\n")
-    _git_add(root, relative_path)
-    if tracked_memory:
-        (root / relative_path).unlink()
-    hook = root / ".git" / "test-fsmonitor"
-    hook.write_text(
-        "#!/bin/sh\nprintf invoked > .git/fsmonitor-invoked\nexit 1\n", encoding="utf-8"
-    )
-    hook.chmod(0o755)
-    subprocess.run(
-        ["git", "-C", str(root), "config", "core.fsmonitor", ".git/test-fsmonitor"],
-        check=True,
-        capture_output=True,
-    )
-    sentinel = root / ".git" / "fsmonitor-invoked"
-    # A positive control proves the platform actually executes this hook fixture.
-    subprocess.run(["git", "-C", str(root), "ls-files"], check=True, capture_output=True)
-    assert sentinel.read_text(encoding="utf-8") == "invoked"
-    sentinel.unlink()
-    return sentinel
-
-
-@pytest.mark.parametrize("tracked_memory", [False, True])
-def test_git_inventory_disables_native_fsmonitor(
-    tmp_path: Path, monkeypatch: Any, tracked_memory: bool
-) -> None:
-    """Neither a passing inventory nor an index-only violation may execute local hooks."""
-    sentinel = _fsmonitor_fixture(tmp_path, tracked_memory=tracked_memory)
+def _git_inventory_module(monkeypatch: Any) -> Any:
+    """Import the retained validator through its template adapter."""
     monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
     validator = importlib.import_module("validate_instruction_contracts")
-    validator = sys.modules.get("instruction_contract_core", validator)
-    version = subprocess.run(["git", "--version"], check=True, capture_output=True, text=True)
-    match = re.match(r"git version ([0-9]+)\.([0-9]+)", version.stdout)
-    if match is None or tuple(map(int, match.groups())) < (2, 36):
-        pytest.skip("The modern Git override requires Git >=2.36")
-    inventory, applicable = validator.tracked_claude_local_memory(tmp_path)
-    assert applicable
-    assert bool(inventory) == tracked_memory
-    if tracked_memory:
-        assert inventory[0].path == "tools/CLAUDE.LOCAL.md"
-    assert not sentinel.exists()
+    return sys.modules.get("instruction_contract_core", validator)
 
 
-@pytest.mark.parametrize("version", [b"git version 2.35.1", b"unparseable Git"])
-@pytest.mark.parametrize("setting", [None, "", "true", "false", ".git/test-fsmonitor"])
+@pytest.mark.parametrize("scope", ["local", "worktree", "include", "global", "system"])
+@pytest.mark.parametrize(
+    ("version", "value"),
+    [
+        (b"git version 2.34.1", ""),
+        (b"git version 2.25.1", ""),
+        (b"unrecognized", ""),
+        (b"git version 2.36.0", "false"),
+    ],
+)
 def test_git_inventory_legacy_fsmonitor_gate(
-    tmp_path: Path, monkeypatch: Any, version: bytes, setting: str | None
+    tmp_path: Path, monkeypatch: Any, scope: str, version: bytes, value: str
 ) -> None:
-    """Unknown/old Git inspects configuration without entering the index when configured."""
-    sentinel = _fsmonitor_fixture(tmp_path, tracked_memory=True)
-    command = ["git", "-C", str(tmp_path), "config"]
-    command += ["--unset-all", "core.fsmonitor"] if setting is None else ["core.fsmonitor", setting]
-    subprocess.run(command, check=True, capture_output=True)
-    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
-    validator = importlib.import_module("validate_instruction_contracts")
-    validator = sys.modules.get("instruction_contract_core", validator)
+    """Use real scoped configuration and record the suppression on each inventory query."""
+    validator = _git_inventory_module(monkeypatch)
+    environment = dict(validator.sanitized_git_environment())
+
+    def git(*args: str) -> bytes:
+        return subprocess.run(
+            ["git", "-C", str(tmp_path), *args],
+            check=True,
+            capture_output=True,
+            env=environment,
+        ).stdout
+
+    git("init", "--quiet")
+    path = "tools/CLAUDE.LOCAL.md"
+    _write_text(tmp_path, path, "the inventory must only read the path\n")
+    git("add", "-f", "--", path)
+    (tmp_path / path).unlink()
+
+    configured = str(tmp_path / "unused-monitor")
+    if scope == "local":
+        git("config", "--local", "core.fsmonitor", configured)
+    elif scope == "worktree":
+        git("config", "--local", "extensions.worktreeConfig", "true")
+        git("config", "--worktree", "core.fsmonitor", configured)
+    else:
+        config_path = tmp_path / f"{scope}.config"
+        git("config", "--file", str(config_path), "core.fsmonitor", configured)
+        if scope == "include":
+            git("config", "--local", "include.path", str(config_path))
+        else:
+            environment[f"GIT_CONFIG_{scope.upper()}"] = str(config_path)
+            if scope == "system":
+                environment.pop("GIT_CONFIG_NOSYSTEM", None)
+
+    # This fixture-only configuration read uses the same binary and environment.
+    assert git("config", "-z", "--get", "core.fsmonitor") == os.fsencode(configured) + b"\0"
+    monkeypatch.setattr(validator, "sanitized_git_environment", lambda: environment.copy())
     real_runner = validator.run_bounded_git
+    calls: list[list[str]] = []
+    expected = ["-c", f"core.fsmonitor={value}"]
+
+    def runner(root: Path, args: list[str], **kwargs: Any) -> bytes:
+        assert root == tmp_path
+        calls.append(args)
+        if args == ["--version"]:
+            return version
+        # Fail before sending an unguarded command to Git, even in a regression.
+        assert args[:2] == expected
+        return cast(bytes, real_runner(root, args, **kwargs))
+
+    monkeypatch.setattr(validator, "run_bounded_git", runner)
+    inventory, applicable = validator.tracked_claude_local_memory(tmp_path)
+    assert applicable and [item.path for item in inventory] == [path]
+    assert calls[:3] == [
+        ["--version"],
+        [*expected, "config", "-z", "--get", "core.fsmonitor"],
+        [*expected, "rev-parse", "--show-toplevel"],
+    ]
+    assert len(calls) == 4 and calls[3][2] == "ls-files"
+
+
+@pytest.mark.parametrize(
+    ("version", "value"), [(b"unrecognized", ""), (b"git version 2.36.0", "false")]
+)
+@pytest.mark.parametrize(
+    "failure",
+    ["error", "missing", "unexpected", "extra-null", "wrong-mode", "unterminated", "newline"],
+)
+def test_git_inventory_failed_preflight_stops_before_index(
+    tmp_path: Path, monkeypatch: Any, version: bytes, value: str, failure: str
+) -> None:
+    """Missing, incorrect, or unreadable raw configuration stops all inventory."""
+    validator = _git_inventory_module(monkeypatch)
+    (tmp_path / ".git").mkdir()
+    query = ["-c", f"core.fsmonitor={value}", "config", "-z", "--get", "core.fsmonitor"]
+    calls: list[list[str]] = []
+    replies = {
+        "missing": b"",
+        "unexpected": b"unexpected\0",
+        "extra-null": value.encode("ascii") + b"\0\0",
+        "wrong-mode": b"\0" if value == "false" else b"false\0",
+        "unterminated": b"false",
+        "newline": b"false\n",
+    }
+
+    def runner(root: Path, args: list[str], **kwargs: Any) -> bytes:
+        assert root == tmp_path
+        calls.append(args)
+        if args == ["--version"]:
+            return version
+        assert args == query
+        assert kwargs == {"include_stderr_diagnostic": False}
+        if failure == "error":
+            raise validator.InstructionContractValidationError("synthetic config read failure")
+        return replies[failure]
+
+    monkeypatch.setattr(validator, "run_bounded_git", runner)
+    with pytest.raises(
+        validator.InstructionContractValidationError,
+        match=r"verify the command-scoped core\.fsmonitor override.*current Git release",
+    ) as caught:
+        validator.tracked_claude_local_memory(tmp_path)
+    assert calls == [["--version"], query]
+    if failure == "error":
+        assert str(caught.value).endswith("synthetic config read failure")
+
+
+@pytest.mark.parametrize(
+    ("version", "expected_value", "raw_config"),
+    [
+        (b"git version 2.35.9", "", b"\0"),
+        (b"git version 2.36", "false", b"false\0"),
+        (b"git version 3.0.0", "false", b"false\0"),
+        (b"git version 2.56.1.windows.2", "false", b"false\0"),
+        (b"git version 2.39.5 (Apple Git-154)", "false", b"false\0"),
+        (b"git version 2.36rc0", "", b"\0"),
+    ],
+)
+def test_git_inventory_version_selection_at_boundary(
+    tmp_path: Path, monkeypatch: Any, version: bytes, expected_value: str, raw_config: bytes
+) -> None:
+    """Pin override selection for the boundary, release families, and vendor versions."""
+    validator = _git_inventory_module(monkeypatch)
+    expected = ["-c", f"core.fsmonitor={expected_value}"]
+    query = [*expected, "config", "-z", "--get", "core.fsmonitor"]
     calls: list[list[str]] = []
 
     def runner(root: Path, args: list[str], **kwargs: Any) -> bytes:
+        assert root == tmp_path
         calls.append(args)
-        return version if args == ["--version"] else real_runner(root, args, **kwargs)
+        if args == ["--version"]:
+            return version
+        assert args == query
+        assert kwargs == {"include_stderr_diagnostic": False}
+        return raw_config
 
-    monkeypatch.setitem(
-        validator.tracked_claude_local_memory.__globals__, "run_bounded_git", runner
-    )
-    if setting is None:
-        inventory, applicable = validator.tracked_claude_local_memory(tmp_path)
-        assert applicable and inventory[0].path == "tools/CLAUDE.LOCAL.md"
-    else:
-        with pytest.raises(
-            validator.InstructionContractValidationError, match="requires Git detected"
-        ):
-            validator.tracked_claude_local_memory(tmp_path)
-        assert not any("ls-files" in call or "rev-parse" in call for call in calls)
-    assert not sentinel.exists()
+    monkeypatch.setattr(validator, "run_bounded_git", runner)
+    assert validator.git_inventory_safe_prefix(tmp_path) == expected
+    assert calls == [["--version"], query]
 
 
-@pytest.mark.parametrize("kind", ["modern-override", "legacy-rejection", "absent-config-exit"])
-def test_git_fsmonitor_oracle_detects_removed_guard(tmp_path: Path, kind: str) -> None:
-    """Isolated source mutants distinguish callback suppression from safe absence handling."""
-    root = tmp_path / "fixture"
-    root.mkdir()
-    sentinel = _fsmonitor_fixture(root)
-    if kind == "absent-config-exit":
-        subprocess.run(
-            ["git", "-C", str(root), "config", "--unset-all", "core.fsmonitor"],
-            check=True,
-            capture_output=True,
+def test_git_inventory_version_error_stops_before_preflight(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """An unavailable version query stops before configuration or index access."""
+    validator = _git_inventory_module(monkeypatch)
+    (tmp_path / ".git").mkdir()
+
+    def runner(root: Path, args: list[str], **_kwargs: Any) -> bytes:
+        assert root == tmp_path
+        assert args == ["--version"]
+        raise validator.InstructionContractValidationError("synthetic version query failure")
+
+    monkeypatch.setattr(validator, "run_bounded_git", runner)
+    with pytest.raises(validator.InstructionContractValidationError, match="version query failure"):
+        validator.tracked_claude_local_memory(tmp_path)
+
+
+def test_git_inventory_preflight_error_can_omit_raw_stderr(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """A failed Git configuration operation can expose its exit code without stderr."""
+    validator = _git_inventory_module(monkeypatch)
+    with pytest.raises(
+        validator.InstructionContractValidationError,
+        match=r"^Git inventory failed with exit code [1-9][0-9]*\.$",
+    ):
+        validator.run_bounded_git(
+            tmp_path, ["config", "--invalid-preflight-test-option"], include_stderr_diagnostic=False
         )
-    mutant_dir = tmp_path / "mutant"
-    mutant_dir.mkdir()
-    _copy_mutation_surface(mutant_dir)
-    mutant = mutant_dir / SCRIPT_PATH.name
-    source = mutant.read_text(encoding="utf-8")
-    replacements = {
-        "modern-override": ('return ["-c", "core.fsmonitor=false"]', "return []"),
-        "legacy-rejection": ("if configured:\n", "if False:\n"),
-        "absent-config-exit": ("allowed_returncodes=(0, 1)", "allowed_returncodes=(0,)"),
-    }
-    guard, replacement = replacements[kind]
-    assert source.count(guard) == 1
-    mutant.write_text(source.replace(guard, replacement), encoding="utf-8")
-    program = r"""
-import sys
-from pathlib import Path
-sys.path.insert(0, sys.argv[1])
-import validate_instruction_contracts as validator
-validator = sys.modules.get("instruction_contract_core", validator)
-real_runner = validator.run_bounded_git
-def runner(root, args, **kwargs):
-    if args == ["--version"]:
-        return b"git version 2.36.0" if sys.argv[3] == "modern-override" else b"git version 2.35.1"
-    return real_runner(root, args, **kwargs)
-validator.run_bounded_git = runner
-try:
-    validator.tracked_claude_local_memory(Path(sys.argv[2]))
-except validator.InstructionContractValidationError as error:
-    print(error)
-    raise SystemExit(1)
-"""
-    baseline = subprocess.run(
-        [sys.executable, "-c", program, str(SCRIPT_PATH.parent), str(root), kind],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    assert baseline.returncode == int(kind == "legacy-rejection"), baseline.stdout + baseline.stderr
-    assert not sentinel.exists()
-    result = subprocess.run(
-        [sys.executable, "-c", program, str(mutant_dir), str(root), kind],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    assert result.returncode == int(kind == "absent-config-exit"), result.stdout + result.stderr
-    assert sentinel.exists() == (kind != "absent-config-exit")
+
+
+@pytest.mark.parametrize(
+    ("version", "value"), [(b"git version 2.34.1", ""), (b"git version 2.36.0", "false")]
+)
+def test_git_fsmonitor_oracle_detects_removed_guard(
+    tmp_path: Path, monkeypatch: Any, version: bytes, value: str
+) -> None:
+    """A recording runner detects missing suppression without launching an unguarded command."""
+    validator = _git_inventory_module(monkeypatch)
+    (tmp_path / ".git").mkdir()
+    expected = ["-c", f"core.fsmonitor={value}"]
+    index_attempts: list[list[str]] = []
+
+    def runner(root: Path, args: list[str], **kwargs: Any) -> bytes:
+        if args == ["--version"]:
+            return version
+        if args[:2] != expected:
+            index_attempts.append(args)
+            raise AssertionError("inventory attempted without verified suppression")
+        if args[2] == "config":
+            return value.encode("ascii") + b"\0"
+        if args[2] == "rev-parse":
+            return str(root).encode("utf-8") + b"\n"
+        assert args[2] == "ls-files"
+        return b""
+
+    monkeypatch.setattr(validator, "run_bounded_git", runner)
+    assert validator.tracked_claude_local_memory(tmp_path) == ((), True)
+    assert index_attempts == []
+    monkeypatch.setattr(validator, "git_inventory_safe_prefix", lambda root: [])
+    with pytest.raises(AssertionError, match="without verified suppression"):
+        validator.tracked_claude_local_memory(tmp_path)
+    assert index_attempts == [["rev-parse", "--show-toplevel"]]
 
 
 def test_untracked_and_near_miss_local_memory_remain_valid(tmp_path: Path) -> None:
@@ -6749,9 +6832,13 @@ else:
     class MarkerStatus:
         st_mode = stat.S_IFDIR
     validator.Path.lstat = lambda _path: MarkerStatus()
-    validator.run_bounded_git = lambda _root, args, **_kwargs: (
-        b"git version 2.36.0" if args == ["--version"] else str(root).encode("utf-8")
-    )
+    def mock_query(_root, args, **_kwargs):
+        if args == ["--version"]:
+            return b"git version 2.36.0"
+        if args[2] == "config":
+            return b"false\0"
+        return str(root).encode("utf-8")
+    validator.run_bounded_git = mock_query
     validator.Path.resolve = raise_native_error
     operation = lambda: validator.tracked_claude_local_memory(root)
 
