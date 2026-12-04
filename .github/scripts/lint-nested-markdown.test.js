@@ -239,6 +239,28 @@ test('CLI honors JSONC precedence, JSON fallback and default rules', (t) => {
     assert.equal(runCli(isolated, ['input.md']).status, 0);
 });
 
+test('CLI preserves a single leading UTF-8 BOM in selected config handling', (t) => {
+    const isolated = makeIsolatedCliRepository(t, 'nested-markdown-config-bom-');
+    writeFile(isolated.root, 'input.md', nestedDocument(1, '# Heading.\n'));
+    writeFile(isolated.root, '.markdownlint.json', '{"MD026": true}\n');
+    const preferred = writeFile(
+        isolated.root, '.markdownlint.jsonc', '\uFEFF{ "MD026": false, } // Disable punctuation.\n'
+    );
+
+    const accepted = runCli(isolated, ['input.md']);
+    assert.equal(accepted.status, 0, accepted.stdout + accepted.stderr);
+    assert.match(accepted.stdout, /Total nested Markdown blocks found: 1/);
+
+    for (const invalidConfig of ['\uFEFF\uFEFF{"MD026": false}\n', '\uFEFF{"MD026": false} unexpected\n']) {
+        fs.writeFileSync(preferred, invalidConfig);
+        const rejected = runCli(isolated, ['input.md']);
+        assert.equal(rejected.status, 1, rejected.stdout + rejected.stderr);
+        assert.match(rejected.stderr, /Could not parse config file/);
+        assert.ok(rejected.stderr.includes(preferred), rejected.stderr);
+        assert.doesNotMatch(rejected.stdout, /Linting 1 specified file/);
+    }
+});
+
 test('CLI fails when the preferred config cannot be read even if fallback is valid', (t) => {
     const isolated = makeIsolatedCliRepository(t, 'nested-markdown-unreadable-config-');
     writeFile(isolated.root, 'input.md', nestedDocument(1, '# Heading\n'));

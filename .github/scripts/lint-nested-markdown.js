@@ -241,7 +241,7 @@ function loadMarkdownlintConfig(repoRoot = REPO_ROOT, fileSystem = fs, parser = 
 
         try {
             const errors = [];
-            const config = parser.parse(content, errors, { allowTrailingComma: true });
+            const config = parser.parse(content.replace(/^\uFEFF/, ''), errors, { allowTrailingComma: true });
             if (errors.length > 0) {
                 const { error, offset } = errors[0];
                 throw new Error(`${parser.printParseErrorCode(error)} at offset ${offset}`);
