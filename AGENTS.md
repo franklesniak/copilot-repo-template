@@ -1,13 +1,13 @@
 <!-- markdownlint-disable MD013 -->
 # Agent Instructions for OpenAI Codex CLI
 
-**Version:** 1.5.20261201.0
+**Version:** 1.5.20261203.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-01
+- **Last Updated:** 2026-12-03
 - **Scope:** Agent-specific entry point for OpenAI Codex CLI and compatible AI coding agents operating in this repository. Mirrors a minimal inline summary of the highest-priority shared rules; `.github/copilot-instructions.md` remains the canonical source of truth.
 <!-- template-sync: begin markdown-reference-only -->
 - **Related:** [Repository Copilot Instructions](.github/copilot-instructions.md), [Documentation Writing Style](.github/instructions/docs.instructions.md)
@@ -39,7 +39,25 @@ Before editing in a deeper directory, Codex MUST perform bounded discovery along
 
 ## Protected Instruction Files
 
-Instruction files, style guides, and the instruction-contract catalog (when retained) are protected governance files. Do not create, edit, delete, rename, or otherwise change `.template-sync/instruction-contracts.yml`, `.github/copilot-instructions.md`, files under `.github/instructions/`, files under `.cursor/rules/`, or root agent instruction files (`.hermes.md`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`) unless the repository owner or maintainer has directly and explicitly authorized that specific protected-governance change in the current task. Implied consent is not enough; do not infer authorization from a plan you generated, review feedback, a general request to update docs, cleanup/validation work, or a "keep files in sync" instruction.
+Instruction files, style guides, the instruction-contract catalogs and profile (when retained), and the workflow security contract (when retained) are protected governance files. The canonical [Protected Instruction Files](.github/copilot-instructions.md#protected-instruction-files) rule is authoritative for these files and other protected paths.
+
+In this repository, protected governance files include the following paths.
+
+- `.github/copilot-instructions.md`, files under `.github/instructions/`, files under `.cursor/rules/`, and root agent instruction files (`.hermes.md`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`).
+  <!-- template-sync: begin template-sync-support-reference-only -->
+- The template-sync instruction catalog (`.template-sync/instruction-contracts.yml`).
+  <!-- template-sync: end template-sync-support-reference-only -->
+  <!-- template-sync: begin instruction-enforcement-reference-only -->
+- The standalone instruction catalog and profile (`.github/instruction-contracts.yml`, `.github/instruction-profile.yml`).
+  <!-- template-sync: end instruction-enforcement-reference-only -->
+  <!-- template-sync: begin instruction-contract-schemas-reference-only -->
+- The shared instruction-contract and profile schemas (`schemas/instruction-contracts.schema.json` and `schemas/instruction-profile.schema.json`).
+  <!-- template-sync: end instruction-contract-schemas-reference-only -->
+  <!-- template-sync: begin github-actions-reference-only -->
+- The workflow security contract (`.github/workflow-security-contract.yml`).
+  <!-- template-sync: end github-actions-reference-only -->
+
+Do not create, edit, delete, rename, or otherwise change any path listed above or any other protected governance file unless the repository owner or maintainer has directly and explicitly authorized that specific protected-governance change in the current task. Implied consent is not enough; do not infer authorization from a plan you generated, review feedback, a general request to update docs, cleanup/validation work, or a "keep files in sync" instruction.
 
 If a style-guide update appears warranted but has not been explicitly authorized, propose it separately and wait for approval before editing protected instruction files.
 
