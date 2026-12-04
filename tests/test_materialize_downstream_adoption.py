@@ -3028,6 +3028,596 @@ def test_template_root_default_reports_observed_source_without_stamping(
     assert "last_reviewed_template_commit" not in template_sync
 
 
+@pytest.mark.parametrize(
+    ("reason", "displayed"),
+    [
+        ("Source status is unavailable.", "Source status is unavailable."),
+        (
+            "Source status:\tunknown\nSee the local diagnostics.",
+            "'Source status:\\tunknown\\nSee the local diagnostics.'",
+        ),
+    ],
+)
+def test_source_review_reason_stays_on_a_single_printable_line(
+    tmp_path: Path, capsys: Any, reason: str, displayed: str
+) -> None:
+    """Keep source diagnostics readable in both local preview sections."""
+    state = importlib.import_module("source_review_state")
+    observed = state.ReviewObservation(
+        tmp_path / "source", tmp_path / "adopter", SOURCE_REPO, None, None, FULL_SHA, reason, None
+    )
+    lines = state.report_source_review(observed, None, write=False, completed=True)
+    assert f"  Source cannot be stamped: {displayed}" in lines
+    assert all(line.isprintable() for line in lines)
+
+    summary = materializer.SourceSummary(
+        target_root=str(observed.adopter_root),
+        template_root=str(observed.source_root),
+        source_mode="template-root",
+        observed_source_sha=FULL_SHA,
+        source_not_stampable_reason=reason,
+        source_cross_check_note=reason,
+    )
+    materializer.print_source_summary(summary)
+    output = capsys.readouterr().out.splitlines()
+    assert f"  - source commit: observed {FULL_SHA}; not stampable ({displayed})" in output
+    assert f"  - source cross-check note: {displayed}" in output
+
+
+@pytest.mark.parametrize(
+    ("source_kind", "assertion"),
+    [("clean", "stamp"), ("dirty", "explicit"), ("non-git", "explicit")],
+)
+def test_local_source_review_state_roundtrips_with_fresh_read(
+    tmp_path: Path, source_kind: str, assertion: str
+) -> None:
+    """Pending and resolved state honor actual source and independent write authority."""
+    template = tmp_path / "template"
+    adopter = tmp_path / "adopter"
+    state = tmp_path / "operator-state"
+    adopter.mkdir()
+    state.mkdir()
+    mapping = [{"pattern": "README.md", "requires_all": ["baseline"]}]
+    observed = None
+    if source_kind == "non-git":
+        prepare_template(template, mapping)
+        write_file(template / "README.md", "template readme\n")
+    else:
+        observed = prepare_git_template(template, mapping, {"README.md": "template readme\n"})
+        run_git(template, "checkout", "--detach", observed)
+        if source_kind == "dirty":
+            write_file(template / "local-note.txt", "not a template input\n")
+
+    args = ("--source-repo", SOURCE_REPO, "--included-module", "baseline")
+    state_flags = ("--source-review-state-dir", str(state))
+    write_flags = (*state_flags, "--write-source-review-state")
+    owner_todo = adopter / "_TODO-repo-init.md"
+    write_file(owner_todo, "Maintainer notes stay as written.\n")
+    owner_contents = owner_todo.read_bytes()
+    write_file(adopter / "README.md", "template readme\n")
+    preview = run_materialize(template, adopter, *args, *state_flags)
+    assert preview.returncode == 0, preview.stdout + preview.stderr
+    assert "[ ] Review the selected local template source" in preview.stdout
+    assert "Reviewed commit: unset" in preview.stdout
+    assert "No write requested or attempted" in preview.stdout
+    assert not list(state.iterdir())
+    if observed is not None:
+        assert f"Observed candidate HEAD: {observed}" in preview.stdout
+    else:
+        assert "Observed candidate HEAD:" not in preview.stdout
+    assert ("Source cannot be stamped:" in preview.stdout) == (source_kind != "clean")
+
+    created = run_materialize(template, adopter, *args, *write_flags)
+    assert created.returncode == 0, created.stdout + created.stderr
+    assert "Durable task update verified on fresh read. Write attempted." in created.stdout
+    state_file = state / "source-review-state.json"
+    document = json.loads(state_file.read_bytes())
+    ((key, pending),) = document["tasks"].items()
+    assert pending["status"] == "pending"
+    assert pending["reviewed_sha"] is None
+    assert pending["observed_head"] == observed
+    assert bool(pending["unstamped_reason"]) == (source_kind != "clean")
+    document["maintainer_notes"] = ["Do not change my state"]
+    pending["unknown_field"] = {"keep": True}
+    state_file.write_text(json.dumps(document), encoding="utf-8")
+    before = state_file.read_bytes()
+
+    readback = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-c",
+            (
+                "import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); "
+                "from source_review_state import read_adopter_tasks; "
+                "print('\\n'.join(read_adopter_tasks(Path(sys.argv[2]), Path(sys.argv[3]))))"
+            ),
+            str(SCRIPT_DIR),
+            str(state),
+            str(adopter),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert readback.returncode == 0, readback.stdout + readback.stderr
+    assert f"Source-review task: {key!r}" in readback.stdout
+    assert "[ ] Review the selected local template source" in readback.stdout
+    assert "Reviewed commit: unset" in readback.stdout
+    if observed is None:
+        assert "Observed candidate HEAD:" not in readback.stdout
+    else:
+        assert f"Observed candidate HEAD: {observed!r}" in readback.stdout
+    if pending["unstamped_reason"] is None:
+        assert "Source cannot be stamped:" not in readback.stdout
+    else:
+        assert f"Source cannot be stamped: {pending['unstamped_reason']!r}" in readback.stdout
+
+    reviewed = observed or FULL_SHA
+    assertion_flags: tuple[str, ...]
+    if assertion == "stamp":
+        assertion_flags = ("--stamp-resolved-source-as-reviewed",)
+    else:
+        assertion_flags = ("--last-reviewed-template-commit", reviewed)
+    resolution_preview = run_materialize(template, adopter, *args, *state_flags, *assertion_flags)
+    assert resolution_preview.returncode == 0, resolution_preview.stdout + resolution_preview.stderr
+    assert "Prior retained task status: pending" in resolution_preview.stdout
+    assert state_file.read_bytes() == before
+    resolved = run_materialize(template, adopter, *args, *write_flags, *assertion_flags)
+    assert resolved.returncode == 0, resolved.stdout + resolved.stderr
+    assert "[x] Review the selected local template source" in resolved.stdout
+    assert "Durable task update verified on fresh read. Write attempted." in resolved.stdout
+    current = json.loads(state_file.read_bytes())
+    assert set(current["tasks"]) == {key}
+    assert current["maintainer_notes"] == document["maintainer_notes"]
+    task = current["tasks"][key]
+    assert task["unknown_field"] == pending["unknown_field"]
+    assert task["status"] == "resolved"
+    assert task["reviewed_sha"] == reviewed
+    assert task["observed_head"] == observed
+    assert task["assertion_source"] == (
+        "--stamp-resolved-source-as-reviewed"
+        if assertion == "stamp"
+        else "explicit reviewed commit"
+    )
+    assert bool(task["cross_check_note"]) == (source_kind != "clean")
+    assert owner_todo.read_bytes() == owner_contents
+    assert not (adopter / ".template-sync/marker.yml").exists()
+    reviewed_state = state_file.read_bytes()
+
+    unset_rerun = run_materialize(template, adopter, *args, *write_flags)
+
+    assert unset_rerun.returncode == 0, unset_rerun.stdout + unset_rerun.stderr
+    assert "Reviewed commit: unset" in unset_rerun.stdout
+    assert f"Prior retained task remains resolved for {reviewed}. No write attempted." in (
+        unset_rerun.stdout
+    )
+    assert state_file.read_bytes() == reviewed_state
+    assert list(state.iterdir()) == [state_file]
+
+
+def test_default_local_source_retains_review_task_without_adopting_sync_support(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """The default source path enters the same pending state route with no marker."""
+    source = tmp_path / "source"
+    adopter = tmp_path / "adopter"
+    state = tmp_path / "operator-state"
+    adopter.mkdir()
+    state.mkdir()
+    sha = prepare_git_template(
+        source,
+        [{"pattern": "README.md", "requires_all": ["baseline"]}],
+        {"README.md": "template readme\n"},
+    )
+    monkeypatch.setattr(materializer, "default_template_root", lambda: source)
+    result = run_in_process_cli(
+        [
+            sys.executable,
+            str(SCRIPT_PATH),
+            "--target-root",
+            str(adopter),
+            "--source-repo",
+            SOURCE_REPO,
+            "--included-module",
+            "baseline",
+            "--source-review-state-dir",
+            str(state),
+            "--write-source-review-state",
+        ],
+        materializer.main,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"Observed candidate HEAD: {sha}" in result.stdout
+    assert "Durable task update verified on fresh read. Write attempted." in result.stdout
+    (record,) = json.loads((state / "source-review-state.json").read_bytes())["tasks"].values()
+    assert record["status"] == "pending" and record["reviewed_sha"] is None
+    assert record["observed_head"] == sha and record["unstamped_reason"] is None
+    assert not (adopter / ".template-sync/marker.yml").exists()
+
+
+def test_source_review_fresh_read_uses_the_loaded_verifier(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Fresh readback succeeds when the helper's original path is unavailable."""
+    helper = tmp_path / "reviewed_helper.py"
+    shutil.copyfile(SCRIPT_DIR / "source_review_state.py", helper)
+    spec = importlib.util.spec_from_file_location("reviewed_source_state_fixture", helper)
+    assert spec is not None and spec.loader is not None
+    state = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, state)
+    spec.loader.exec_module(state)
+    helper.unlink()
+    assert not helper.exists()
+
+    location = state.select_location(tmp_path)
+    content = json.dumps({"schema_version": 1, "owner": state.STATE_OWNER, "tasks": {}}).encode(
+        "utf-8"
+    )
+    location.path.write_bytes(content)
+    assert state.verify_fresh_state(location, content)
+    assert not state.verify_fresh_state(location, content + b"\n")
+    assert location.path.read_bytes() == content
+    malformed = b'{"schema_version": 1,'
+    location.path.write_bytes(malformed)
+    assert not state.verify_fresh_state(location, malformed)
+
+
+@pytest.mark.parametrize(
+    ("detection", "flags", "reported_note"),
+    [
+        ("trusted", "explicit", None),
+        ("observed-only", "explicit", "explicit reviewed commit differs"),
+        ("unverifiable", "explicit", "source HEAD could not be cross-checked: fixture reason"),
+        ("unset", "explicit", None),
+        ("trusted", "stamp", None),
+        ("unverifiable", "stamp", "fixture reason"),
+        ("unset", "stamp", "no trusted source SHA is available"),
+        ("trusted", "both", None),
+        ("unverifiable", "both", "source HEAD could not be cross-checked: fixture reason"),
+        ("observed-only", "both", None),
+    ],
+)
+def test_source_review_retirement_preserves_assertion_precedence(
+    tmp_path: Path,
+    monkeypatch: Any,
+    detection: str,
+    flags: str,
+    reported_note: str | None,
+) -> None:
+    """Retirement records the accepted assertion and the existing comparison outcome."""
+    source, adopter, directory = (tmp_path / name for name in ("source", "adopter", "state"))
+    adopter.mkdir()
+    directory.mkdir()
+    prepare_template(source, [{"pattern": "README.md", "requires_all": ["baseline"]}])
+    write_file(source / "README.md", "template readme\n")
+    observed = {"trusted": FULL_SHA, "observed-only": "b" * 40, "unverifiable": "b" * 40}.get(
+        detection
+    )
+    current = materializer.LocalSourceDetection(
+        observed_source_sha=observed,
+        source_worktree_root=str(source.resolve()) if observed else None,
+        stampable_sha=FULL_SHA if detection == "trusted" else None,
+        not_stampable_reason="fixture reason" if detection == "unverifiable" else None,
+    )
+    monkeypatch.setattr(materializer, "detect_local_template_source", lambda *_: current)
+    args = (
+        "--source-repo",
+        SOURCE_REPO,
+        "--included-module",
+        "baseline",
+        "--source-review-state-dir",
+        str(directory),
+        "--write-source-review-state",
+    )
+    created = run_materialize(source, adopter, *args)
+    assert created.returncode == 0, created.stdout + created.stderr
+    retained = directory / "source-review-state.json"
+    before = retained.read_bytes()
+    assertion: list[str] = []
+    if flags in {"explicit", "both"}:
+        assertion.extend(("--last-reviewed-template-commit", FULL_SHA))
+    if flags in {"stamp", "both"}:
+        assertion.append("--stamp-resolved-source-as-reviewed")
+
+    result = run_materialize(source, adopter, *args, *assertion)
+
+    if flags == "stamp" and detection != "trusted":
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert reported_note is not None and reported_note in result.stderr
+        assert retained.read_bytes() == before
+        return
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "[x] Review the selected local template source" in result.stdout
+    (task,) = json.loads(retained.read_bytes())["tasks"].values()
+    assert task["status"] == "resolved"
+    assert task["reviewed_sha"] == FULL_SHA
+    assert task["observed_head"] == observed
+    assert task["assertion_source"] == (
+        "--stamp-resolved-source-as-reviewed" if flags == "stamp" else "explicit reviewed commit"
+    )
+    if reported_note is None:
+        assert task["cross_check_note"] is None
+        assert "source cross-check note:" not in result.stdout
+    else:
+        assert task["cross_check_note"].startswith(reported_note)
+        assert reported_note in summary_value(result.stdout, "source cross-check note")
+
+
+def test_pending_source_review_preserves_adoption_decisions_and_mapped_content(
+    tmp_path: Path,
+) -> None:
+    """Persistence keeps a reviewed assertion separate from source file decisions."""
+    source, adopter, directory = (tmp_path / name for name in ("source", "adopter", "state"))
+    adopter.mkdir()
+    directory.mkdir()
+    guide = ".github/instructions/docs.instructions.md"
+    observed = prepare_git_template(
+        source,
+        [
+            {"pattern": guide, "requires_all": ["agent-instructions"]},
+            {"pattern": "guide.md", "requires_all": ["baseline"]},
+        ],
+        {".gitignore": "guide.md\n", guide: "template guidance\n"},
+    )
+    write_file(source / "guide.md", "mapped local guide\n")
+    decision_file = adopter / "decisions.yml"
+    decisions = marker_document(
+        ["baseline", "agent-instructions"],
+        protected_file_decisions=[
+            {
+                "path": guide,
+                "decision": "TAKE",
+                "adoption_mode": "minimal-preservation",
+                "authorization_basis": "Fixture maintainer permits copying the documentation guide.",
+                "authorized_scope": f"{guide} only.",
+            }
+        ],
+    )
+    del decisions["template_sync"]["last_reviewed_template_commit"]
+    write_yaml(decision_file, decisions)
+    before = b"# Maintainer decision note\n" + decision_file.read_bytes()
+    decision_file.write_bytes(before)
+    state = importlib.import_module("source_review_state")
+    state_file = directory / state.STATE_FILENAME
+    owner_notes = {"other_approval": {"record": ["retain this"]}}
+    numeric_tokens = ["0.123456789012345678901", "9" * 4301, "-0", "1e9001"]
+    encoded_notes = json.dumps(owner_notes)
+    state_file.write_text(
+        f'{{"schema_version":1,"owner":{json.dumps(state.STATE_OWNER)},"tasks":{{}},'
+        f'"notes":{encoded_notes},"owner_numbers":[{",".join(numeric_tokens)}]}}',
+        encoding="utf-8",
+    )
+    args = (
+        "--decisions-file",
+        "decisions.yml",
+        "--source-review-state-dir",
+        str(directory),
+        "--write-source-review-state",
+    )
+
+    pending = run_materialize(source, adopter, *args)
+
+    assert pending.returncode == 0, pending.stdout + pending.stderr
+    assert "Reviewed commit: unset" in pending.stdout
+    assert f"Observed candidate HEAD: {observed}" in pending.stdout
+    assert read_file(adopter / "guide.md") == "mapped local guide\n"
+    assert read_file(adopter / guide) == "template guidance\n"
+    assert decision_file.read_bytes() == before
+    recorded = json.loads(state_file.read_bytes(), parse_int=str, parse_float=str)
+    ((task_id, task),) = recorded["tasks"].items()
+    assert task["status"] == "pending"
+    assert task["reviewed_sha"] is None
+    assert recorded["notes"] == owner_notes
+    assert recorded["owner_numbers"] == numeric_tokens
+
+    reviewed = run_materialize(source, adopter, *args, "--last-reviewed-template-commit", observed)
+
+    assert reviewed.returncode == 0, reviewed.stdout + reviewed.stderr
+    assert "[x] Review the selected local template source" in reviewed.stdout
+    assert read_file(adopter / "guide.md") == "mapped local guide\n"
+    assert read_file(adopter / guide) == "template guidance\n"
+    assert decision_file.read_bytes() == before
+    recorded = json.loads(state_file.read_bytes(), parse_int=str, parse_float=str)
+    assert recorded["tasks"][task_id]["reviewed_sha"] == observed
+    assert recorded["notes"] == owner_notes
+    assert recorded["owner_numbers"] == numeric_tokens
+
+
+def test_pending_source_review_preserves_isolated_clean_status_probe(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """The same isolated Git probe runs with and without the reminder write."""
+    source, adopter, directory = (tmp_path / name for name in ("source", "adopter", "state"))
+    adopter.mkdir()
+    directory.mkdir()
+    observed = prepare_git_template(
+        source,
+        [{"pattern": "README.md", "requires_all": ["baseline"]}],
+        {"README.md": "template readme\n"},
+    )
+    original_probe = materializer.status_probe_not_stampable_reason
+    calls: list[tuple[Path, tuple[str, ...], str | None]] = []
+
+    def record_probe(root: Path, *, git_args_prefix: tuple[str, ...]) -> str | None:
+        reason = cast("str | None", original_probe(root, git_args_prefix=git_args_prefix))
+        calls.append((root, git_args_prefix, reason))
+        return reason
+
+    monkeypatch.setattr(materializer, "status_probe_not_stampable_reason", record_probe)
+    args = ("--source-repo", SOURCE_REPO, "--included-module", "baseline")
+    preview = run_materialize(source, adopter, *args)
+    assert preview.returncode == 0, preview.stdout + preview.stderr
+    written = run_materialize(
+        source,
+        adopter,
+        *args,
+        "--source-review-state-dir",
+        str(directory),
+        "--write-source-review-state",
+    )
+
+    assert written.returncode == 0, written.stdout + written.stderr
+    assert calls == [(source.resolve(), ("-c", "core.fsmonitor=false"), None)] * 2
+    assert f"Observed candidate HEAD: {observed}" in written.stdout
+    assert "Reviewed commit: unset" in written.stdout
+    assert "Durable task update verified on fresh read." in written.stdout
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        "known-failure",
+        "unknown-after-replace",
+        "stale-read",
+        "missing-read",
+        "wrong-task",
+        "lost-field",
+    ],
+)
+@pytest.mark.parametrize("phase", ["creation", "retirement"])
+def test_source_review_update_failure_preserves_prior_bytes(
+    tmp_path: Path, monkeypatch: Any, outcome: str, phase: str
+) -> None:
+    """A failed or uncertain publication never claims verified durable state."""
+    state = importlib.import_module("source_review_state")
+    source = tmp_path / "source"
+    adopter = tmp_path / "adopter"
+    directory = tmp_path / "operator-state"
+    source.mkdir()
+    adopter.mkdir()
+    directory.mkdir()
+    pending = state.ReviewObservation(
+        source, adopter, SOURCE_REPO, None, None, FULL_SHA, None, None
+    )
+    accepted = state.ReviewObservation(
+        source, adopter, SOURCE_REPO, FULL_SHA, "explicit reviewed commit", FULL_SHA, None, None
+    )
+    snapshot_file = directory / state.STATE_FILENAME
+    if phase == "retirement":
+        created = state.report_source_review(pending, directory, write=True, completed=True)
+        assert any("verified on fresh read" in line for line in created)
+        document = json.loads(snapshot_file.read_bytes())
+    else:
+        document = {"schema_version": 1, "owner": state.STATE_OWNER, "tasks": {}}
+    document["notes"] = {"keep": "maintainer content"}
+    snapshot_file.write_text(json.dumps(document), encoding="utf-8")
+    original = snapshot_file.read_bytes()
+    previous_replace = state.os.replace
+
+    def replace_and_vary_readback(source_file: Path, destination_file: Path) -> None:
+        if outcome == "known-failure":
+            raise OSError("fixture publication refused before replacement")
+        previous_replace(source_file, destination_file)
+        if outcome == "unknown-after-replace":
+            raise OSError("fixture cannot confirm replacement outcome")
+        if outcome == "missing-read":
+            destination_file.unlink()
+        elif outcome == "stale-read":
+            destination_file.write_bytes(original)
+        else:
+            modified = json.loads(destination_file.read_bytes())
+            if outcome == "lost-field":
+                modified.pop("notes")
+            else:
+                (task,) = modified["tasks"].values()
+                modified["tasks"] = {"wrong-task": task}
+            destination_file.write_text(json.dumps(modified), encoding="utf-8")
+
+    monkeypatch.setattr(state.os, "replace", replace_and_vary_readback)
+    observation = accepted if phase == "retirement" else pending
+    output = "\n".join(
+        state.report_source_review(observation, directory, write=True, completed=True)
+    )
+    if phase == "retirement":
+        assert "Prior retained task status: pending" in output
+        assert f"Reviewed commit: {FULL_SHA}" in output
+    else:
+        assert "[ ] Review the selected local template source" in output
+        assert "Reviewed commit: unset" in output
+    assert "[x] Review" not in output
+    assert "Write attempted." in output
+    recovery = list(directory.glob(".source-review-prior-*"))
+    if outcome == "known-failure":
+        assert "incomplete; prior state confirmed unchanged" in output
+        assert snapshot_file.read_bytes() == original
+        assert not recovery
+    else:
+        assert "unverified" in output
+        if outcome != "unknown-after-replace":
+            assert "fresh read did not match" in output
+        (previous,) = recovery
+        assert previous.read_bytes() == original
+        assert previous.name in output
+
+
+@pytest.mark.parametrize(
+    "change", ["source", "adopter", "destination", "task", "ambiguous", "uncompleted"]
+)
+def test_source_review_resolves_only_exact_completed_task(tmp_path: Path, change: str) -> None:
+    """Every mismatching identity or incomplete outcome preserves the pending record."""
+    state = importlib.import_module("source_review_state")
+    source, adopter, directory = (tmp_path / name for name in ("source", "adopter", "state"))
+    for parent in (source, adopter, directory):
+        parent.mkdir()
+    pending = state.ReviewObservation(
+        source, adopter, SOURCE_REPO, None, None, FULL_SHA, None, None
+    )
+    output = state.report_source_review(pending, directory, write=True, completed=True)
+    assert any("verified on fresh read" in line for line in output)
+    state_file = directory / state.STATE_FILENAME
+    document = json.loads(state_file.read_bytes())
+    if change == "source":
+        source = tmp_path / "other-source"
+        source.mkdir()
+    elif change == "adopter":
+        adopter = tmp_path / "other-adopter"
+        adopter.mkdir()
+    elif change == "destination":
+        directory = tmp_path / "other-state"
+        directory.mkdir()
+        shutil.copyfile(state_file, directory / state.STATE_FILENAME)
+        state_file = directory / state.STATE_FILENAME
+    elif change in {"task", "ambiguous"}:
+        ((key, task),) = document["tasks"].items()
+        if change == "task":
+            document["tasks"].pop(key)
+        document["tasks"]["unrelated-task"] = task
+        state_file.write_text(json.dumps(document), encoding="utf-8")
+    prior = state_file.read_bytes()
+    reviewed = state.ReviewObservation(
+        source, adopter, SOURCE_REPO, FULL_SHA, "explicit reviewed commit", FULL_SHA, None, None
+    )
+    status = "\n".join(
+        state.report_source_review(
+            reviewed, directory, write=True, completed=change != "uncompleted"
+        )
+    )
+    assert "No write attempted." in status
+    assert "[x] Review" not in status
+    assert state_file.read_bytes() == prior
+
+
+def test_explicit_permission_does_not_make_an_adopter_owned_path_safe(tmp_path: Path) -> None:
+    """The separate durable output cannot take over files in the adopter checkout."""
+    state = importlib.import_module("source_review_state")
+    source = tmp_path / "source"
+    adopter = tmp_path / "adopter"
+    source.mkdir()
+    adopter.mkdir()
+    owner_file = adopter / state.STATE_FILENAME
+    owner_file.write_bytes(b"Unrelated owner contents")
+    observed = state.ReviewObservation(
+        source, adopter, SOURCE_REPO, None, None, None, "Non-Git", None
+    )
+    output = "\n".join(state.report_source_review(observed, adopter, write=True, completed=True))
+    assert "[ ] Review" in output
+    assert "No write attempted." in output
+    assert "outside the source and adopter checkouts" in output
+    assert owner_file.read_bytes() == b"Unrelated owner contents"
+    assert list(adopter.iterdir()) == [owner_file]
+
+
 def test_stamp_resolved_template_root_source_persists_reviewed_commit(
     tmp_path: Path,
 ) -> None:
@@ -5102,7 +5692,12 @@ def test_computed_marker_preview_uses_canonical_marker_yaml(tmp_path: Path) -> N
         {"template_sync": {"source_repo": SOURCE_REPO, "included_modules": ["baseline"]}}
     )
     expected_preview = "".join(f"  {line}\n" for line in expected_marker.rstrip("\n").splitlines())
-    assert result.stdout.split("Computed marker preview:\n", maxsplit=1)[1] == expected_preview
+    preview = result.stdout.split("Computed marker preview:\n", maxsplit=1)[1]
+    marker, boundary, source_review = preview.partition(
+        "[ ] Review the selected local template source"
+    )
+    assert marker == expected_preview
+    assert boundary and "No write attempted." in source_review
     assert not (target_root / ".template-sync" / "marker.yml").exists()
 
 
@@ -5274,6 +5869,164 @@ def test_materialized_full_adoption_keeps_all_dependabot_ecosystems(
     assert dependabot_path.is_file(), result.stdout
     assert dependabot_update_ecosystems(dependabot_path) == DEPENDABOT_FULL_ECOSYSTEMS
     validate_dependabot_vendor_schema(dependabot_path)
+
+
+@pytest.mark.parametrize("allow_conflicts", [False, True])
+def test_pending_source_review_survives_incomplete_materialization(
+    tmp_path: Path, allow_conflicts: bool
+) -> None:
+    """A computed assertion cannot retire retained state when reconciliation is incomplete."""
+    template = tmp_path / "template"
+    adopter = tmp_path / "adopter"
+    state = tmp_path / "operator-state"
+    adopter.mkdir()
+    state.mkdir()
+    observed = prepare_git_template(
+        template,
+        [{"pattern": "README.md", "requires_all": ["baseline"]}],
+        {"README.md": "template readme\n"},
+    )
+    flags = (
+        "--source-repo",
+        SOURCE_REPO,
+        "--included-module",
+        "baseline",
+        "--source-review-state-dir",
+        str(state),
+        "--write-source-review-state",
+    )
+    pending = run_materialize(template, adopter, *flags)
+    assert pending.returncode == 0, pending.stdout + pending.stderr
+    retained = state / "source-review-state.json"
+    before = retained.read_bytes()
+    write_file(adopter / "README.md", "adopter changed the readme\n")
+
+    conflict_flags = ("--allow-conflicts",) if allow_conflicts else ()
+    result = run_materialize(
+        template, adopter, *flags, "--last-reviewed-template-commit", observed, *conflict_flags
+    )
+
+    assert result.returncode == (0 if allow_conflicts else 2), result.stdout + result.stderr
+    assert "README.md: unrecorded" in result.stdout
+    assert "materialization did not complete. No write attempted." in result.stdout
+    assert "Source-review task update for the accepted assertion." not in result.stdout
+    assert "[x] Review the selected local template source" not in result.stdout
+    assert list(state.iterdir()) == [retained]
+    assert retained.read_bytes() == before
+    assert not (adopter / ".template-sync" / "marker.yml").exists()
+
+
+@pytest.mark.parametrize(
+    ("selector", "revision_kind"),
+    [("--template-ref", "ref"), ("--template-revision", "valid"), ("--template-revision", "bad")],
+)
+def test_resolved_source_selector_leaves_local_source_review_task_untouched(
+    tmp_path: Path, selector: str, revision_kind: str
+) -> None:
+    """Ref and revision checkout do not retire even a pending task in the same destination."""
+    template = tmp_path / "template"
+    adopter = tmp_path / "adopter"
+    state = tmp_path / "operator-state"
+    adopter.mkdir()
+    state.mkdir()
+    observed = prepare_git_template(
+        template,
+        [{"pattern": "README.md", "requires_all": ["baseline"]}],
+        {"README.md": "template readme\n"},
+    )
+    run_git(template, "branch", "template-main", observed)
+    flags = (
+        "--source-repo",
+        SOURCE_REPO,
+        "--included-module",
+        "baseline",
+        "--source-review-state-dir",
+        str(state),
+        "--write-source-review-state",
+    )
+    pending = run_materialize(template, adopter, *flags)
+    assert pending.returncode == 0, pending.stdout + pending.stderr
+    retained = state / "source-review-state.json"
+    before = retained.read_bytes()
+
+    selected = {"ref": "template-main", "valid": observed, "bad": "not-a-full-sha"}[revision_kind]
+    # Keep file reconciliation independent of checkout line-ending settings.
+    (adopter / "README.md").unlink()
+    result = run_materialize_without_template_root(
+        adopter,
+        selector,
+        selected,
+        "--template-repo",
+        str(template),
+        *flags,
+    )
+
+    if revision_kind == "bad":
+        assert result.returncode != 0
+        assert "--template-revision must be a full lowercase commit SHA" in result.stderr
+        assert not (adopter / "README.md").exists()
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert summary_value(result.stdout, "resolved source SHA") == observed
+        assert "cleanup status: removed" in result.stdout
+        assert read_file(adopter / "README.md") == "template readme\n"
+    assert "Review the selected local template source" not in result.stdout
+    assert list(state.iterdir()) == [retained]
+    assert retained.read_bytes() == before
+
+
+@pytest.mark.parametrize("reject_at", ["mismatch", "marker"])
+def test_source_review_preserves_pending_state_when_assertion_fails_validation(
+    tmp_path: Path, reject_at: str
+) -> None:
+    """Source comparison and computed-marker rejection occur before retirement."""
+    template, adopter, state = (tmp_path / name for name in ("template", "adopter", "state"))
+    adopter.mkdir()
+    state.mkdir()
+    sha = prepare_git_template(
+        template,
+        [{"pattern": "README.md", "requires_all": ["baseline"]}],
+        {"README.md": "template readme\n"},
+    )
+    flags = (
+        "--source-repo",
+        SOURCE_REPO,
+        "--included-module",
+        "baseline",
+        "--source-review-state-dir",
+        str(state),
+        "--write-source-review-state",
+    )
+    pending = run_materialize(template, adopter, *flags)
+    assert pending.returncode == 0, pending.stdout + pending.stderr
+    retained = state / "source-review-state.json"
+    before = retained.read_bytes()
+    assertion: tuple[str, ...]
+    if reject_at == "mismatch":
+        reviewed = "b" * 40 if sha != "b" * 40 else "a" * 40
+        assertion = (
+            "--last-reviewed-template-commit",
+            reviewed,
+            "--stamp-resolved-source-as-reviewed",
+        )
+        expected_error = "does not match the resolved source SHA"
+    else:
+        schema_path = template / "schemas/template-sync-marker.schema.json"
+        schema = json.loads(schema_path.read_bytes())
+        schema["not"] = {
+            "properties": {"template_sync": {"required": ["last_reviewed_template_commit"]}}
+        }
+        schema_path.write_text(json.dumps(schema), encoding="utf-8")
+        assertion = ("--last-reviewed-template-commit", sha)
+        expected_error = "last_reviewed_template_commit"
+
+    failed = run_materialize(template, adopter, *flags, *assertion)
+
+    assert failed.returncode == 1, failed.stdout + failed.stderr
+    assert expected_error in failed.stderr
+    assert "[x] Review the selected local template source" not in failed.stdout
+    assert retained.read_bytes() == before
+    assert list(state.iterdir()) == [retained]
 
 
 def test_unrecorded_conflict_exits_two_and_allow_conflicts_does_not_advance_marker(

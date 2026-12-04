@@ -18,6 +18,7 @@ import first_adoption_state  # noqa: E402
 import generate_sync_candidates as sync_candidates  # noqa: E402
 import initialize_adoption_journal  # noqa: E402
 import run_first_adoption_checks as first_adoption_checks  # noqa: E402
+from source_review_state import read_adopter_tasks  # noqa: E402
 from template_sync_materialization_helpers import (  # noqa: E402
     DEFAULT_MANIFEST_PATH,
     DEFAULT_MANIFEST_SCHEMA_PATH,
@@ -225,6 +226,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "Repository root. Defaults to the parent of the .template-sync directory "
             "that contains this script."
         ),
+    )
+    parser.add_argument(
+        "--source-review-state-dir",
+        type=Path,
+        help="Read retained source-review tasks for this adopter from the selected directory.",
     )
     parser.add_argument(
         "--write",
@@ -1469,6 +1475,9 @@ def main(argv: list[str] | None = None, *, stdout: TextIO = sys.stdout) -> int:
             ),
             file=stdout,
         )
+        if args.source_review_state_dir is not None:
+            for line in read_adopter_tasks(args.source_review_state_dir, repo_root):
+                print(line, file=stdout)
     except (
         FirstAdoptionBootstrapError,
         TemplateSyncMaterializationError,

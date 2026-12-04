@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import io
+import json
 import shutil
 import subprocess
 import sys
@@ -153,6 +154,81 @@ def _section(output: str, heading: str) -> str:
     if next_heading == -1:
         return output[start:]
     return output[start:next_heading]
+
+
+def test_fresh_bootstrap_reads_retained_source_review_without_writing_checklist(
+    tmp_path: Path,
+) -> None:
+    """Read the operator's retained task through the normal bootstrap entry point."""
+    adopter = tmp_path / "adopter"
+    source = tmp_path / "template"
+    state_dir = tmp_path / "operator-state"
+    for directory in (adopter, source, state_dir):
+        directory.mkdir()
+    _init_fixture_repo(adopter)
+    _write_text(adopter, "_TODO-repo-init.md", "# Maintainer notes\n\nPreserve these.\n")
+    todo = adopter / "_TODO-repo-init.md"
+    prior = todo.read_bytes()
+    state = importlib.import_module("source_review_state")
+    observation = state.ReviewObservation(
+        source, adopter, SOURCE_REPO, None, None, None, "source is not a Git worktree", None
+    )
+    created = state.report_source_review(observation, state_dir, write=True, completed=True)
+    assert any("verified on fresh read" in line for line in created)
+    state_file = state_dir / state.STATE_FILENAME
+    payload = state_file.read_bytes()
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            str(SCRIPT_PATH),
+            "--repo-root",
+            str(adopter),
+            "--source-review-state-dir",
+            str(state_dir),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "[ ] Review the selected local template source" in result.stdout
+    assert "Reviewed commit: unset" in result.stdout
+    assert "source is not a Git worktree" in result.stdout
+    assert todo.read_bytes() == prior
+    assert state_file.read_bytes() == payload
+
+
+def test_bootstrap_refuses_resolved_source_review_for_wrong_task(tmp_path: Path) -> None:
+    """A valid assertion does not make a misidentified retained task verified."""
+    adopter, source, state_dir = (tmp_path / name for name in ("adopter", "source", "state"))
+    for directory in (adopter, source, state_dir):
+        directory.mkdir()
+    _init_fixture_repo(adopter)
+    state = importlib.import_module("source_review_state")
+    sha = "a" * 40
+    pending = state.ReviewObservation(source, adopter, SOURCE_REPO, None, None, sha, None, None)
+    reviewed = state.ReviewObservation(
+        source, adopter, SOURCE_REPO, sha, "explicit reviewed commit", sha, None, None
+    )
+    state.report_source_review(pending, state_dir, write=True, completed=True)
+    assert any(
+        "[x] Review" in line
+        for line in state.report_source_review(reviewed, state_dir, write=True, completed=True)
+    )
+    state_file = state_dir / state.STATE_FILENAME
+    payload = json.loads(state_file.read_bytes())
+    (task,) = payload["tasks"].values()
+    assert task["status"] == "resolved"
+    payload["tasks"] = {"wrong-task": task}
+    state_file.write_text(json.dumps(payload), encoding="utf-8")
+    before = state_file.read_bytes()
+
+    report = _run_bootstrap(adopter, "--source-review-state-dir", str(state_dir))
+
+    assert "Source-review state unavailable or unverified." in report
+    assert "[x] Review the selected local template source" not in report
+    assert state_file.read_bytes() == before
 
 
 def test_default_mode_prints_artifacts_without_writing(
