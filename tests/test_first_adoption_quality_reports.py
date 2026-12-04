@@ -3706,6 +3706,53 @@ def test_npm_checklist_does_not_count_a_row_hidden_by_document_markup(
             None,
             id="r20-label-limit-renderer-disagreement",
         ),
+        pytest.param('[r]: /u\n"a\n<source>\nb"\n## Other', None, id="r21-gfm-source-title"),
+        pytest.param("[r]:\n<source>\n## Other", None, id="r21-gfm-source-destination"),
+        pytest.param("[a\n<source>\nb]: /u\n## Other", None, id="r21-gfm-source-label"),
+        pytest.param("[r]:\n<div>\n## Other", True, id="r21-shared-html-after-reference-start"),
+        pytest.param(
+            "[r]:\n<div\u00a0>\n## Other\n\n## Other",
+            False,
+            id="r21-html-destination-views-reconverge",
+        ),
+        pytest.param('[r]: /u\n"a\n<pre\v>\nb"\n---', None, id="r21-raw-tag-vertical-tab"),
+        pytest.param('[r]: /u\n"a\n<pre\u00a0>\nb"\n---', None, id="r21-raw-tag-nbsp"),
+        pytest.param('[r]: /u\n"a\n<pre/>\nb"\n===', True, id="r21-self-closing-raw-name-control"),
+        pytest.param("<div\u00a0>\n## Other", None, id="r21-root-html-nbsp"),
+        pytest.param("Topic\n<div\u00a0>\n## Other", None, id="r21-html-interrupts-paragraph"),
+        pytest.param("<z\u00a0>\n## Other", None, id="r21-custom-html-start"),
+        pytest.param("Topic\n<z\u00a0>\n## Other", False, id="r21-custom-html-inside-paragraph"),
+        pytest.param(
+            "[" + "a" * 997 + "\nb\nc]: /u\n---",
+            None,
+            id="r21-gfm-label-counts-line-feeds",
+        ),
+        pytest.param("[" + "\u00e9" * 500 + "]: /u\n---", True, id="r21-gfm-label-byte-limit"),
+        pytest.param(
+            "[" + "\u00e9" * 501 + "]: /u\n---",
+            None,
+            id="r21-gfm-multibyte-label-too-long",
+        ),
+        pytest.param(
+            "[" + "\U0001f642" * 500 + "]: /u\n---",
+            None,
+            id="r21-micromark-label-utf16-units",
+        ),
+        pytest.param(
+            "[" + "a" * 994 + "\n    b]: /u\n---",
+            True,
+            id="r21-micromark-label-continuation-fits",
+        ),
+        pytest.param(
+            "[" + "a" * 994 + "\n      b]: /u\n---",
+            None,
+            id="r21-micromark-label-counts-continuation-indent",
+        ),
+        pytest.param(
+            "[" + "a" * 998 + "\tb]: /u\n---",
+            None,
+            id="r21-micromark-label-counts-expanded-tab",
+        ),
     ),
 )
 def test_npm_checklist_rows_after_list_boundaries(
