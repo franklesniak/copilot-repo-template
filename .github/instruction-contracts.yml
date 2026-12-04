@@ -178,16 +178,19 @@ instruction_contracts:
           - '- The specific question the owner needs to answer'
           - '- Instructions: *"Reply to this comment starting with `@claude` followed by your chosen
             option or direction."*'
-          - Operational complexity in an already-selected or already-documented fallback path is **not**
-            a valid escalation trigger. Escalation remains appropriate only when one of conditions
-            (a)-(d) in the **Operationalized escalation gate** below applies. When a documented fallback
-            path (such as the GitHub MCP/API file-write path in **Automated Review Loop** step 7 **Push
-            mechanism**) already determines what the agent should do, the agent **MUST NOT** post
-            owner-decision options — including options that ask the owner to choose between MCP/API
-            placement and manual integration — merely because that documented path is more cumbersome
-            than the preferred mechanism. For concrete examples of operational complexity that **do
-            not** justify escalation, see the canonical example list in **Automated Review Loop**
-            step 7 **Push mechanism** ("Operational complexity is not failure or unavailability").
+          - 'Operational complexity in an already-selected or already-documented fallback path is
+            insufficient to escalate. Escalation remains appropriate only when one of conditions
+            (a)-(d) in the **Operationalized escalation gate** below applies. For the GitHub MCP/API
+            fallback under **Push mechanism**, first reconcile any uncertain local Git outcome
+            against the authenticated PR head, exact tree, and fix reachability. Once the applicable
+            local Git transport failure is definitive, use an available tool that satisfies [Safe
+            PR-head placement](.github/copilot-instructions.md#safe-pr-head-placement) for every
+            complete tree it would publish. Apply **Operational complexity is not failure or
+            unavailability** under **Direct PR-head placement during an active loop**. While a
+            qualifying path exists, the agent **MUST NOT** pause the loop, ask the owner to choose a
+            route, or post owner-decision options solely because the path requires work such as
+            preparing payload chunks. Reconcile any uncertain Git or API outcome against the
+            authenticated PR head, exact tree, and fix reachability before choosing another route.'
           - When escalation has been chosen, **PAUSE** processing of this comment until the owner
             responds. Continue processing other independent review comments in the meantime.
           - '**Operationalized escalation gate.** The agent **MUST** select the unique highest-scoring
@@ -518,24 +521,32 @@ instruction_contracts:
             failure. Only after **both** direct `git push` and the available GitHub MCP/API file-write
             path fail, are unavailable, or are disallowed by a legitimate GitHub policy or higher-priority
             instruction does the documented manual-integration fallback below apply.'
-          - '**Operational complexity is not failure or unavailability.** Operational complexity of
-            the GitHub MCP/API file-write path — such as splitting a round''s fix across multiple
-            file-write calls, chunking large file contents to fit local read or payload limits, JSON-encoding
-            large payloads, or making repeated single-file update calls — is **not** by itself a "fail
-            or unavailable" condition for the purpose of the manual-integration fallback below. The
-            agent **MUST NOT** pause the loop or ask the owner to choose between MCP/API placement
-            and manual integration while the documented GitHub MCP/API file-write path remains available
-            and can safely create the intended non-destructive PR-head commit(s). The agent **MUST**
-            continue attempting the MCP/API path until it succeeds, is disallowed by a legitimate
-            GitHub policy or higher-priority instruction, or actually fails despite reasonable use
-            of the available tooling. If the MCP/API path actually fails, the agent **MUST** record
-            the concrete failure mode — for example, API rejection, missing tool capability, payload
-            limit that cannot be worked around by splitting or chunking, permission denial, branch-protection
-            rejection, required-signing rejection, restricted pushes, or network/service failure —
-            so the manual-integration fallback below is invoked only on substantive infeasibility
-            rather than on inconvenience. This clarification does not relax any existing safety boundary:
-            force-pushes, branch-protection bypass, required-signing bypass, restricted-push bypass,
-            and direct PR-head placement outside an active automated review loop remain prohibited.'
+          - '**Operational complexity is not failure or unavailability.** The agent **MAY** prepare
+            encoded payloads or use chunked calls to assemble one complete candidate locally or in
+            unreferenced objects before publication, without updating the PR head or any extra ref
+            as part of that placement. A sequence of visible commits is eligible only when each
+            entire tree independently passes [Safe PR-head
+            placement](.github/copilot-instructions.md#safe-pr-head-placement) before its commit
+            becomes visible on the PR head. Verify the actual tool''s expected-parent handling and
+            ability to preserve the authorized changes, including deletions, renames, and modes.
+            Authenticate the repository, ref, and expected head. Audit the full outgoing range,
+            validate the exact complete candidate tree, and satisfy non-force ancestry, signing,
+            branch protection, and all applicable repository controls. For **Push mechanism** above
+            and the manual **Fallback** below, an API qualifies for publication only when it can
+            establish these guarantees for the intended fix. An API that would expose an unchecked
+            partial tree is unavailable for that fix. Determine availability before any PR-head
+            write. For **Push mechanism**, establish an applicable local Git transport failure as
+            definitive through reconciliation when its outcome is uncertain. Under this cross-branch
+            active-loop grant, the agent **MUST** then use an available qualifying API path. While a
+            qualifying path remains available, the agent **MUST NOT** pause the loop or ask the
+            owner to choose between API placement and manual integration solely because that path
+            requires more work. Continue reasonable use of that path until placement is confirmed,
+            the path is legitimately disallowed, or it definitively fails. Record the concrete
+            limitation or failure. Reconcile any uncertain Git or API outcome against the
+            authenticated PR head, exact tree, and fix reachability before another update. After
+            publication, verify the resulting head, exact tree, and fix reachability through
+            authenticated readback. Preserve the required replies, commit identities, and
+            development history.'
           - When direct PR-head placement is used, the agent **MUST** record the resulting PR-head
             commit SHA(s) for the reachability check below. In the reply posted for **Handling Code
             Review Comments** step 6, the agent **MUST** state that it intends to place the fix directly
@@ -560,19 +571,25 @@ instruction_contracts:
             constraint (such as branch protection, required signing, or restricted pushes) does the
             agent treat the fix as not yet placed on the PR head and pause for manual integration
             per this fallback.'
-          - 'Manual integration via this fallback applies **only** after the available GitHub MCP/API
-            file-write path has actually been attempted and has failed, is unavailable, or is disallowed
-            by a legitimate GitHub policy or higher-priority instruction. The agent **MUST NOT** pause
-            for manual integration, **MUST NOT** post owner-decision options, and **MUST NOT** ask
-            the owner to choose between MCP/API placement and manual integration solely because the
-            MCP/API path is more cumbersome than a direct `git push` — that is, for any of the operational-complexity
-            reasons enumerated in the canonical example list under **Push mechanism** above ("Operational
-            complexity is not failure or unavailability"). Cumbersome is not the same as failed, unavailable,
-            or disallowed: per **Push mechanism** above, the agent **MUST** continue attempting the
-            MCP/API path under those conditions rather than treat it as a fallback failure. This restriction
-            does not weaken any existing safety boundary; force-pushes, branch-protection bypass,
-            required-signing bypass, restricted-push bypass, and direct PR-head placement outside
-            an active automated review loop remain prohibited.'
+          - 'Manual integration via this fallback applies only when the direct routes are
+            unavailable, legitimately disallowed, or definitively fail to place the intended fix.
+            Reconcile any uncertain Git or API outcome against the authenticated PR head, exact
+            tree, and fix reachability before choosing manual integration. When the readback already
+            verifies placement, record the outcome and follow the existing placement reply and
+            reachability steps. Keep reconciling an unresolved outcome before changing routes. For a
+            verified direct-route limitation or definitive failure, record the concrete evidence and
+            use the existing authorized manual-integration route where repository policy permits.
+            The agent **MUST** give the authorized integrator the authenticated repository, PR head
+            ref and expected commit, the exact validated candidate tree identity, and the audit and
+            validation evidence. Before any manual ref update, the authorized integrator **MUST**
+            authenticate the repository, ref, and expected head, audit the complete outgoing
+            changes, validate the exact complete candidate tree, and satisfy non-force ancestry,
+            signing, branch protection, and applicable repository controls. If the head or
+            integration tree changes, repeat the affected audit and validation before the update.
+            After integration, the agent **MUST** verify the authenticated resulting head, exact
+            tree, and fix reachability, repeat applicable validation on that exact integration, and
+            record the resulting commit identities. A failed or uncertain readback leaves placement
+            incomplete.'
           - When all intended fixes are reachable, reconcile older in-flight requests and apply the
             shared input-invalidation rules before returning to step 1. A new head requires both reviews.
             A material description change invalidates affected reviews. An unchanged input permits
