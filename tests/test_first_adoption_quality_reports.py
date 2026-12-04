@@ -3615,6 +3615,66 @@ def test_npm_checklist_does_not_count_a_row_hidden_by_document_markup(
             None,
             id="r18-list-parent-table-before-list",
         ),
+        pytest.param(
+            '[r]: /u\n"a\n\u00a0\nb"\n===',
+            True,
+            id="r19-reference-title-non-ascii-text",
+        ),
+        pytest.param("[r]:\u00a0\nTopic\n===", False, id="r19-reference-non-ascii-destination"),
+        pytest.param(
+            "> > | A |\n> :-|-\nlazy\n---",
+            None,
+            id="r19-partial-quote-owner-table",
+        ),
+        pytest.param(
+            "- > | A |\n    :-|-\nlazy\n---",
+            None,
+            id="r19-list-parent-table-before-quote",
+        ),
+        pytest.param('[r]: /u\n"a\n## Other\nb"', False, id="r19-title-atx-boundary"),
+        pytest.param('[r]: /u\n"a\n---\nb"', False, id="r19-title-thematic-boundary"),
+        pytest.param(
+            "> | A |\n> ---\n> row\nlazy\n---",
+            None,
+            id="r19-quoted-dash-delimiter",
+        ),
+        pytest.param(
+            '[r]: /u\n"a\n--\nb"\n===',
+            None,
+            id="r19-title-dash-disagreement",
+        ),
+        pytest.param(
+            '[r]: /u\n"a\n2. note\nb"\n===',
+            None,
+            id="r19-title-ordered-marker-disagreement",
+        ),
+        pytest.param(
+            '[r]: /u\n"a\n<z>\nb"\n===',
+            True,
+            id="r19-title-inline-tag-control",
+        ),
+        pytest.param(
+            '[r]: /u\n"a\n<?note?>\nb"\n===',
+            None,
+            id="r19-title-processing-instruction",
+        ),
+        pytest.param(
+            '[r]: /u\n"a\n<![CDATA[done]]>\nb"\n===',
+            None,
+            id="r19-title-cdata-block",
+        ),
+        pytest.param(
+            '[r]: /u\n"a\n<script>\nb"\n===',
+            None,
+            id="r19-title-raw-script-block",
+        ),
+        pytest.param(
+            '[r]: /u\n"a\n<!TEST>\nb"\n===',
+            None,
+            id="r19-title-html-declaration",
+        ),
+        pytest.param('[r]: /u\v"title"\n---', None, id="r19-gfm-vertical-tab-destination"),
+        pytest.param('[r]: /u\f"title"\n---', None, id="r19-gfm-form-feed-destination"),
     ),
 )
 def test_npm_checklist_rows_after_list_boundaries(

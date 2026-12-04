@@ -44,7 +44,12 @@ _RAW_HTML_BLOCK_START = re.compile(
 _BARE_LIST_MARKER = re.compile(r" {0,3}(?:[-+*]|[0-9]{1,9}[.)]) *")
 _THEMATIC_BREAK = re.compile(r" {0,3}([-*_])(?: *\1){2,} *")
 _REFERENCE_DEFINITION = re.compile(r" {0,3}\[(?P<label>(?:\\.|[^\[\]\\\n])+)\]:")
-_REFERENCE_DESTINATION = re.compile(r"<(?:\\[<>\\]|\\(?![<>\\])|[^<>\\])*>|(?!<)[^\x00-\x20\x7f]+")
+_REFERENCE_ANGLE_DESTINATION = r"<(?:\\[<>\\]|\\(?![<>\\])|[^<>\\])*>"
+_REFERENCE_DESTINATION = re.compile(_REFERENCE_ANGLE_DESTINATION + r"|(?!<)[^\x00-\x20\x7f]+")
+_GFM_REFERENCE_DESTINATION = re.compile(_REFERENCE_ANGLE_DESTINATION + r"|(?!<)[^\x00 \t\r\n]+")
+_REFERENCE_TITLE_BLOCK_OPENER = re.compile(
+    r" {0,3}(?:>|<!--|<\?|<!\[CDATA\[|<![A-Z]|<(?i:script|pre|style|textarea)(?=[ \t>]|$))"
+)
 _REFERENCE_PARENTHESIS = re.compile(r"\\[\\()]|[()]")
 _REFERENCE_TITLE_CLOSERS = {
     '"': re.compile(r'(?:\\.|[^"\\])*"'),
@@ -481,13 +486,18 @@ def _continues_table_row(line: str, *, gfm_blocks: bool) -> bool:
 
 def _reference_line(line: str, owner: _ParagraphOwner) -> str:
     if not owner:
-        return line.strip()
+        return line.strip(" \t")
     content, matched = _match_container_prefix(line.expandtabs(4), owner)
-    return content.strip() if matched == owner else ""
+    return content.strip(" \t") if matched == owner else ""
 
 
 def _reference_title_end(
-    physical: tuple[str, ...], index: int, title: str, owner: _ParagraphOwner
+    physical: tuple[str, ...],
+    index: int,
+    title: str,
+    owner: _ParagraphOwner,
+    *,
+    markdown_it_blocks: bool,
 ) -> int | None:
     """Find a complete optional reference title, including nonblank continuations."""
 
@@ -496,23 +506,49 @@ def _reference_title_end(
         return None
     for current in range(index, len(physical)):
         content = title[1:] if current == index else _reference_line(physical[current], owner)
-        if current > index and not content:
-            return None
+        if current > index:
+            raw, matched = _match_container_prefix(physical[current].expandtabs(4), owner)
+            if not content or matched != owner:
+                return None
+            if not raw.startswith("    "):
+                marker = LIST_MARKER_RE.match(raw)
+                if (
+                    _ATX_HEADING.match(raw)
+                    or _THEMATIC_BREAK.fullmatch(raw)
+                    or _REFERENCE_TITLE_BLOCK_OPENER.match(raw)
+                    or parse_fence_open_from_content(raw, allow_arbitrary_indent=False)
+                    or (not markdown_it_blocks and _SETEXT_UNDERLINE.fullmatch(raw))
+                    or (markdown_it_blocks and _BARE_LIST_MARKER.fullmatch(raw))
+                    or (
+                        marker
+                        and (
+                            markdown_it_blocks
+                            or _list_interrupts_paragraph(marker, allow_padded_ordered=False)
+                        )
+                    )
+                ):
+                    return None
         closing = closer.match(content)
         if closing is not None:
-            return current if not content[closing.end() :].strip() else None
+            return current if not content[closing.end() :].strip(" \t") else None
     return None
 
 
 def _reference_block(
-    physical: tuple[str, ...], index: int, definition: re.Match[str], owner: _ParagraphOwner
+    physical: tuple[str, ...],
+    index: int,
+    definition: re.Match[str],
+    owner: _ParagraphOwner,
+    *,
+    markdown_it_blocks: bool = False,
+    gfm_blocks: bool = False,
 ) -> tuple[int, _ReferenceGrammar] | None:
     """Find a reference's end and the destination grammar that admits it."""
 
     label = definition["label"]
-    if not label.strip() or len(label) > 999:
+    if not label.strip(_JAVASCRIPT_WHITESPACE if markdown_it_blocks else " \t") or len(label) > 999:
         return None
-    rest = definition.string[definition.end() :].strip()
+    rest = definition.string[definition.end() :].strip(" \t")
     if not rest:
         index += 1
         if index == len(physical):
@@ -520,7 +556,7 @@ def _reference_block(
         rest = _reference_line(physical[index], owner)
         if _starts_list_boundary(rest):
             return None
-    destination = _REFERENCE_DESTINATION.match(rest)
+    destination = (_GFM_REFERENCE_DESTINATION if gfm_blocks else _REFERENCE_DESTINATION).match(rest)
     if destination is None:
         return None
     depth = 0
@@ -544,13 +580,17 @@ def _reference_block(
         grammar = "micromark"
     trailing = rest[destination.end() :]
     if trailing:
-        if not trailing[0].isspace():
+        if trailing[0] not in " \t":
             return None
-        after = _reference_title_end(physical, index, trailing.lstrip(), owner)
+        after = _reference_title_end(
+            physical, index, trailing.lstrip(" \t"), owner, markdown_it_blocks=markdown_it_blocks
+        )
         return (after, grammar) if after is not None else None
     if index + 1 < len(physical):
         title = _reference_line(physical[index + 1], owner)
-        after = _reference_title_end(physical, index + 1, title, owner)
+        after = _reference_title_end(
+            physical, index + 1, title, owner, markdown_it_blocks=markdown_it_blocks
+        )
         if after is not None:
             return after, grammar
     return index, grammar
@@ -615,28 +655,27 @@ def _uncertain_ordered_block_end(
 _TableHeader = tuple[_ParagraphOwner, int, bool]
 
 
-def _parent_list_table_header(
+def _parent_container_table_header(
     line: str, next_line: str, owner: _ParagraphOwner
 ) -> _TableHeader | None:
-    """Find a Markdown-it table header that takes precedence over a new nested list."""
+    """Find a Markdown-it table header that takes precedence over opening a container."""
 
-    for depth, (kind, _) in enumerate(owner):
-        if kind != "list":
-            continue
-        parent = owner[:depth]
-        header, header_owner = _match_container_prefix(line, parent, allow_new_list_items=True)
-        delimiter, delimiter_owner = _match_container_prefix(next_line, parent)
-        if (
-            header_owner != parent
-            or delimiter_owner != parent
-            or LIST_MARKER_RE.match(header) is None
-            or "|" not in header
-            or delimiter.startswith("    ")
-        ):
-            continue
-        columns = len(_table_cells(header))
-        if columns and _table_alignment_width(delimiter) == columns:
-            return parent, columns, True
+    for depth, (kind, width) in enumerate(owner):
+        for kept in range(width if kind == "quote" else 1):
+            parent = owner[:depth] + ((("quote", kept),) if kept else ())
+            header, header_owner = _match_container_prefix(line, parent, allow_new_list_items=True)
+            delimiter, delimiter_owner = _match_container_prefix(next_line, parent)
+            if (
+                header_owner != parent
+                or delimiter_owner != parent
+                or not (LIST_MARKER_RE.match(header) or re.match(r" {0,3}>", header))
+                or "|" not in header
+                or delimiter.startswith("    ")
+            ):
+                continue
+            columns = len(_table_cells(header))
+            if columns and _table_alignment_width(delimiter) == columns:
+                return parent, columns, True
     return None
 
 
@@ -822,7 +861,24 @@ def _visible_lines(
                 and previous_table is None
                 and (paragraph_context == "closed" or previous_reference or reference_prefixes)
             ):
-                reference = _reference_block(physical, index, definition, reference_owner)
+                commonmark_reference = _reference_block(
+                    physical, index, definition, reference_owner
+                )
+                markdown_it_reference = _reference_block(
+                    physical, index, definition, reference_owner, markdown_it_blocks=True
+                )
+                gfm_reference = _reference_block(
+                    physical, index, definition, reference_owner, gfm_blocks=True
+                )
+                compare_block_views |= (
+                    commonmark_reference != markdown_it_reference
+                    or commonmark_reference != gfm_reference
+                )
+                reference = commonmark_reference
+                if markdown_it_blocks:
+                    reference = markdown_it_reference
+                elif gfm_blocks:
+                    reference = gfm_reference
                 if reference is not None:
                     reference_end, grammar = reference
                     compare_block_views |= grammar != "all"
@@ -870,7 +926,6 @@ def _visible_lines(
                             header, _ = _match_container_prefix(end_line, reference_owner)
                         indented_header = header.startswith("    ")
                         if not indented_header or not markdown_it_blocks:
-
                             has_pipe = "|" in header
                             columns = len(_table_cells(header)) if has_pipe else 1
                             reference_header = (
@@ -891,7 +946,7 @@ def _visible_lines(
                         continue
             thematic_line = container_line if matched_container else expanded
             if not gfm_reference_dash and _THEMATIC_BREAK.fullmatch(thematic_line):
-                alignment = _table_alignment_width(content)
+                alignment = _table_alignment_width(thematic_line)
                 thematic_table = alignment > 0 and previous_table_header == (
                     matched_container,
                     alignment,
@@ -1245,7 +1300,7 @@ def _visible_lines(
             columns = len(_table_cells(leaf)) if has_pipe else 1
             possible_table_header = open_container, columns, has_pipe and not indented_header
             if "|" in masked_line and open_container and index + 1 < len(physical):
-                parent_table_header = _parent_list_table_header(
+                parent_table_header = _parent_container_table_header(
                     masked_line, physical[index + 1].expandtabs(4), open_container
                 )
                 compare_block_views |= parent_table_header is not None
