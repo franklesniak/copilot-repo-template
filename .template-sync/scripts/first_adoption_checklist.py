@@ -35,6 +35,10 @@ from template_sync_materialization_helpers import (
 CHECKLIST_CHANGE_MECHANISM = "first-adoption-checklist-insert"
 CHECKLIST_TITLE = "# Repository Initialization Checklist"
 _INLINE_MARKER = re.compile(r"<!--|`+")
+_RAW_HTML_BLOCK_START = re.compile(
+    r"[ \t]*(?:>[ \t]*|(?:[-+*]|[0-9]{1,9}[.)])[ \t]+)*"
+    r"<(?:/?[A-Za-z][A-Za-z0-9-]*(?=[ \t/>]|$)|\?|![A-Za-z]|!\[CDATA\[)"
+)
 _NEIGHBORING_SECTION = re.compile(r" {0,3}#{1,2}(?:[ \t]+|$)")
 _ATX_HEADING = re.compile(r" {0,3}#{1,6}(?:[ \t]+|$)")
 _SETEXT_UNDERLINE = re.compile(r" {0,3}(?:=+|-+)[ \t]*")
@@ -377,6 +381,10 @@ def _visible_lines(text: str) -> tuple[str | None, ...]:
             if fence is not None:
                 lines.append(None)
                 continue
+            if _RAW_HTML_BLOCK_START.match(expanded):
+                raise TemplateSyncMaterializationError(
+                    "The checklist contains a raw HTML block. Put HTML examples in fenced code blocks."
+                )
             if list_marker is not None and not list_indent:
                 list_indent = list_marker.start("rest")
 
@@ -398,7 +406,10 @@ def _visible_lines(text: str) -> tuple[str | None, ...]:
                 in_comment = True
                 comment_in_list = list_indent > 0
                 start = list_marker.start("rest") if list_marker is not None else 0
-                inline_comment = bool(line[start : marker.start()].strip())
+                # Indented paragraph continuations can begin with the comment marker.
+                inline_comment = bool(line[start : marker.start()].strip()) or (
+                    not comment_in_list and expanded.startswith("    ")
+                )
                 offset = marker.start()
             else:
                 delimiter = marker.group()

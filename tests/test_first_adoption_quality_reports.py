@@ -2052,6 +2052,22 @@ def test_npm_dependency_evidence_requires_identified_applicability(tmp_path: Pat
     assert "Audit coverage unknown." in _render_npm_dependency_evidence(tmp_path)
 
 
+@pytest.mark.parametrize(
+    ("flag", "exit_code"), (("--checklist-preview", 0), ("--verify-checklist", 1))
+)
+def test_npm_checklist_reports_an_undecodable_marker_as_undetermined(
+    tmp_path: Path, flag: str, exit_code: int
+) -> None:
+    _write_npm_evidence_fixture(tmp_path, state="unavailable", exit_status=None, report=None)
+    _write_bytes(tmp_path, ".template-sync/marker.yml", b"\xff")
+    args = quality_reports.parse_args(["--repo-root", str(tmp_path), "npm-dependencies", flag])
+    output = io.StringIO()
+
+    assert quality_reports.run_report(args, stdout=output) == exit_code
+    assert "Applicability undetermined" in output.getvalue()
+    assert (tmp_path / ".template-sync/marker.yml").read_bytes() == b"\xff"
+
+
 def test_npm_dependency_evidence_rejects_inconsistent_bucket_count(tmp_path: Path) -> None:
     """Mismatched reported counts leave the audit evidence unverified."""
 
@@ -2123,8 +2139,18 @@ def test_npm_dependency_evidence_retains_unmatched_audit_path(tmp_path: Path) ->
     assert "moderate 1" in output
 
 
-@pytest.mark.parametrize("source", ("audit", "advisory"))
-@pytest.mark.parametrize("problem", ("unreadable", "different-lock", "unbound-location"))
+@pytest.mark.parametrize(
+    ("source", "problem"),
+    (
+        ("audit", "unreadable"),
+        ("audit", "different-lock"),
+        ("audit", "unbound-location"),
+        ("audit", "rejected-report"),
+        ("advisory", "unreadable"),
+        ("advisory", "different-lock"),
+        ("advisory", "unbound-location"),
+    ),
+)
 def test_npm_checklist_verification_keeps_unbound_evidence_undetermined(
     tmp_path: Path, source: str, problem: str
 ) -> None:
@@ -2144,6 +2170,8 @@ def test_npm_checklist_verification_keeps_unbound_evidence_undetermined(
             evidence["report"]["vulnerabilities"]["example-parser"]["nodes"] = [
                 "node_modules/example-parser"
             ]
+        elif problem == "rejected-report":
+            evidence["report"]["metadata"]["vulnerabilities"]["total"] += 1
     else:
         _write_npm_advisory_fixture(tmp_path)
         path = tmp_path / "advisory-evidence.json"
@@ -2431,6 +2459,98 @@ def test_npm_checklist_plan_refuses_an_insertion_hidden_by_a_heading_comment(
     ):
         checklist.plan_checklist_change(tmp_path, "- [ ] Example follow-up\n  - Evidence")
     assert (tmp_path / "_TODO-repo-init.md").read_bytes() == baseline
+
+
+def test_npm_checklist_rejects_an_indented_comment_after_a_paragraph(tmp_path: Path) -> None:
+    """An inline continuation cannot hide the next section from checklist matching."""
+
+    checklist = importlib.import_module("first_adoption_checklist")
+    item = "- [ ] Example follow-up\n  - Evidence"
+    baseline = (
+        "# Repository Initialization Checklist\n\n"
+        "## Unresolved Settings\n"
+        "A paragraph continues.\n"
+        "    <!-- unclosed\n\n"
+        "## Next Section\n"
+        "-->\n\n" + item + "\n"
+    ).encode()
+    target = tmp_path / "_TODO-repo-init.md"
+    target.write_bytes(baseline)
+    with pytest.raises(
+        quality_reports.TemplateSyncMaterializationError, match="ambiguous multiline inline comment"
+    ):
+        checklist.recorded_checklist_items(tmp_path, (item,))
+    with pytest.raises(
+        quality_reports.TemplateSyncMaterializationError, match="ambiguous multiline inline comment"
+    ):
+        checklist.plan_checklist_change(tmp_path, item)
+    assert target.read_bytes() == baseline
+
+
+@pytest.mark.parametrize(
+    ("opening", "closing"),
+    (
+        ("<PRE class='example'>", "</PRE>"),
+        ("<textarea>", "</textarea>"),
+        ("<DIV class=x", "</div>"),
+        ("</div>", ""),
+        ("<example-tag>", "</example-tag>"),
+        ("<?example", "?>"),
+        ("<!DOCTYPE", ">"),
+        ("<![CDATA[", "]]>"),
+        ("- <pre>", "</pre>"),
+        ("> <pre>", "> </pre>"),
+    ),
+)
+def test_npm_checklist_rejects_raw_html_block_layouts(
+    tmp_path: Path, opening: str, closing: str
+) -> None:
+    """A raw block cannot supply a task or change a checklist section boundary."""
+
+    checklist = importlib.import_module("first_adoption_checklist")
+    item = "- [ ] Example follow-up\n  - Evidence"
+    baseline = (
+        "# Repository Initialization Checklist\n\n"
+        "## Unresolved Settings\n\n"
+        f"{opening}\n{item}\n## Example heading\n{closing}\n\n"
+        "## Final Section\n"
+    ).encode()
+    target = tmp_path / "_TODO-repo-init.md"
+    target.write_bytes(baseline)
+
+    with pytest.raises(quality_reports.TemplateSyncMaterializationError, match="raw HTML"):
+        checklist.recorded_checklist_items(tmp_path, (item,))
+    with pytest.raises(quality_reports.TemplateSyncMaterializationError, match="raw HTML"):
+        checklist.plan_checklist_change(tmp_path, item)
+    assert target.read_bytes() == baseline
+
+
+@pytest.mark.parametrize(
+    "example",
+    (
+        "```markdown\n<pre>\n```",
+        "    <pre>",
+        "`<pre>`",
+        "<!--\n<pre>\n-->",
+        "<https://example.invalid/>",
+        "<owner@example.invalid>",
+    ),
+)
+def test_npm_checklist_retains_rows_after_literal_html_or_autolinks(
+    tmp_path: Path, example: str
+) -> None:
+    checklist = importlib.import_module("first_adoption_checklist")
+    item = "- [ ] Example follow-up\n  - Evidence"
+    baseline = (
+        "# Repository Initialization Checklist\n\n"
+        f"## Unresolved Settings\n\n{example}\n\n{item}\n"
+    ).encode()
+    target = tmp_path / "_TODO-repo-init.md"
+    target.write_bytes(baseline)
+
+    assert checklist.recorded_checklist_items(tmp_path, (item,)) == (True,)
+    assert checklist.plan_checklist_change(tmp_path, item).expected == baseline
+    assert target.read_bytes() == baseline
 
 
 def test_npm_checklist_plan_preserves_unterminated_heading_line(tmp_path: Path) -> None:
@@ -2896,6 +3016,7 @@ def test_npm_checklist_reuses_preview_date_across_plan_and_approval(
         ("manual-review-state", 2),
         ("invalid-state", 1),
         ("duplicate-state", 1),
+        ("duplicate-state-after-blank", 1),
         ("checked", 1),
         ("wrong-lock", 1),
         ("fenced", 0),
@@ -2945,7 +3066,9 @@ def test_npm_checklist_reports_only_matching_actual_followups(
         )
     elif checklist_state == "invalid-state":
         actual_rows[1] = deprecation.replace("not yet asked", "accepted")
-    elif checklist_state == "duplicate-state":
+    elif checklist_state in ("duplicate-state", "duplicate-state-after-blank"):
+        if checklist_state == "duplicate-state-after-blank":
+            actual_rows[1] += "\n"
         actual_rows[1] += "\n  - Owner follow-up state: `asked and deferred`."
     elif checklist_state == "checked":
         actual_rows[1] = deprecation.replace("- [ ] ", "- [x] ", 1)

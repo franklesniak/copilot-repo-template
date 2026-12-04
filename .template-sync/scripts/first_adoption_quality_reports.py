@@ -19,11 +19,10 @@ from datetime import UTC, date, datetime
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, NoReturn, Protocol, TextIO, cast
 
-import yaml  # type: ignore[import-untyped]
-
 if __name__ == "__main__":
     sys.dont_write_bytecode = True
 
+import yaml  # type: ignore[import-untyped]
 from template_sync_materialization_helpers import (
     TemplateSyncMaterializationError,
     YamlMergeCompatibilityError,

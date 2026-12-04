@@ -1467,11 +1467,13 @@ Review each resolved install location and owning chain. A path item proposes an 
 
 Verification returns exit status 1 for an unavailable dependency inventory or supplied evidence that cannot be read or bound to the current lock. It still reports independently known paths when the inventory can be read. If known paths exist, it also returns 1 for an outstanding path or a missing or ambiguous checklist. A recorded path can carry a documented later owner follow-up state. That state does not establish that the owner accepted the risk. With an available inventory and no known paths, verification reports that there is nothing to compare. A skipped or unavailable audit can coexist with verified checklist paths. A request for missing audit evidence cannot satisfy a path check.
 
+Checklist verification and planning stop on raw HTML blocks because they can hide tasks or headings. Put HTML examples in fenced code blocks.
+
 A deprecation declaration in a lock entry with no chain from the project root receives an ownership follow-up in the preview. Verify its owner before counting it as an applicable project path. Keep any separately supplied finding that cannot be bound to a current owner chain undetermined.
 
-To record one follow-up in the existing `_TODO-repo-init.md` checklist, use the same repository and evidence as the preview.
-
 If the lock or dated evidence changes and an older item with the same title stays open, preserve its history. Have the owner review and revise or archive the superseded item before planning a replacement.
+
+To record one follow-up in the existing `_TODO-repo-init.md` checklist, use the same repository and evidence as the preview.
 
 1. Pass `--plan-checklist-item SHA256` with the selected item's exact digest. For a preview from a previous UTC day, also pass `--lock-inspected-on YYYY-MM-DD` using the inspection date shown in that preview. Review the rendered item and the scope of its insertion under `Unresolved Settings`. The plan binds the original inspection date, repository, destination, item, full baseline and expected file digests, and write mechanism.
 2. Record the owner's actual decision in repository-relative JSON with `decision` (`approved`, `declined`, or `deferred`), `owner`, `decided_on` (YYYY-MM-DD), `reference`, and `scope`. Copy the exact scope object from the plan. Preserve refusals and deferrals as owner decisions without writing the checklist. Use `--apply-checklist-decision PATH` to write only when the owner explicitly approves that exact change.
