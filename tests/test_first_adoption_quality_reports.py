@@ -2967,6 +2967,96 @@ def test_npm_checklist_does_not_count_a_row_hidden_by_document_markup(
             True,
             id="reference-in-quote",
         ),
+        pytest.param(
+            "> > A\n> B\n> ===\nlazy\n---",
+            True,
+            id="nested-quote-lazy",
+        ),
+        pytest.param(
+            "> - A\n> B\n> ===\nlazy\n---",
+            True,
+            id="quoted-list-lazy",
+        ),
+        pytest.param(
+            "10. A\n    - B\n    ---\n      C\n    ===\nNext topic\n---",
+            False,
+            id="wide-item-rule",
+        ),
+        pytest.param(
+            "- A\n  - B\n    - C\n    ---\n      D\n    ===\nlazy\n  <!-- note",
+            False,
+            id="three-level-list-rule",
+        ),
+        pytest.param(
+            "> [r]: /u\nlazy\n---",
+            None,
+            id="quoted-definition-before-dedent",
+        ),
+        pytest.param(
+            "- [r]: /u\nlazy\n---",
+            None,
+            id="list-definition-before-dedent",
+        ),
+        pytest.param(
+            "- [r]: /u\n      <!-- c -->\n  ===\nlazy\n  <!-- note",
+            None,
+            id="list-definition-before-indented-comment",
+        ),
+        pytest.param(
+            "- A\n  * \n  ===\nlazy\n  <!-- note",
+            False,
+            id="whitespace-only-bullet",
+        ),
+        pytest.param(
+            "- A\n  1. \n  ===\nlazy\n  <!-- note",
+            False,
+            id="whitespace-only-ordered-marker",
+        ),
+        pytest.param(
+            "- A\n  ===\n      code\n  ===\nlazy\n  <!-- note",
+            True,
+            id="indented-code-after-item-setext",
+        ),
+        pytest.param(
+            "> ---\n>     x\n> ===\nlazy\n---",
+            True,
+            id="indented-code-after-quoted-rule",
+        ),
+        pytest.param(
+            "- [r]: /u\nfresh note",
+            True,
+            id="control-definition-dedent-prose",
+        ),
+        pytest.param(
+            "- [r]: /u\n## Other",
+            False,
+            id="control-definition-dedent-heading",
+        ),
+        pytest.param(
+            "> [r]: /u\n\nlazy\n---",
+            False,
+            id="control-definition-after-real-blank",
+        ),
+        pytest.param(
+            "> [r]: /u\nlazy\n---\n\n## Other",
+            False,
+            id="control-definition-disagreement-outside-section",
+        ),
+        pytest.param(
+            "- A\n  *\t\n  ===\nlazy\n  <!-- note",
+            False,
+            id="control-blank-tab-bullet",
+        ),
+        pytest.param(
+            "- A\n  - \n  ===\nlazy\n  <!-- note",
+            True,
+            id="control-spaced-dash-is-setext",
+        ),
+        pytest.param(
+            "- A\n  ===\n     code\n  ===\nlazy\n  <!-- note",
+            False,
+            id="control-three-columns-after-item-setext",
+        ),
     ),
 )
 def test_npm_checklist_rows_after_list_boundaries(

@@ -384,8 +384,9 @@ def _padded_ordered_one(marker: str) -> bool:
     return number.startswith("0") and number.lstrip("0") == "1"
 
 
-def _list_interrupts_paragraph(marker: str, *, markdown_it_blocks: bool) -> bool:
-    return (
+def _list_interrupts_paragraph(item: re.Match[str], *, markdown_it_blocks: bool) -> bool:
+    marker = item["marker"]
+    return bool(item["rest"].strip(" ")) and (
         len(marker) == 1
         or marker[:-1] == "1"
         or (markdown_it_blocks and _padded_ordered_one(marker))
@@ -405,7 +406,7 @@ def _item_leaf_content(
             line = line[end:]
         elif marker := LIST_MARKER_RE.match(line):
             if continuing_paragraph and not _list_interrupts_paragraph(
-                marker["marker"], markdown_it_blocks=markdown_it_blocks
+                marker, markdown_it_blocks=markdown_it_blocks
             ):
                 break
             owner.append(("list", marker.start("rest")))
@@ -644,7 +645,16 @@ def _visible_lines(
             bool(open_container)
             and matched_container == open_container
             and prior_paragraph in ("container", "uncertain")
+            and not previous_reference
         )
+        # A definition can leave a following lazy line in different blocks across renderers.
+        reference_laziness = (
+            previous_reference
+            and matched_container != open_container
+            and bool(container_line.strip())
+            and _may_continue_list_paragraph(container_line)
+        )
+        compare_block_views = compare_block_views or reference_laziness
         lazy_continuation = (
             paragraph_context in ("container", "uncertain")
             and fence is None
@@ -731,7 +741,9 @@ def _visible_lines(
                     open_container = reference_owner
                     if reference_owner and reference_owner[0][0] == "list":
                         list_indent = reference_owner[0][1]
-                    paragraph_context = "closed" if reference_owner else "uncertain"
+                    paragraph_context = (
+                        "closed" if reference_owner and markdown_it_blocks else "uncertain"
+                    )
                     after_reference = True
                     can_start_indented_code = False
                     lines.append(None)
@@ -759,11 +771,13 @@ def _visible_lines(
                 can_start_indented_code = True
                 lines.append(line)
                 continue
+            indentation_line = container_line if matched_container else content
             reference_then_indented_prose = (
-                previous_reference and content.startswith("    ") and bool(content.strip())
+                previous_reference
+                and indentation_line.startswith("    ")
+                and bool(indentation_line.strip())
             )
             compare_block_views = compare_block_views or reference_then_indented_prose
-            indentation_line = container_line if matched_container else content
             if (
                 (in_indented_code and matched_container == open_container)
                 or can_start_indented_code
@@ -793,9 +807,9 @@ def _visible_lines(
             if list_marker is not None and paragraph_context in ("document", "uncertain"):
                 compare_block_views = compare_block_views or _padded_ordered_one(list_label)
             if list_marker is not None and not _list_interrupts_paragraph(
-                list_label, markdown_it_blocks=markdown_it_blocks
+                list_marker, markdown_it_blocks=markdown_it_blocks
             ):
-                if paragraph_context == "uncertain":
+                if paragraph_context == "uncertain" and list_marker["rest"].strip(" "):
                     uncertain_ordered_indent = (
                         list_marker.end("marker") + 1
                         if list_marker["rest"].startswith(" ")
@@ -819,7 +833,7 @@ def _visible_lines(
                 continue
             leaf_marker = LIST_MARKER_RE.match(container_line) if same_leaf else None
             marker_continues_prose = leaf_marker is not None and not _list_interrupts_paragraph(
-                leaf_marker["marker"], markdown_it_blocks=markdown_it_blocks
+                leaf_marker, markdown_it_blocks=markdown_it_blocks
             )
             if (
                 fence is None
@@ -950,7 +964,12 @@ def _visible_lines(
             and not marker_starts_leaf
             and _continues_table_row(leaf)
         )
-        can_start_indented_code = not leaf.strip() or _ATX_HEADING.match(leaf) is not None
+        can_start_indented_code = (
+            not leaf.strip()
+            or _ATX_HEADING.match(leaf) is not None
+            or explicit_item_boundary
+            or (not lazy_continuation and _THEMATIC_BREAK.fullmatch(leaf) is not None)
+        )
         if (
             prior_paragraph in ("document", "container", "uncertain")
             and not opened_in_comment
@@ -958,9 +977,10 @@ def _visible_lines(
             and re.match(r" {4,}<!--", raw_item_line)
         ):
             paragraph_context = prior_paragraph
-            after_reference = previous_reference
+            # Inside a container the completed comment can now belong to its own paragraph.
+            after_reference = previous_reference and not open_container
             can_start_indented_code = False
-            if previous_reference:
+            if after_reference:
                 document_paragraph = index
         elif begins_table:
             compare_block_views = True
@@ -980,8 +1000,6 @@ def _visible_lines(
             or opened_in_comment
             or in_comment
             or re.match(r" {0,3}<!--", raw_item_line)
-            or explicit_item_boundary
-            or (not lazy_continuation and _THEMATIC_BREAK.fullmatch(leaf))
             or (
                 not lazy_continuation
                 and not marker_starts_leaf
@@ -993,7 +1011,9 @@ def _visible_lines(
             paragraph_context = "closed"
         elif in_container:
             paragraph_context = "container"
-        elif previous_reference and not list_label:
+        elif (
+            previous_reference and not list_label and (not reference_laziness or markdown_it_blocks)
+        ):
             paragraph_context = "document"
         elif paragraph_context in ("container", "uncertain"):
             # A dedented line may still lazily continue the preceding container.
@@ -1015,7 +1035,10 @@ def _visible_lines(
                 markdown_it_blocks=markdown_it_blocks,
             )
             open_container = matched_container + inner_prefixes
-        elif paragraph_context not in ("container", "uncertain") or not lazy_continuation:
+        elif paragraph_context not in (
+            "container",
+            "uncertain",
+        ) or not _may_continue_list_paragraph(container_line):
             outer_owner = (("list", content_column),) if content_column else ()
             if matched_container:
                 _, inner_prefixes = _item_leaf_content(container_line)
