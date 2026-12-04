@@ -1,13 +1,13 @@
 <!-- markdownlint-disable MD013 -->
 # Agent Instructions for Claude Code
 
-**Version:** 1.7.20261203.0
+**Version:** 1.7.20261204.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-03
+- **Last Updated:** 2026-12-04
 - **Scope:** Agent-specific entry point for Claude Code and compatible AI coding agents operating in this repository. Mirrors a minimal inline summary of the highest-priority shared rules; `.github/copilot-instructions.md` remains the canonical source of truth.
 <!-- template-sync: begin markdown-reference-only -->
 - **Related:** [Repository Copilot Instructions](.github/copilot-instructions.md), [Documentation Writing Style](.github/instructions/docs.instructions.md)
@@ -277,7 +277,7 @@ A small score margin is not, by itself, an escalation trigger. A low-margin resu
 
 This checkpoint governs only authorization to change protected-file content. It does not expand any existing loop-scoped authorization for direct PR-head placement, which continues to govern only where an authorized commit lands.
 
-The goal is for the change to become visible on the PR (i.e., reachable from the PR's head ref). If the agent's current development branch is not the PR head branch, the following rules determine how and when that visibility is achieved:
+The goal is for the change to become visible on the PR (i.e., reachable from the PR's head ref). When the development branch is a task-owned PR head branch, as defined in [Safe PR-head placement](.github/copilot-instructions.md#safe-pr-head-placement), the step-7 push is the placement and needs no separate grant. Otherwise, apply the following placement rules. Any push for manual owner integration **MUST** go to an authorized development branch other than the PR head. If the unowned PR head is the development branch and direct placement conditions are unmet, move the fix to a separate authorized development branch and apply the placement rules to that branch. If no such branch is available, keep the fix local and report the owner action needed.
 
 - **Outside an active automated review loop:** Cross-branch integration onto the PR head is a manual owner action. The agent **MUST NOT** push directly to the PR head branch. Instead, the agent **MUST** state in its step-6 reply which branch the commit will be pushed to and whether a merge or cherry-pick will be required to make it visible on the PR.
 - **During an active automated review loop:** The documented Automated Review Loop provides loop-scoped authorization for the agent to push fix commits directly onto the PR head branch when all of the preconditions in the "Direct PR-head placement during an active review loop" paragraph in Automated Review Loop step 7 are satisfied. See that paragraph for the full set of required conditions, safety constraints, fallback behavior, and how the loop-scoped authorization interacts with generic session-level or harness-injected branch-scoping instructions.
@@ -341,7 +341,7 @@ Apply the shared [Continuity and recovery](.github/copilot-instructions.md#conti
 3. The PR head branch is the branch the loop is actively reviewing, and
 4. No higher-priority platform, organization, repository, branch-protection, or explicit owner instruction forbids the push.
 
-Outside an active loop, or for any work not driven by the documented loop steps, the generic session-level branch-scoping rule continues to apply unchanged and the agent **MUST NOT** push directly to the PR head branch (see "Handling Code Review Comments" step 7, "Outside an active automated review loop").
+Outside an active loop, or for any work not driven by the documented loop steps, the generic session-level branch-scoping rule continues to apply unchanged and the agent **MUST NOT** use direct PR-head placement (see "Handling Code Review Comments" step 7, "Outside an active automated review loop").
 
 **Push mechanism.** When all five direct PR-head placement preconditions above are satisfied, the agent **SHOULD** first attempt direct `git push` to the PR head branch. If the direct `git push` fails for a local transport, credential, sandbox proxy, or network reason — and the failure is **not** a legitimate GitHub policy rejection such as branch protection, required signing, restricted pushes, or another higher-priority policy constraint — the agent **MUST** then attempt equivalent placement through an available GitHub MCP/API-backed file-write tool before treating placement as failed. Example GitHub MCP/API file-write capabilities include `push_files` for multi-file changes and `create_or_update_file` for single-file changes; equivalent tool names are acceptable because MCP tool namespaces vary by runtime. The GitHub MCP/API path is an alternate placement mechanism, **not** a bypass: it **MAY** be used only when it can create a non-destructive PR-head commit and only when GitHub accepts the update under the same applicable repository permissions, branch protections, signing requirements, and policy constraints. When the GitHub MCP/API path is used instead of `git push`, the agent **MUST** record the resulting PR-head commit SHA(s) returned by the tool for the same reachability check used by the direct-push path, and **MUST** make the audit trail explicit in the **Handling Code Review Comments** step 6 reply or follow-up reply by stating that GitHub MCP/API file-write placement was used and by listing both the development-branch SHA(s), when different, and the resulting PR-head SHA(s). The audit trail **SHOULD** also include a brief one-line note describing the underlying local `git push` failure when that information is readily available (for example, the HTTP status code or a short error class such as "sandbox proxy 403" or "transient network timeout"), so future debugging can correlate the placement mechanism with the original failure. Only after **both** direct `git push` and the available GitHub MCP/API file-write path fail, are unavailable, or are disallowed by a legitimate GitHub policy or higher-priority instruction does the documented manual-integration fallback below apply.
 
