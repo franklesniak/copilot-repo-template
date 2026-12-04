@@ -1342,7 +1342,12 @@ def iter_policy_source(
         frontmatter_end = leading_policy_frontmatter_end(lines)
         # The anchor view and the supplemental scan each consume their own BOM.
         physical = markdown_lines(text) if anchor_view and text.startswith("\ufeff") else lines
-    footnotes = set(footnote_fence_rows(physical, markdown_document=True))
+    footnote_outer: dict[int, tuple[support.FenceContainer, ...]] = {}
+    footnotes = set(
+        footnote_fence_rows(
+            physical, markdown_document=True, outer_opening_containers=footnote_outer
+        )
+    )
     span_ends = policy_code_span_ends(lines, footnotes) if "`" in text else {}
     inline_closers, list_comment_closers = (
         policy_inline_comment_closers(lines) if anchor_view and "<!--" in text else ([], [])
@@ -1441,6 +1446,8 @@ def iter_policy_source(
                 continue
         if comment_kind is None and code_end is None:
             if row in footnotes:
+                if (outer := footnote_outer.get(row)) is not None:
+                    list_content_indent = outer[0][1] if outer and outer[0][0] == "list" else None
                 yield emit(row)
                 paragraph_can_continue = False
                 quoted_paragraph_can_continue = False
