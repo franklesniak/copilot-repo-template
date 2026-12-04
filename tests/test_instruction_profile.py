@@ -1052,7 +1052,7 @@ def test_migration_reference_waiver_scope_and_module_return(
         catalog["protected_guide_reference_obligations"] = [obligation]
         write(root, ".github/instruction-contracts.yml", yaml.safe_dump(catalog))
         old_text = (root / "AGENTS.md").read_text(encoding="utf-8")
-        write(root, "AGENTS.md", old_text + content + "\n")
+        write(root, "AGENTS.md", old_text + "\n" + content + "\n")
     waiver: dict[str, str] = {
         "path": "CLAUDE.md" if selector == "wrong-path" else "AGENTS.md",
         "contract_key": "wrong-key" if selector == "wrong-key" else "azure-reference",
@@ -1410,7 +1410,7 @@ def test_migration_binds_only_selected_content(
                 }
             ]
         write(root, ".github/instruction-contracts.yml", yaml.safe_dump(catalog))
-    write(target, path, "<!-- Local bytes. -->\n" + damaged)
+    write(target, path, "<!-- Local bytes. -->\n\n" + damaged)
     write(stage, path, damaged if candidate_failure else intact)
     marker: dict[str, Any] = {"template_sync": {"included_modules": document["modules"]}}
     fields = marker["template_sync"]
