@@ -929,6 +929,26 @@ def test_quality_reports_are_planned_before_fixers_when_helper_exists(
     assert plan.commands[3].command[-2:] == ("markdown", "--fix")
 
 
+@pytest.mark.parametrize("run_mode", ("check", "fix"))
+def test_npm_dependency_preview_remains_read_only_in_the_quality_plan(
+    tmp_path: Path, run_mode: str
+) -> None:
+    """A current installed report previews dependencies before any Markdown fixes."""
+
+    _write_text(tmp_path, ".template-sync/scripts/first_adoption_quality_reports.py")
+    _write_text(tmp_path, ".template-sync/scripts/first_adoption_npm_evidence.py")
+    partial_commands = first_adoption.quality_report_commands(tmp_path, (), run_mode=run_mode)
+    assert all("npm-dependencies" not in planned.command for planned in partial_commands)
+
+    _write_text(tmp_path, ".template-sync/scripts/first_adoption_checklist.py")
+    commands = first_adoption.quality_report_commands(tmp_path, (), run_mode=run_mode)
+
+    assert commands[-2].group_label == first_adoption.QUALITY_REPORT_GROUP
+    assert commands[-2].command[-2:] == ("npm-dependencies", "--checklist-preview")
+    expected_tail = ("markdown", "--fix") if run_mode == "fix" else ("markdown",)
+    assert commands[-1].command[-len(expected_tail) :] == expected_tail
+
+
 def test_powershell_quality_report_is_skipped_when_marker_excludes_powershell(
     tmp_path: Path,
     monkeypatch: Any,
