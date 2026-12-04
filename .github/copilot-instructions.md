@@ -1,13 +1,13 @@
 <!-- markdownlint-disable MD013 -->
 # Repository Copilot Instructions (Repo-Wide Constitution)
 
-**Version:** 1.6.20261201.0
+**Version:** 1.6.20261204.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-01
+- **Last Updated:** 2026-12-04
 - **Scope:** Repo-wide canonical instructions ("constitution") that govern all changes in this repository. This file is the authoritative source of truth for repository rules; all language-specific instruction files and agent entry points defer to it.
 <!-- template-sync: begin markdown-reference-only -->
 - **Related:** [Documentation Writing Style](instructions/docs.instructions.md)
@@ -515,7 +515,8 @@ Agents MUST apply this table to each service using fresh evidence for the curren
 | Complete fresh negative readback after at least 120 seconds and fewer than two delivery attempts | Retry delivery once with a fresh baseline | Pending only after confirmed acceptance |
 | Two delivery attempts without confirmed acceptance | Pause the affected gate and report evidence | Exhausted, not clean |
 | Accepted request still pending | Poll; do not send a duplicate | Pending, not clean |
-| Attributable terminal failed, canceled, skipped, timed-out, or expired result; fewer than three service attempts | Wait at least 60 seconds; capture a fresh baseline; retry only that service | Pending only after confirmed acceptance; prior failure retained |
+| Attributable terminal failure that the service itself reports as a configuration failure, such as instructions above its prompt limit; fewer than three service attempts | Do not retry this input while the reported cause is unchanged; record the failure identity, the cause, and the operator action that removes it; a new input still gets its own request | Blocked, not clean; the unused attempts remain for the same input after a recorded change of the cause |
+| Attributable terminal failed, canceled, skipped, timed-out, or expired result that is not a reported configuration failure; fewer than three service attempts | Wait at least 60 seconds; capture a fresh baseline; retry only that service | Pending only after confirmed acceptance; prior failure retained |
 | Attributable terminal non-success after three service attempts | Pause the affected gate and report the failure identities | Exhausted, not clean |
 | Missing, stale, ambiguous, or automatic-only result | Continue bounded observation; do not treat it as a terminal failure that permits retry | Unknown, not clean |
 | Attributable completed review with findings | Inventory and process every finding; repair and validate | Not clean until reconciliation and a clean final review |
