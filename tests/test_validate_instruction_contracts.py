@@ -3645,6 +3645,35 @@ def test_ordinary_tabbed_fence_preserves_source_rows(monkeypatch: Any) -> None:
     assert [row.value for row in rows] == [None, None, None, "", "A path."]
 
 
+@pytest.mark.parametrize("marker", ["- ", "10. "], ids=["bullet", "ordered"])
+@pytest.mark.parametrize("anchor_view", [False, True], ids=["policy", "anchor"])
+def test_list_footnote_fence_keeps_following_nested_heading(
+    monkeypatch: Any, marker: str, anchor_view: bool
+) -> None:
+    """The footnote fence does not erase the surrounding list item."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    margin = " " * len(marker)
+    lines = [
+        "Note [^orchard].",
+        "",
+        marker + "[^orchard]: ~~~text",
+        margin + "    A tree in spring.",
+        margin + "    ~~~",
+        margin + "## A garden path",
+        "",
+        "## Closing",
+    ]
+
+    rows = core.read_policy_source("\n".join(lines), anchor_view=anchor_view)
+
+    assert [row.source for row in rows] == lines
+    assert [row.value for row in rows[2:5]] == [None, None, None]
+    assert rows[5].mark == "unsupported"
+    assert rows[5].boundary is None
+    assert rows[7].boundary == "atx"
+
+
 @pytest.mark.parametrize("same_quote", [False, True], ids=["ancestor", "direct-paragraph"])
 def test_footnote_scan_respects_paragraph_owner_for_html_start(
     monkeypatch: Any, same_quote: bool

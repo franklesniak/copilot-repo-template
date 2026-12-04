@@ -374,9 +374,10 @@ def example_fence_open(line: str) -> tuple[MarkdownFence, list[tuple[str, int]],
         if match is None:
             opened = parse_markdown_fence_open(line[offset:], MARKDOWN_FENCE_CONTEXT)
             return (opened, containers, last_quote) if opened is not None else None
-        indent = (
-            len(match.group("indent")) + len(match.group("marker")) + len(match.group("spaces"))
-        )
+        padding = len(match.group("spaces"))
+        indent = len(match.group("indent")) + len(match.group("marker")) + padding
+        if padding == 4 and line.startswith(" ", offset + indent):
+            return None
         containers.append(("list", indent))
         offset += indent
     return None
