@@ -1,13 +1,13 @@
 <!-- markdownlint-disable MD013 -->
 # Repository Copilot Instructions (Repo-Wide Constitution)
 
-**Version:** 1.6.20261201.0
+**Version:** 1.6.20261204.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-01
+- **Last Updated:** 2026-12-04
 - **Scope:** Repo-wide canonical instructions ("constitution") that govern all changes in this repository. This file is the authoritative source of truth for repository rules; all language-specific instruction files and agent entry points defer to it.
 <!-- template-sync: begin markdown-reference-only -->
 - **Related:** [Documentation Writing Style](instructions/docs.instructions.md)
@@ -499,7 +499,7 @@ Before a request, agents MUST record the current head, tree or diff identity, ma
 
 Agents MUST make the PR description accurate before requesting review. A new head invalidates both reviews. A material reviewer-facing scope, behavior, or risk change invalidates affected reviews even on the same head. Status-only updates neither invalidate reviews nor justify duplicate requests. Reconcile all older in-flight requests before a replacement. Do not issue another request for accepted pending input or an unchanged clean input. Same-input retries are allowed only by the bounded recovery table below.
 
-Prefer Copilot Balanced through a supported interface that exposes effort selection. If unavailable, request one review through a supported interface and accept Lite; record observed effort without guessing. Agents MUST NOT store or replay browser cookies, CSRF tokens, nonces, or private internal request fields. Do not repeat an accepted Lite request merely to change effort. Confirm Copilot delivery through fresh authenticated native evidence before sending the remote Codex request. Use the documented exact `@codex review` trigger for remote Codex where applicable; automatic activity alone does not satisfy an explicit request.
+Prefer Copilot Balanced through a supported interface that exposes effort selection. If unavailable, request one review through a supported interface and accept Lite; record observed effort without guessing. Agents MUST NOT store or replay browser cookies, CSRF tokens, nonces, or private internal request fields. Do not repeat an accepted Lite request merely to change effort. Confirm Copilot delivery through fresh authenticated native evidence before sending the remote Codex request. Until Copilot delivery has been confirmed on this input, only three cases can release the remote Codex request from this order. (1) The Copilot gate is “Exhausted, not clean” after two delivery attempts for the same service attempt. Each had its own complete fresh authenticated native negative readback at least 120 seconds after that delivery attempt, the first before the retry. (2) At least 120 seconds after the latest Copilot delivery attempt, an authenticated native observation of its delivery failed. The bounded failed-cycle recovery in “Polling and continuation” could not establish that observation, and that gate is paused as unknown. (3) No Copilot delivery attempt has been made on this input, and the agent records why every supported agent-operated request interface applicable to this host is unavailable to the current session. Report the required operator action. Asking the owner to submit a request is not itself a delivery attempt. A request submitted by the agent or the owner counts as a delivery attempt even if it times out or is rejected. Immediately before sending, verify the applicable case and record its evidence. A case permits only an otherwise authorized remote Codex request under the normal baseline, duplicate, retry, pause and resume rules. Later Copilot confirmation does not trigger a duplicate. Apply the ordinary order afresh to each new input. Use the documented exact `@codex review` trigger for remote Codex where applicable; automatic activity alone does not satisfy an explicit request.
 
 An HTTP success, requested-reviewer entry, bot acknowledgment, queued job, or absence of comments is not a completed clean review. A service-specific comment or reaction can establish clean review only when current primary documentation explains that meaning and authenticated actor, request linkage, timing, stable head, and the full finding inventory support it. An arbitrary thumbs-up, generic acknowledgment, service error, or response saying no task or change was supplied is not a clean review.
 
