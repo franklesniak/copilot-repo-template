@@ -2541,6 +2541,8 @@ def test_npm_checklist_rejects_raw_html_block_layouts(
         "> <!-- owner note\n> details\n> -->",
         "Use \\<!-- in a visible example.",
         "-\n\n  <!-- a document comment\n  -->",
+        "*\t*\t*\n  ```html\n  <pre>\n  ```",
+        "1. First item\n2. ```html\n   <pre>\n   ```",
     ),
 )
 def test_npm_checklist_retains_rows_after_literal_html_or_autolinks(
@@ -2568,9 +2570,11 @@ def test_npm_checklist_retains_rows_after_literal_html_or_autolinks(
         ("- Step\n      <!-- open\n## Next Section\n-->\n", "ambiguous multiline inline comment"),
         ("-\n  <!-- open\n## Next Section\n-->\n", "empty list marker"),
         ("- Step\n-\n  <!-- open\n## Next Section\n-->\n", "empty list marker"),
+        ("-\n  ```\n## Next Section\n```\n", "empty list marker"),
+        ("-\n  Note\n  <!-- open\n## Next Section\n-->\n", "empty list marker"),
     ),
 )
-def test_npm_checklist_rejects_comments_with_ambiguous_block_boundaries(
+def test_npm_checklist_rejects_ambiguous_block_boundaries(
     tmp_path: Path, example: str, diagnostic: str
 ) -> None:
     checklist = importlib.import_module("first_adoption_checklist")
@@ -2584,6 +2588,33 @@ def test_npm_checklist_rejects_comments_with_ambiguous_block_boundaries(
         checklist.recorded_checklist_items(tmp_path, (item,))
     with pytest.raises(quality_reports.TemplateSyncMaterializationError, match=diagnostic):
         checklist.plan_checklist_change(tmp_path, item)
+    assert target.read_bytes() == baseline
+
+
+@pytest.mark.parametrize(
+    "example",
+    (
+        "* * *\n  ```\n",
+        "- - -\n  <!-- document comment\n",
+        "Plain paragraph\n2. Continuation\n   ```\n",
+        "Plain paragraph\n2. ```\n   ```\n",
+    ),
+)
+def test_npm_checklist_does_not_count_a_row_hidden_by_document_markup(
+    tmp_path: Path, example: str
+) -> None:
+    checklist = importlib.import_module("first_adoption_checklist")
+    item = "- [ ] Example follow-up\n  - Evidence"
+    baseline = (
+        f"# Repository Initialization Checklist\n\n## Unresolved Settings\n\n{example}\n{item}\n"
+    ).encode()
+    target = tmp_path / "_TODO-repo-init.md"
+    target.write_bytes(baseline)
+
+    assert checklist.recorded_checklist_items(tmp_path, (item,)) == (False,)
+    change = checklist.plan_checklist_change(tmp_path, item)
+    assert change.expected != baseline
+    assert change.expected.count(item.encode()) == 2
     assert target.read_bytes() == baseline
 
 
@@ -2652,6 +2683,7 @@ def test_npm_checklist_cli_refuses_a_raw_html_example(
         == 1
     )
     assert "The existing checklist could not be verified." in result.getvalue()
+    assert "raw HTML block" in result.getvalue()
     assert "known paths recorded." not in result.getvalue()
     with pytest.raises(SystemExit) as error:
         quality_reports.main([*options, "--plan-checklist-item", item_sha256])

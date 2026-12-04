@@ -1467,7 +1467,7 @@ Review each resolved install location and owning chain. A path item proposes an 
 
 Verification returns exit status 1 for an unavailable dependency inventory or supplied evidence that cannot be read or bound to the current lock. It still reports independently known paths when the inventory can be read. If known paths exist, it also returns 1 for an outstanding path or a missing or ambiguous checklist. A recorded path can carry a documented later owner follow-up state. That state does not establish that the owner accepted the risk. With an available inventory and no known paths, verification reports that there is nothing to compare. A skipped or unavailable audit can coexist with verified checklist paths. A request for missing audit evidence cannot satisfy a path check.
 
-Checklist verification and planning stop at raw HTML block syntax because it can hide tasks or headings. Put HTML examples in fenced code blocks. Put multiline comments on their own lines. Use a nonempty list item before a nested comment.
+Checklist verification and planning stop at raw HTML block syntax because it can hide tasks or headings. Put HTML examples in fenced code blocks. Put multiline comments on their own lines. Put the first text of a list item on its marker line before adding indented content.
 
 A deprecation declaration in a lock entry with no chain from the project root receives an ownership follow-up in the preview. Verify its owner before counting it as an applicable project path. Keep any separately supplied finding that cannot be bound to a current owner chain undetermined.
 

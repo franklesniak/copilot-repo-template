@@ -3368,7 +3368,7 @@ def verify_npm_checklist(
 ) -> int:
     """Verify every known unresolved path using the actual downstream checklist."""
 
-    from first_adoption_checklist import recorded_checklist_items
+    from first_adoption_checklist import ChecklistStructureError, recorded_checklist_items
 
     print("\nRecorded dependency follow-ups", file=stdout)
     if not inventory_available:
@@ -3391,6 +3391,9 @@ def verify_npm_checklist(
         return 0
     try:
         matches = recorded_checklist_items(repo_root, known)
+    except ChecklistStructureError as error:
+        print(f"The existing checklist could not be verified. {error}", file=stdout)
+        return 1
     except OSError, TemplateSyncMaterializationError:
         print("The existing checklist could not be verified.", file=stdout)
         return 1

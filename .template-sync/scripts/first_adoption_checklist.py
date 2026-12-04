@@ -42,6 +42,7 @@ _RAW_HTML_BLOCK_START = re.compile(
     r"<(?:/?[A-Za-z][A-Za-z0-9-]*(?=[ \t\v\f>]|/>|$)|\?|![A-Za-z]|!\[CDATA\[)"
 )
 _BARE_LIST_MARKER = re.compile(r" {0,3}(?:[-+*]|[0-9]{1,9}[.)]) *")
+_THEMATIC_BREAK = re.compile(r" {0,3}([-*_])(?: *\1){2,} *")
 _NEIGHBORING_SECTION = re.compile(r" {0,3}#{1,2}(?:[ \t]+|$)")
 _ATX_HEADING = re.compile(r" {0,3}#{1,6}(?:[ \t]+|$)")
 _SETEXT_UNDERLINE = re.compile(r" {0,3}(?:=+|-+)[ \t]*")
@@ -64,6 +65,10 @@ WriterStatus = Literal[
 ]
 OwnerDecision = Literal["approved", "declined", "deferred"]
 ReadbackEffect = Literal["unknown", "unchanged", "different", "complete", "preexisting"]
+
+
+class ChecklistStructureError(TemplateSyncMaterializationError):
+    """Report a fixed checklist structure diagnostic without file content."""
 
 
 @dataclass(frozen=True)
@@ -357,13 +362,14 @@ def _visible_lines(text: str) -> tuple[str | None, ...]:
         if (
             bare_list_indent
             and expanded.startswith(" " * bare_list_indent)
-            and expanded[bare_list_indent:].lstrip(" ").startswith("<!--")
+            and expanded[bare_list_indent:].strip(" ")
         ):
-            raise TemplateSyncMaterializationError(
-                "The checklist contains a comment immediately after an empty list marker."
-                " Use a nonempty list item or put the comment outside the list."
+            raise ChecklistStructureError(
+                "The checklist contains indented content immediately after an empty list marker."
+                " Put the first item text on the marker line or separate the following block."
             )
         bare_list_indent = 0
+        preceded_by_list = bool(list_indent)
         if list_indent and line_is_outside_list_item(expanded, list_indent):
             list_indent = 0
             if comment_in_list:
@@ -375,7 +381,20 @@ def _visible_lines(text: str) -> tuple[str | None, ...]:
                 in_comment = False
                 comment_in_list = False
         list_marker = LIST_MARKER_RE.match(expanded)
+        list_label = list_marker["marker"] if list_marker is not None else ""
+        # Only an ordered list starting at one can interrupt a prose paragraph.
+        ordered_paragraph_text = (
+            len(list_label) > 1
+            and list_label[:-1].lstrip("0") != "1"
+            and not can_start_indented_code
+            and not preceded_by_list
+        )
         if not in_comment:
+            if _THEMATIC_BREAK.fullmatch(expanded):
+                in_indented_code = False
+                can_start_indented_code = True
+                lines.append(line)
+                continue
             content = expanded[list_indent:]
             if (in_indented_code or can_start_indented_code) and (
                 content.startswith("    ") or (in_indented_code and not content.strip())
@@ -395,18 +414,18 @@ def _visible_lines(text: str) -> tuple[str | None, ...]:
                         list_content_indent=list_indent,
                         allow_arbitrary_indent=False,
                     )
-            if fence is None:
+            if fence is None and not ordered_paragraph_text:
                 fence = parse_markdown_fence_open(expanded, MARKDOWN_FENCE_CONTEXT)
             if fence is not None:
                 lines.append(None)
                 continue
             if _RAW_HTML_BLOCK_START.match(expanded):
-                raise TemplateSyncMaterializationError(
+                raise ChecklistStructureError(
                     "The checklist contains a raw HTML block. Put HTML examples in fenced code blocks."
                 )
             if _BARE_LIST_MARKER.fullmatch(expanded):
                 bare_list_indent = len(expanded.rstrip(" ")) + 1
-            elif list_marker is not None and not list_indent:
+            elif list_marker is not None and not list_indent and not ordered_paragraph_text:
                 list_indent = list_marker.start("rest")
 
         visible = list(line)
@@ -439,7 +458,7 @@ def _visible_lines(text: str) -> tuple[str | None, ...]:
                 prefix = prefix[quote_end:]
                 if comment_in_list and not comment_quote_depth:
                     prefix = prefix[list_indent:]
-                elif item_marker := LIST_MARKER_RE.match(prefix):
+                elif not ordered_paragraph_text and (item_marker := LIST_MARKER_RE.match(prefix)):
                     prefix = item_marker["rest"]
                 inline_comment = bool(prefix.strip()) or prefix.startswith("    ")
                 offset = marker.start()
@@ -449,7 +468,7 @@ def _visible_lines(text: str) -> tuple[str | None, ...]:
                 if closing_run is not None:
                     offset += closing_run.end()
         if in_comment and inline_comment:
-            raise TemplateSyncMaterializationError(
+            raise ChecklistStructureError(
                 "The checklist contains an ambiguous multiline inline comment."
                 " Put multiline comments on their own lines."
             )
