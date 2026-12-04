@@ -411,10 +411,15 @@ workflows:
           runs-on: ${{ matrix.os }}
           strategy:
             matrix:
-              os:
-                - ubuntu-latest
-                - windows-latest
-                - macos-latest
+              os: >-
+                ${{ fromJSON(
+                github.repository_id == '1132324336'
+                && github.event_name == 'push'
+                && startsWith(github.event.ref, 'refs/heads/')
+                && github.event.ref != 'refs/heads/main'
+                && '["ubuntu-latest","windows-latest"]'
+                || '["ubuntu-latest","windows-latest","macos-latest"]'
+                ) }}
         steps:
           - name: Checkout repository
             with:
@@ -549,10 +554,15 @@ workflows:
           runs-on: ${{ matrix.os }}
           strategy:
             matrix:
-              os:
-                - ubuntu-latest
-                - windows-latest
-                - macos-latest
+              os: >-
+                ${{ fromJSON(
+                github.repository_id == '1132324336'
+                && github.event_name == 'push'
+                && startsWith(github.event.ref, 'refs/heads/')
+                && github.event.ref != 'refs/heads/main'
+                && '["ubuntu-latest","windows-latest"]'
+                || '["ubuntu-latest","windows-latest","macos-latest"]'
+                ) }}
               python-version:
                 - '3.14'
                 - '3.15'
