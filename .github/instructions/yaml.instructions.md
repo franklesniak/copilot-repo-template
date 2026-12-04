@@ -7,13 +7,13 @@ description: "YAML authoring standards: explicit, conservative, schema-backed, a
 
 # YAML Writing Style
 
-**Version:** 1.7.20260923.0
+**Version:** 1.7.20261204.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-09-23
+- **Last Updated:** 2026-12-04
 - **Scope:** Defines authoring standards for all YAML files in this repository, including GitHub Actions workflows, Azure Pipelines YAML, pre-commit configuration, linter configuration, and any other human-authored YAML configuration. Does not cover JSON files (covered by the companion JSON guide, if present) or generated YAML artifacts that are owned by another tool's serializer.
 - **Related:** [Repository Copilot Instructions](../copilot-instructions.md)
 <!-- template-sync: begin baseline-reference-only -->
@@ -43,6 +43,7 @@ To keep YAML safe to edit, easy to diff, and portable across parsers, this repos
 - **[All]** **SHOULD NOT** use anchors, aliases, merge keys, custom tags, or multi-document files unless required and supported by the consumer.
 - **[All]** **MUST NOT** commit secrets in YAML.
 - **[Actions]** **MUST** apply least-privilege `permissions:` on GitHub Actions workflows.
+- **[Actions]** A privileged `pull_request_target` verifier **MUST** keep executable inputs on the trusted revision and verify proposed trust-root inputs as bounded inert Git data. See [GitHub Actions trust roots for proposed content](#github-actions-trust-roots-for-proposed-content).
 - **[Actions]** `setup-*` action `with.*-version:` inputs (for example, `python-version`, `node-version`, `go-version`, and `dotnet-version`) in workflow files under `.github/workflows/` **MUST** resolve from checked-in release-line selectors and **MUST NOT** use a broad floating selector such as `'3.x'`, `'latest'`, or `'*'`. The required granularity follows each ecosystem's release model: Python and Go **MUST** use major.minor (for example, `"3.13"` or `"1.26"`); Node.js **MAY** use major for an LTS line (for example, `"24"`) or major.minor (for example, `"24.17"`); .NET **MAY** use the most specific stable SDK channel selector documented by `actions/setup-dotnet`, such as major.minor.x (for example, `"10.0.x"`); for other ecosystems, use the most specific stable release-line selector documented by the action's README.
 - **[Actions]** `actions/setup-node` **MAY** instead use the guarded [exact Node.js version-file exception](#exact-nodejs-version-file-exception). Its file, precedence, exactness, and verification conditions all apply.
 - **[AzurePipelines]** Repositories that use Azure Pipelines language/runtime/SDK tool-installer tasks **MUST** explicitly provide checked-in compliant selectors for in-scope `version` or `versionSpec` inputs and **MUST NOT** rely on broad task defaults, queue-time-only values, `"latest"`, bare `"*"`, comparator/operator ranges, or composite ranges.
@@ -579,6 +580,77 @@ Additional ecosystem-specific validators (for example, `kubeval`/`kubeconform` f
 - YAML loaded by application code **MUST** use a **safe loader**. In Python, this means `yaml.safe_load` (or `yaml.load(..., Loader=yaml.SafeLoader)`); authors **MUST NOT** call `yaml.load` with `Loader=yaml.FullLoader` or `Loader=yaml.UnsafeLoader` on untrusted input, and **MUST NOT** call `yaml.load` without an explicit safe `Loader=` argument (calling `yaml.load` without `Loader=` raises a warning in modern PyYAML and historically defaulted to the unsafe full loader). Equivalent safe-loading APIs **MUST** be used in other languages.
 - Custom or unsafe deserialization tags (for example, `!!python/object`, `!!python/object/apply`, `!ruby/object`) **MUST NOT** appear in YAML files in this repository, and the loaders that read those files **MUST NOT** be configured to honor such tags.
 
+### GitHub Actions trust roots for proposed content
+
+A `pull_request_target` workflow runs in the base repository's context. Its **executable trust root** includes every input that determines which bytes run or how they are loaded. Run the workflow, local actions, helpers, interpreters, package managers, and installed packages from a pinned and verified trusted revision or reviewed immutable tool identity. Treat proposed content as inert data. Keep checkout credentials from persisting in the workspace. Apply the general [privileged verification rules](#privileged-verification-of-proposed-changes), including their Git tree entry mode and object identity checks. [GitHub event behavior](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request_target) · [GitHub secure-use reference](https://docs.github.com/en/actions/reference/security/secure-use#mitigating-the-risks-of-untrusted-code-checkout)
+
+- **Inventory the inputs.** Include workflow YAML and reusable or local actions, scripts and helpers, runtime and package-manager selectors, manifests, lockfiles and shrinkwrap, package-manager configuration, container build inputs, and Git attribute files that can transform executable or installation inputs. The verifier MUST enumerate relevant changes completely. Any event path filters MUST cover the inventoried paths, including additions and deletions, and MUST NOT be the only applicability check.
+- **Read exact objects.** Obtain the proposed PR-head commit as Git objects and verify it against the expected head from trusted event data before use. Do not check it out over the trusted workspace. Read the allowed files by exact tree path as bounded regular Git blobs, without checkout filters. Fail closed when an input is missing, malformed, ambiguous, oversized, wrongly encoded, or indeterminate. Check semantic identity as well as syntax and shape. When the same validator also runs on trusted pushes, pass the event commit explicitly and use the same object reader for governed data. Apply the proposed trust-root comparison when the governed input revision differs from the trusted revision. Keep event-range checks independent.
+- **Keep parser installation stable.** If a privileged job uses a trusted parser to validate a proposal, it MUST separately establish that the proposed manifests preserve the exact parser identity and the runtime dependency closure used by that job. Bind direct declarations, lock-root identity, resolved artifact and integrity, transitive dependencies, and dependency placement. Reject changed executable trust roots unless an independently reviewed trusted rule can validate them as inert data. A deliberate parser or runtime migration needs explicit trust-root review. Install only from the trusted checkout. `--ignore-scripts` does not make proposed packages safe to import.
+- **Bind installer and setup inputs.** Follow the official behavior of the pinned action and package-manager revisions. Apply the [exact Node.js version-file rules](#exact-nodejs-version-file-exception) when used, including all supported precedence paths and inherited files. When the lock root records the selected runtime metadata, such as `engines.node`, require it to match the manifest's value. Bind or reject alternate inputs such as `npm-shrinkwrap.json` and `.npmrc`. If the contract has no reviewed semantics for npm root `overrides`, require the field to be absent on both sides. Require `devEngines` to be absent or an object. Compare its complete canonical JSON tree and presence with the trusted manifest, allowing object-key reordering and preserving array order. Check root `os`, `cpu`, and `libc` separately in the trusted and proposed manifests and lock roots. A present selector **MUST** be a nonempty string or a nonempty array of nonempty strings. Compare every proposed selector with its corresponding trusted selector on the same surface, including whether it is absent. Preserve array order in the exact JSON comparison. For lockfiles with the behavior observed in npm 11.7.0, require `os` and `cpu` presence and values to agree within the trusted manifest and lock-root pair and within the proposed pair. The lock root can omit `libc`. Compare the manifest and lock-root `libc` snapshots separately with their corresponding trusted values. Identify the failed selector and surface in diagnostics. Disable automatic dependency caching unless required and separately reviewed for key scope, restore, save, and provenance. [npm manifest reference](https://docs.npmjs.com/cli/v11/configuring-npm/package-json/) · [npm lockfile reference](https://docs.npmjs.com/cli/v11/configuring-npm/package-lock-json/) · [setup-node cache behavior](https://github.com/actions/setup-node/blob/949feb2413d6458794dcd2491c4babbbce0c15c1/README.md#caching-global-packages-data)
+- **Test independent failure cases.** Cover direct or transitive dependency removal, identity or integrity drift, resolution shadowing, malformed or oversized data, incorrect object modes or types, precedence and configuration additions, selector addition, deletion and drift, and manifest/lock disagreement. Include a clean baseline and use independent expected results. Accept reordered `devEngines` object keys and unchanged lock-root `libc` absence where the installer permits it. Reject changes in selector presence or array order and malformed selectors, including empty strings, empty arrays, and non-string members.
+
+When validating governed documents, capture the trusted UTC clock once. Reject a **Last Updated** date in the current or any parent revision if it exceeds that UTC date. In the event's checked Git history range, reject a commit whose committer timestamp exceeds the captured instant plus the small clock-skew allowance documented by the validator policy. Apply the allowance only to commit timestamps. Check each bound before early returns or inheritance exemptions and report the offending date or timestamp, its revision when applicable, and the maximum.
+
+**Compliant schematic workflow.** The trusted checkout in this example supplies the three `.mjs` helpers and an exact, verified Node version file. `verify-node-runtime.mjs` checks the selected version against the running interpreter and validates the trusted install inputs before npm runs. `validate-proposed-trust-roots.mjs` verifies the event identities, fetches the exact head as objects, checks the bounded trust-root and parser contracts, and stores the proposed files only as Git objects. `validate-content-objects.mjs` reads governed files at the exact input revision as Git objects. The example accepts pushes and proposals targeting only protected `main`. Adapt both trusted event scopes to the repository. The first two helpers run before `npm ci` and depend only on trusted Node built-ins and Git. The hosted example assumes the reviewed runner environment supplies Git. The fetch helper **MUST** enforce the trusted repository and ref policy and reject missing or ambiguous event identities. In private repositories, scope any read credential to that fetch and keep it out of the workspace.
+
+Use this pattern in repositories whose reviewed workflow policy permits privileged proposed-content verification. In this template, the baseline workflow policy rejects `pull_request_target`. Enabling the schematic requires a separately reviewed policy extension.
+
+```yaml
+name: Validate proposed documents
+
+on:
+  push:
+    branches:
+      - main
+  pull_request_target:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out trusted event revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Set up the trusted Node.js runtime
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: package.json
+          package-manager-cache: false
+      - name: Verify the trusted runtime and install inputs
+        run: node .github/scripts/verify-node-runtime.mjs
+      - name: Verify proposed executable trust roots without checkout
+        if: github.event_name == 'pull_request_target'
+        env:
+          TRUSTED_REVISION: ${{ github.sha }}
+          PROPOSED_REVISION: ${{ github.event.pull_request.head.sha }}
+          PULL_REQUEST_NUMBER: ${{ github.event.pull_request.number }}
+        run: node .github/scripts/validate-proposed-trust-roots.mjs
+      - name: Install trusted parser dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Validate pushed document objects
+        if: github.event_name == 'push'
+        env:
+          INPUT_REVISION: ${{ github.sha }}
+        run: node .github/scripts/validate-content-objects.mjs
+      - name: Validate proposed document objects
+        if: github.event_name == 'pull_request_target'
+        env:
+          INPUT_REVISION: ${{ github.event.pull_request.head.sha }}
+        run: node .github/scripts/validate-content-objects.mjs
+```
+
+**Non-compliant workflow patterns.** Checking out the proposed head in the privileged job crosses the execution boundary. Replacing trusted manifests with proposed ones and running `npm ci` crosses it even with lifecycle scripts disabled. Validating documents with a base parser alone fails to verify that the proposed dependency graph preserves it. Covering only `package-lock.json` leaves alternate lock and project configuration inputs outside the check. An ordinary read-only `pull_request` job can test the proposed installation for defense in depth. Isolate its credentials and keep its caches and outputs outside privileged workflow inputs.
+
 ### Privileged verification of proposed changes
 
 When a workflow uses privileged events or credentials to validate proposed policy, instructions, configuration, or artifacts, it MUST execute verifier code from a verified trusted base. Proposed files and supporting artifacts MUST remain bounded inert data. Do not check out and execute proposed scripts, install proposed dependencies, or let the candidate define its own acceptance oracle in that privileged context. This rule does not require adding a privileged workflow to a repository that has none.
@@ -606,3 +678,4 @@ A YAML change is "done" when **all** of the following are true:
 - Any schema or ecosystem validator wired into pre-commit or CI passes for the affected files (for example, `actionlint` for GitHub Actions workflow files, `check-jsonschema` for schema-backed YAML covered by an active hook). When no such validator is wired up for the file family being changed, authors **SHOULD** run the applicable validator locally before committing. For Azure Pipelines YAML, service-backed validation through Azure DevOps Services pipeline creation, queued runs, or Azure Repos branch-policy build validation should be recorded when it cannot be performed in the current task.
 - When pre-commit is retained, its hooks pass locally (`pre-commit run --all-files`) and in the repository's configured CI.
 - No secrets are committed; GitHub Actions workflows declare least-privilege `permissions:`.
+- Privileged GitHub Actions verification inventories executable trust roots, validates proposed inputs as bounded Git objects, and has passing positive, negative, and targeted mutation tests for that boundary.
