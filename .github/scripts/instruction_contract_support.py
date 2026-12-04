@@ -8,13 +8,18 @@ import re
 import sys
 from bisect import bisect_left
 from collections.abc import Hashable, Iterable, Iterator, Sequence
-from dataclasses import dataclass
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
 from heapq import merge
 from operator import itemgetter
 from pathlib import Path
+from types import ModuleType
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 import yaml  # type: ignore[import-untyped]
+
+if TYPE_CHECKING:
+    from xml.etree.ElementTree import Element
 
 REMOVAL_DECISION = "REMOVE-LOCAL"
 
@@ -79,6 +84,908 @@ class TemplateSyncMaterializationError(Exception):
 
 class RepositoryPathError(TemplateSyncMaterializationError):
     """Raised when a repository path is unsafe or malformed."""
+
+
+RENDERED_PHRASE_EXTENSIONS = ("table", "autolink", "tagfilter", "strikethrough", "tasklist")
+
+
+class RenderedPhrasePrerequisiteError(TemplateSyncMaterializationError):
+    """Report a failed prerequisite before rendered phrase evaluation."""
+
+    def __init__(self, prerequisite: str, cause: str) -> None:
+        """Include the selected mode, prerequisite, and cause in the validation error."""
+        super().__init__(f"Required phrase mode 'rendered', prerequisite {prerequisite}: {cause}")
+
+
+@dataclass(frozen=True)
+class RenderedPhraseRuntime:
+    """Verified parser handles for an explicitly enabled validation run."""
+
+    cmark: ModuleType
+    native: ModuleType
+    html5lib: ModuleType
+    options: int
+
+
+class RenderedPhraseEvidenceError(TemplateSyncMaterializationError):
+    """Report inconsistent or excessive evidence from an enabled render."""
+
+    def __init__(self, cause: str) -> None:
+        """Identify the mode and describe the bounded failure."""
+        super().__init__(f"Required phrase mode 'rendered', native evidence: {cause}")
+
+
+@dataclass(frozen=True, slots=True)
+class RenderedNativeNode:
+    """An owned snapshot of one node, ordered by its native preorder index."""
+
+    kind: str
+    parent: int | None
+    start_line: int
+    start_column: int
+    end_line: int
+    end_column: int
+    content: bytes | None = None
+    literal: bytes | None = None
+    url: bytes | None = None
+    title: bytes | None = None
+    heading_level: int = 0
+    tight_list: bool | None = None
+    footnote_target: int | None = None
+    next_sibling: int | None = None
+
+
+class RenderedNativeTreeAccess:
+    """Bind the required C accessors from the verified, loaded extension."""
+
+    def __init__(self, runtime: RenderedPhraseRuntime) -> None:
+        """Verify the symbols before the caller allocates a native document."""
+        try:
+            import ctypes
+        except ImportError as error:
+            raise RenderedPhrasePrerequisiteError(
+                "native tree ABI", "ctypes is unavailable"
+            ) from error
+
+        origin = getattr(runtime.native.__spec__, "origin", None)
+        if not isinstance(origin, str) or not Path(origin).is_absolute():
+            raise RenderedPhrasePrerequisiteError(
+                "native tree ABI", "loaded extension path is unavailable"
+            )
+        try:
+            library = ctypes.CDLL(origin)
+        except OSError as error:
+            raise RenderedPhrasePrerequisiteError(
+                "native tree ABI", "extension symbols could not be loaded"
+            ) from error
+
+        pointer = ctypes.c_void_p
+        integer = ctypes.c_int
+        string = ctypes.c_char_p
+
+        def bind(name: str, result: Any, arguments: tuple[Any, ...] = (pointer,)) -> Any:
+            try:
+                accessor = getattr(library, name)
+            except AttributeError as error:
+                raise RenderedPhrasePrerequisiteError(
+                    "native tree ABI", f"missing symbol {name}"
+                ) from error
+            accessor.argtypes = list(arguments)
+            accessor.restype = result
+            return accessor
+
+        if bind("cmark_version_string", string, ())() != b"0.29.0.gfm.13":
+            raise RenderedPhrasePrerequisiteError(
+                "native tree ABI", "unexpected accessor library version"
+            )
+        self.type = bind("cmark_node_get_type", integer)
+        self.type_name = bind("cmark_node_get_type_string", string)
+        self.first_child = bind("cmark_node_first_child", pointer)
+        self.next_sibling = bind("cmark_node_next", pointer)
+        self.start_line = bind("cmark_node_get_start_line", integer)
+        self.start_column = bind("cmark_node_get_start_column", integer)
+        self.end_line = bind("cmark_node_get_end_line", integer)
+        self.end_column = bind("cmark_node_get_end_column", integer)
+        self.content = bind("cmark_node_get_string_content", string)
+        self.literal = bind("cmark_node_get_literal", string)
+        self.url = bind("cmark_node_get_url", string)
+        self.title = bind("cmark_node_get_title", string)
+        self.heading_level = bind("cmark_node_get_heading_level", integer)
+        self.tight_list = bind("cmark_node_get_list_tight", integer)
+        self.footnote_definition = bind("cmark_node_parent_footnote_def", pointer)
+        self.free = bind("cmark_node_free", None)
+        self.new_node = bind("cmark_node_new", pointer, (integer,))
+        self.set_literal = bind("cmark_node_set_literal", integer, (pointer, string))
+        self.prepend_child = bind("cmark_node_prepend_child", integer, (pointer, pointer))
+        self.append_child = bind("cmark_node_append_child", integer, (pointer, pointer))
+        self.insert_before = bind("cmark_node_insert_before", integer, (pointer, pointer))
+        self.insert_after = bind("cmark_node_insert_after", integer, (pointer, pointer))
+
+        class CmarkAllocator(ctypes.Structure):
+            _fields_ = [
+                ("calloc", pointer),
+                ("realloc", pointer),
+                ("free", ctypes.CFUNCTYPE(None, pointer)),
+            ]
+
+        allocator = bind("cmark_get_default_mem_allocator", ctypes.POINTER(CmarkAllocator), ())()
+        if not allocator or not allocator.contents.free:
+            raise RenderedPhrasePrerequisiteError(
+                "native tree ABI", "native renderer allocator is unavailable"
+            )
+
+        def free_html(address: int) -> None:
+            allocator.contents.free(address)
+
+        self.free_html = free_html
+
+
+@dataclass(slots=True)
+class RenderedNativeTree:
+    """Copied evidence and private native handles for one open render."""
+
+    nodes: tuple[RenderedNativeNode, ...]
+    _parser: Any
+    _root: Any
+    _addresses: tuple[int, ...]
+    _source: bytes | None
+    _runtime: RenderedPhraseRuntime
+    _access: RenderedNativeTreeAccess
+    _rendered: bool = False
+
+    @property
+    def source_bytes(self) -> bytes:
+        """Return the immutable source used by this live native tree."""
+        if self._source is None:
+            raise RenderedPhraseEvidenceError("the native tree is closed")
+        return self._source
+
+    def __copy__(self) -> RenderedNativeTree:
+        """Do not duplicate native ownership."""
+        raise TypeError("An open native render tree cannot be copied.")
+
+    def __deepcopy__(self, _memo: dict[int, Any]) -> RenderedNativeTree:
+        """Do not duplicate native ownership."""
+        raise TypeError("An open native render tree cannot be copied.")
+
+
+def snapshot_rendered_native_tree(
+    access: RenderedNativeTreeAccess,
+    root: int,
+    *,
+    maximum_nodes: int,
+    maximum_evidence_bytes: int,
+) -> tuple[tuple[RenderedNativeNode, ...], tuple[int, ...]]:
+    """Copy typed native evidence within node and byte budgets."""
+    stack: list[tuple[int, int | None, int | None]] = [(root, None, None)]
+    indices: dict[int, int] = {}
+    nodes: list[RenderedNativeNode] = []
+    footnotes: list[tuple[int, int]] = []
+    evidence_bytes = 0
+    while stack:
+        address, parent, previous_sibling = stack.pop()
+        index = len(nodes)
+        if index >= maximum_nodes:
+            raise RenderedPhraseEvidenceError("the native tree exceeds its node limit")
+        if address in indices:
+            raise RenderedPhraseEvidenceError("a native node occurs more than once in the tree")
+        indices[address] = index
+        native_type = access.type(address)
+        # The pinned ABI uses these public enum values for footnotes but
+        # reports both kinds as unknown through the string accessor.
+        if native_type == 0x800B:
+            kind = "footnote_definition"
+        elif native_type == 0xC00B:
+            kind = "footnote_reference"
+        else:
+            native_name: bytes | None = access.type_name(address)
+            if not native_name or native_name == b"<unknown>":
+                raise RenderedPhraseEvidenceError("the native tree has an unknown node type")
+            kind = native_name.decode("ascii")
+        if (parent is None) != (kind == "document"):
+            raise RenderedPhraseEvidenceError("the native tree has an invalid document root")
+        if previous_sibling is not None:
+            nodes[previous_sibling] = replace(nodes[previous_sibling], next_sibling=index)
+
+        start_line, end_line = access.start_line(address), access.end_line(address)
+        start_column, end_column = access.start_column(address), access.end_column(address)
+        child, sibling = access.first_child(address), access.next_sibling(address)
+        padding = kind == "table_cell" and start_column == 0
+        if padding and (end_column != 0 or child is not None):
+            raise RenderedPhraseEvidenceError("a generated table cell has inconsistent evidence")
+        # Childless headings and padding cells can have an unwritten content
+        # buffer, which the native C string getter does not guard.
+        has_content = (
+            kind == "table"
+            or (kind == "table_cell" and not padding)
+            or (kind in {"paragraph", "heading"} and child is not None)
+        )
+        content = access.content(address) if has_content else None
+        literal = (
+            access.literal(address)
+            if kind in {"text", "code", "html_inline", "footnote_reference", "footnote_definition"}
+            else None
+        )
+        url = access.url(address) if kind in {"link", "image"} else None
+        title = access.title(address) if kind in {"link", "image"} else None
+        evidence_bytes += sum(
+            len(value) for value in (content, literal, url, title) if value is not None
+        )
+        if evidence_bytes > maximum_evidence_bytes:
+            raise RenderedPhraseEvidenceError("the native tree exceeds its evidence byte limit")
+        if kind == "footnote_reference":
+            target = access.footnote_definition(address)
+            if target is None:
+                raise RenderedPhraseEvidenceError("a native footnote reference has no definition")
+            footnotes.append((index, target))
+        nodes.append(
+            RenderedNativeNode(
+                kind,
+                parent,
+                start_line,
+                start_column,
+                end_line,
+                end_column,
+                content,
+                literal,
+                url,
+                title,
+                access.heading_level(address) if kind == "heading" else 0,
+                bool(access.tight_list(address)) if kind == "list" else None,
+            )
+        )
+        if sibling is not None:
+            stack.append((sibling, parent, index))
+        if child is not None:
+            stack.append((child, index, None))
+
+    for index, address in footnotes:
+        target_index = indices.get(address)
+        if target_index is None or nodes[target_index].kind != "footnote_definition":
+            raise RenderedPhraseEvidenceError(
+                "a native footnote points outside its definition tree"
+            )
+        nodes[index] = replace(nodes[index], footnote_target=target_index)
+    return tuple(nodes), tuple(indices)
+
+
+@contextmanager
+def open_rendered_native_tree(
+    runtime: RenderedPhraseRuntime,
+    access: RenderedNativeTreeAccess,
+    source: bytes,
+    *,
+    maximum_input_bytes: int = 1024 * 1024,
+    maximum_nodes: int = 262_144,
+    maximum_evidence_bytes: int = 8 * 1024 * 1024,
+) -> Iterator[RenderedNativeTree]:
+    """Parse once, snapshot evidence, and keep the same root open for rendering."""
+    if len(source) > maximum_input_bytes:
+        raise RenderedPhraseEvidenceError("the Markdown source exceeds its input byte limit")
+    ffi, lib = runtime.native.ffi, runtime.native.lib
+    parser = lib.cmark_parser_new(runtime.options)
+    if parser == ffi.NULL:
+        raise RenderedPhraseEvidenceError("the native parser could not be created")
+    root = ffi.NULL
+    tree = None
+    try:
+        for name in RENDERED_PHRASE_EXTENSIONS:
+            extension = lib.cmark_find_syntax_extension(name.encode("ascii"))
+            if extension == ffi.NULL or not lib.cmark_parser_attach_syntax_extension(
+                parser, extension
+            ):
+                raise RenderedPhrasePrerequisiteError(
+                    "native tree ABI", f"extension {name} could not be attached"
+                )
+        lib.cmark_parser_feed(parser, source, len(source))
+        root = lib.cmark_parser_finish(parser)
+        if root == ffi.NULL:
+            raise RenderedPhraseEvidenceError("the native parser did not return a document")
+        nodes, addresses = snapshot_rendered_native_tree(
+            access,
+            int(ffi.cast("uintptr_t", root)),
+            maximum_nodes=maximum_nodes,
+            maximum_evidence_bytes=maximum_evidence_bytes,
+        )
+        tree = RenderedNativeTree(nodes, parser, root, addresses, source, runtime, access)
+        yield tree
+    finally:
+        if tree is not None:
+            tree._parser = tree._root = None
+            tree._addresses = ()
+            tree._source = None
+        try:
+            if root != ffi.NULL:
+                access.free(int(ffi.cast("uintptr_t", root)))
+        finally:
+            lib.cmark_parser_free(parser)
+
+
+def verify_rendered_hidden_gaps(
+    parent: Element,
+    begin: Element,
+    contents: list[Element],
+    roots: dict[Element, Element],
+    boundaries: dict[Element, tuple[bool, Element | None]],
+) -> None:
+    """Confirm that intervening DOM text shares the state observed at its boundaries."""
+    from xml.etree.ElementTree import Comment
+
+    hidden = roots.get(parent)
+    in_tag = False
+
+    def verify(text: str | None, owner: Element) -> None:
+        if text and not in_tag and roots.get(owner) is not hidden:
+            raise RenderedPhraseEvidenceError("authored HTML moved text across a hidden boundary")
+
+    verify(begin.tail, parent)
+    stack: list[tuple[Iterator[Element], Element, Element | None]] = [
+        (iter(contents), parent, None)
+    ]
+    while stack:
+        children, owner, tail_owner = stack[-1]
+        child = next(children, None)
+        if child is None:
+            if tail_owner is not None:
+                verify(owner.tail, tail_owner)
+            stack.pop()
+            continue
+        if child in boundaries:
+            in_tag, hidden = boundaries[child]
+        elif child.tag is not Comment:
+            verify("\n" if child.tag == "br" else child.text, child)
+            stack.append((iter(child), child, owner))
+            continue
+        verify(child.tail, owner)
+
+
+def extract_rendered_unit_text(
+    root: Element,
+    prefix: str,
+    units: dict[int, tuple[str, str | None]],
+    replacements: dict[int, tuple[int, str, bytes | None]],
+    *,
+    maximum_nodes: int,
+    visible_footnote_references: set[int] | None = None,
+    authored_html_units: dict[int, int] | None = None,
+    hidden_html_boundaries: dict[int, tuple[bool, bool]] | None = None,
+) -> dict[int, str]:
+    """Read only paired native units and normalize identified generated text."""
+    from xml.etree.ElementTree import Comment
+
+    authored_html = {} if authored_html_units is None else authored_html_units
+    expected = units.keys() | replacements.keys() | authored_html.keys()
+    positions: dict[tuple[int, str], tuple[Element, int]] = {}
+    marker_elements: set[Element] = set()
+    marker_order: dict[Element, int] = {}
+    hidden_roots: dict[Element, Element] = {}
+    foster_contexts: set[Element] = set()
+    cached_children: dict[Element, list[Element]] = {}
+    for count, parent in enumerate(root.iter(), 1):
+        if count > maximum_nodes:
+            raise RenderedPhraseEvidenceError("the HTML tree exceeds its node limit")
+        if parent in marker_elements:
+            marker_order[parent] = count
+        hidden = hidden_roots.get(parent)
+        if hidden is None and (
+            parent.tag in {"script", "style", "template"} or "hidden" in parent.attrib
+        ):
+            hidden_roots[parent] = hidden = parent
+        if hidden is not None:
+            hidden_roots.update((child, hidden) for child in parent)
+        if authored_html:
+            if parent.tag in {"td", "th", "caption", "template"}:
+                foster_contexts.discard(parent)
+            elif parent in foster_contexts or parent.tag in {
+                "table",
+                "thead",
+                "tbody",
+                "tfoot",
+                "tr",
+                "colgroup",
+            }:
+                foster_contexts.add(parent)
+                foster_contexts.update(parent)
+        for index, marker in enumerate(parent):
+            if marker.tag is not Comment or not (marker.text or "").startswith(prefix):
+                continue
+            match = re.fullmatch(r"([0-9]{1,6}):([be])", (marker.text or "")[len(prefix) :])
+            if match is None:
+                raise RenderedPhraseEvidenceError("a rendered identity marker is malformed")
+            number, edge = int(match[1]), match[2]
+            key = (number, edge)
+            if number not in expected or key in positions:
+                raise RenderedPhraseEvidenceError(
+                    "a rendered identity marker is unexpected or repeated"
+                )
+            positions[key] = (parent, index)
+            marker_elements.add(marker)
+            if parent not in cached_children:
+                cached_children[parent] = list(parent)
+    if len(positions) != 2 * len(expected):
+        raise RenderedPhraseEvidenceError("the rendered identity markers are incomplete")
+
+    paired_children = 0
+
+    def paired(number: int) -> tuple[Element, Element, list[Element], Element]:
+        nonlocal paired_children
+        parent, start = positions[number, "b"]
+        end_parent, end = positions[number, "e"]
+        if parent is not end_parent or start >= end:
+            raise RenderedPhraseEvidenceError(
+                "rendered identity markers have conflicting parents or order"
+            )
+        paired_children += end - start - 1
+        if paired_children > 2 * maximum_nodes:
+            raise RenderedPhraseEvidenceError("rendered identity intervals exceed their work limit")
+        children = cached_children[parent]
+        return parent, children[start], children[start + 1 : end], children[end]
+
+    replacements_by_marker: dict[Element, tuple[int, int, Element, Element, str]] = {}
+    hidden_replacements: dict[int, list[tuple[Element, Element]]] = {}
+    for number, (owner, kind, literal) in replacements.items():
+        parent, begin, contents, end = paired(number)
+        tag = "br" if kind == "linebreak" else "sup"
+        tail = "\n" if kind == "linebreak" else ""
+        if (
+            (begin.tail or "")
+            or len(contents) != 1
+            or contents[0].tag != tag
+            or (contents[0].tail or "") != tail
+        ):
+            raise RenderedPhraseEvidenceError(
+                "a generated inline fragment disagrees with its native node"
+            )
+        fragment = contents[0]
+        if tag == "br":
+            complete = not fragment.attrib and not fragment.text and not len(fragment)
+        else:
+            complete = (
+                fragment.attrib == {"class": "footnote-ref"}
+                and not fragment.text
+                and len(fragment) == 1
+                and fragment[0].tag == "a"
+                and fragment[0].get("data-footnote-ref") == ""
+                and not len(fragment[0])
+                and not fragment[0].tail
+                and literal is not None
+                and literal.isdigit()
+                and (fragment[0].text or "").encode("utf-8") == literal
+            )
+        if not complete:
+            raise RenderedPhraseEvidenceError("a generated inline fragment has unexpected HTML")
+        if parent in hidden_roots:
+            hidden_replacements.setdefault(owner, []).append((begin, end))
+        else:
+            replacements_by_marker[begin] = (number, owner, fragment, end, tail)
+
+    results: dict[int, str] = {}
+    used_replacements: set[Element] = set()
+    visible_references: set[int] = set()
+    authored_by_unit: dict[int, list[int]] = {}
+    for index, owner in sorted(authored_html.items()):
+        authored_by_unit.setdefault(owner, []).append(index)
+    authored_markers: set[Element] = set()
+    observed_html: dict[int, tuple[bool, bool]] = {}
+    previous_end = 0
+    for number in sorted(units):
+        parent, begin, contents, end_marker = paired(number)
+        expected_tag, expected_sourcepos = units[number]
+        if parent.tag != expected_tag:
+            raise RenderedPhraseEvidenceError("a rendered unit has an unexpected HTML parent")
+        if parent.get("data-sourcepos") != expected_sourcepos:
+            raise RenderedPhraseEvidenceError(
+                "a rendered unit disagrees with its native source position"
+            )
+        if not previous_end < marker_order[begin] < marker_order[end_marker]:
+            raise RenderedPhraseEvidenceError("rendered units overlap or differ from native order")
+        previous_end = marker_order[end_marker]
+        last_boundary = marker_order[begin]
+        hidden = hidden_roots.get(parent)
+        hidden_gaps: dict[Element, tuple[bool, Element | None]] = {}
+        for html_index in authored_by_unit.pop(number, ()):
+            before_parent, before_index = positions[html_index, "b"]
+            after_parent, after_index = positions[html_index, "e"]
+            before = cached_children[before_parent][before_index]
+            after = cached_children[after_parent][after_index]
+            next_hidden = hidden_roots.get(after_parent)
+            if (
+                not last_boundary < marker_order[before] < marker_order[after] < previous_end
+                or hidden_roots.get(before_parent) is not hidden
+            ):
+                raise RenderedPhraseEvidenceError("authored HTML changed native source order")
+            if (hidden is not None or next_hidden is not None) and (
+                before_parent in foster_contexts or after_parent in foster_contexts
+            ):
+                # Table insertion can move text while leaving both comments
+                # in place. Those comments cannot prove this source range.
+                raise RenderedPhraseEvidenceError("hidden HTML has ambiguous table placement")
+            observed_html[html_index] = (hidden is not None, next_hidden is not None)
+            authored_markers.update((before, after))
+            hidden_gaps[before] = (True, hidden)
+            hidden_gaps[after] = (False, next_hidden)
+            last_boundary = marker_order[after]
+            hidden = next_hidden
+        if hidden is not hidden_roots.get(parent):
+            raise RenderedPhraseEvidenceError("authored HTML has an unmatched hidden boundary")
+        if hidden_gaps:
+            verify_rendered_hidden_gaps(parent, begin, contents, hidden_roots, hidden_gaps)
+        for hidden_start, hidden_end in hidden_replacements.pop(number, ()):
+            if (
+                not marker_order[begin]
+                < marker_order[hidden_start]
+                < marker_order[hidden_end]
+                < previous_end
+            ):
+                raise RenderedPhraseEvidenceError(
+                    "a hidden inline marker crossed its native unit boundary"
+                )
+        if parent in hidden_roots:
+            results[number] = ""
+            continue
+        parts = [begin.tail or ""]
+        stack = [(iter(contents), "")]
+        while stack:
+            siblings, tail = stack[-1]
+            child = next(siblings, None)
+            if child is None:
+                parts.append(tail)
+                stack.pop()
+                continue
+            replacement = replacements_by_marker.get(child)
+            if replacement is not None:
+                reference, owner, native_child, end, text = replacement
+                if (
+                    owner != number
+                    or child in used_replacements
+                    or next(siblings, None) is not native_child
+                    or next(siblings, None) is not end
+                ):
+                    raise RenderedPhraseEvidenceError(
+                        "an inline marker crossed its native unit boundary"
+                    )
+                used_replacements.add(child)
+                if replacements[reference][1] == "footnote_reference":
+                    visible_references.add(reference)
+                parts.extend((text, end.tail or ""))
+            elif child in authored_markers:
+                parts.append(child.tail or "")
+            elif child in marker_elements:
+                raise RenderedPhraseEvidenceError("rendered unit boundaries overlap")
+            elif child.tag is Comment or child in hidden_roots:
+                parts.append(child.tail or "")
+            elif child.tag == "br":
+                parts.extend(("\n", child.tail or ""))
+            else:
+                parts.append(child.text or "")
+                stack.append((iter(child), child.tail or ""))
+        results[number] = "".join(parts)
+    if len(used_replacements) != len(replacements_by_marker) or hidden_replacements:
+        raise RenderedPhraseEvidenceError("a generated inline fragment is outside its native unit")
+    if authored_by_unit:
+        raise RenderedPhraseEvidenceError("authored HTML is outside its native unit")
+    if visible_footnote_references is not None:
+        visible_footnote_references.update(visible_references)
+    if hidden_html_boundaries is not None:
+        hidden_html_boundaries.update(observed_html)
+    return results
+
+
+def parse_rendered_html_fragment(
+    html5lib: ModuleType, source: str, *, maximum_nodes: int
+) -> Element:
+    """Count retained and temporary HTML nodes before the pinned builder allocates them."""
+    # html5lib 1.1 creates a document at initialization and one at parse
+    # reset. The fragment replaces the synthetic HTML root in the result.
+    remaining = maximum_nodes + 3
+    base_builder = html5lib.getTreeBuilder("etree")
+
+    def bounded(node_class: type[Any]) -> type[Any]:
+        class BoundedNode(node_class):
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                nonlocal remaining
+                if remaining <= 0:
+                    raise RenderedPhraseEvidenceError(
+                        "the HTML parser exceeds its node construction limit"
+                    )
+                remaining -= 1
+                super().__init__(*args, **kwargs)
+
+        return BoundedNode
+
+    # The pinned Element class also calls its concrete type for clones.
+    bounded_builder = type(
+        "BoundedTreeBuilder",
+        (base_builder,),
+        {
+            "documentClass": bounded(base_builder.documentClass),
+            "doctypeClass": bounded(base_builder.doctypeClass),
+            "elementClass": bounded(base_builder.elementClass),
+            "commentClass": bounded(base_builder.commentClass),
+            "fragmentClass": bounded(base_builder.fragmentClass),
+        },
+    )
+
+    parser = html5lib.HTMLParser(tree=bounded_builder, namespaceHTMLElements=False)
+    return cast("Element", parser.parseFragment(source))
+
+
+def render_native_unit_text(
+    tree: RenderedNativeTree,
+    unit_indices: tuple[int, ...],
+    *,
+    maximum_html_bytes: int = 16 * 1024 * 1024,
+    maximum_html_nodes: int = 1_048_576,
+    visible_footnote_references: set[int] | None = None,
+    authored_html_units: dict[int, int] | None = None,
+    hidden_html_boundaries: dict[int, tuple[bool, bool]] | None = None,
+) -> dict[int, str]:
+    """Render the live root once and retain text identified by native node index."""
+    import secrets
+    from xml.etree.ElementTree import Element
+
+    if tree._root is None or tree._parser is None or tree._source is None or tree._rendered:
+        raise RenderedPhraseEvidenceError("the native tree is closed or has already rendered")
+    runtime, access = tree._runtime, tree._access
+    if len(set(unit_indices)) != len(unit_indices) or any(
+        not 0 <= index < len(tree.nodes) for index in unit_indices
+    ):
+        raise RenderedPhraseEvidenceError("the requested native unit indices are inconsistent")
+
+    units: dict[int, tuple[str, str | None]] = {}
+    for index in unit_indices:
+        node = tree.nodes[index]
+        parent = tree.nodes[node.parent] if node.parent is not None else None
+        html_owner = node
+        if node.kind == "heading" and 1 <= node.heading_level <= 6:
+            tag = f"h{node.heading_level}"
+        elif node.kind == "paragraph" and parent is not None:
+            grandparent = tree.nodes[parent.parent] if parent.parent is not None else None
+            tag = "li" if grandparent is not None and grandparent.tight_list else "p"
+            if tag == "li":
+                html_owner = parent
+        elif (
+            node.kind == "table_cell"
+            and node.start_column > 0
+            and parent is not None
+            and parent.kind in {"table_header", "table_row"}
+        ):
+            tag = "th" if parent.kind == "table_header" else "td"
+        else:
+            raise RenderedPhraseEvidenceError("a requested node has no supported rendered unit")
+        sourcepos = None
+        if runtime.options & 2:  # CMARK_OPT_SOURCEPOS
+            sourcepos = (
+                f"{html_owner.start_line}:{html_owner.start_column}"
+                f"-{html_owner.end_line}:{html_owner.end_column}"
+            )
+        units[index] = tag, sourcepos
+
+    replacements: dict[int, tuple[int, str, bytes | None]] = {}
+    authored_html = {} if authored_html_units is None else authored_html_units
+    if any(not 0 <= index < len(tree.nodes) for index in authored_html):
+        raise RenderedPhraseEvidenceError("the requested authored HTML indices are inconsistent")
+    owners: list[tuple[int | None, bool]] = []
+    for index, node in enumerate(tree.nodes):
+        owner, image = owners[node.parent] if node.parent is not None else (None, False)
+        if index in units:
+            if owner is not None or image:
+                raise RenderedPhraseEvidenceError("requested native units overlap")
+            owner = index
+        elif owner is not None and not image and node.kind in {"linebreak", "footnote_reference"}:
+            replacements[index] = (owner, node.kind, node.literal)
+        if index in authored_html and (
+            image or node.kind != "html_inline" or owner != authored_html[index]
+        ):
+            raise RenderedPhraseEvidenceError("authored HTML has inconsistent native ownership")
+        owners.append((owner, image or node.kind == "image"))
+
+    prefix = f"codex-unit-{secrets.token_hex(12)}:"
+    if prefix.encode("ascii") in tree._source:
+        raise RenderedPhraseEvidenceError("a generated marker conflicts with original source")
+    marker_indices = units.keys() | replacements.keys() | authored_html.keys()
+    marker_bytes = sum(2 * (len(prefix) + len(str(index)) + 9) for index in marker_indices)
+    if marker_bytes > maximum_html_bytes or 2 * len(marker_indices) + 1 > maximum_html_nodes:
+        raise RenderedPhraseEvidenceError("generated HTML markers exceed the render budget")
+    tree._rendered = True
+
+    def attach_marker(index: int, edge: str, placement: Any) -> None:
+        # CMARK_NODE_HTML_INLINE is accepted as an inline child by both the
+        # core node types and the pinned table extension.
+        marker = access.new_node(0xC005)
+        if marker is None:
+            raise RenderedPhraseEvidenceError("a native identity marker could not be created")
+        attached = False
+        try:
+            comment = f"<!--{prefix}{index}:{edge}-->".encode("ascii")
+            attached = bool(
+                access.set_literal(marker, comment) and placement(tree._addresses[index], marker)
+            )
+            if not attached:
+                raise RenderedPhraseEvidenceError("a native identity marker could not be placed")
+        finally:
+            if not attached:
+                access.free(marker)
+
+    for index in units:
+        attach_marker(index, "b", access.prepend_child)
+        attach_marker(index, "e", access.append_child)
+    for index in replacements:
+        attach_marker(index, "b", access.insert_before)
+        attach_marker(index, "e", access.insert_after)
+    for index in authored_html:
+        attach_marker(index, "b", access.insert_before)
+        attach_marker(index, "e", access.insert_after)
+
+    ffi, lib = runtime.native.ffi, runtime.native.lib
+    extensions = lib.cmark_parser_get_syntax_extensions(tree._parser)
+    output = lib.cmark_render_html(tree._root, runtime.options, extensions)
+    if output == ffi.NULL:
+        raise RenderedPhraseEvidenceError("the native renderer did not return HTML")
+    try:
+        html = ffi.string(output, maximum_html_bytes + 1)
+        if len(html) > maximum_html_bytes:
+            raise RenderedPhraseEvidenceError("the native HTML exceeds its byte limit")
+    finally:
+        access.free_html(int(ffi.cast("uintptr_t", output)))
+    try:
+        root = parse_rendered_html_fragment(
+            runtime.html5lib, html.decode("utf-8"), maximum_nodes=maximum_html_nodes
+        )
+    except RenderedPhraseEvidenceError:
+        raise
+    except Exception as error:
+        raise RenderedPhraseEvidenceError(
+            "the rendered HTML could not be decoded or parsed"
+        ) from error
+    if not isinstance(root, Element):
+        raise RenderedPhraseEvidenceError("the rendered HTML parser returned an unexpected tree")
+    return extract_rendered_unit_text(
+        root,
+        prefix,
+        units,
+        replacements,
+        maximum_nodes=maximum_html_nodes,
+        visible_footnote_references=visible_footnote_references,
+        authored_html_units=authored_html,
+        hidden_html_boundaries=hidden_html_boundaries,
+    )
+
+
+def load_rendered_phrase_runtime() -> RenderedPhraseRuntime:
+    """Verify the optional runtime without parsing any Markdown or HTML."""
+    from importlib import metadata, util
+
+    def pinned_distribution(name: str, version: str) -> metadata.Distribution:
+        try:
+            distribution = metadata.distribution(name)
+            installed_version = distribution.version
+        except metadata.PackageNotFoundError as error:
+            raise RenderedPhrasePrerequisiteError(
+                name, f"distribution {version} is not installed"
+            ) from error
+        except Exception as error:
+            raise RenderedPhrasePrerequisiteError(
+                name, "distribution metadata could not be read"
+            ) from error
+        if installed_version != version:
+            raise RenderedPhrasePrerequisiteError(
+                name, f"installed distribution must be version {version}"
+            )
+        return distribution
+
+    def verify_module_origin(
+        name: str, origin: object, distribution: metadata.Distribution
+    ) -> None:
+        member_base = name.replace(".", "/")
+        try:
+            recorded_paths = (
+                Path(str(distribution.locate_file(member))).resolve()
+                for member in distribution.files or ()
+                if member.as_posix() == f"{member_base}/__init__.py"
+                or member.as_posix() == f"{member_base}.py"
+                or (
+                    member.as_posix().startswith(f"{member_base}.")
+                    and member.suffix in {".pyd", ".so"}
+                )
+            )
+            matches_origin = isinstance(origin, str) and Path(origin).resolve() in recorded_paths
+        except (OSError, RuntimeError, ValueError, TypeError) as error:
+            raise RenderedPhrasePrerequisiteError(
+                name, "module origin could not be verified"
+            ) from error
+        if not matches_origin:
+            raise RenderedPhrasePrerequisiteError(
+                name, "loaded module is outside its installed distribution"
+            )
+
+    def import_pinned_module(name: str, distribution: metadata.Distribution) -> ModuleType:
+        try:
+            module = importlib.import_module(name)
+        except Exception as error:
+            raise RenderedPhrasePrerequisiteError(
+                name, "module could not be imported or loaded"
+            ) from error
+        verify_module_origin(name, getattr(module.__spec__, "origin", None), distribution)
+        return module
+
+    cmark_distribution = pinned_distribution("cmarkgfm", "2025.10.22")
+    html5lib_distribution = pinned_distribution("html5lib", "1.1")
+    for name, distribution in (
+        ("cmarkgfm", cmark_distribution),
+        ("html5lib", html5lib_distribution),
+    ):
+        try:
+            spec = util.find_spec(name)
+        except (ImportError, ValueError) as error:
+            raise RenderedPhrasePrerequisiteError(
+                name, "module location could not be resolved"
+            ) from error
+        if spec is None:
+            raise RenderedPhrasePrerequisiteError(name, "module is unavailable on the import path")
+        verify_module_origin(name, spec.origin, distribution)
+    import_pinned_module("cmarkgfm", cmark_distribution)
+    cmark = import_pinned_module("cmarkgfm.cmark", cmark_distribution)
+    native = import_pinned_module("cmarkgfm._cmark", cmark_distribution)
+    html5lib = import_pinned_module("html5lib", html5lib_distribution)
+
+    try:
+        native_version = native.ffi.string(native.lib.cmark_version_string()).decode("ascii")
+    except Exception as error:
+        raise RenderedPhrasePrerequisiteError(
+            "native cmark-gfm", "loaded version could not be read"
+        ) from error
+    if native_version != "0.29.0.gfm.13":
+        raise RenderedPhrasePrerequisiteError(
+            "native cmark-gfm", "loaded version must be 0.29.0.gfm.13"
+        )
+    if getattr(cmark, "_cmark", None) is not native:
+        raise RenderedPhrasePrerequisiteError(
+            "cmarkgfm.cmark", "wrapper uses a different native module"
+        )
+
+    options = 0
+    for name, value in (
+        ("CMARK_OPT_UNSAFE", 131072),
+        ("CMARK_OPT_FOOTNOTES", 8192),
+        ("CMARK_OPT_SOURCEPOS", 2),
+    ):
+        if getattr(native.lib, name, None) != value:
+            raise RenderedPhrasePrerequisiteError(
+                f"native cmark-gfm {name}", f"option must have value {value}"
+            )
+        options |= value
+
+    try:
+        native.lib.cmark_gfm_core_extensions_ensure_registered()
+    except Exception as error:
+        raise RenderedPhrasePrerequisiteError(
+            "native cmark-gfm extensions", "registration failed"
+        ) from error
+    for name in RENDERED_PHRASE_EXTENSIONS:
+        try:
+            is_missing = (
+                native.lib.cmark_find_syntax_extension(name.encode("ascii")) == native.ffi.NULL
+            )
+        except Exception as error:
+            raise RenderedPhrasePrerequisiteError(
+                f"native cmark-gfm extension {name}", "lookup failed"
+            ) from error
+        if is_missing:
+            raise RenderedPhrasePrerequisiteError(
+                f"native cmark-gfm extension {name}", "extension is unavailable"
+            )
+
+    if getattr(html5lib, "__version__", None) != "1.1":
+        raise RenderedPhrasePrerequisiteError("html5lib", "loaded module must be version 1.1")
+    html_parser = getattr(html5lib, "HTMLParser", None)
+    if not callable(html_parser) or not callable(getattr(html_parser, "parseFragment", None)):
+        raise RenderedPhrasePrerequisiteError("html5lib", "fragment parser is unavailable")
+    if not callable(getattr(html5lib, "getTreeBuilder", None)):
+        raise RenderedPhrasePrerequisiteError(
+            "html5lib", "ElementTree builder factory is unavailable"
+        )
+    return RenderedPhraseRuntime(cmark, native, html5lib, options)
 
 
 @dataclass(frozen=True)
@@ -212,7 +1119,8 @@ def read_repository_text(
         raise ValueError("maximum_bytes must be nonnegative.")
     try:
         if maximum_bytes is None:
-            return path.read_text(encoding=encoding, newline="" if preserve_newlines else None)
+            with path.open(encoding=encoding, newline="" if preserve_newlines else None) as stream:
+                return stream.read()
         with path.open("rb") as stream:
             data = stream.read(maximum_bytes + 1)
         if len(data) > maximum_bytes:
@@ -542,7 +1450,40 @@ class UniqueKeySafeLoader(yaml.SafeLoader):
         super().flatten_mapping(node)
 
 
-def parse_yaml_mapping(text: str, display_path: str) -> dict[str, Any]:
+class InstructionProfileSafeLoader(UniqueKeySafeLoader):
+    """Require the phrase mode to be an explicit top-level profile property."""
+
+    def construct_document(self, node: Any) -> Any:
+        """Inspect source mappings before the normal safe merge expansion."""
+        pending = [node]
+        seen: set[int] = set()
+        while pending:
+            current = pending.pop()
+            if id(current) in seen:
+                continue
+            seen.add(id(current))
+            if isinstance(current, yaml.MappingNode):
+                for key, value in current.value:
+                    if (
+                        current is not node
+                        and isinstance(key, yaml.ScalarNode)
+                        and key.value == "required_phrase_mode"
+                    ):
+                        raise yaml.constructor.ConstructorError(
+                            "while constructing the instruction profile",
+                            node.start_mark,
+                            "required_phrase_mode must be declared only at the top level",
+                            key.start_mark,
+                        )
+                    pending.extend((key, value))
+            elif isinstance(current, yaml.SequenceNode):
+                pending.extend(current.value)
+        return super().construct_document(node)
+
+
+def parse_yaml_mapping(
+    text: str, display_path: str, *, instruction_profile: bool = False
+) -> dict[str, Any]:
     """Parse one safe mapping; reject duplicates and wrap YAML errors with context.
 
     Explicit keys must be unique before merge expansion. Safe aliases and
@@ -550,7 +1491,8 @@ def parse_yaml_mapping(text: str, display_path: str) -> dict[str, Any]:
     decoding and any input-size limit.
     """
     try:
-        parsed = _load_yaml_with_merge_compatibility(text, yaml, UniqueKeySafeLoader)
+        loader = InstructionProfileSafeLoader if instruction_profile else UniqueKeySafeLoader
+        parsed = _load_yaml_with_merge_compatibility(text, yaml, loader)
     except yaml.YAMLError as error:
         raise TemplateSyncMaterializationError(
             f"Invalid YAML in {display_path}: {error}"
@@ -566,12 +1508,17 @@ def load_permissive_yaml(text: str) -> Any:
 
 
 def load_yaml_mapping(
-    path: Path, repo_root: Path, *, maximum_bytes: int | None = None
+    path: Path,
+    repo_root: Path,
+    *,
+    maximum_bytes: int | None = None,
+    instruction_profile: bool = False,
 ) -> dict[str, Any]:
     """Load a unique-key YAML mapping with an optional pre-decode byte limit."""
     return parse_yaml_mapping(
         read_repository_text(path, repo_root, encoding="utf-8-sig", maximum_bytes=maximum_bytes),
         mapping_source_display_path(path, repo_root),
+        instruction_profile=instruction_profile,
     )
 
 
@@ -675,19 +1622,27 @@ def leading_policy_frontmatter_end(lines: Sequence[str], *, strip_bom: bool = Fa
 
 
 def markdown_lines(text: str, *, keepends: bool = False) -> list[str]:
+    """Return physical Markdown rows as a list."""
+    return list(iter_markdown_lines(text, keepends=keepends))
+
+
+def iter_markdown_lines(text: str, *, keepends: bool = False) -> Iterator[str]:
     """Split only CR, LF and CRLF physical lines, preserving other characters.
 
     The fixed delimiter pattern scans once. Empty input and terminal endings
     follow splitlines behavior without promoting Unicode/control separators.
     """
-    lines: list[str] = []
     start = 0
     for ending in re.finditer(r"\r\n?|\n", text):
-        lines.append(text[start : ending.end() if keepends else ending.start()])
+        yield text[start : ending.end() if keepends else ending.start()]
         start = ending.end()
     if start < len(text):
-        lines.append(text[start:])
-    return lines
+        yield text[start:]
+
+
+def markdown_utf8_width(text: str) -> int:
+    """Count UTF-8 columns with the renderer's replacement width for NUL."""
+    return len(text.replace("\0", "\ufffd").encode("utf-8", errors="surrogatepass"))
 
 
 def _markdown_tab_width(column: int) -> int:
@@ -702,9 +1657,7 @@ def expand_markdown_tabs(line: str) -> str:
     expanded: list[str] = []
     column = 0
     for field in fields[:-1]:
-        # The renderer feeds NUL as U+FFFD. Account for that width while
-        # preserving the exact physical source in the returned row.
-        column += len(field.replace("\0", "\ufffd").encode("utf-8", errors="surrogatepass"))
+        column += markdown_utf8_width(field)
         padding = _markdown_tab_width(column)
         expanded.extend((field, " " * padding))
         column += padding
@@ -713,13 +1666,21 @@ def expand_markdown_tabs(line: str) -> str:
 
 
 def markdown_source_content(line: str, column: int, *, expand_remaining_indent: bool = True) -> str:
-    """Remove an ASCII container margin and preserve the original content."""
+    """Remove structural columns while preserving raw content and partial tabs."""
     offset = 0
     consumed = 0
+    byte_column = 0
     while offset < len(line) and (
         consumed < column or (expand_remaining_indent and line[offset] in " \t")
     ):
-        consumed += _markdown_tab_width(consumed) if line[offset] == "\t" else 1
+        character = line[offset]
+        if character == "\t":
+            padding = _markdown_tab_width(byte_column)
+            byte_column += padding
+            consumed += padding
+        else:
+            byte_column += markdown_utf8_width(character)
+            consumed += 1
         offset += 1
     return " " * max(0, consumed - column) + line[offset:]
 

@@ -67,10 +67,10 @@ def profile(root: Path, modules: list[str] | None = None) -> dict[str, Any]:
     return document
 
 
-def run(root: Path) -> subprocess.CompletedProcess[str]:
+def run(root: Path, *options: str) -> subprocess.CompletedProcess[str]:
     """Execute the deployed CLI so missing imports and native failures are visible."""
     return subprocess.run(
-        [sys.executable, str(root / RUNTIME[2]), "--repo-root", str(root)],
+        [sys.executable, str(root / RUNTIME[2]), "--repo-root", str(root), *options],
         check=False,
         capture_output=True,
         text=True,
@@ -240,6 +240,90 @@ def test_invalid_applicability_is_native_failure(tmp_path: Path, bad: str) -> No
     assert result.returncode == 1, result.stdout + result.stderr
 
 
+def test_required_phrase_mode_report_uses_only_the_canonical_profile(tmp_path: Path) -> None:
+    """Dependency provisioning can read the mode before installing optional packages."""
+    profile(tmp_path)
+    write(tmp_path, ".github/instruction-contracts.yml", "[\n")
+    result = run(tmp_path, "--print-required-phrase-mode")
+    assert (result.returncode, result.stdout, result.stderr) == (0, "structural\n", "")
+    override = run(tmp_path, "--required-phrase-mode=rendered")
+    assert override.returncode == 2
+    (tmp_path / ".github/instruction-profile.yml").unlink()
+    missing = run(tmp_path, "--print-required-phrase-mode")
+    assert missing.returncode == 1 and not missing.stdout
+    assert ".github/instruction-profile.yml" in missing.stderr
+
+
+@pytest.mark.parametrize("marker", [False, True], ids=["standalone", "marker"])
+@pytest.mark.parametrize(
+    "value",
+    [None, True, 42, ["rendered"], {"mode": "rendered"}, "", " rendered ", "Rendered", "unknown"],
+)
+def test_required_phrase_mode_rejects_invalid_profile_values(
+    tmp_path: Path, marker: bool, value: object
+) -> None:
+    """Reject an invalid mode before optional package or contract selection."""
+    document = profile(tmp_path)
+    if marker:
+        document = {"version": 1, "mode": "marker", "context": "upstream-template"}
+    document["required_phrase_mode"] = value
+    write(tmp_path, ".github/instruction-profile.yml", yaml.safe_dump(document))
+
+    result = run(tmp_path, "--print-required-phrase-mode")
+
+    assert result.returncode == 1 and not result.stdout
+    assert "required_phrase_mode" in result.stderr
+
+
+def test_required_phrase_mode_ignores_environment_and_rejects_catalog_selection(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Only the checked profile selects a mode."""
+    profile(tmp_path)
+    monkeypatch.setenv("REQUIRED_PHRASE_MODE", "rendered")
+    monkeypatch.setenv("INSTRUCTION_REQUIRED_PHRASE_MODE", "rendered")
+    result = run(tmp_path, "--print-required-phrase-mode")
+    assert (result.returncode, result.stdout, result.stderr) == (0, "structural\n", "")
+
+    catalog = tmp_path / ".github/instruction-contracts.yml"
+    with catalog.open("a", encoding="utf-8", newline="\n") as document:
+        document.write("required_phrase_mode: rendered\n")
+    result = run(tmp_path)
+    assert result.returncode == 1 and not result.stdout
+    assert "required_phrase_mode" in result.stderr
+
+
+def test_upstream_profile_rejects_competing_marker_in_active_routes(tmp_path: Path) -> None:
+    """The common dispatcher, mode probe and marker hooks reject the same conflict."""
+    profile(tmp_path)
+    write(
+        tmp_path,
+        ".github/instruction-profile.yml",
+        "version: 1\nmode: marker\ncontext: upstream-template\n",
+    )
+    write(tmp_path, ".template-sync/marker.yml", "{}\n")
+    adapter = ROOT / ".template-sync/scripts/validate_instruction_contracts.py"
+    command = [sys.executable, str(adapter), "--repo-root", str(tmp_path)]
+    for result in (
+        run(tmp_path),
+        run(tmp_path, "--print-required-phrase-mode"),
+        subprocess.run(
+            [*command, "--mode", "upstream-template", "--skip-if-marker-present"],
+            check=False,
+            capture_output=True,
+            text=True,
+        ),
+        subprocess.run(
+            [*command, "--mode", "downstream"],
+            check=False,
+            capture_output=True,
+            text=True,
+        ),
+    ):
+        assert result.returncode == 1 and not result.stdout
+        assert "upstream-template profile cannot coexist with a downstream marker" in result.stderr
+
+
 def test_marker_context_requires_missing_marker(tmp_path: Path) -> None:
     """An explicit downstream context never falls back to upstream-template."""
     profile(tmp_path)
@@ -253,6 +337,83 @@ def test_marker_context_requires_missing_marker(tmp_path: Path) -> None:
     result = run(tmp_path)
     assert result.returncode == 1, result.stdout + result.stderr
     assert "Marker is required" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("declarations", "diagnostic"),
+    [
+        (
+            "required_phrase_mode: structural\nrequired_phrase_mode: rendered\n",
+            "duplicate explicit mapping key",
+        ),
+        (
+            "<<: {required_phrase_mode: rendered}\nrequired_phrase_mode: structural\n",
+            "required_phrase_mode must be declared only at the top level",
+        ),
+    ],
+)
+def test_profile_phrase_selection_rejects_conflicting_yaml(
+    tmp_path: Path, declarations: str, diagnostic: str
+) -> None:
+    """The production profile loader rejects misplaced and duplicate declarations."""
+    profile(tmp_path)
+    path = tmp_path / ".github/instruction-profile.yml"
+    path.write_text(path.read_text(encoding="utf-8") + declarations, encoding="utf-8")
+    result = run(tmp_path)
+    assert result.returncode == 1
+    assert diagnostic in result.stderr
+
+
+def test_direct_marker_route_rejects_a_different_profile_context(tmp_path: Path) -> None:
+    """An active direct route may not replace the canonical profile's context."""
+    profile(tmp_path)
+    write(
+        tmp_path,
+        ".github/instruction-profile.yml",
+        "version: 1\nmode: marker\ncontext: downstream\n",
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / ".template-sync/scripts/validate_instruction_contracts.py"),
+            "--repo-root",
+            str(tmp_path),
+            "--mode",
+            "upstream-template",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 1
+    assert "context disagrees with the instruction profile" in result.stderr
+
+
+@pytest.mark.parametrize("authoring_error", [False, True])
+def test_valid_standalone_exception_preserves_independent_authoring_failure(
+    tmp_path: Path, authoring_error: bool
+) -> None:
+    """A digest-bound anchor exception has no effect on the file authoring result."""
+    document = profile(tmp_path)
+    text = "Agents MAY validate.\nAgents MUST preserve authority.\n"
+    if authoring_error:
+        text += "\n<br>\n"
+    write(tmp_path, "AGENTS.md", text)
+    document["exceptions"] = [
+        {
+            "path": "AGENTS.md",
+            "anchor": "Agents MUST validate.",
+            "content_sha256": hashlib.sha256(text.encode()).hexdigest(),
+            "reason": "Owner-reviewed fixture",
+            "authorization_basis": "Fixture declaration",
+        }
+    ]
+    write(tmp_path, ".github/instruction-profile.yml", yaml.safe_dump(document))
+    result = run(tmp_path)
+    assert result.returncode == int(authoring_error), result.stdout + result.stderr
+    assert "Applied local exception" in result.stdout
+    assert "Missing required anchors:" not in result.stdout
+    assert ("AGENTS.md:4:1: raw-html:" in result.stdout) is authoring_error
 
 
 @pytest.mark.parametrize("change", ["delete", "weaken", "unrelated", "unsafe", "oversized"])
@@ -577,16 +738,16 @@ def run_migration_schema_control(
         assert source.count(guard) == 1
         source = source.replace(guard, "")
     if restore_prior_path_prefilter:
-        guard = '                exceptions.extend(local.get("exceptions", []))'
+        guard = '            exceptions.extend(local.get("exceptions", []))'
         assert source.count(guard) == 1
         source = source.replace(
             guard,
-            "                active_paths = {item.path for item in contracts if set(item.requires_modules) <= modules}\n"
-            '                for declaration in local.get("exceptions", []):\n'
-            '                    if declaration["path"] in active_paths:\n'
-            "                        exceptions.append(declaration)\n"
-            "                    else:\n"
-            "                        retired_exceptions.append(declaration)",
+            "            active_paths = {item.path for item in contracts if set(item.requires_modules) <= modules}\n"
+            '            for declaration in local.get("exceptions", []):\n'
+            '                if declaration["path"] in active_paths:\n'
+            "                    exceptions.append(declaration)\n"
+            "                else:\n"
+            "                    retired_exceptions.append(declaration)",
         )
     if reverse_section_precedence:
         guard = "key=lambda item: len(item.heading), reverse=True"
@@ -611,7 +772,8 @@ def run_migration_schema_control(
         f"    marker_document={marker_document!r})\n"
     )
     return subprocess.run(
-        [sys.executable, "-c", program, str(stage), str(target)],
+        [sys.executable, "-", str(stage), str(target)],
+        input=program,
         check=False,
         capture_output=True,
         text=True,
@@ -1401,6 +1563,52 @@ def test_migration_uses_longest_overlapping_colon_heading_and_detects_mutant(
     assert mutant.returncode == 0, mutant.stdout + mutant.stderr
     rejected = run(stage)
     assert rejected.returncode == 1, rejected.stdout + rejected.stderr
+
+
+@pytest.mark.parametrize("decision", ["TAKE", "SKIP"])
+@pytest.mark.parametrize("retained_catalog", [False, True])
+@pytest.mark.parametrize("selected_finding", [False, True])
+def test_migration_enforces_authoring_only_on_selected_content(
+    tmp_path: Path, decision: str, retained_catalog: bool, selected_finding: bool
+) -> None:
+    """Reject selected authoring errors before changing a staged or retained profile."""
+    stage, target = tmp_path / "stage", tmp_path / "target"
+    profile(stage)
+    document = profile(target)
+    selection = stage if decision == "TAKE" else target
+    discarded = target if decision == "TAKE" else stage
+    invalid = selection if selected_finding else discarded
+    source = (invalid / "AGENTS.md").read_text(encoding="utf-8")
+    write(invalid, "AGENTS.md", source + "\n<br>\n")
+    decisions = [
+        {
+            "path": "AGENTS.md",
+            "decision": decision,
+            "adoption_mode": "minimal-preservation",
+            "authorization_basis": "Fixture owner",
+            "authorized_scope": "AGENTS.md",
+            "reason": "Reviewed content selection",
+        }
+    ]
+    if retained_catalog:
+        catalog = ".github/instruction-contracts.yml"
+        decisions.append(
+            {**decisions[0], "path": catalog, "decision": "SKIP", "authorized_scope": catalog}
+        )
+    marker = {
+        "template_sync": {
+            "included_modules": document["modules"],
+            "protected_file_decisions": decisions,
+        }
+    }
+    staged_profile = stage / ".github/instruction-profile.yml"
+    original_profile = staged_profile.read_bytes()
+    result = run_migration_schema_control(stage, target, marker_document=marker)
+    assert result.returncode == int(selected_finding), result.stdout + result.stderr
+    if selected_finding:
+        assert "non-exceptable authoring error" in result.stderr
+        assert "AGENTS.md:4:1: raw-html:" in result.stderr
+        assert staged_profile.read_bytes() == original_profile
 
 
 @pytest.mark.parametrize("path", ["AGENTS.md", "docs/review.md"])
@@ -2694,7 +2902,7 @@ def run_catalog_selection_adoption(
     )
     mutations = {
         "claude-state": (
-            "        validate_selected_claude_state(staging_root, target_root, marker, reports)\n",
+            "        validate_selected_non_exceptable_findings(staging_root, target_root, marker, reports)\n",
             "",
         ),
         "claude-selection": (
