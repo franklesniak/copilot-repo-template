@@ -1,13 +1,13 @@
 <!-- markdownlint-disable MD013 -->
 # Downstream Template Update Procedure
 
-**Version:** 1.3.20261201.0
+**Version:** 1.3.20261203.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-01
+- **Last Updated:** 2026-12-03
 - **Scope:** Defines the selective review procedure for downstream repositories that were created from, or adopted files from, this template repository. Covers manual and agent-assisted syncs from later upstream template changes, first-adoption preflight state, the first-adoption bootstrap command, the read-only first-adoption preflight/questionnaire mode, raw first-adoption state reporting, first-adoption quality-debt reports and suppressions, the adoption difficulties journal, one-shot first-adoption materialization, shell-safe first-adoption args files, package identity and collaboration-policy materialization, first-adoption structural convention assessment, first-adoption working-tree validation and doctor diagnostics, downstream local path ownership records, the human-readable view of the template sync manifest, required/recommended/deferred structural-change classification, protected-file decision records, the marker-aware retained-state validation helper command, the excluded-module cleanup report, the sync candidate table generator, post-adoption issue drafting, the generated adoption ledger review artifact, and the concise adoption summary for PR descriptions. Does not define an automated ongoing upstream sync tool.
 - **Related:** [Optional Configurations](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/OPTIONAL_CONFIGURATIONS.md), [Getting Started for New Repositories](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/GETTING_STARTED_NEW_REPO.md), [Getting Started for Existing Repositories](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/GETTING_STARTED_EXISTING_REPO.md), [Repository Copilot Instructions](.github/copilot-instructions.md)
 
@@ -943,7 +943,13 @@ Most markers in both families use AND-retention; a single-module marker requires
 
 The `instruction-enforcement-only` and `instruction-enforcement-reference-only` markers require both `agent-instructions` and `instruction-enforcement`. The former guards the local `validate-instruction-profile` hook inside the baseline-owned pre-commit configuration; the latter guards optional enforcement guidance in retained documents. The `copilot-setup-reference-only` marker requires `agent-instructions`, `agent-copilot` and `github-actions`. The `claude-review-command-reference-only` marker requires `agent-instructions`, `agent-claude` and `github-actions` and guards the command section in `docs/PR_REVIEW_PROMPTS.md`. All use AND-retention.
 
-Two marker families use OR-retention: `azure-devops-guide-reference-only` requires any of `azure-devops-platform`, `azure-pipelines`, or `azure-devops-collaboration`; `pip-dependencies-only` requires `baseline` or `python`. Each is retained when at least one named module is adopted and stripped only when all are excluded.
+The following marker families use OR-retention. Each stays when at least one of its named modules is adopted. Strip it when all of its named modules are excluded.
+
+- `azure-devops-guide-reference-only` requires `azure-devops-platform`, `azure-pipelines`, or `azure-devops-collaboration`.
+- `instruction-contract-schemas-reference-only` requires `instruction-enforcement` or `template-sync-support`.
+- `pip-dependencies-only` requires `baseline` or `python`.
+
+If an incoming protected document uses a newly registered marker, review and apply the matching template-sync helper update before running downstream validation on that document. Follow Step 9 for the helper and protected-document commits. For first adoption, run the matching reviewed materializer bundle. Selecting a newer source checkout, ref, or revision does not upgrade the installed materializer or its helpers.
 
 These inline blocks let a downstream repository keep the containing baseline or cross-module file while removing toolchain assumptions for a module it did not adopt. During Step 6, after path mapping decides whether the containing file itself is in scope, apply these rules:
 
