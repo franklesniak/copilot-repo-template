@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import posixpath
 import re
@@ -13,17 +14,20 @@ import sys
 import threading
 import time
 from bisect import bisect_left, bisect_right
-from collections.abc import Collection
+from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass, replace
 from html import unescape
 from html.entities import html5
-from itertools import pairwise
+from itertools import groupby, pairwise
 from pathlib import Path
+from string import punctuation
 from typing import Any, Literal, NoReturn, cast
+from unicodedata import category
 from urllib.parse import SplitResult, unquote, urlsplit
 
 import instruction_contract_support as support
 from instruction_contract_support import (
+    CLAUDE_ECMASCRIPT_SPACE,
     LIST_MARKER_RE,
     MARKDOWN_FENCE_CONTEXT,
     MarkdownFence,
@@ -32,6 +36,7 @@ from instruction_contract_support import (
     expand_markdown_tabs,
     footnote_fence_rows,
     leading_policy_frontmatter_end,
+    line_body,
     lines_outside_markdown_fences,
     markdown_lines,
     markdown_source_content,
@@ -54,8 +59,26 @@ MAXIMUM_CLAUDE_CONTAINER_STEPS = 64
 GIT_TIMEOUT_SECONDS = 30
 
 
+# The template-sync adapter also exposes the original low-level pattern.
 CLAUDE_IMPORT_PATTERN = re.compile(
     r"(?m)(?<!\S)@(?P<target>(?!(?:claude|codex)(?=$|\s))[^\s<>]+)(?=$|\s)"
+)
+CLAUDE_IMPORT_SPACE = re.compile(rf"[{CLAUDE_ECMASCRIPT_SPACE}]")
+CLAUDE_IMPORT_RUN = re.compile(rf"[^{CLAUDE_ECMASCRIPT_SPACE}<>]+")
+CLAUDE_RAW_LIST_IMPORT = re.compile(
+    rf"(?:^|[{CLAUDE_ECMASCRIPT_SPACE}])@(?P<target>(?:[^{CLAUDE_ECMASCRIPT_SPACE}\\]|\\ )+)"
+)
+CLAUDE_ESCAPED_PUNCTUATION = re.compile(rf"\\[{re.escape(punctuation)}]")
+CLAUDE_EXACT_COMMAND = re.compile(rf"(?:claude|codex)(?=$|[{CLAUDE_ECMASCRIPT_SPACE}])")
+CLAUDE_LIST_ITEM_PREFIX = re.compile(r" {0,3}(?P<marker>[-+*]|[0-9]{1,9}[.)]) {1,4}")
+CLAUDE_EMPTY_LIST_ITEM = re.compile(r" {0,3}(?P<marker>[-+*]|[0-9]{1,9}[.)])[ \t]*$")
+CLAUDE_TAB_LIST_ITEM = re.compile(r" {0,3}(?:[-+*]|[0-9]{1,9}[.)])(?=\t)")
+CLAUDE_INDENTED_CODE = re.compile(r"^(?: {4}| *\t)")
+CLAUDE_AUTOLINK_DOMAIN = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+CLAUDE_ANGLE_AUTOLINK = re.compile(
+    r"<(?:[A-Za-z][A-Za-z0-9+.-]{1,31}:[^<>\x00-\x20]*"
+    rf"|[A-Za-z0-9.!#$%&'*+/=?^_\x60{{|}}~-]+@{CLAUDE_AUTOLINK_DOMAIN}"
+    rf"(?:\.{CLAUDE_AUTOLINK_DOMAIN})*)>"
 )
 
 
@@ -266,6 +289,9 @@ class ClaudeImportLine:
     source: str
     visible: str
     paragraph_id: int | None = None
+    literal: bool = False
+    fence_is_paragraph_text: bool = False
+    raw_list_text: bool = False
 
 
 @dataclass(frozen=True)
@@ -740,14 +766,18 @@ def parse_protected_guide_reference_obligations(
     return tuple(obligations)
 
 
-def read_instruction_file(repo_root: Path, relative_path: str) -> str | None:
+def read_instruction_file(
+    repo_root: Path, relative_path: str, *, preserve_newlines: bool = False
+) -> str | None:
     """Return instruction file text, or ``None`` when the file is absent."""
     path = support.resolve_repo_path(repo_root, relative_path)
     if not path.exists():
         return None
     if not path.is_file():
         raise InstructionContractValidationError(f"{relative_path} is not a regular file.")
-    return read_repository_text(path, repo_root, maximum_bytes=MAXIMUM_INPUT_BYTES)
+    return read_repository_text(
+        path, repo_root, maximum_bytes=MAXIMUM_INPUT_BYTES, preserve_newlines=preserve_newlines
+    )
 
 
 def find_waiver(
@@ -855,12 +885,12 @@ def is_policy_heading(line: str) -> bool:
     return re.match(r"^ {0,3}#{1,6}(?:[ \t]|$)", line) is not None
 
 
-def is_policy_thematic_break(line: str) -> bool:
+POLICY_THEMATIC_BREAK = re.compile(r" {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})")
+
+
+def is_policy_thematic_break(line: str, start: int = 0) -> bool:
     """Recognize a thematic break without promoting four-space paragraph content."""
-    return (
-        re.fullmatch(r" {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})", line)
-        is not None
-    )
+    return POLICY_THEMATIC_BREAK.fullmatch(line, start) is not None
 
 
 def starts_policy_list(line: str) -> bool:
@@ -1515,75 +1545,351 @@ def required_anchor_inputs(text: str) -> tuple[str, str]:
     return "\n".join(headings), "\n".join(phrases)
 
 
-def claude_container_content(line: str) -> tuple[str, str]:
+def claude_list_item(source: str, start: int, *, allow_tab: bool) -> tuple[int, int] | None:
+    """Return the physical content offset and the list's continuation indentation."""
+    match = CLAUDE_LIST_ITEM_PREFIX.match(source, start)
+    if match is not None:
+        end = match.end()
+        if source.startswith(" ", end):
+            content = match.end("marker") + 1
+            return content, content - start
+        if end < len(source) and not source.startswith("\t", end):
+            return end, end - start
+    empty = CLAUDE_EMPTY_LIST_ITEM.match(source, start)
+    if empty is not None:
+        return len(source), empty.end("marker") + 1 - start
+    if match is not None:
+        return match.end(), match.end() - start
+    tab = CLAUDE_TAB_LIST_ITEM.match(source, start) if allow_tab else None
+    if tab is not None:
+        marker_end = tab.end()
+        # Marked expands an initial tab to three spaces in the first item line.
+        # Two tabs or a following space leave the content in indented code.
+        content = marker_end if source.startswith((" ", "\t"), marker_end + 1) else marker_end + 1
+        return content, marker_end - start
+    return None
+
+
+def claude_container_content(line: str, *, allow_tab: bool = False) -> tuple[str, str]:
     """Return a line with Markdown container prefixes blanked and its content."""
     offset = 0
     steps = 0
     while offset < len(line) and steps < MAXIMUM_CLAUDE_CONTAINER_STEPS:
         advanced = False
-        _depth, quote_offset = consume_blockquote_prefix(line[offset:])
+        _depth, quote_offset = consume_blockquote_prefix(line, start=offset)
         if quote_offset:
             offset += quote_offset
             steps += 1
             advanced = True
             if steps == MAXIMUM_CLAUDE_CONTAINER_STEPS:
                 break
-        list_match = LIST_MARKER_RE.match(line[offset:])
-        if list_match is not None:
-            offset += list_match.start("rest")
+        item = claude_list_item(line, offset, allow_tab=allow_tab)
+        if item is not None:
+            offset, _width = item
             steps += 1
             advanced = True
         if not advanced:
             break
-    return " " * offset + line[offset:], line[offset:]
+    content = line[offset:]
+    return " " * offset + content, content
+
+
+def claude_block_container_offset(
+    line: str, containers: tuple[ClaudeContainerStep, ...]
+) -> int | None:
+    """Find an explicit block's content without following lazy paragraph continuations."""
+    offset = 0
+    for kind, width in containers:
+        if kind == "quote":
+            depth, consumed = consume_blockquote_prefix(line, max_depth=width, start=offset)
+            if depth < width:
+                return None
+            offset += consumed
+        elif line.startswith(" " * width, offset):
+            offset += width
+        elif line[offset:].strip(" \t"):
+            return None
+        else:
+            offset = len(line)
+    return offset
+
+
+def claude_literal_import_line(line: str, offset: int) -> ClaudeImportLine:
+    """Preserve the legacy literal reading of source on a block comment's closing line."""
+    visible = " " * offset + line[offset:]
+    return ClaudeImportLine(source=visible, visible=visible, literal=True)
+
+
+def claude_comment_end(line: str, start: int, *, after_opener: bool = False) -> int | None:
+    """Return the end of a complete comment, including either short closing form."""
+    if after_opener:
+        if line.startswith("->", start):
+            return start + 2
+        if line.startswith(">", start):
+            return start + 1
+    end = line.find("-->", start)
+    return None if end == -1 else end + 3
+
+
+def claude_html_import_line(
+    line: str, offset: int, in_comment: bool
+) -> tuple[ClaudeImportLine, bool]:
+    """Keep raw HTML block text and blank comments without shifting source offsets."""
+    parts = [" " * offset]
+    cursor = offset
+    while cursor < len(line):
+        if in_comment:
+            opening = cursor
+            end = claude_comment_end(line, cursor)
+        else:
+            opening = line.find("<!--", cursor)
+            if opening == -1:
+                parts.append(line[cursor:])
+                break
+            parts.append(line[cursor:opening])
+            end = claude_comment_end(line, opening + 4, after_opener=True)
+        in_comment = end is None
+        cursor = len(line) if end is None else end
+        parts.append(" " * (cursor - opening))
+    return ClaudeImportLine(source=line, visible="".join(parts), literal=True), in_comment
+
+
+def claude_fence_closes(content: str, fence: MarkdownFence) -> bool:
+    """Apply the pinned loader's closing suffix rules to a legacy fence."""
+    stripped = content.lstrip(" ")
+    if not fence.allow_arbitrary_indent and len(content) - len(stripped) > 3:
+        return False
+    if stripped.count(fence.character, 0, fence.length) != fence.length:
+        return False
+    # Extra fence markers can mix after the opening width. Only a trailing
+    # run of ASCII spaces can follow those markers.
+    return not stripped[fence.length :].rstrip(" ").strip("`~")
+
+
+CLAUDE_HTML_TAG_START = re.compile(r"^</?[a-z][a-z0-9-]*(?=[ >]|/>|$)", re.ASCII)
+CLAUDE_META_BLOCK_START = re.compile(r"^ {0,3}</?meta(?=[ >]|/>|$)", re.IGNORECASE | re.ASCII)
+
+
+def claude_html_block_end(content: str, *, paragraph_can_continue: bool) -> re.Pattern[str] | None:
+    """Apply the loader's case-sensitive HTML interruption before fresh block rules."""
+    starts_meta = CLAUDE_META_BLOCK_START.match(content) is not None
+    if paragraph_can_continue:
+        starts_block_tag = CLAUDE_HTML_TAG_START.match(content) is not None and (
+            starts_meta or POLICY_HTML_BLOCK_START.match(content) is not None
+        )
+        if not starts_block_tag and not content.startswith(
+            ("<script", "<pre", "<style", "<textarea")
+        ):
+            return None
+    if starts_meta:
+        return POLICY_HTML_BLANK_END
+    return policy_html_block_end(content, paragraph_can_continue=False)
+
+
+def claude_lazy_quote_offset(line: str, owner: tuple[ClaudeContainerStep, ...]) -> int | None:
+    """Find a noninterrupting row in the quote's parent container."""
+    offset = claude_block_container_offset(line, owner[:-1])
+    if offset is None:
+        return None
+    content = line[offset:]
+    if content.startswith("<!--") or not claude_paragraph_text(content, paragraph_active=True):
+        return None
+    return offset
+
+
+def claude_definition_takes_fence(content: str, next_content: str) -> bool:
+    """Recognize a fresh reference whose destination looks like a bare fence."""
+    label_end = len(content.rstrip(" ")) - 2
+    if label_end < 1 or content[label_end : label_end + 2] != "]:":
+        return False
+    opening = len(content) - len(content.lstrip(" "))
+    return (
+        opening <= 3
+        and content[opening : opening + 1] == "["
+        and markdown_reference_label(content, opening, label_end) is not None
+        and re.fullmatch(r"[ \t]*(?:`{3,}|~{3,}) *", next_content) is not None
+    )
 
 
 def claude_import_lines(text: str) -> list[ClaudeImportLine]:
     """Return visible lines with literals blanked and paragraph identities assigned."""
     lines: list[ClaudeImportLine] = []
-    in_block_comment = False
+    comment_owner: tuple[ClaudeContainerStep, ...] | None = None
+    comment_in_lazy_quote = False
+    quote_owner: tuple[ClaudeContainerStep, ...] | None = None
+    list_owner: tuple[ClaudeContainerStep, ...] = ()
+    paragraph_owner: tuple[ClaudeContainerStep, ...] | None = None
+    html_owner: tuple[ClaudeContainerStep, ...] = ()
+    html_end: re.Pattern[str] | None = None
+    html_comment_open = False
     active_fence: MarkdownFence | None = None
-    for line in markdown_lines(text):
-        normalized, content = claude_container_content(line)
-        if in_block_comment:
-            comment_end = content.find("-->")
-            if comment_end == -1:
-                lines.append(ClaudeImportLine(source="", visible=""))
-                continue
-            in_block_comment = False
-            tail_start = len(line) - len(content) + comment_end + 3
-            visible = " " * tail_start + line[tail_start:]
-            lines.append(ClaudeImportLine(source=visible, visible=visible))
+    fence_owner: tuple[ClaudeContainerStep, ...] = ()
+    physical_lines = markdown_lines(text, keepends=True)
+    definition_destination = -1
+    for row_number, physical_line in enumerate(physical_lines):
+        line = line_body(physical_line)
+        previous_quote, quote_owner = quote_owner, None
+        if row_number == definition_destination:
+            lines.append(ClaudeImportLine(source="", visible=""))
             continue
+        if comment_owner is not None:
+            offset = claude_block_container_offset(line, comment_owner)
+            if offset is None and comment_in_lazy_quote:
+                offset = claude_lazy_quote_offset(line, comment_owner)
+            if offset is not None:
+                if comment_owner and comment_owner[-1][0] == "quote":
+                    quote_owner = comment_owner
+                closing_end = claude_comment_end(line, offset)
+                if closing_end is None:
+                    lines.append(ClaudeImportLine(source="", visible=""))
+                    continue
+                comment_owner = None
+                lines.append(claude_literal_import_line(line, closing_end))
+                continue
+            comment_owner = None
+        if html_end is not None:
+            offset = claude_block_container_offset(line, html_owner)
+            if offset is not None:
+                if html_end.search(line[offset:]):
+                    html_end = None
+                if html_owner and html_owner[-1][0] == "quote":
+                    quote_owner = html_owner
+                html_line, html_comment_open = claude_html_import_line(
+                    line, offset, html_comment_open
+                )
+                lines.append(html_line)
+                continue
+            html_end = None
         if active_fence is not None:
-            fence_content = active_fence_content(line, active_fence)
-            if fence_content is not None:
-                if parse_fence_close_from_content(
-                    fence_content,
-                    fence_character=active_fence.character,
-                    minimum_length=active_fence.length,
-                    allow_arbitrary_indent=active_fence.allow_arbitrary_indent,
-                ):
+            fence_offset = claude_block_container_offset(line, fence_owner)
+            if fence_offset is not None:
+                fence_content = line[fence_offset:]
+                if claude_fence_closes(fence_content, active_fence):
                     active_fence = None
                 lines.append(ClaudeImportLine(source="", visible=""))
                 continue
             active_fence = None
+        normalized, content = claude_container_content(line)
+        steps, explicit_offset, overflow = claude_explicit_container(line)
+        if paragraph_owner is None and "\t" in line:
+            steps, explicit_offset, overflow = claude_explicit_container(line, allow_tab=True)
+            normalized, content = claude_container_content(line, allow_tab=True)
+        continuation = (
+            claude_continuation_content_offset(line, paragraph_owner, explicit_offset)
+            if paragraph_owner is not None and not overflow
+            else None
+        )
+        if continuation is not None and continuation.ordered_marker_is_text:
+            offset = continuation.content_offset
+            normalized = " " * offset + line[offset:]
+            lines.append(ClaudeImportLine(source=line, visible=normalized))
+            continue
+        list_index = next(
+            (index for index in range(len(steps) - 1, -1, -1) if steps[index][0] == "list"), None
+        )
+        retained_offset = None
+        if list_index is not None:
+            list_owner = steps[: list_index + 1]
+        elif list_owner:
+            retained_offset = claude_block_container_offset(line, list_owner)
+            if retained_offset is None:
+                list_owner = ()
+        owner = steps or list_owner
+        content_offset = len(line) - len(content)
+        if retained_offset is not None and list_owner[: len(steps)] == steps:
+            owner = list_owner
+            content_offset = retained_offset
+            content = line[retained_offset:]
+            relative_visible, _ = claude_container_content(content)
+            normalized = " " * retained_offset + relative_visible
+        if owner and owner[-1][0] == "quote":
+            quote_owner = owner
+        elif (
+            not steps
+            and previous_quote
+            and claude_lazy_quote_offset(line, previous_quote) is not None
+        ):
+            quote_owner = previous_quote
+        continuing_paragraph = paragraph_owner == owner
+        direct_list_text = bool(owner and owner[-1][0] == "list")
         comment_start = re.match(r"^ {0,3}<!--", content)
-        if comment_start is not None:
-            comment_end = content.find("-->", comment_start.end())
-            if comment_end == -1:
-                in_block_comment = True
+        inline_comment = (
+            continuing_paragraph and not direct_list_text and not content.startswith("<!--")
+        )
+        if comment_start is not None and not inline_comment:
+            paragraph_owner = None
+            closing_end = claude_comment_end(content, comment_start.end(), after_opener=True)
+            if closing_end is None:
+                comment_in_lazy_quote = quote_owner is not None and quote_owner != owner
+                comment_owner = quote_owner if comment_in_lazy_quote else owner
                 lines.append(ClaudeImportLine(source="", visible=""))
                 continue
-            tail_start = len(line) - len(content) + comment_end + 3
-            visible = " " * tail_start + line[tail_start:]
-            lines.append(ClaudeImportLine(source=visible, visible=visible))
+            lines.append(claude_literal_import_line(line, content_offset + closing_end))
             continue
-        active_fence = parse_markdown_fence_open(line, MARKDOWN_FENCE_CONTEXT)
-        if active_fence is not None:
+        block_end = claude_html_block_end(
+            content, paragraph_can_continue=continuing_paragraph and not direct_list_text
+        )
+        if block_end is not None:
+            if block_end.search(content) is None:
+                html_owner = owner
+                html_end = block_end
+            paragraph_owner = None
+            html_line, html_comment_open = claude_html_import_line(line, content_offset, False)
+            lines.append(html_line)
+            continue
+        following = row_number + 1
+        if (
+            not continuing_paragraph
+            and content.rstrip(" ").endswith("]:")
+            and following < len(physical_lines)
+        ):
+            next_line = line_body(physical_lines[following])
+            next_offset = claude_block_container_offset(next_line, owner)
+            if next_offset is not None and claude_definition_takes_fence(
+                content, next_line[next_offset:]
+            ):
+                definition_destination = following
+                paragraph_owner = None
+                lines.append(ClaudeImportLine(source="", visible=""))
+                continue
+        if direct_list_text and not continuing_paragraph and CLAUDE_INDENTED_CODE.match(content):
             lines.append(ClaudeImportLine(source="", visible=""))
             continue
-        lines.append(ClaudeImportLine(source=line, visible=normalized))
+        active_fence = parse_markdown_fence_open(content, MARKDOWN_FENCE_CONTEXT)
+        fence_is_paragraph_text = False
+        if active_fence is not None:
+            if continuation is not None and continuing_paragraph and not direct_list_text:
+                # Quote lexing removes the ending of its last physical row.
+                if owner:
+                    following = row_number + 1
+                    has_ending = following < len(physical_lines) and (
+                        claude_block_container_offset(line_body(physical_lines[following]), owner)
+                        is not None
+                    )
+                else:
+                    has_ending = len(physical_line) > len(line)
+                fence_is_paragraph_text = not has_ending
+            if not fence_is_paragraph_text:
+                fence_owner = owner
+                paragraph_owner = None
+                quote_owner = None
+                lines.append(ClaudeImportLine(source="", visible=""))
+                continue
+            active_fence = None
+        paragraph_owner = (
+            owner
+            if fence_is_paragraph_text
+            or claude_paragraph_text(content, paragraph_active=continuing_paragraph)
+            else None
+        )
+        lines.append(
+            ClaudeImportLine(
+                source=line,
+                visible=normalized,
+                fence_is_paragraph_text=fence_is_paragraph_text,
+                raw_list_text=direct_list_text,
+            )
+        )
     return classify_claude_paragraphs(lines)
 
 
@@ -1591,18 +1897,20 @@ def claude_paragraph_text(content: str, *, paragraph_active: bool = False) -> bo
     """Return whether content can continue an active Markdown paragraph."""
     if not content.strip(" \t"):
         return False
+    starts_list = starts_policy_list(content)
+    if paragraph_active and starts_list:
+        starts_list = CLAUDE_LIST_ITEM_PREFIX.match(content) is not None
     if (
         is_policy_heading(content)
         or is_policy_thematic_break(content)
-        or starts_policy_list(content)
+        or starts_list
         or parse_markdown_fence_open(content, MARKDOWN_FENCE_CONTEXT) is not None
-        or policy_html_block_end(content, paragraph_can_continue=paragraph_active) is not None
-        or POLICY_HTML_AMBIGUOUS_START.match(content) is not None
+        or claude_html_block_end(content, paragraph_can_continue=paragraph_active) is not None
         or re.fullmatch(r" {0,3}(?:=+|-+)[ \t]*", content) is not None
-        or re.match(r"^ {0,3}\[[^\]]+\]:", content) is not None
+        or (not paragraph_active and re.match(r"^ {0,3}\[[^\]]+\]:", content) is not None)
     ):
         return False
-    return paragraph_active or re.match(r"^(?: {4}| *\t)", content) is None
+    return paragraph_active or CLAUDE_INDENTED_CODE.match(content) is None
 
 
 ClaudeContainerStep = tuple[str, int]
@@ -1617,29 +1925,27 @@ class ClaudeContinuation:
 
 
 def claude_explicit_container(
-    source: str,
+    source: str, *, allow_tab: bool = False
 ) -> tuple[tuple[ClaudeContainerStep, ...], int, bool]:
     """Return the ordered visible container path, content offset, and overflow."""
     steps: list[ClaudeContainerStep] = []
     offset = 0
     while len(steps) < MAXIMUM_CLAUDE_CONTAINER_STEPS:
-        quote_depth, quote_offset = consume_blockquote_prefix(source[offset:])
+        quote_depth, quote_offset = consume_blockquote_prefix(source, start=offset)
         if quote_depth:
             steps.append(("quote", quote_depth))
             offset += quote_offset
             continue
-        list_match = LIST_MARKER_RE.match(source[offset:])
-        if list_match is not None and not is_policy_thematic_break(source[offset:]):
-            list_indent = list_match.start("rest")
+        item = claude_list_item(source, offset, allow_tab=allow_tab)
+        if item is not None and not is_policy_thematic_break(source, offset):
+            offset, list_indent = item
             steps.append(("list", list_indent))
-            offset += list_indent
             continue
         break
-    quote_depth, _quote_offset = consume_blockquote_prefix(source[offset:])
-    list_match = LIST_MARKER_RE.match(source[offset:])
+    quote_depth, _quote_offset = consume_blockquote_prefix(source, start=offset)
+    item = claude_list_item(source, offset, allow_tab=allow_tab)
     overflow = len(steps) == MAXIMUM_CLAUDE_CONTAINER_STEPS and (
-        quote_depth > 0
-        or (list_match is not None and not is_policy_thematic_break(source[offset:]))
+        quote_depth > 0 or (item is not None and not is_policy_thematic_break(source, offset))
     )
     return tuple(steps), offset, overflow
 
@@ -1653,32 +1959,36 @@ def claude_continuation_content_offset(
     offset = 0
     omitted_container_prefix = False
     omitted_list_indentation = False
+    explicit_quote = False
     for kind, amount in active_steps:
         if kind == "quote":
-            depth, consumed = consume_blockquote_prefix(source[offset:], max_depth=amount)
+            depth, consumed = consume_blockquote_prefix(source, max_depth=amount, start=offset)
             # A quote reached only after omitting its owning list indentation is
             # an ancestor quote that interrupts the old list-item paragraph.
             if consumed and omitted_list_indentation:
                 return None
             offset += consumed
+            explicit_quote = explicit_quote or (consumed > 0 and not omitted_list_indentation)
             omitted_container_prefix = omitted_container_prefix or depth < amount
             continue
-        remaining = source[offset:]
-        leading_spaces = len(remaining) - len(remaining.lstrip(" "))
-        if leading_spaces >= amount:
+        if source.startswith(" " * amount, offset):
             offset += amount
         else:
             omitted_container_prefix = True
             omitted_list_indentation = True
 
-    # Ordered markers whose start is not 1 cannot interrupt a paragraph at the
-    # deepest container that stayed open. They are still boundaries after an
-    # active list indentation was omitted, where they are sibling/ancestor
-    # items rather than paragraph text.
-    relative_list = LIST_MARKER_RE.match(source[offset:])
+    # An explicitly reached ancestor quote does not keep an unindented item open.
+    if explicit_quote and omitted_list_indentation:
+        return None
+
+    # A non-1 marker cannot start a list in a continuing ordinary paragraph.
+    # Inside an explicitly indented list leaf, a nested item is a boundary.
+    relative_list = CLAUDE_LIST_ITEM_PREFIX.match(source, offset)
     if relative_list is not None and not omitted_container_prefix:
         marker = relative_list.group("marker")
-        if marker[0].isdigit() and int(marker[:-1]) != 1:
+        if marker[0].isdigit() and marker[:-1] != "1":
+            if active_steps and active_steps[-1][0] == "list" and not omitted_list_indentation:
+                return None
             return ClaudeContinuation(offset, ordered_marker_is_text=True)
     # Any explicit marker left unconsumed starts a different block container.
     return ClaudeContinuation(offset) if offset >= explicit_prefix_end else None
@@ -1698,13 +2008,15 @@ def classify_claude_paragraphs(lines: list[ClaudeImportLine]) -> list[ClaudeImpo
     active_steps: tuple[ClaudeContainerStep, ...] = ()
     for line in lines:
         source = line.source
-        if not source.strip(" \t"):
+        if line.literal or not source.strip(" \t"):
             classified.append(line)
             active_paragraph_id = None
             active_steps = ()
             continue
 
-        explicit_steps, explicit_prefix_end, overflow = claude_explicit_container(source)
+        explicit_steps, explicit_prefix_end, overflow = claude_explicit_container(
+            source, allow_tab=active_paragraph_id is None
+        )
         continuation = None
         if active_paragraph_id is not None and not overflow:
             continuation = claude_continuation_content_offset(
@@ -1714,7 +2026,8 @@ def classify_claude_paragraphs(lines: list[ClaudeImportLine]) -> list[ClaudeImpo
         content_offset = continuation.content_offset if continuation else explicit_prefix_end
         content = source[content_offset:]
         can_continue = not overflow and (
-            (continuation is not None and continuation.ordered_marker_is_text)
+            (same_container and line.fence_is_paragraph_text)
+            or (continuation is not None and continuation.ordered_marker_is_text)
             or claude_paragraph_text(content, paragraph_active=same_container)
         )
         if same_container and can_continue:
@@ -1722,7 +2035,18 @@ def classify_claude_paragraphs(lines: list[ClaudeImportLine]) -> list[ClaudeImpo
         else:
             paragraph_id = next_paragraph_id
             next_paragraph_id += 1
-        classified.append(replace(line, paragraph_id=paragraph_id))
+        inherited_list = (
+            continuation is not None
+            and not continuation.ordered_marker_is_text
+            and bool(active_steps and active_steps[-1][0] == "list")
+        )
+        classified.append(
+            replace(
+                line,
+                paragraph_id=paragraph_id,
+                raw_list_text=can_continue and (line.raw_list_text or inherited_list),
+            )
+        )
 
         if same_container and can_continue:
             active_paragraph_id = paragraph_id
@@ -1735,8 +2059,36 @@ def classify_claude_paragraphs(lines: list[ClaudeImportLine]) -> list[ClaudeImpo
     return classified
 
 
-def mask_matched_claude_code_spans(lines: list[ClaudeImportLine]) -> list[str]:
-    """Blank spans matched within one paragraph; leave unmatched runs live."""
+def claude_inline_html_end(
+    text: str,
+    start: int,
+    html_ends: dict[int, int],
+    offsets: list[int],
+    lines: list[ClaudeImportLine],
+) -> int | None:
+    """Recognize a tag or autolink within one physical row or Markdown paragraph."""
+    end = html_ends.get(start)
+    if end is None:
+        autolink = CLAUDE_ANGLE_AUTOLINK.match(text, start)
+        return autolink.end() if autolink is not None else None
+    first_row = bisect_right(offsets, start) - 1
+    last_row = bisect_right(offsets, end - 1) - 1
+    paragraph = lines[first_row].paragraph_id
+    if first_row == last_row or (
+        paragraph is not None and paragraph == lines[last_row].paragraph_id
+    ):
+        return end
+    return None
+
+
+def mask_matched_claude_code_spans(
+    lines: list[ClaudeImportLine],
+    *,
+    include_html: bool = False,
+    opaque_spans: list[tuple[int, int]] | None = None,
+    raw_list_code_spans: list[tuple[int, int]] | None = None,
+) -> list[str]:
+    """Blank matched code and optional inline HTML while preserving physical rows."""
     span_ends: dict[tuple[int, int], tuple[int, int]] = {}
     next_runs: dict[tuple[int, int], tuple[int, int]] = {}
     for row in range(len(lines) - 1, -1, -1):
@@ -1762,12 +2114,33 @@ def mask_matched_claude_code_spans(lines: list[ClaudeImportLine]) -> list[str]:
         offsets[start_row] + start_column: offsets[end_row] + end_column
         for (start_row, start_column), (end_row, end_column) in span_ends.items()
     }
+    html_ends = markdown_html_token_ends(flat) if include_html and "<" in flat else {}
     masked = list(flat)
     position = 0
+    comment_end: int | None = None
     while position < len(flat):
+        if comment_end is not None and position >= comment_end:
+            comment_end = None
         if flat[position] == "\\" and position + 1 < len(flat):
             position += 2
             continue
+        if include_html and comment_end is None and flat[position] == "<":
+            html_end = claude_inline_html_end(flat, position, html_ends, offsets, lines)
+            if html_end is not None:
+                if opaque_spans is not None:
+                    opaque_spans.append((position, html_end))
+                if flat.startswith("<!--", position):
+                    # Keep the legacy reading of inline comment contents while
+                    # supplying a token boundary immediately after the closing delimiter.
+                    masked[html_end - 1] = " "
+                    comment_end = html_end
+                    position += 4
+                else:
+                    for index in range(position, html_end):
+                        if masked[index] != "\n":
+                            masked[index] = " "
+                    position = html_end
+                continue
         if flat[position] != "`":
             position += 1
             continue
@@ -1775,9 +2148,16 @@ def mask_matched_claude_code_spans(lines: list[ClaudeImportLine]) -> list[str]:
         while run_end < len(flat) and flat[run_end] == "`":
             run_end += 1
         span_end = absolute_ends.get(position)
-        if span_end is None:
+        if span_end is None or (comment_end is not None and span_end > comment_end):
             position = run_end
             continue
+        if opaque_spans is not None and comment_end is None:
+            opaque_spans.append((position, span_end))
+        if raw_list_code_spans is not None and comment_end is None:
+            first_row = bisect_right(offsets, position) - 1
+            last_row = bisect_right(offsets, span_end - 1) - 1
+            if lines[first_row].paragraph_id == lines[last_row].paragraph_id:
+                raw_list_code_spans.append((position, span_end))
         for index in range(position, span_end):
             if masked[index] != "\n":
                 masked[index] = " "
@@ -1785,20 +2165,1073 @@ def mask_matched_claude_code_spans(lines: list[ClaudeImportLine]) -> list[str]:
     return "".join(masked).split("\n")
 
 
-def active_claude_imports(path: str, text: str) -> tuple[ActiveClaudeImport, ...]:
-    """Return active Claude imports from one retained governed document."""
-    imports: list[ActiveClaudeImport] = []
-    lines = mask_matched_claude_code_spans(claude_import_lines(text))
-    for line_number, line in enumerate(lines, 1):
-        for match in CLAUDE_IMPORT_PATTERN.finditer(line):
-            imports.append(
-                ActiveClaudeImport(
-                    path=path,
-                    line=line_number,
-                    target=match.group("target"),
+@dataclass
+class ClaudeEmphasisOpener:
+    """An unconsumed delimiter run, ordered by its source position."""
+
+    start: int
+    end: int
+    bucket: tuple[str, bool, int]
+
+
+class ClaudeEmphasisScope:
+    """Match emphasis within one paragraph or direct link label."""
+
+    def __init__(self, start: int, end: int, resume: int) -> None:
+        self.start = start
+        self.end = end
+        self.resume = resume
+        self.openers: list[ClaudeEmphasisOpener] = []
+        self.buckets: dict[tuple[str, bool, int], list[ClaudeEmphasisOpener]] = {}
+
+    def discard_opener(self) -> None:
+        opening = self.openers.pop()
+        self.buckets[opening.bucket].pop()
+
+    def match_run(
+        self,
+        source: str,
+        start: int,
+        end: int,
+        visible: list[str],
+        pairs: dict[int, int] | None,
+        *,
+        loader_boundaries: bool,
+    ) -> None:
+        """Blank only delimiters consumed by matching opener and closer runs."""
+        marker = source[start]
+        before = source[start - 1] if start > self.start else " "
+        after = source[end] if end < self.end else " "
+        before_punctuation = category(before)[0] in "PS"
+        after_punctuation = category(after)[0] in "PS"
+        before_space = CLAUDE_IMPORT_SPACE.fullmatch(before) is not None
+        after_space = CLAUDE_IMPORT_SPACE.fullmatch(after) is not None
+        left = not after_space and (not after_punctuation or before_space or before_punctuation)
+        right = not before_space and (not before_punctuation or after_space or after_punctuation)
+        can_open = left and (marker == "*" or not right or before_punctuation)
+        can_close = right and (marker == "*" or not left or after_punctuation)
+        if loader_boundaries and ord(before) > 0xFFFF:
+            # The loader passes the text token's final UTF-16 unit to its opener
+            # check. A lone low surrogate is neither alphanumeric nor punctuation.
+            can_open = not (after_space or after_punctuation)
+        residue = (end - start) % 3
+        if can_close:
+            candidates = [
+                bucket
+                for key, bucket in self.buckets.items()
+                if key[0] == marker
+                and bucket
+                and not ((can_open or key[1]) and (residue + key[2]) == 3)
+            ]
+            while start < end and candidates:
+                opening = max(
+                    (bucket[-1] for bucket in candidates if bucket),
+                    key=lambda run: run.start,
+                    default=None,
                 )
+                if opening is None:
+                    break
+                # An unmatched opener inside a closed span cannot match outside it.
+                while self.openers[-1] is not opening:
+                    self.discard_opener()
+                width = min(2, opening.end - opening.start, end - start)
+                if pairs is not None:
+                    pairs[opening.end - width] = start + width
+                for offset in range(width):
+                    visible[opening.end - 1 - offset] = " "
+                    visible[start + offset] = " "
+                opening.end -= width
+                start += width
+                if opening.start == opening.end:
+                    self.discard_opener()
+        if can_open and start < end:
+            key = (marker, can_close, residue)
+            opening = ClaudeEmphasisOpener(start, end, key)
+            self.openers.append(opening)
+            self.buckets.setdefault(key, []).append(opening)
+
+
+def mask_claude_emphasis(
+    source: str,
+    visible: list[str],
+    opaque: dict[int, int],
+    links: dict[int, tuple[int, int, int]],
+    pairs: dict[int, int] | None = None,
+    *,
+    loader_boundaries: bool = False,
+) -> None:
+    """Preserve inline scope and exact offsets while blanking paired delimiters."""
+    scopes = [ClaudeEmphasisScope(0, len(source), len(source))]
+    position = 0
+    while scopes:
+        scope = scopes[-1]
+        if position >= scope.end:
+            position = scopes.pop().resume
+            continue
+        if position in opaque:
+            position = opaque[position]
+            continue
+        if position in links:
+            start, end, resume = links[position]
+            scopes.append(ClaudeEmphasisScope(start, end, resume))
+            position = start
+            continue
+        char = source[position]
+        if char == "\\" and position + 1 < scope.end and source[position + 1] in ASCII_PUNCTUATION:
+            position += 2
+            continue
+        if char not in "*_":
+            position += 1
+            continue
+        end = position + 1
+        while end < scope.end and source[end] == char:
+            end += 1
+        scope.match_run(source, position, end, visible, pairs, loader_boundaries=loader_boundaries)
+        position = end
+
+
+def claude_direct_link_spans(text: str, rows: list[str]) -> dict[int, tuple[int, int, int]]:
+    """Return the source offsets of direct inline labels and their enclosing tokens."""
+    starts: list[int] = []
+    offset = 0
+    for line in rows:
+        starts.append(offset)
+        offset += len(line) + 1
+    whitespace = [index for index, char in enumerate(text) if ord(char) <= 32 or ord(char) == 127]
+    whitespace.append(len(text))
+    links: dict[int, tuple[int, int, int]] = {}
+    for opening, end, target_start, _target_end in markdown_link_candidates(
+        text, starts, whitespace, definition_starts=set(), include_empty_inline=True
+    ):
+        marker = target_start - 1
+        if text[marker] == "<":
+            marker -= 1
+        while text[marker] in " \t\n":
+            marker -= 1
+        is_image = markdown_link_opening_is_image(text, opening)
+        links[opening - int(is_image)] = (opening + 1, marker - 1, end)
+    return links
+
+
+def claude_inline_visible_rows(
+    lines: list[ClaudeImportLine],
+    visible_rows: list[str],
+    opaque_spans: list[tuple[int, int]],
+) -> Iterator[str]:
+    """Keep direct labels and emphasis content at their original source positions."""
+    offset = 0
+    opaque_index = 0
+    for paragraph, rows in groupby(
+        zip(lines, visible_rows, strict=True), key=lambda row: row[0].paragraph_id
+    ):
+        paragraph_rows = list(rows)
+        visible = [line for _, line in paragraph_rows]
+        text = "\n".join(visible)
+        start = offset
+        offset += len(text) + 1
+        opaque: dict[int, int] = {}
+        while opaque_index < len(opaque_spans) and opaque_spans[opaque_index][0] < offset:
+            opening, end = opaque_spans[opaque_index]
+            opaque[opening - start] = end - start
+            opaque_index += 1
+        if paragraph is None or "@" not in text:
+            yield from visible
+            continue
+        links = claude_direct_link_spans(text, visible) if "](" in text else {}
+        source = "\n".join(row.visible for row, _ in paragraph_rows)
+        masked = list(text)
+        if "*" in text or "_" in text:
+            mask_claude_emphasis(source, masked, opaque, links)
+        for opening, (label_start, label_end, end) in links.items():
+            masked[opening:label_start] = " " * (label_start - opening)
+            for index in range(label_end, end):
+                if masked[index] != "\n":
+                    masked[index] = " "
+        yield from "".join(masked).split("\n")
+
+
+def claude_legacy_import_targets(visible: str, source: str) -> Iterator[tuple[int, str]]:
+    """Yield legacy target slices at ordinary and escaped-token boundaries."""
+    escaped_boundaries = {
+        escape.end()
+        for escape in CLAUDE_ESCAPED_PUNCTUATION.finditer(visible)
+        if visible.startswith("@", escape.end())
+    }
+    for run in CLAUDE_IMPORT_RUN.finditer(visible):
+        start, end = run.span()
+        if visible.startswith(">", end):
+            continue
+        at = visible.find("@", start, end - 1)
+        while at != -1:
+            if at in escaped_boundaries or (
+                at == start and (at == 0 or CLAUDE_IMPORT_SPACE.match(visible, at - 1) is not None)
+            ):
+                if CLAUDE_EXACT_COMMAND.match(source, at + 1) is None:
+                    yield at, source[at + 1 : end]
+                break
+            at = visible.find("@", at + 1, end - 1)
+
+
+def claude_legacy_list_targets(
+    row: ClaudeImportLine, start: int, code_spans: list[tuple[int, int]]
+) -> Iterator[tuple[int, str]]:
+    """Recover the raw list reading of code spans using the original coordinates."""
+    for match in CLAUDE_RAW_LIST_IMPORT.finditer(row.visible):
+        target_start = match.start("target")
+        at = target_start - 1
+        position = start + at
+        index = bisect_right(code_spans, (position, sys.maxsize)) - 1
+        if index < 0 or position >= code_spans[index][1]:
+            continue
+        if CLAUDE_EXACT_COMMAND.match(row.visible, target_start) is not None:
+            continue
+        target = match.group("target").partition("#")[0].replace("\\ ", " ")
+        # A closing delimiter retained in the raw target is not a file suffix.
+        if target and not target.endswith("`"):
+            yield at, target
+
+
+def legacy_claude_imports(path: str, text: str) -> tuple[ActiveClaudeImport, ...]:
+    """Return the corrected legacy findings with their exact source spellings."""
+    source_lines = markdown_lines(text)
+    if not source_lines:
+        return ()
+    source_rows = claude_import_lines(text)
+    opaque_spans: list[tuple[int, int]] = []
+    raw_list_code_spans: list[tuple[int, int]] = []
+    visible_rows = mask_matched_claude_code_spans(
+        source_rows,
+        include_html=True,
+        opaque_spans=opaque_spans,
+        raw_list_code_spans=raw_list_code_spans,
+    )
+    lines = claude_inline_visible_rows(source_rows, visible_rows, opaque_spans)
+    reports: list[ActiveClaudeImport] = []
+    offset = 0
+    for line_number, (row, visible, source) in enumerate(
+        zip(source_rows, lines, source_lines, strict=True), 1
+    ):
+        targets = list(claude_legacy_import_targets(visible, source))
+        if row.raw_list_text and raw_list_code_spans and "@" in row.visible:
+            targets.extend(claude_legacy_list_targets(row, offset, raw_list_code_spans))
+            targets.sort()
+        reports.extend(
+            ActiveClaudeImport(path=path, line=line_number, target=target) for _, target in targets
+        )
+        offset += len(row.visible) + 1
+    return tuple(reports)
+
+
+# The Claude loader port adapts Marked 15.0.6 block and inline rules.
+# This release is the tested equivalent reference for the selected GFM-disabled
+# loader behavior. The earlier comparison in issue #919 used Marked 15.0.3.
+# https://github.com/markedjs/marked/blob/v15.0.6/LICENSE.md
+
+# ## Marked
+#
+# Copyright (c) 2018+, MarkedJS (https://github.com/markedjs/)
+# Copyright (c) 2011-2018, Christopher Jeffrey (https://github.com/chjj/)
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in
+# all copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+# THE SOFTWARE.
+#
+# ## Markdown
+#
+# Copyright © 2004, John Gruber
+# http://daringfireball.net/
+# All rights reserved.
+#
+# Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
+#
+# * Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimer.
+# * Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
+# * Neither the name “Markdown” nor the names of its contributors may be used to endorse or promote products derived from this software without specific prior written permission.
+#
+# This software is provided by the copyright holders and contributors “as is” and any express or implied warranties, including, but not limited to, the implied warranties of merchantability and fitness for a particular purpose are disclaimed. In no event shall the copyright owner or contributors be liable for any direct, indirect, incidental, special, exemplary, or consequential damages (including, but not limited to, procurement of substitute goods or services; loss of use, data, or profits; or business interruption) however caused and on any theory of liability, whether in contract, strict liability, or tort (including negligence or otherwise) arising in any way out of the use of this software, even if advised of the possibility of such damage.
+
+MAXIMUM_CLAUDE_MARKDOWN_DEPTH = 64
+MAXIMUM_CLAUDE_MARKDOWN_WORK = 16 * MAXIMUM_INPUT_BYTES
+CLAUDE_LOADER_LIST_MARKER = re.compile(r"^ {0,3}(?:[-+*]|[0-9]{1,9}[.)])(?=[ \t]|$)")
+CLAUDE_LOADER_QUOTE = re.compile(r"^ {0,3}>[ \t]?")
+CLAUDE_LOADER_HEADING = re.compile(rf"^ {{0,3}}#{{1,6}}(?=[{CLAUDE_ECMASCRIPT_SPACE}]|$)")
+CLAUDE_LOADER_SETEXT = re.compile(r"^ {0,3}(?:=+|-+) *$")
+CLAUDE_LOADER_LIST_HTML = re.compile(r"<(?:[a-z].*>|!--)", re.IGNORECASE | re.ASCII)
+CLAUDE_LOADER_NONSPACE = re.compile(rf"[^{CLAUDE_ECMASCRIPT_SPACE}]")
+CLAUDE_LOADER_ANGLE_AUTOLINK = re.compile(
+    rf"<(?:[A-Za-z][A-Za-z0-9+.-]{{1,31}}:[^{CLAUDE_ECMASCRIPT_SPACE}<>\x00-\x1f]*"
+    rf"|[A-Za-z0-9.!#$%&'*+/=?_\x60{{|}}~-]+@{CLAUDE_AUTOLINK_DOMAIN}"
+    rf"(?:\.{CLAUDE_AUTOLINK_DOMAIN})+(?![-_]))>"
+)
+CLAUDE_LOADER_TRIM_SPACE = (
+    "\t\n\v\f\r \u00a0\u1680"
+    + "".join(map(chr, range(0x2000, 0x200B)))
+    + "\u2028\u2029\u202f\u205f\u3000\ufeff"
+)
+CLAUDE_LOADER_COMMENT_CLOSE = re.compile(r"-->")
+CLAUDE_LOADER_TARGET_START = re.compile(r"(?:[A-Za-z0-9._/-]|~/)")
+CLAUDE_LOADER_RAW_TARGET = re.compile(rf"(?:[^{CLAUDE_ECMASCRIPT_SPACE}\\]|\\ )+")
+CLAUDE_REFERENCE_SPACE = re.compile(rf"[{CLAUDE_ECMASCRIPT_SPACE}]+")
+CLAUDE_REFERENCE_LABEL = re.compile(r"(?:\\[^\n\u2028\u2029]|[^\[\]\\])+")
+
+
+class ClaudeMarkdownLimit(ValueError):
+    """The bounded Claude Markdown parser exhausted its depth or work allowance."""
+
+
+@dataclass
+class ClaudeMarkdownBudget:
+    """Share the parser's work allowance across block and inline traversal."""
+
+    remaining: int = MAXIMUM_CLAUDE_MARKDOWN_WORK
+
+    def charge(self, units: int) -> None:
+        """Fail before spending more than the available work."""
+        if units > self.remaining:
+            raise ClaudeMarkdownLimit("Claude Markdown work limit exceeded.")
+        self.remaining -= units
+
+    def enter(self, depth: int) -> None:
+        """Check the shared nesting limit before descending."""
+        if depth > MAXIMUM_CLAUDE_MARKDOWN_DEPTH:
+            raise ClaudeMarkdownLimit("Claude Markdown recursion limit exceeded.")
+        self.charge(1)
+
+
+def claude_markdown_units(text: str) -> int:
+    """Measure source in the UTF-16 code units used by the pinned lexer."""
+    if text.isascii():
+        return len(text)
+    return len(text.encode("utf-16-le", errors="surrogatepass")) // 2
+
+
+@dataclass(frozen=True)
+class ClaudeMarkdownRow:
+    """A lexer row with its origin and normalized line-ending state."""
+
+    text: str
+    line: int
+    terminated: bool
+
+    def with_text(self, text: str) -> ClaudeMarkdownRow:
+        """Replace a container prefix without changing where the source came from."""
+        return ClaudeMarkdownRow(text, self.line, self.terminated)
+
+
+@dataclass(frozen=True)
+class ClaudeMarkdownBlock:
+    """A block leaf relevant to the Claude loader's import traversal."""
+
+    kind: Literal["inline", "paragraph", "item", "html", "code"]
+    rows: tuple[ClaudeMarkdownRow, ...]
+    depth: int
+
+
+def claude_markdown_rows(source: str, budget: ClaudeMarkdownBudget) -> list[ClaudeMarkdownRow]:
+    """Give Marked its normalized rows while counting only original LF boundaries."""
+    budget.charge(claude_markdown_units(source))
+    rows: list[ClaudeMarkdownRow] = []
+    line = 1
+    for raw in markdown_lines(source, keepends=True):
+        body = line_body(raw)
+        rows.append(ClaudeMarkdownRow(body, line, len(body) != len(raw)))
+        line += int(raw.endswith("\n"))
+    return rows
+
+
+def claude_loader_fence(text: str) -> MarkdownFence | None:
+    """Read a fence from container-stripped Marked source."""
+    opening = support.parse_fence_open_from_content(text, allow_arbitrary_indent=False)
+    if opening is None:
+        return None
+    character, length, info = opening
+    return MarkdownFence(
+        character=character,
+        length=length,
+        info=info,
+        quote_depth=0,
+        list_content_indent=None,
+        allow_arbitrary_indent=False,
+    )
+
+
+def claude_loader_interrupts(row: ClaudeMarkdownRow) -> bool:
+    """Decide which Marked block starts cut an existing root paragraph."""
+    text = row.text
+    return (
+        not text.strip(" \t")
+        or CLAUDE_LOADER_HEADING.match(text) is not None
+        or is_policy_thematic_break(text)
+        or CLAUDE_LOADER_QUOTE.match(text) is not None
+        or re.match(r"^ {0,3}(?:[-+*]|1[.)]) ", text) is not None
+        or (row.terminated and claude_loader_fence(text) is not None)
+        or text.startswith("<!--")
+        or claude_html_block_end(text, paragraph_can_continue=True) is not None
+    )
+
+
+def claude_loader_list_break(text: str, margin: int) -> bool:
+    """Match list-specific sibling and interrupting blocks before lazy continuation."""
+    indent = len(text) - len(text.lstrip(" "))
+    return indent <= margin and (
+        text.startswith(("```", "~~~", "#"), indent)
+        or CLAUDE_LOADER_LIST_HTML.match(text, indent) is not None
+        or CLAUDE_LOADER_LIST_MARKER.match(text) is not None
+        or is_policy_thematic_break(text)
+    )
+
+
+def claude_loader_html_end(text: str, budget: ClaudeMarkdownBudget) -> re.Pattern[str] | None:
+    """Recognize complete generic tags using the indexed inline token reader."""
+    stripped = text.lstrip(" ")
+    offset = len(text) - len(stripped)
+    if offset > 3 or not stripped.startswith("<"):
+        return None
+    if stripped.startswith("<!--"):
+        return CLAUDE_LOADER_COMMENT_CLOSE
+    known = claude_html_block_end(text, paragraph_can_continue=True)
+    if known is not None:
+        return known
+    # Fresh blocks also admit declarations and case-insensitive block tag names.
+    if (
+        CLAUDE_META_BLOCK_START.match(text)
+        or POLICY_HTML_BLOCK_START.match(text)
+        or POLICY_HTML_LITERAL_START.match(text)
+        or stripped.startswith(("<?", "<![CDATA["))
+        or re.match(r"<![a-z]", stripped, re.IGNORECASE | re.ASCII)
+    ):
+        return claude_html_block_end(text, paragraph_can_continue=False)
+    if re.match(r"</?[a-z]", stripped, re.IGNORECASE | re.ASCII):
+        units = claude_markdown_units(text)
+        budget.charge(units * max(1, units.bit_length()))
+        terminal = markdown_html_token_ends(text).get(offset)
+        if terminal is not None and not text[terminal:].strip(" \t"):
+            return POLICY_HTML_BLANK_END
+    return None
+
+
+def claude_reference_key(label: str) -> str:
+    """Normalize references using Marked's JavaScript whitespace and lowercase rules."""
+    return CLAUDE_REFERENCE_SPACE.sub(" ", label.lower())
+
+
+def claude_reference_end(
+    source: str,
+    opening: int,
+    closing: int,
+    closes: dict[int, int],
+    references: set[str],
+    budget: ClaudeMarkdownBudget,
+) -> int | None:
+    """Resolve a full, collapsed, or shortcut reference with the loader's label rules."""
+    following = closing + 1
+    label_start, label_end = opening + 1, closing
+    component_end = following
+    if source.startswith("[]", following):
+        component_end += 2
+    elif (reference_end := closes.get(following)) is not None:
+        budget.charge(reference_end - following)
+        if CLAUDE_REFERENCE_LABEL.fullmatch(source, following + 1, reference_end):
+            label_start, label_end = following + 1, reference_end
+            component_end = reference_end + 1
+    budget.charge(1 + label_end - label_start)
+    if CLAUDE_REFERENCE_LABEL.fullmatch(source, label_start, label_end) is None:
+        return None
+    return (
+        component_end if claude_reference_key(source[label_start:label_end]) in references else None
+    )
+
+
+class ClaudeMarkdownBlocks:
+    """Port the block decisions used by Marked 15.0.6 in the GFM-off loader."""
+
+    def __init__(self, budget: ClaudeMarkdownBudget) -> None:
+        self.budget = budget
+        self.references: set[str] = set()
+
+    def scan(
+        self, rows: list[ClaudeMarkdownRow], *, depth: int = 0, item: bool = False
+    ) -> list[ClaudeMarkdownBlock]:
+        """Consume rows in block precedence order with a shared work allowance."""
+        self.budget.enter(depth)
+        blocks: list[ClaudeMarkdownBlock] = []
+        start = 0
+        while start < len(rows):
+            row = rows[start]
+            text = row.text
+            self.budget.charge(1 + claude_markdown_units(text))
+            end = start + 1
+            if not text.strip(" \t"):
+                start = end
+                continue
+            fence = claude_loader_fence(text)
+            heading = CLAUDE_LOADER_HEADING.match(text)
+            quote = CLAUDE_LOADER_QUOTE.match(text)
+            marker = CLAUDE_LOADER_LIST_MARKER.match(text)
+            if CLAUDE_INDENTED_CODE.match(text) is not None:
+                end = self.indented_code_end(rows, end)
+                blocks.append(ClaudeMarkdownBlock("code", (), depth))
+            elif fence is not None:
+                end = self.fence_end(rows, end, fence)
+                blocks.append(ClaudeMarkdownBlock("code", (), depth))
+            elif heading is not None:
+                label = text[heading.end() :].rstrip(CLAUDE_LOADER_TRIM_SPACE)
+                without_hashes = label.rstrip("#")
+                if without_hashes.endswith(" "):
+                    label = without_hashes.rstrip(" ")
+                blocks.append(ClaudeMarkdownBlock("inline", (row.with_text(label),), depth))
+            elif is_policy_thematic_break(text):
+                pass
+            elif quote is not None:
+                end, leaves = self.quote(rows, start, depth + 1)
+                blocks.extend(leaves)
+            elif marker is not None and len(text) != marker.end() + 1:
+                end, leaves = self.item(rows, start, marker.end(), depth + 1)
+                blocks.extend(leaves)
+            elif (html_end := claude_loader_html_end(text, self.budget)) is not None:
+                end = self.html_end(rows, start, html_end)
+                blocks.append(ClaudeMarkdownBlock("html", tuple(rows[start:end]), depth))
+            elif (reference_end := self.definition_end(rows, start)) is not None:
+                end = reference_end
+            else:
+                end, leaf = self.prose(rows, start, item=item, depth=depth)
+                blocks.append(leaf)
+            start = end
+        return blocks
+
+    def indented_code_end(self, rows: list[ClaudeMarkdownRow], start: int) -> int:
+        """Advance over an indented-code block and its separating blank lines."""
+        for index in range(start, len(rows)):
+            text = rows[index].text
+            self.budget.charge(1 + claude_markdown_units(text))
+            if text.strip(" \t") and CLAUDE_INDENTED_CODE.match(text) is None:
+                return index
+        return len(rows)
+
+    def fence_end(self, rows: list[ClaudeMarkdownRow], start: int, fence: MarkdownFence) -> int:
+        """Advance over the fence and any literal contents."""
+        for index in range(start, len(rows)):
+            text = rows[index].text
+            self.budget.charge(1 + claude_markdown_units(text))
+            if claude_fence_closes(text, fence):
+                return index + 1
+        return len(rows)
+
+    def html_end(self, rows: list[ClaudeMarkdownRow], start: int, closing: re.Pattern[str]) -> int:
+        """Keep original HTML rows for the separate loader comment traversal."""
+        for index in range(start, len(rows)):
+            text = rows[index].text
+            self.budget.charge(1 + claude_markdown_units(text))
+            if index == start and closing is CLAUDE_LOADER_COMMENT_CLOSE:
+                opening = text.lstrip(" ")
+                if opening.startswith(("<!-->", "<!--->")):
+                    return index + 1
+            if closing.search(text) is not None:
+                return index + 1
+        return len(rows)
+
+    def definition_end(self, rows: list[ClaudeMarkdownRow], start: int) -> int | None:
+        """Register a standalone reference declaration and return its next row."""
+        text = rows[start].text
+        column = len(text) - len(text.lstrip(" "))
+        if column > 3 or not text.startswith("[", column):
+            return None
+        label_end = self.definition_label(rows, start, column + 1)
+        if label_end is None:
+            return None
+        label, row, column = label_end
+        text = rows[row].text
+        while column < len(text) and text[column] == " ":
+            column += 1
+        if column == len(text) and row + 1 < len(rows):
+            row += 1
+            text = rows[row].text
+            self.budget.charge(1 + claude_markdown_units(text))
+            column = len(text) - len(text.lstrip(" \t"))
+        if column == len(text) or CLAUDE_IMPORT_SPACE.match(text, column):
+            return None
+        if text[column] == "<":
+            destination_end = text.find(">", column + 1) + 1
+            if not destination_end:
+                return None
+        else:
+            whitespace = CLAUDE_IMPORT_SPACE.search(text, column)
+            destination_end = whitespace.start() if whitespace else len(text)
+        end = self.definition_suffix(rows, row, destination_end)
+        if end is None:
+            return None
+        self.references.add(label)
+        return end
+
+    def definition_label(
+        self, rows: list[ClaudeMarkdownRow], start: int, column: int
+    ) -> tuple[str, int, int] | None:
+        """Find a declaration's closing bracket across its original mapped rows."""
+        pieces: list[str] = []
+        for row in range(start, len(rows)):
+            text = rows[row].text
+            self.budget.charge(1 + claude_markdown_units(text))
+            cursor = column
+            while cursor < len(text):
+                char = text[cursor]
+                if char == "[":
+                    return None
+                if char == "]":
+                    if not text.startswith(":", cursor + 1):
+                        return None
+                    pieces.append(text[column:cursor])
+                    raw = "\n".join(pieces)
+                    if CLAUDE_LOADER_NONSPACE.search(raw) is None:
+                        return None
+                    return claude_reference_key(raw), row, cursor + 2
+                if char == "\\":
+                    cursor += 1
+                    if cursor == len(text) or text[cursor] in "\u2028\u2029":
+                        return None
+                cursor += 1
+            pieces.append(text[column:])
+            column = 0
+        return None
+
+    def definition_suffix(self, rows: list[ClaudeMarkdownRow], row: int, column: int) -> int | None:
+        """Consume an optional title without hiding an invalid following row."""
+        text = rows[row].text
+        stripped = text[column:].lstrip(" ")
+        if stripped:
+            if len(stripped) == len(text) - column:
+                return None
+            return self.definition_title(rows, row, len(text) - len(stripped))
+        if row + 1 < len(rows):
+            next_text = rows[row + 1].text
+            self.budget.charge(1 + claude_markdown_units(next_text))
+            position = len(next_text) - len(next_text.lstrip(" \t"))
+            end = self.definition_title(rows, row + 1, position)
+            if end is not None:
+                return end
+        return row + 1
+
+    def definition_title(
+        self, rows: list[ClaudeMarkdownRow], start: int, position: int
+    ) -> int | None:
+        """Consume a quoted or parenthesized reference title across LF boundaries."""
+        opening = rows[start].text[position : position + 1]
+        if opening not in ('"', "'", "("):
+            return None
+        closing = ")" if opening == "(" else opening
+        position += 1
+        for row in range(start, len(rows)):
+            text = rows[row].text
+            self.budget.charge(1 + claude_markdown_units(text))
+            while position < len(text):
+                char = text[position]
+                if opening == "(" and char == "(":
+                    return None
+                if char == closing:
+                    return row + 1 if not text[position + 1 :].strip(" ") else None
+                if opening != "(" and char == "\\" and text.startswith(closing, position + 1):
+                    position += 1
+                position += 1
+            position = 0
+        return None
+
+    def quote(
+        self, rows: list[ClaudeMarkdownRow], start: int, depth: int
+    ) -> tuple[int, list[ClaudeMarkdownBlock]]:
+        """Scan a quoted chunk as top-level prose, with source origins retained."""
+        content: list[ClaudeMarkdownRow] = []
+        leaves: list[ClaudeMarkdownBlock] = []
+        end = start
+        explicit = False
+        while end < len(rows):
+            row = rows[end]
+            self.budget.charge(1 + claude_markdown_units(row.text))
+            prefix = CLAUDE_LOADER_QUOTE.match(row.text)
+            if prefix is None and claude_loader_interrupts(row):
+                break
+            if prefix is None:
+                if explicit:
+                    self.append_quote_chunk(leaves, content, depth)
+                    if (leaves and leaves[-1].kind == "code") or not content[-1].text.strip(" \t"):
+                        return end, leaves
+                    content = []
+                    explicit = False
+                if CLAUDE_LOADER_SETEXT.match(row.text):
+                    row = row.with_text("    " + row.text.lstrip(" "))
+                content.append(row)
+            else:
+                content.append(row.with_text(row.text[prefix.end() :]))
+                explicit = True
+            end += 1
+        self.append_quote_chunk(leaves, content, depth)
+        return end, leaves
+
+    def append_quote_chunk(
+        self, leaves: list[ClaudeMarkdownBlock], content: list[ClaudeMarkdownRow], depth: int
+    ) -> None:
+        """Parse an explicit/lazy quote chunk and merge adjacent paragraph tokens."""
+        if content:
+            content[-1] = replace(content[-1], terminated=False)
+        parsed = self.scan(content, depth=depth)
+        if (
+            leaves
+            and parsed
+            and leaves[-1].kind == parsed[0].kind == "paragraph"
+            and leaves[-1].depth == parsed[0].depth == depth
+        ):
+            before, after = leaves[-1].rows, parsed[0].rows
+            self.budget.charge(len(before) + len(after))
+            leaves[-1] = ClaudeMarkdownBlock("paragraph", before + after, depth)
+            leaves.extend(parsed[1:])
+        else:
+            leaves.extend(parsed)
+
+    def item(
+        self, rows: list[ClaudeMarkdownRow], start: int, marker_end: int, depth: int
+    ) -> tuple[int, list[ClaudeMarkdownBlock]]:
+        """Re-align a list item's first row and admit subsequent explicit or lazy rows."""
+        first = rows[start]
+        suffix = first.text[marker_end:]
+        spaces = len(suffix) - len(suffix.lstrip(" "))
+        tabs = len(suffix) - len(suffix.lstrip("\t"))
+        first_content = " " * (3 * tabs) + suffix[tabs:]
+        blank = CLAUDE_LOADER_NONSPACE.search(first_content) is None
+        indent = 1 if blank or spaces > 4 else spaces
+        margin = marker_end + indent
+        previous = first_content[indent:] if not blank else ""
+        content = [first.with_text(previous)]
+        end = start + 1
+        while end < len(rows):
+            row = rows[end]
+            text = row.text
+            self.budget.charge(1 + 4 * claude_markdown_units(text))
+            if claude_loader_list_break(text, min(3, margin - 1)):
+                break
+            empty = CLAUDE_LOADER_NONSPACE.search(text) is None
+            expanded = text.replace("\t", "    ")
+            if expanded.startswith(" " * margin) or empty:
+                content.append(row.with_text(expanded[margin:]))
+            elif (
+                blank
+                or CLAUDE_INDENTED_CODE.match(previous.replace("\t", "    ")) is not None
+                or claude_loader_list_break(previous, min(3, margin - 1))
+            ):
+                break
+            else:
+                content.append(row)
+            previous = expanded[margin:]
+            if empty:
+                if blank and end == start + 1:
+                    end += 1
+                    break
+                blank = True
+            end += 1
+        while content and CLAUDE_LOADER_NONSPACE.search(content[-1].text) is None:
+            content.pop()
+        if content:
+            tail = content[-1]
+            content[-1] = ClaudeMarkdownRow(
+                tail.text.rstrip(CLAUDE_LOADER_TRIM_SPACE), tail.line, False
             )
-    return tuple(imports)
+        return end, self.scan(content, depth=depth, item=True)
+
+    def prose(
+        self, rows: list[ClaudeMarkdownRow], start: int, *, item: bool, depth: int
+    ) -> tuple[int, ClaudeMarkdownBlock]:
+        """Collect paragraph text or the distinct raw text token inside an item."""
+        end = start + 1
+        while end < len(rows):
+            row = rows[end]
+            self.budget.charge(1 + claude_markdown_units(row.text))
+            if CLAUDE_LOADER_SETEXT.match(row.text):
+                return end + 1, ClaudeMarkdownBlock("inline", tuple(rows[start:end]), depth)
+            if claude_loader_interrupts(row):
+                break
+            if item and (
+                claude_loader_fence(row.text) is not None
+                or CLAUDE_LOADER_LIST_MARKER.match(row.text) is not None
+                or claude_loader_html_end(row.text, self.budget) is not None
+            ):
+                break
+            end += 1
+        return end, ClaudeMarkdownBlock(
+            "item" if item else "paragraph", tuple(rows[start:end]), depth
+        )
+
+
+def claude_loader_blocks(
+    loaded_text: str, budget: ClaudeMarkdownBudget
+) -> tuple[list[ClaudeMarkdownBlock], set[str]]:
+    """Return the bounded Marked block leaves from loader-preprocessed source."""
+    parser = ClaudeMarkdownBlocks(budget)
+    leaves = parser.scan(claude_markdown_rows(loaded_text, budget))
+    return leaves, parser.references
+
+
+def claude_loader_text_candidates(
+    source: str, offsets: list[int], rows: tuple[ClaudeMarkdownRow, ...], start: int, end: int
+) -> Iterator[tuple[int, str]]:
+    """Read raw target spellings from one contiguous token text span."""
+    # The regex's start anchor is relative to a string, not to its search start.
+    if 0 < start < end and source[start] == "@":
+        initial = CLAUDE_LOADER_RAW_TARGET.match(source, start + 1, end)
+        if initial is not None:
+            row = rows[bisect_right(offsets, start) - 1]
+            yield row.line, initial.group()
+    for match in CLAUDE_RAW_LIST_IMPORT.finditer(source, start, end):
+        offset = match.start("target") - 1
+        row = rows[bisect_right(offsets, offset) - 1]
+        yield row.line, match.group("target")
+
+
+def claude_inline_candidates(
+    source: str,
+    offsets: list[int],
+    rows: tuple[ClaudeMarkdownRow, ...],
+    references: set[str],
+    budget: ClaudeMarkdownBudget,
+    depth: int,
+) -> Iterator[tuple[int, str]]:
+    """Read token text while skipping code, escapes, HTML tags and image labels."""
+    units = claude_markdown_units(source)
+    budget.charge(units * max(1, units.bit_length()))
+    code_ends = markdown_code_span_ends(source)
+    html_ends = markdown_html_token_ends(source, loader_inline=True) if "<" in source else {}
+    link_openings = source.count("](")
+    if link_openings:
+        # Malformed destinations can re-examine a suffix from multiple labels.
+        budget.charge(units * link_openings)
+        links = claude_direct_link_spans(source, [row.text for row in rows])
+    else:
+        links = {}
+    if references and "[" in source:
+        bracket_pairs, _ = markdown_delimiter_pairs(source)
+        closes = dict(bracket_pairs)
+        for opening, closing in bracket_pairs:
+            image = markdown_link_opening_is_image(source, opening)
+            token_start = opening - int(image)
+            if token_start not in links:
+                reference_end = claude_reference_end(
+                    source, opening, closing, closes, references, budget
+                )
+                if reference_end is not None:
+                    links[token_start] = (opening + 1, closing, reference_end)
+    opaque: dict[int, int] = {}
+    for pos, char in enumerate(source):
+        if char == "`" and pos in code_ends:
+            opaque[pos] = code_ends[pos]
+        elif char == "<":
+            if pos in html_ends:
+                opaque[pos] = html_ends[pos]
+            elif (autolink := CLAUDE_LOADER_ANGLE_AUTOLINK.match(source, pos)) is not None:
+                opaque[pos] = autolink.end()
+        elif (
+            char == "\\"
+            and source[pos + 1 : pos + 2] in ASCII_PUNCTUATION
+            and pos + 1 < len(source)
+        ):
+            opaque[pos] = pos + 2
+    visible = list(source)
+    emphasis_pairs: dict[int, int] = {}
+    if "*" in source or "_" in source:
+        mask_claude_emphasis(source, visible, opaque, links, emphasis_pairs, loader_boundaries=True)
+    scopes = [(len(source), len(source))]
+    emphasis: list[int] = []
+    pos = start = 0
+    while scopes:
+        while emphasis and pos >= emphasis[-1]:
+            emphasis.pop()
+        end, resume = scopes[-1]
+        if pos >= end:
+            yield from claude_loader_text_candidates(source, offsets, rows, start, end)
+            scopes.pop()
+            pos = start = resume
+            continue
+        token_end = opaque.get(pos)
+        label = links.get(pos)
+        if token_end is not None and token_end <= end:
+            yield from claude_loader_text_candidates(source, offsets, rows, start, pos)
+            pos = start = token_end
+        elif label is not None and label[2] <= end:
+            yield from claude_loader_text_candidates(source, offsets, rows, start, pos)
+            if source[pos] == "!":
+                pos = start = label[2]
+            else:
+                budget.enter(depth + len(scopes) + len(emphasis))
+                scopes.append((label[1], label[2]))
+                pos = start = label[0]
+        elif visible[pos] != source[pos]:
+            yield from claude_loader_text_candidates(source, offsets, rows, start, pos)
+            if (emphasis_end := emphasis_pairs.get(pos)) is not None:
+                emphasis.append(emphasis_end)
+                budget.enter(depth + len(scopes) - 1 + len(emphasis))
+            pos += 1
+            start = pos
+        else:
+            pos += 1
+
+
+def claude_html_candidates(
+    source: str,
+    offsets: list[int],
+    rows: tuple[ClaudeMarkdownRow, ...],
+    budget: ClaudeMarkdownBudget,
+) -> Iterator[tuple[int, str]]:
+    """Remove complete comments from a reached raw comment block before reading text."""
+    if not source.lstrip(CLAUDE_LOADER_TRIM_SPACE).startswith("<!--") or "-->" not in source:
+        return
+    pieces: list[str] = []
+    source_starts: list[int] = []
+    visible_starts: list[int] = []
+    start = visible_size = 0
+    while start < len(source):
+        opening = source.find("<!--", start)
+        closing = source.find("-->", opening + 4) if opening != -1 else -1
+        end = opening if closing != -1 else len(source)
+        if end > start:
+            pieces.append(source[start:end])
+            source_starts.append(start)
+            visible_starts.append(visible_size)
+            visible_size += end - start
+        start = closing + 3 if closing != -1 else len(source)
+    budget.charge(visible_size * max(1, len(visible_starts).bit_length()))
+    for match in CLAUDE_RAW_LIST_IMPORT.finditer("".join(pieces)):
+        offset = match.start("target") - 1
+        part = bisect_right(visible_starts, offset) - 1
+        origin = source_starts[part] + offset - visible_starts[part]
+        yield rows[bisect_right(offsets, origin) - 1].line, match.group("target")
+
+
+def claude_port_candidates(
+    loaded_text: str, budget: ClaudeMarkdownBudget
+) -> Iterator[tuple[int, str]]:
+    """Follow Marked block and inline token traversal before repository target filtering."""
+    blocks, references = claude_loader_blocks(loaded_text, budget)
+    for block in blocks:
+        if block.kind == "code":
+            continue
+        rows = block.rows
+        units = sum(1 + claude_markdown_units(row.text) for row in rows)
+        budget.charge(units)
+        source = "\n".join(row.text for row in rows)
+        if "@" not in source:
+            continue
+        offsets: list[int] = []
+        offset = 0
+        for row in rows:
+            offsets.append(offset)
+            offset += len(row.text) + 1
+        if block.kind == "html":
+            yield from claude_html_candidates(source, offsets, rows, budget)
+            continue
+        if block.kind == "item":
+            yield from claude_loader_text_candidates(source, offsets, rows, 0, len(source))
+        yield from claude_inline_candidates(source, offsets, rows, references, budget, block.depth)
+
+
+def claude_port_target(raw: str) -> str | None:
+    """Apply local exact-command rules and the loader's target spelling rules."""
+    if raw in {"claude", "codex"}:
+        return None
+    target = raw.partition("#")[0].replace("\\ ", " ")
+    if (
+        not target
+        or target == "/"
+        or target.endswith("`")
+        or CLAUDE_LOADER_TARGET_START.match(target) is None
+    ):
+        return None
+    return target
+
+
+def claude_port_imports(
+    text: str,
+    budget: ClaudeMarkdownBudget | None = None,
+    *,
+    prepared: support.ClaudeImportSource | None = None,
+) -> tuple[tuple[int, str], ...]:
+    """Read ordered isolated port findings and propagate the named limit error."""
+    allowance = budget if budget is not None else ClaudeMarkdownBudget()
+    source = prepared if prepared is not None else support.prepare_claude_import_source(text)
+    return tuple(
+        dict.fromkeys(
+            (line, target)
+            for line, raw in claude_port_candidates(source.text, allowance)
+            if (target := claude_port_target(raw)) is not None
+        )
+    )
+
+
+def claude_port_imports_or_fallback(
+    text: str,
+    *,
+    prepared: support.ClaudeImportSource | None = None,
+    on_limit: Callable[[str], None] | None = None,
+) -> tuple[tuple[int, str], ...]:
+    """Scan physical lines and report the limit reason when the lexer cannot finish."""
+    try:
+        return claude_port_imports(text, prepared=prepared)
+    except ClaudeMarkdownLimit as limit:
+        logging.getLogger(__name__).debug("%s Using the conservative line scan.", limit)
+        if on_limit is not None:
+            on_limit(str(limit))
+        return tuple(
+            dict.fromkeys(
+                (line, target)
+                for line, row in enumerate(text.split("\n"), 1)
+                for match in CLAUDE_RAW_LIST_IMPORT.finditer(row)
+                if (target := claude_port_target(match.group("target"))) is not None
+            )
+        )
+
+
+def active_claude_imports(
+    path: str, text: str, *, on_limit: Callable[[str], None] | None = None
+) -> tuple[ActiveClaudeImport, ...]:
+    """Keep legacy findings and add loader findings to previously unreported rows."""
+    if "@" not in text:
+        return ()
+    legacy = legacy_claude_imports(path, text)
+    return combine_claude_imports(
+        path, text, legacy, loaded=claude_port_imports_or_fallback(text, on_limit=on_limit)
+    )
+
+
+def combine_claude_imports(
+    path: str,
+    text: str,
+    legacy: tuple[ActiveClaudeImport, ...],
+    *,
+    loaded: tuple[tuple[int, str], ...],
+) -> tuple[ActiveClaudeImport, ...]:
+    """Combine independently reached import scans by their original physical rows."""
+    # Both readings report physical LF coordinates while legacy target
+    # spellings continue to take precedence.
+    if legacy and re.search(r"\r(?!\n)", text):
+        coordinates = claude_markdown_rows(text, ClaudeMarkdownBudget())
+        legacy = tuple(
+            replace(finding, line=coordinates[finding.line - 1].line) for finding in legacy
+        )
+    legacy_lines = {finding.line for finding in legacy}
+    added = (
+        ActiveClaudeImport(path, line, target)
+        for line, target in loaded
+        if line not in legacy_lines
+    )
+    return tuple(sorted([*legacy, *added], key=lambda finding: finding.line))
 
 
 def sanitized_git_environment() -> dict[str, str]:
@@ -2356,7 +3789,7 @@ def section_failures(
 MARKDOWN_LINK_LIST_MARKER = re.compile(r"(?:[-+*]|[0-9]{1,9}[.)])(?= |$)")
 
 
-def markdown_html_token_ends(text: str) -> dict[int, int]:
+def markdown_html_token_ends(text: str, *, loader_inline: bool = False) -> dict[int, int]:
     """Index raw HTML tokens without reparsing shared malformed tag suffixes.
 
     This lexical index does not remove source. The inline scanner consults it
@@ -2367,9 +3800,10 @@ def markdown_html_token_ends(text: str) -> dict[int, int]:
         for token in ('"', "'", ">", "-->", "?>", "]]>")
     }
     tails: dict[int, int] = {}
-    space = re.compile(r"[ \t\n\f\r]+")
+    spaces = CLAUDE_ECMASCRIPT_SPACE if loader_inline else r" \t\n\f\r"
+    space = re.compile(rf"[{spaces}]+")
     attribute = re.compile(r"[A-Za-z_:][A-Za-z0-9_.:-]*")
-    unquoted = re.compile(r"[^ \t\n\f\r\"'=<>`]+")
+    unquoted = re.compile(rf"[^{spaces}\"'=<>`]+")
 
     def following(token: str, start: int) -> int:
         """Find a terminator using its once-built ordered index."""
@@ -2423,6 +3857,9 @@ def markdown_html_token_ends(text: str) -> dict[int, int]:
 
     ends: dict[int, int] = {}
     tag = re.compile(r"</?[A-Za-z][A-Za-z0-9-]*")
+    loader_opening = re.compile(r"<[A-Za-z][\w-]*", re.ASCII)
+    loader_closing = re.compile(r"</[A-Za-z][\w:-]*", re.ASCII)
+    declaration = re.compile(rf"<![A-Za-z]+[{spaces}]" if loader_inline else r"<![A-Za-z]")
     for opening in re.finditer("<", text):
         start = opening.start()
         end = -1
@@ -2437,12 +3874,16 @@ def markdown_html_token_ends(text: str) -> dict[int, int]:
             end = following("?>", start + 2)
         elif text.startswith("<![CDATA[", start):
             end = following("]]>", start + 9)
-        elif re.match(r"<![A-Za-z]", text[start : start + 3]):
-            end = following(">", start + 3)
+        elif (declaration_start := declaration.match(text, start)) is not None:
+            end = following(">", declaration_start.end())
         else:
-            name = tag.match(text, start)
+            is_closing = text.startswith("</", start)
+            tag_pattern = (
+                (loader_closing if is_closing else loader_opening) if loader_inline else tag
+            )
+            name = tag_pattern.match(text, start)
             if name is not None:
-                if text.startswith("</", start):
+                if is_closing:
                     spacing = space.match(text, name.end())
                     index = spacing.end() if spacing is not None else name.end()
                     end = index + 1 if text[index : index + 1] == ">" else -1
@@ -2953,7 +4394,9 @@ def markdown_link_component(
     closing: int,
     closes: dict[int, int],
     whitespace: list[int],
-    line_start: int,
+    line_start: int | None = None,
+    *,
+    include_empty_inline: bool = False,
 ) -> tuple[int, int, int] | None:
     """Return consumed end and raw target indices for a complete link component."""
     component = closing + 1
@@ -2961,12 +4404,16 @@ def markdown_link_component(
         return None
     is_reference = text[component] == ":"
     if is_reference and (
-        opening - line_start > 3 or text[line_start:opening] not in ("", " ", "  ", "   ")
+        line_start is None
+        or opening - line_start > 3
+        or text[line_start:opening] not in ("", " ", "  ", "   ")
     ):
         return None
     index = markdown_link_space(text, component + 1)
     if index < 0:
         return None
+    if include_empty_inline and not is_reference and index < len(text) and text[index] == ")":
+        return index + 1, index, index
     destination = markdown_link_destination(text, index, closes, whitespace)
     if destination is None:
         return None
@@ -3072,6 +4519,8 @@ def markdown_link_candidates(
     whitespace: list[int],
     reference_labels: set[str] | None = None,
     definition_starts: set[int] | None = None,
+    *,
+    include_empty_inline: bool = False,
 ) -> list[tuple[int, int, int, int]]:
     """Scan inline labels while keeping destinations and definitions literal.
 
@@ -3087,13 +4536,13 @@ def markdown_link_candidates(
     }
     code_ends = markdown_code_span_ends(text)
     html_ends = markdown_html_token_ends(text)
-    bracket_closes = dict(raw_labels)
+    reference_labels = reference_labels or set()
+    bracket_closes = dict(raw_labels) if reference_labels else {}
     # Each frame records its candidate and visible-link checkpoints. Successful
     # images contain label links; no child needs to rescan all ancestor frames.
     brackets: list[tuple[int, int, int, bool]] = []
     candidates: list[tuple[int, int, int, int]] = []
     visible_links = 0
-    reference_labels = reference_labels or set()
     index = 0
     while index < len(text):
         character = text[index]
@@ -3138,9 +4587,13 @@ def markdown_link_candidates(
                 continue
             component = None
             if text[index + 1 : index + 2] == "(":
-                line_start = starts[bisect_right(starts, opening) - 1]
                 component = markdown_link_component(
-                    text, opening, index, closes, whitespace, line_start
+                    text,
+                    opening,
+                    index,
+                    closes,
+                    whitespace,
+                    include_empty_inline=include_empty_inline,
                 )
             reference_end = (
                 markdown_reference_use_end(text, opening, index, bracket_closes, reference_labels)
@@ -3357,11 +4810,11 @@ def validate_contracts(
     applied_protected_guide_waivers: list[support.ProtectedGuideContractWaiver] = []
     authorized_removals: list[AuthorizedRemoval] = []
     active_imports: list[ActiveClaudeImport] = []
+    report_warnings = list(warnings)
     tracked_local_memory, tracked_inventory_applicable = tracked_claude_local_memory(repo_root)
     if not tracked_inventory_applicable:
-        warnings = (
-            *warnings,
-            "Tracked Claude local memory: N/A; the validation root has no .git marker.",
+        report_warnings.append(
+            "Tracked Claude local memory: N/A; the validation root has no .git marker."
         )
 
     for contract in contracts:
@@ -3376,7 +4829,8 @@ def validate_contracts(
             )
             continue
 
-        text = read_instruction_file(repo_root, contract.path)
+        is_claude = contract.path.rsplit("/", 1)[-1] == "CLAUDE.md"
+        text = read_instruction_file(repo_root, contract.path, preserve_newlines=is_claude)
         if text is None:
             authorized_removal = authorized_removal_for(protected_decisions, contract.path)
             if authorized_removal is not None:
@@ -3386,8 +4840,21 @@ def validate_contracts(
             continue
 
         checked_contracts.append(contract)
-        if contract.path.rsplit("/", 1)[-1] == "CLAUDE.md":
-            active_imports.extend(active_claude_imports(contract.path, text))
+        if is_claude:
+
+            def report_import_limit(reason: str, path: str = contract.path) -> None:
+                report_warnings.append(
+                    f"{path!r}: {reason} Used the conservative Claude import scan."
+                )
+
+            active_imports.extend(
+                active_claude_imports(
+                    contract.path,
+                    text,
+                    on_limit=report_import_limit,
+                )
+            )
+            text = text.replace("\r\n", "\n").replace("\r", "\n")
         heading_text = phrase_text = ""
         if contract.required_headings or contract.required_phrases:
             heading_text, phrase_text = required_anchor_inputs(text)
@@ -3539,7 +5006,7 @@ def validate_contracts(
         applied_waivers=tuple(dict.fromkeys(applied_waivers)),
         applied_protected_guide_waivers=tuple(dict.fromkeys(applied_protected_guide_waivers)),
         authorized_removals=tuple(authorized_removals),
-        warnings=warnings,
+        warnings=tuple(report_warnings),
         active_claude_imports=tuple(active_imports),
         tracked_claude_local_memory=tracked_local_memory,
         tracked_claude_local_memory_inventory_applicable=tracked_inventory_applicable,

@@ -66,6 +66,13 @@ FENCE_HTML_TYPES = (
 )
 
 
+CLAUDE_ECMASCRIPT_SPACE = (
+    r"\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+)
+CLAUDE_FRONTMATTER_OPEN = re.compile(rf"^---[{CLAUDE_ECMASCRIPT_SPACE}]*")
+CLAUDE_FRONTMATTER_SPACE = re.compile(rf"[{CLAUDE_ECMASCRIPT_SPACE}]*")
+
+
 class TemplateSyncMaterializationError(Exception):
     """Raised when shared template-sync planning cannot continue safely."""
 
@@ -121,6 +128,45 @@ class MarkdownFence:
     allow_arbitrary_indent: bool
 
 
+@dataclass(frozen=True)
+class ClaudeImportSource:
+    """Claude-loaded source with physical line coordinates preserved.
+
+    The frontmatter end is the exclusive code-point offset after removing at
+    most one leading BOM. It includes consumed whitespace and is None if no
+    leading block matched.
+    """
+
+    text: str
+    frontmatter_end: int | None
+
+
+def claude_frontmatter_end(source: str) -> int | None:
+    """Match the Claude Code 2.1.268 loader's leading block on BOM-stripped input."""
+    opening = CLAUDE_FRONTMATTER_OPEN.match(source)
+    if opening is None:
+        return None
+    # Any earlier LF in this whitespace run has the same closing candidates.
+    opening_lf = source.rfind("\n", 3, opening.end())
+    if opening_lf == -1:
+        return None
+    closing = source.find("---", opening_lf + 1)
+    if closing == -1:
+        return None
+    space = CLAUDE_FRONTMATTER_SPACE.match(source, closing + 3)
+    assert space is not None
+    return space.end()
+
+
+def prepare_claude_import_source(text: str) -> ClaudeImportSource:
+    """Retain unmatched input and pad a removed block with its consumed LF count."""
+    source = text.removeprefix("\ufeff")
+    end = claude_frontmatter_end(source)
+    if end is None:
+        return ClaudeImportSource(text, None)
+    return ClaudeImportSource("\n" * source.count("\n", 0, end) + source[end:], end)
+
+
 def os_error_summary(error: OSError) -> str:
     """Return an OSError summary that avoids implicit filesystem paths."""
     return f"{type(error).__name__}: {error.strerror or 'I/O error'}"
@@ -152,19 +198,21 @@ def read_repository_text(
     *,
     encoding: str = "utf-8",
     maximum_bytes: int | None = None,
+    preserve_newlines: bool = False,
 ) -> str:
     """Read a caller-resolved repository file with strict decoding and safe errors.
 
     A supplied nonnegative byte limit bounds the read before decoding. Without
-    a limit, retain the existing text-reader size behavior. Both paths preserve
-    universal newlines. Callers retain responsibility for path containment.
+    a limit, retain the existing text-reader size behavior. Unless requested,
+    both paths normalize universal newlines. Callers retain responsibility for
+    path containment.
     I/O, oversized input, and decoding failures raise the existing domain error.
     """
     if maximum_bytes is not None and maximum_bytes < 0:
         raise ValueError("maximum_bytes must be nonnegative.")
     try:
         if maximum_bytes is None:
-            return path.read_text(encoding=encoding)
+            return path.read_text(encoding=encoding, newline="" if preserve_newlines else None)
         with path.open("rb") as stream:
             data = stream.read(maximum_bytes + 1)
         if len(data) > maximum_bytes:
@@ -172,7 +220,8 @@ def read_repository_text(
             raise TemplateSyncMaterializationError(
                 f"{relative_path} exceeds the {maximum_bytes}-byte input limit."
             )
-        return data.decode(encoding).replace("\r\n", "\n").replace("\r", "\n")
+        text = data.decode(encoding)
+        return text if preserve_newlines else text.replace("\r\n", "\n").replace("\r", "\n")
     except OSError as error:
         relative_path = repository_relative_path(path, repo_root)
         raise TemplateSyncMaterializationError(
@@ -680,15 +729,17 @@ def consume_blockquote_prefix(
     *,
     max_depth: int | None = None,
     allow_arbitrary_indent: bool = False,
+    start: int = 0,
 ) -> tuple[int, int]:
     """Return ``(depth, offset)`` after consuming Markdown blockquote prefixes.
 
+    The returned offset is relative to ``start``.
     ``allow_arbitrary_indent`` lifts GFM's 0-3 space limit on the indentation
     preceding each ``>`` so blockquote-contained fences inside deeply-indented
     YAML ``value: |`` block scalars are recognized as well.
     """
     depth = 0
-    offset = 0
+    offset = start
     while max_depth is None or depth < max_depth:
         spaces = 0
         while offset < len(line) and line[offset] == " " and (allow_arbitrary_indent or spaces < 3):
@@ -701,7 +752,7 @@ def consume_blockquote_prefix(
         depth += 1
         if offset < len(line) and line[offset] == " ":
             offset += 1
-    return depth, offset
+    return depth, offset - start
 
 
 def line_is_outside_list_item(line: str, content_indent: int) -> bool:

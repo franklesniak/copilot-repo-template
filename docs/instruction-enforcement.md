@@ -5,7 +5,7 @@
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-09-23
+- **Last Updated:** 2026-12-03
 - **Scope:** Optional static instruction checks, applicability, local declarations, and migration.
 - **Related:** [Repository instructions](../.github/copilot-instructions.md)
 
@@ -54,6 +54,16 @@ Matched code spans inside an inline link label do not supply label brackets. For
 When an ordinary link label contains another live link, the inner link wins: `[outer [Guide](inner.md)](outer.md)` checks `inner.md`, while the outer destination is literal text. Image descriptions remain non-anchor text, including links inside their descriptions; an image inside a real link does not hide that enclosing link. Recognized full, collapsed and shortcut reference links also affect enclosing link activity. Genuine reference-definition destinations remain part of the target inventory even when unused, without adding duplicate targets at each reference use. Definition-shaped text cannot interrupt an open paragraph. For example, `[Guide]` immediately followed by `[Guide]: target.md` on the next line, without a blank line, supplies no definition target. Real inline links in that paragraph remain checked.
 
 Before comparing a destination with a catalog path, the checker decodes Markdown punctuation escapes and valid character references in one pass. For example, `target\.md` and `target&#46;md` both compare as `target.md`. Replacements are not decoded again, and ordinary URL percent decoding follows afterward. Reports and exception anchors keep the exact original destination spelling; equivalent rendered paths do not share an exception automatically.
+
+## Claude import reports
+
+The validator reads each applicable cataloged `CLAUDE.md` as strict UTF-8 and checks its active import references without opening the referenced files. The inclusive 1 MiB input limit counts bytes before decoding. A larger file fails validation before parsing.
+
+The legacy pass retains its findings and their original target spelling. A second pass models the Markdown traversal measured in Claude Code 2.1.268. Marked 15.0.6 with GFM disabled matched the selected loader on the tested inputs. The historical comparison used Marked 15.0.3.
+
+The second pass adds findings only on lines with no legacy report. Recheck a line after fixing its legacy findings to see any remaining loader-only targets. Reports give one-based original source lines without columns. CRLF advances one line and a bare CR does not advance the reported line. Recognized frontmatter is removed from the second pass's view while preserving the original LF count. The legacy pass still reads those original rows. Corrected legacy parsing and the additional loader pass can surface findings in files that previously passed validation.
+
+The validator gives the second pass up to 64 nested levels and 16,777,216 weighted work units per file across block and inline traversal. These allowances apply independently of the input byte limit. Charges measure UTF-16 source units, indexed spans, or operations, depending on the traversal step. Document structure affects the work spent within the same file size. A file within the byte limit can still exhaust the parser allowance during inline work. At either Markdown parsing limit the validator gives an advisory warning with the affected path and the limit reason. The fallback then looks for import candidates on each original LF-delimited row. It applies the same target and exact-command filter as the second pass without interpreting Markdown structure or removing frontmatter. The fallback can report references inside literal examples and can miss loader-only candidates that depend on Markdown token boundaries.
 
 ## Local exceptions and migration
 

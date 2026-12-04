@@ -77,6 +77,39 @@ def run(root: Path) -> subprocess.CompletedProcess[str]:
     )
 
 
+def test_standalone_combines_raw_and_loaded_claude_import_lines(tmp_path: Path) -> None:
+    """Run the deployed core with a frontmatter fence and an original-source import."""
+    profile(tmp_path)
+    write(
+        tmp_path,
+        ".github/instruction-contracts.yml",
+        yaml.safe_dump(
+            {
+                "instruction_contracts": [
+                    {
+                        "path": "CLAUDE.md",
+                        "requires_modules": ["agent-instructions"],
+                        "required_headings": ["# Fixture"],
+                    }
+                ]
+            }
+        ),
+    )
+    write(
+        tmp_path,
+        "CLAUDE.md",
+        "---\nkey: yaml\n@legacy.md#fragment\nexample: |\n  ```\n---\n@loaded.md\n\n# Fixture\n",
+    )
+    result = run(tmp_path)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "Mode: standalone" in result.stdout
+    assert "Missing required anchors:" not in result.stdout
+    assert result.stdout.split("Active Claude imports:\n", 1)[1].splitlines() == [
+        "  - CLAUDE.md:3: @legacy.md#fragment",
+        "  - CLAUDE.md:7: @loaded.md",
+    ]
+
+
 @pytest.mark.parametrize(
     "excluded",
     [
