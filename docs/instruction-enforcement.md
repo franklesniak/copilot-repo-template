@@ -5,11 +5,13 @@
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-09-23
+- **Last Updated:** 2026-12-04
 - **Scope:** Optional static instruction checks, applicability, local declarations, and migration.
 - **Related:** [Repository instructions](../.github/copilot-instructions.md)
 
 Select `agent-instructions` and `instruction-enforcement` to retain the checker, protected local profile and reviewed catalog. Select each desired agent module explicitly: `agent-copilot`, `agent-codex`, `agent-claude`, `agent-cursor`, `agent-gemini`, or `agent-hermes`. The language modules independently control their instruction contracts. Selecting only `agent-instructions` retains shared guidance; omitting enforcement is an explicit **policy-only** choice without the standalone validation runtime.
+
+The [owner request contract](../.github/copilot-instructions.md#owner-decisions-and-authorization-requests) applies wherever the shared instructions are retained. With enforcement selected, marker and standalone modes check the approved clauses, sections, and retained platform references. Use actual decision and review records to verify plausible evidence, authority, and the answers an owner supplied.
 
 | Selected modules | Execution route |
 | --- | --- |
