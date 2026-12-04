@@ -1292,6 +1292,25 @@ def test_footnote_example_fence_starts_in_existing_list() -> None:
     assert policy.opaque_example_lines(lines) == {5, 6, 7}
 
 
+@pytest.mark.parametrize(
+    ("padding", "margin", "expected"),
+    [
+        (" " * 4, 5, {0, 1, 2}),
+        (" " * 5, 6, set()),
+        ("\t", 4, {0, 1, 2}),
+        ("\t ", 5, {0, 1, 2}),
+        ("\t  ", 6, set()),
+    ],
+)
+def test_ordinary_example_fence_respects_list_padding(
+    padding: str, margin: int, expected: set[int]
+) -> None:
+    """More than four visual padding columns start an indented item."""
+    lines = [f"-{padding}~~~text", " " * margin + "A tree in spring.", " " * margin + "~~~"]
+
+    assert policy.opaque_example_lines(lines) == expected
+
+
 @pytest.mark.parametrize("language", ["text", "yaml", "yml", ""])
 def test_tabbed_ordinary_workflow_fence_preserves_payload(monkeypatch: Any, language: str) -> None:
     """Apply structural tab stops without flattening the YAML scalar's literal tab."""

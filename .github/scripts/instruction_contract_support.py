@@ -900,13 +900,18 @@ def parse_markdown_fence_open(line: str, fence_context: str) -> MarkdownFence | 
     list_marker_re = EMBEDDED_LIST_MARKER_RE if allow_arbitrary_indent else LIST_MARKER_RE
     list_match = list_marker_re.match(content)
     if list_match is not None:
+        rest = list_match.group("rest")
+        # Greedy marker padding has already consumed up to four spaces.
+        # In ordinary Markdown, extra padding starts indented item content.
+        if not allow_arbitrary_indent and rest.startswith(" "):
+            return None
         list_content_indent = (
             len(list_match.group("indent"))
             + len(list_match.group("marker"))
             + len(list_match.group("spaces"))
         )
         opened = parse_fence_open_from_content(
-            list_match.group("rest"),
+            rest,
             allow_arbitrary_indent=allow_arbitrary_indent,
         )
         if opened is not None:
