@@ -217,6 +217,50 @@ Use this matrix to decide which features to adopt based on complexity and depend
 
 When this is the first import of template content into an existing repository, create or update a root `_TODO-repo-init.md` checklist before adopting template files whose contents depend on unresolved maintainer choices. If the repository already records these answers in `_TODO-repo-init.md`, `.template-sync/marker.yml`, or an equivalent committed adoption note named by a prior adoption procedure, carry those answers forward and do not re-ask resolved questions.
 
+#### Review intended public artifacts for private context
+
+Use this checkpoint for a new repository or the first import into an existing repository. You can do the review by hand without template helpers, language lint tools, or a scanner.
+
+1. **Identify the audience and artifacts.** Include selected existing material and new output. Review the README and other documents, code comments, tests, fixtures, contribution guidance, issue templates, issue drafts, and generated reports. Include examples, fenced text, and ignored files selected for sharing. Git ignore rules and parser exclusions do not determine who will see the material.
+2. **Translate before writing public content.** The maintainer or an authorized agent can turn a necessary private planning fact into a requirement readers can verify from the repository or link to a public reference they can inspect. Private context includes both material unsuitable for the destination and explanations that rely on sources readers cannot access. Examples include private paths, tenant or device identifiers, customer identities or data, and unpublished roadmap, presentation, or event plans. Verify authorization and suitability for the specific destination before including any such material. Syntax and escaping do not establish suitability.
+3. **Ask a question safe for the intended audience when translation is blocked.** Name the decision needed without requesting or repeating the private source. Leave the affected material out of the candidate and keep the affected files and publications open. Continue independent authorized work.
+4. **Review the actual artifacts before final validation.** The maintainer checks the files and outputs in the form readers will see, including rendered text and generated drafts. A checked box, a claim that private inputs were never used, successful lint or path checks, and zero scan matches cannot establish this review. If material changes after review, have the maintainer review the affected additions or changes and make a fresh decision before completion.
+5. **Record the maintainer's decision in `_TODO-repo-init.md`.** Resolve the checkpoint only when private dependencies have been removed or safely replaced, the maintainer has reviewed the current artifacts, and no known private-context item remains. Only the maintainer makes this decision. An authorized agent may record it with attribution to the maintainer.
+
+Use the stable key `privacy.private_context_quarantine`. The bootstrap checklist, read-only preflight, and standalone adoption ledger display the same structured decision. If you use a manual checklist, add the item under **First-Adoption Privacy Review** from the example below. Record the maintainer's decision by updating its visible `State` value in `_TODO-repo-init.md`.
+
+| State | When to use it |
+| --- | --- |
+| `not_yet_asked` | The review question is unanswered. Start here and keep affected work unfinalized. |
+| `asked_and_deferred` | The maintainer deliberately postponed review. Keep affected files and publications unfinalized. |
+| `unavailable_manual_review_required` | Available safe tools or context cannot support completion. Keep affected work unfinalized until the maintainer can review it. |
+| `resolved` | The maintainer resolved the checkpoint for the material reviewed at that time. Use the current review to finalize. |
+
+On resume, use the recorded decision and check whether the intended artifacts have changed. A saved resolution records an earlier decision. Confirm maintainer attribution independently and confirm that the review covers the current artifacts before finalizing. The maintainer can correct a decision by returning it to an unresolved state.
+
+Bootstrap prints a proposal by default. Use `--write --update-existing-todo-state` for an authorized update confined to its owned block. If the visible reminder is missing, propose the item for insertion or update a generated block already authorized for editing. If the selected workflow reserves the checklist to the maintainer, give the maintainer the proposed item to add. The decision supplies no edit authority. Obtain protected-file authorization separately.
+
+If you adopt the helpers after manual review, have the maintainer or an explicitly authorized agent transfer the confirmed decision to the bootstrap-owned structured record under the same key. Set `status` to the confirmed state. For `resolved`, set both `answer` and `dependent_file_status` to `reviewed`. For an unresolved state, keep `answer` empty and set `dependent_file_status` to `not_finalized`. The structured `owner` and `evidence` fields may be empty. Regeneration preserves the recorded structured decision without inferring it from visible text or the checkbox.
+
+Use the structured record to check the current stored value in a bootstrap-managed checklist. The generated visible status shows the value at generation time.
+
+Keep the structured decision limited to its prescribed fields and values. Record process evidence in the adoption journal. Record only that private planning context was omitted, a neutral category when safe, the remaining public requirement, the review state, and a safe follow-up. Keep raw values, private excerpts and source paths, raw scan markers, and hashes of private values out of answers, notes, evidence, file lists, journal entries, generated Markdown, console output, and hidden JSON. Review existing state, manually supplied free text, and generated reports for the intended audience before sharing.
+
+The maintainer can complete the review by hand. If you choose a local scan, run it against the final intended artifacts before final validation. Repeat affected checks after content or scan configuration changes. Record scan use in public-safe prose, outside the structured decision.
+
+- **performed** when the scan completed. Describe its limited scope without recording raw markers.
+- **not run** when you did not run a scan.
+- **not applicable** when the scan does not fit the artifacts. Give a reason safe for the intended audience.
+- **incomplete** when the scan was partial or failed.
+
+The maintainer reviews the actual artifacts in all four cases.
+
+- **Translation.** For a fictional tile game, publish “When the tile bag is empty, skip the draw step,” and add a matching test. Omit the private planning detail. A fictional public example path such as `examples/tile-game/empty-bag.txt` can appear in ordinary guidance when suitable for the destination.
+- **Deferral.** The fictional game fixture still needs a publishable illustration. Leave it out of the candidate and ask, “Can we use an original drawing for the empty-bag fixture?” Keep the work unfinalized until the replacement and review are complete.
+- **Optional scan.** For the fictional game instructions, record, “Scan not applicable because this example has no suitable marker set. The maintainer reviewed the intended text.” The maintainer can resolve the checkpoint when the review conditions are met. Review any later addition before completion.
+
+#### Inspect adoption state and prepare the candidate
+
 If you want an AI coding agent to help run this discovery step, use [Prompt 0: Existing Repository Adoption Preflight](COPILOT_CHAT_PROMPTS.md#prompt-0-existing-repository-adoption-preflight) in `COPILOT_CHAT_PROMPTS.md`. The prompt is an operator aid for collecting preflight facts and questions; this guide and [TEMPLATE_UPDATE_PROCEDURE.md](TEMPLATE_UPDATE_PROCEDURE.md) remain the authoritative adoption and sync procedures.
 
 After copying `.template-sync/manifest.yml`, `.template-sync/scripts/generate_sync_candidates.py`, `.template-sync/scripts/validate_marker.py`, and the template-sync schemas, run the read-only preflight mode before finalizing `_TODO-repo-init.md` or policy-dependent files:
@@ -285,7 +329,7 @@ python .template-sync/scripts/materialize_downstream_adoption.py \
 
 This preservation path copies the existing source text byte-for-byte to root `LICENSE`, suppresses the template `LICENSE`, records a `template_sync.local_overrides` `SKIP` decision for `LICENSE` when template-sync support is retained, and leaves the source file in place as a residual manual-cleanup path for the operator to review and remove later. Do not use these flags when the downstream repository already has root `LICENSE`; same-path preservation stays on the ordinary `template_sync.local_overrides` `SKIP` path.
 
-Use the existing review-artifact commands around materialization instead of broad manual source reads: `python .template-sync/scripts/generate_sync_candidates.py --ledger`, `python .template-sync/scripts/generate_sync_candidates.py --ledger-only`, and `python .template-sync/scripts/generate_sync_candidates.py --summary`.
+For the first-adoption ledger with the privacy checkpoint, run `python .template-sync/scripts/generate_sync_candidates.py --ledger-only`. The ordinary `--ledger` view accompanies a template sync delta and omits this checkpoint. The same distinction applies when you add `--write-ledger PATH` to save a snapshot. Use separate repository-relative paths if you keep both snapshots, because a later write to the same path replaces the earlier snapshot. Use `--summary` for a concise adoption summary.
 
 Use the concrete `_TODO-repo-init.md` example in [GETTING_STARTED_NEW_REPO.md](GETTING_STARTED_NEW_REPO.md#first-adoption-preflight-checklist) and keep only the items that are unresolved for this repository. Discovery may inspect files and Git metadata first, but agents and maintainers MUST NOT invent contact emails, reporting channels, branch protection policy, CODEOWNERS identities, GHES hosts, label availability, GitHub repository settings, or adoption modes beyond the documented default.
 
@@ -381,6 +425,10 @@ These settings may be completed through the GitHub UI even when `gh` is unavaila
 - [ ] Copy-ready maintainer authorization wording captured for each authorized protected edit or removal and mapped to marker fields (`authorization_basis`, `authorized_scope`, and `tailored_authorization_basis` for `tailored` records).
 - [ ] Unselected protected agent files recorded separately as `[SKIP, REMOVE-LOCAL, DEFER, PROTECTED-REVIEW, or left untouched with rationale]`; smaller bundle selection alone does not authorize deletion.
 - [ ] `.template-sync/marker.yml` protected-file decisions updated if template sync support is retained.
+
+## First-Adoption Privacy Review
+
+- [ ] Has the maintainer reviewed the intended public artifacts for private context? Decision key: `privacy.private_context_quarantine`. State: `not_yet_asked`.
 
 ## Unresolved Settings
 
@@ -2490,6 +2538,8 @@ PSAvoidUsingPositionalParameters = @{
 ---
 
 ## Validation and Testing
+
+For first adoption, complete the [maintainer privacy review](#review-intended-public-artifacts-for-private-context) before final validation of affected material.
 
 Before considering adoption complete, verify that all configurations work correctly.
 
