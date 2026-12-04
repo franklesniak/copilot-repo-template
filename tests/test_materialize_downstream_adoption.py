@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import fnmatch
+import hashlib
 import importlib
 import importlib.util
 import io
@@ -13,7 +14,7 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, cast
 
@@ -2583,6 +2584,14 @@ def test_materialized_template_sync_support_only_first_adoption_plan_omits_power
             "--repo-root",
             str(target_root),
             "--plan-only",
+            "--retained-module",
+            "powershell",
+            "--guide-evidence",
+            str(tmp_path / "independent.json"),
+            "--guide-task",
+            "adoption-test",
+            "--expected-guide-evidence-sha256",
+            "a" * 64,
         ],
         cwd=target_root,
         check=False,
@@ -2593,6 +2602,16 @@ def test_materialized_template_sync_support_only_first_adoption_plan_omits_power
     assert result.returncode == 0, result.stdout + result.stderr
     assert "first_adoption_quality_reports.py line-endings" in result.stdout
     assert "first_adoption_quality_reports.py path-references" in result.stdout
+    planned_report = next(
+        line
+        for line in result.stdout.splitlines()
+        if "first_adoption_quality_reports.py vendored-guides" in line
+    )
+    assert " -B " in planned_report
+    assert "--guide-evidence" in planned_report and "independent.json" in planned_report
+    assert "--guide-task adoption-test" in planned_report
+    assert f"--expected-guide-evidence-sha256 {'a' * 64}" in planned_report
+    assert "--retained-module" not in planned_report
     assert "first_adoption_quality_reports.py powershell" not in result.stdout
 
 
@@ -7185,6 +7204,86 @@ def test_materialized_upstream_style_guide_provenance_profiles(
                 verified.stdout
             )
         assert snapshot_fixture_files(target) == before
+
+    report = target / ".template-sync/scripts/first_adoption_quality_reports.py"
+    assert report.is_file() is ("template-sync-support" in modules)
+    if report.is_file():
+        initialized = subprocess.run(
+            ["git", "init", "--quiet", str(target)],
+            capture_output=True,
+            check=False,
+            text=True,
+            timeout=20,
+        )
+        assert initialized.returncode == 0, initialized.stderr
+        run_git(target, "add", "--", ".")
+        run_git(
+            target,
+            "-c",
+            "user.name=Test Adopter",
+            "-c",
+            "user.email=adopter@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            "Retain the materialized fixture",
+        )
+        head = run_git(target, "rev-parse", "HEAD").stdout
+        index = (target / ".git/index").read_bytes()
+        snapshot = snapshot_fixture_files(target)
+        cache_directories = set(target.rglob("__pycache__"))
+        runner = importlib.import_module("run_first_adoption_checks")
+        executed: list[subprocess.CompletedProcess[str]] = []
+
+        def run_report_only(command: Sequence[str], repo_root: Path) -> int:
+            if "vendored-guides" not in command:
+                return 0
+            result = subprocess.run(
+                command,
+                cwd=repo_root,
+                capture_output=True,
+                check=False,
+                text=True,
+                timeout=60,
+            )
+            executed.append(result)
+            return result.returncode
+
+        evidence = tmp_path / "reviewed-guide-evidence.json"
+        evidence.write_text(
+            json.dumps(
+                {"task": "fixture-review", "checkout": target.resolve().as_posix(), "actions": []}
+            ),
+            encoding="utf-8",
+        )
+        digest = hashlib.sha256(evidence.read_bytes()).hexdigest()
+        for include_evidence in (False, True):
+            executed.clear()
+            output = io.StringIO()
+            assert (
+                runner.run_first_adoption_checks(
+                    target,
+                    guide_evidence=evidence if include_evidence else None,
+                    guide_task="fixture-review" if include_evidence else None,
+                    expected_guide_evidence_sha256=digest if include_evidence else None,
+                    command_runner=run_report_only,
+                    stdout=output,
+                )
+                == 0
+            ), output.getvalue()
+            assert len(executed) == 1
+            result = executed[0]
+            assert result.returncode == 0, result.stdout + result.stderr
+            assert ("Evidence SHA-256 matches" in result.stdout) is include_evidence
+            assert result.stdout.count("Verified unchanged retention") == len(expected_languages)
+            assert result.stdout.count("Excluded, destination absent, removal unverified") == (
+                2 - len(expected_languages)
+            )
+        assert run_git(target, "rev-parse", "HEAD").stdout == head
+        assert (target / ".git/index").read_bytes() == index
+        assert set(target.rglob("__pycache__")) == cache_directories
+        assert snapshot_fixture_files(target) == snapshot
 
 
 @pytest.mark.upstream_template_only
