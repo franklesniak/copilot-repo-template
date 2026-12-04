@@ -739,7 +739,7 @@ This template uses placeholder values that you **must** replace with your actual
 | `.github/CODEOWNERS` | `@OWNER` (appears five times) |
 | `CODE_OF_CONDUCT.md` | `[INSERT CONTACT METHOD]` (enforcement contact for code of conduct violations) |
 | `CONTRIBUTING.md` | `OWNER/REPO` (appears in clone URL and issues URL) |
-| `LICENSE` | `Frank Lesniak` (copyright holder name — replace with your name or organization) |
+| `LICENSE` | `Frank Lesniak` (replace the copyright holder when the owner chooses to keep the template's MIT terms and the replacement is authorized) |
 | `SECURITY.md` | `[security contact email]` and the security-contact `TODO: Replace` marker when using contact-based reporting, plus the `OWNER/REPO` placeholder in the direct private-reporting URL when using GitHub private vulnerability reporting |
 | `.vscode/settings.json` | `window.title` value (replace with your repository name) |
 
@@ -749,7 +749,7 @@ This template uses placeholder values that you **must** replace with your actual
 - **`REPO`:** Your repository name (e.g., `my-new-project`)
 - **`OWNER/REPO`:** Combined format used in GitHub URLs (e.g., `franklesniak/my-new-project`)
 - **`@OWNER`:** GitHub username with @ prefix for CODEOWNERS file (e.g., `@franklesniak`)
-- **`Frank Lesniak`:** The template author's name in the LICENSE file. Replace with your name or organization name (the copyright holder for your project).
+- **`Frank Lesniak`:** The template author's name in `LICENSE`. When the owner chooses to keep the template's MIT terms, verify the authorized copyright holder before replacing the name.
 - **`[INSERT CONTACT METHOD]`:** A method for reporting code of conduct violations (e.g., an email address, a form URL, or instructions to contact maintainers). This should be actively monitored and capable of receiving sensitive reports.
 - **`[security contact email]`:** A monitored security contact method used when your selected security-reporting mode includes contact-based reporting
 - **`window.title` in `.vscode/settings.json`:** The VS Code window title that appears in the title bar when working in this repository. Replace the instruction text with your repository name for easy identification.
