@@ -6,12 +6,13 @@ import importlib
 import json
 import re
 import sys
-from collections.abc import Hashable, Iterable, Iterator
+from bisect import bisect_left
+from collections.abc import Hashable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from heapq import merge
 from operator import itemgetter
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import yaml  # type: ignore[import-untyped]
 
@@ -24,13 +25,44 @@ MARKDOWN_FENCE_CONTEXT = "markdown"
 EMBEDDED_MARKDOWN_FENCE_CONTEXT = "embedded-markdown"
 
 
+LIST_MARKER = r"(?:[-+*]|[0-9]{1,9}[.)])"
 LIST_MARKER_RE = re.compile(
-    r"^(?P<indent> {0,3})(?P<marker>(?:[-+*]|[0-9]{1,9}[.)]))(?P<spaces> {1,4})(?P<rest>.*)$"
+    rf"^(?P<indent> {{0,3}})(?P<marker>{LIST_MARKER})(?P<spaces> {{1,4}})(?P<rest>.*)$"
 )
 
 
 EMBEDDED_LIST_MARKER_RE = re.compile(
-    r"^(?P<indent> *)(?P<marker>(?:[-+*]|[0-9]{1,9}[.)]))(?P<spaces> {1,4})(?P<rest>.*)$"
+    rf"^(?P<indent> *)(?P<marker>{LIST_MARKER})(?P<spaces> {{1,4}})(?P<rest>.*)$"
+)
+FENCE_CONTAINER_QUOTE = re.compile(r" {0,3}> ?")
+FENCE_CONTAINER_FOOTNOTE = re.compile(r" {0,3}\[\^[^\] \t\r\n]+\]: *")
+FENCE_CONTAINER_LIST = re.compile(rf" {{0,3}}{LIST_MARKER}(?= |$)")
+FENCE_ATX = re.compile(r" {0,3}#{1,6}(?: |$)")
+FENCE_SETEXT = re.compile(r" {0,3}(?:=+|-+) *")
+FenceContainer = tuple[Literal["quote", "list", "footnote"], int]
+FENCE_BLOCK_HTML = re.compile(
+    r"</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|"
+    r"dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|"
+    r"h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|"
+    r"optgroup|option|p|param|section|source|summary|table|tbody|td|tfoot|th|thead|title|tr|"
+    r"track|ul)(?=[ \v\f>]|/>|$)",
+    re.IGNORECASE | re.ASCII,
+)
+FENCE_LITERAL_HTML = re.compile(
+    r"<(?:pre|script|style|textarea)(?=[ \v\f>]|$)", re.IGNORECASE | re.ASCII
+)
+FENCE_HTML_CLOSE = re.compile(r"</(?:pre|script|style|textarea)>", re.IGNORECASE | re.ASCII)
+FENCE_HTML_BLANK = re.compile(r"^ *$")
+FENCE_HTML_TAG = re.compile(
+    r"(?:</[A-Za-z][A-Za-z0-9-]*[ \v\f]*>|"
+    r"<[A-Za-z][A-Za-z0-9-]*(?:[ \v\f]+[A-Za-z_:][A-Za-z0-9_.:-]*"
+    r"(?:[ \v\f]*=[ \v\f]*(?:[^ \v\f\"'=<>\x60]+|'[^']*'|\"[^\"]*\"))?)*[ \v\f]*/?>)"
+    r"[ \f]*"
+)
+FENCE_HTML_TYPES = (
+    ("<!--", re.compile("-->")),
+    ("<?", re.compile(r"\?>")),
+    ("<![cdata[", re.compile(r"\]\]>")),
 )
 
 
@@ -578,6 +610,21 @@ def line_body(line: str) -> str:
     return line.rstrip("\r\n")
 
 
+def leading_policy_frontmatter_end(lines: Sequence[str], *, strip_bom: bool = False) -> int:
+    """Return the exclusive bound of a complete leading YAML header."""
+    if not lines:
+        return 0
+    first_line = line_body(lines[0])
+    if strip_bom:
+        first_line = first_line.removeprefix("\ufeff")
+    if first_line != "---":
+        return 0
+    return next(
+        (index + 1 for index in range(1, len(lines)) if line_body(lines[index]) == "---"),
+        0,
+    )
+
+
 def markdown_lines(text: str, *, keepends: bool = False) -> list[str]:
     """Split only CR, LF and CRLF physical lines, preserving other characters.
 
@@ -592,6 +639,40 @@ def markdown_lines(text: str, *, keepends: bool = False) -> list[str]:
     if start < len(text):
         lines.append(text[start:])
     return lines
+
+
+def _markdown_tab_width(column: int) -> int:
+    return 4 - column % 4
+
+
+def expand_markdown_tabs(line: str) -> str:
+    """Expand a physical Markdown row using cmark-gfm's UTF-8 tab columns."""
+    if "\t" not in line:
+        return line
+    fields = line.split("\t")
+    expanded: list[str] = []
+    column = 0
+    for field in fields[:-1]:
+        # The renderer feeds NUL as U+FFFD. Account for that width while
+        # preserving the exact physical source in the returned row.
+        column += len(field.replace("\0", "\ufffd").encode("utf-8", errors="surrogatepass"))
+        padding = _markdown_tab_width(column)
+        expanded.extend((field, " " * padding))
+        column += padding
+    expanded.append(fields[-1])
+    return "".join(expanded)
+
+
+def markdown_source_content(line: str, column: int, *, expand_remaining_indent: bool = True) -> str:
+    """Remove an ASCII container margin and preserve the original content."""
+    offset = 0
+    consumed = 0
+    while offset < len(line) and (
+        consumed < column or (expand_remaining_indent and line[offset] in " \t")
+    ):
+        consumed += _markdown_tab_width(consumed) if line[offset] == "\t" else 1
+        offset += 1
+    return " " * max(0, consumed - column) + line[offset:]
 
 
 def consume_blockquote_prefix(
@@ -663,8 +744,13 @@ def parse_fence_close_from_content(
     fence_character: str,
     minimum_length: int,
     allow_arbitrary_indent: bool,
+    source_line: str | None = None,
 ) -> bool:
-    """Return whether Markdown content closes the active fenced-code block."""
+    """Check a structural margin and the closer's original terminal whitespace."""
+    if source_line is not None:
+        terminal = source_line[len(source_line.rstrip(" \t")) :]
+        if "\t" in terminal:
+            content = content.rstrip(" ") + terminal
     leading_spaces = len(content) - len(content.lstrip(" "))
     if not allow_arbitrary_indent and leading_spaces > 3:
         return False
@@ -680,6 +766,72 @@ def parse_fence_close_from_content(
     return stripped[fence_length:].strip(" \t") == ""
 
 
+def extend_fence_containers(
+    line: str,
+    offset: int,
+    containers: list[FenceContainer],
+    thematic: tuple[int, int],
+    *,
+    paragraph: bool,
+) -> tuple[int, int | None]:
+    """Read new prefixes and report the depth of an item that opens empty."""
+    empty_list: int | None = None
+    while offset < len(line):
+        if (quote := FENCE_CONTAINER_QUOTE.match(line, offset)) is not None:
+            containers.append(("quote", 0))
+            offset = quote.end()
+        elif (footnote := FENCE_CONTAINER_FOOTNOTE.match(line, offset)) is not None:
+            containers.append(("footnote", 4))
+            offset = footnote.end()
+        elif is_thematic_suffix_at(line, offset, thematic):
+            break
+        elif (item := FENCE_CONTAINER_LIST.match(line, offset)) is not None:
+            marker_end = item.end()
+            content = marker_end
+            while content < len(line) and content - marker_end < 5 and line[content] == " ":
+                content += 1
+            marker = item.group().lstrip(" ")
+            empty = (
+                not line[content:].strip(" ") if content - marker_end == 5 else content == len(line)
+            )
+            if paragraph and (empty or (marker[0].isdigit() and int(marker[:-1]) != 1)):
+                break
+            if not 1 <= content - marker_end <= 4 or empty:
+                content = marker_end + 1
+            if empty:
+                empty_list = len(containers)
+            containers.append(("list", content - offset))
+            offset = min(content, len(line))
+        else:
+            break
+        paragraph = False
+    return offset, empty_list
+
+
+def markdown_thematic_suffix(line: str) -> tuple[int, int]:
+    """Index a possible final thematic run once, avoiding nested suffix rescans."""
+    index = len(line) - 1
+    while index >= 0 and line[index] == " ":
+        index -= 1
+    if index < 0 or line[index] not in "*_-":
+        return len(line), -1
+    marker = line[index]
+    count = 0
+    third_last = -1
+    while index >= 0 and line[index] in (marker, " "):
+        if line[index] == marker:
+            count += 1
+            if count == 3:
+                third_last = index
+        index -= 1
+    return index + 1, third_last
+
+
+def is_thematic_suffix_at(line: str, offset: int, thematic: tuple[int, int]) -> bool:
+    """Recognize a pre-indexed thematic suffix at a valid block indentation."""
+    return thematic[0] <= offset <= thematic[1] and not line.startswith("    ", offset)
+
+
 def parse_markdown_fence_open(line: str, fence_context: str) -> MarkdownFence | None:
     """Return active fence state when ``line`` opens a fenced-code block.
 
@@ -689,7 +841,6 @@ def parse_markdown_fence_open(line: str, fence_context: str) -> MarkdownFence | 
     scalars are recognized as opaque too.
     """
     allow_arbitrary_indent = fence_context == EMBEDDED_MARKDOWN_FENCE_CONTEXT
-
     quote_depth, quote_offset = consume_blockquote_prefix(
         line, allow_arbitrary_indent=allow_arbitrary_indent
     )
@@ -698,13 +849,18 @@ def parse_markdown_fence_open(line: str, fence_context: str) -> MarkdownFence | 
     list_marker_re = EMBEDDED_LIST_MARKER_RE if allow_arbitrary_indent else LIST_MARKER_RE
     list_match = list_marker_re.match(content)
     if list_match is not None:
+        rest = list_match.group("rest")
+        # Greedy marker padding has already consumed up to four spaces.
+        # In ordinary Markdown, extra padding starts indented item content.
+        if not allow_arbitrary_indent and rest.startswith(" "):
+            return None
         list_content_indent = (
             len(list_match.group("indent"))
             + len(list_match.group("marker"))
             + len(list_match.group("spaces"))
         )
         opened = parse_fence_open_from_content(
-            list_match.group("rest"),
+            rest,
             allow_arbitrary_indent=allow_arbitrary_indent,
         )
         if opened is not None:
@@ -755,17 +911,217 @@ def active_fence_content(line: str, active_fence: MarkdownFence) -> str | None:
     return ""
 
 
+def match_fence_containers(
+    line: str,
+    containers: Sequence[FenceContainer],
+    quotes: list[int],
+    strict: list[int],
+    *,
+    empty_list: int | None,
+) -> tuple[int, int]:
+    """Return the count and physical offset of the container prefixes still open."""
+    offset = 0
+    matched = 0
+    text_end = len(line.rstrip(" "))
+    for kind, width in containers:
+        if offset == len(line):
+            # Blank suffixes continue lists without consuming columns. A
+            # completely empty physical row also continues footnotes.
+            blockers = strict if line else quotes
+            index = bisect_left(blockers, matched)
+            matched = blockers[index] if index < len(blockers) else len(containers)
+            break
+        if kind == "quote":
+            quote = FENCE_CONTAINER_QUOTE.match(line, offset)
+            if quote is None:
+                break
+            offset = quote.end()
+        elif line.startswith(" " * width, offset):
+            offset += width
+        elif kind == "list" and offset >= text_end:
+            offset = len(line)
+        else:
+            break
+        matched += 1
+    if empty_list is not None and offset >= text_end:
+        # An item that starts empty cannot consume an initial blank row.
+        matched = min(matched, empty_list)
+    return matched, offset
+
+
+def footnote_fence_html_end(content: str, *, paragraph: bool) -> re.Pattern[str] | None:
+    """Return the raw HTML block's ending rule when a new block starts here."""
+    line = content.lstrip(" ")
+    if len(content) - len(line) > 3:
+        return None
+    if FENCE_LITERAL_HTML.match(line):
+        return FENCE_HTML_CLOSE
+    for prefix, end in FENCE_HTML_TYPES:
+        if line[: len(prefix)].lower() == prefix:
+            return end
+    if re.match(r"<![A-Z]", line):
+        return re.compile(">")
+    if FENCE_BLOCK_HTML.match(line) or (not paragraph and FENCE_HTML_TAG.fullmatch(line)):
+        return FENCE_HTML_BLANK
+    return None
+
+
+def continues_lazy_container_paragraph(line: str, offset: int, thematic: tuple[int, int]) -> bool:
+    """Check whether the unmatched suffix starts a block at the matched ancestor."""
+    content = line[offset:]
+    stripped = content.lstrip(" ")
+    if not stripped:
+        return False
+    if len(content) - len(stripped) > 3:
+        return True
+    if (
+        FENCE_ATX.match(content)
+        or is_thematic_suffix_at(line, offset, thematic)
+        or parse_fence_open_from_content(content, allow_arbitrary_indent=False) is not None
+        or footnote_fence_html_end(content, paragraph=False) is not None
+    ):
+        return False
+    # At the matched ancestor, the open paragraph is a descendant of an unmatched
+    # container. This allows a new block that could not interrupt a direct paragraph.
+    consumed, _ = extend_fence_containers(line, offset, [], thematic, paragraph=False)
+    return consumed == offset
+
+
+def footnote_fence_rows(
+    lines: Sequence[str],
+    *,
+    markdown_document: bool,
+    outer_opening_containers: dict[int, tuple[FenceContainer, ...]] | None = None,
+) -> dict[int, str]:
+    """Return supplemental fence info by physical row, ignoring document metadata.
+
+    Optionally record the outside container prefixes on each fence opening row.
+    """
+    first_row = leading_policy_frontmatter_end(lines, strip_bom=True) if markdown_document else 0
+    body = lines[first_row:]
+    if not any("[^" in line for line in body) or not any(
+        "```" in line or "~~~" in line for line in body
+    ):
+        return {}
+    rows: dict[int, str] = {}
+    containers: list[FenceContainer] = []
+    quote_positions: list[int] = []
+    strict_positions: list[int] = []
+    empty_list: int | None = None
+    active: tuple[str, int, str] | None = None
+    active_footnote = False
+    html_end: re.Pattern[str] | None = None
+    paragraph = False
+    for row, raw in enumerate(body, first_row):
+        content = line_body(raw)
+        if markdown_document and row == 0:
+            content = content.removeprefix("\ufeff")
+        line = expand_markdown_tabs(content)
+        matched, offset = match_fence_containers(
+            line, containers, quote_positions, strict_positions, empty_list=empty_list
+        )
+        empty_list = None
+        content = line[offset:]
+        full = matched == len(containers)
+        if active is not None and full:
+            character, length, info = active
+            if active_footnote:
+                rows[row] = info
+            if parse_fence_close_from_content(
+                content,
+                fence_character=character,
+                minimum_length=length,
+                allow_arbitrary_indent=False,
+                source_line=line_body(raw),
+            ):
+                active = None
+            continue
+        active = None
+        if html_end is not None and full:
+            if html_end.search(content):
+                html_end = None
+            continue
+        html_end = None
+        thematic = markdown_thematic_suffix(line)
+        if not full and paragraph and continues_lazy_container_paragraph(line, offset, thematic):
+            continue
+
+        del containers[matched:]
+        if not full:
+            del quote_positions[bisect_left(quote_positions, matched) :]
+            del strict_positions[bisect_left(strict_positions, matched) :]
+        if not content.strip(" "):
+            paragraph = False
+            continue
+
+        offset, empty_list = extend_fence_containers(
+            line, offset, containers, thematic, paragraph=paragraph and full
+        )
+        for index in range(matched, len(containers)):
+            kind = containers[index][0]
+            if kind == "quote":
+                quote_positions.append(index)
+            if kind != "list":
+                strict_positions.append(index)
+        content = line[offset:]
+        paragraph = paragraph and full and matched == len(containers)
+        active = parse_fence_open_from_content(content, allow_arbitrary_indent=False)
+        if active is not None:
+            active_footnote = len(strict_positions) > len(quote_positions)
+            if active_footnote:
+                rows[row] = active[2]
+                if outer_opening_containers is not None:
+                    first_note = next(
+                        index for index, (kind, _) in enumerate(containers) if kind == "footnote"
+                    )
+                    outer_opening_containers[row] = tuple(containers[:first_note])
+            paragraph = False
+            continue
+        html_end = footnote_fence_html_end(content, paragraph=paragraph)
+        if html_end is not None:
+            if html_end.search(content):
+                html_end = None
+            paragraph = False
+        elif (
+            content.strip(" ")
+            and not FENCE_ATX.match(content)
+            and not is_thematic_suffix_at(line, offset, thematic)
+            and not (paragraph and FENCE_SETEXT.fullmatch(content))
+        ):
+            paragraph = paragraph or len(content) - len(content.lstrip(" ")) < 4
+        else:
+            paragraph = False
+    return rows
+
+
 def markdown_line_states(
     lines: Iterable[str],
     *,
     fence_context: str,
+    markdown_document: bool = False,
 ) -> tuple[MarkdownLineState, ...]:
-    """Classify Markdown-rendered lines as fenced-code or live content."""
+    """Classify fenced-code and live rows while retaining original text.
+
+    Pass markdown_document=True for a whole Markdown document. The supplemental
+    footnote scan then ignores leading metadata and the initial BOM. Ordinary
+    Markdown fence decisions use UTF-8 tab columns in either document mode.
+    """
     states: list[MarkdownLineState] = []
     active_fence: MarkdownFence | None = None
+    physical = tuple(lines)
+    is_markdown = fence_context == MARKDOWN_FENCE_CONTEXT
+    footnotes = (
+        footnote_fence_rows(physical, markdown_document=markdown_document) if is_markdown else {}
+    )
 
-    for line_number, raw_line in enumerate(lines, 1):
+    for line_number, raw_line in enumerate(physical, 1):
+        if line_number - 1 in footnotes:
+            states.append(MarkdownLineState(line_number, raw_line, True))
+            active_fence = None
+            continue
         line = line_body(raw_line)
+        if is_markdown:
+            line = expand_markdown_tabs(line)
         if active_fence is not None:
             content = active_fence_content(line, active_fence)
             if content is not None:
@@ -774,6 +1130,7 @@ def markdown_line_states(
                     fence_character=active_fence.character,
                     minimum_length=active_fence.length,
                     allow_arbitrary_indent=active_fence.allow_arbitrary_indent,
+                    source_line=line_body(raw_line) if is_markdown else None,
                 )
                 states.append(
                     MarkdownLineState(
@@ -803,13 +1160,15 @@ def lines_outside_markdown_fences(
     text: str,
     *,
     fence_context: str,
+    markdown_document: bool = False,
 ) -> tuple[tuple[int, str], ...]:
-    """Return lines that are not inside Markdown fenced-code blocks."""
+    """Return live rows, using markdown_document=True for a whole document."""
     return tuple(
         (state.line_number, state.line)
         for state in markdown_line_states(
             markdown_lines(text),
             fence_context=fence_context,
+            markdown_document=markdown_document,
         )
         if not state.is_fenced
     )

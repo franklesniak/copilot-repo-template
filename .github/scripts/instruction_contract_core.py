@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 from bisect import bisect_left, bisect_right
+from collections.abc import Collection
 from dataclasses import dataclass, replace
 from html import unescape
 from html.entities import html5
@@ -28,8 +29,13 @@ from instruction_contract_support import (
     MarkdownFence,
     active_fence_content,
     consume_blockquote_prefix,
+    expand_markdown_tabs,
+    footnote_fence_rows,
+    leading_policy_frontmatter_end,
     lines_outside_markdown_fences,
     markdown_lines,
+    markdown_source_content,
+    markdown_thematic_suffix,
     normalize_repository_path,
     parse_fence_close_from_content,
     parse_markdown_fence_open,
@@ -814,6 +820,7 @@ def strip_fenced_code_blocks(text: str) -> str:
         for _line_number, line in lines_outside_markdown_fences(
             text,
             fence_context=MARKDOWN_FENCE_CONTEXT,
+            markdown_document=True,
         )
     )
 
@@ -867,7 +874,7 @@ def policy_list_content_indent(line: str) -> int | None:
     Padding beyond four columns starts item code and uses a one-column margin.
     The scanner retains potential nested content; it does not parse that code.
     """
-    expanded = line.expandtabs(4)
+    expanded = expand_markdown_tabs(line)
     marker = re.match(r"^ {0,3}(?:[-+*]|[0-9]{1,9}[.)])(?= |$)", expanded)
     if marker is None or is_policy_thematic_break(line):
         return None
@@ -890,7 +897,7 @@ def quoted_policy_paragraph(line: str, was_paragraph: bool) -> bool | None:
         # Nested container tab columns need a full block parser. Keep the
         # original ambiguous region visible instead of guessing laziness.
         return None
-    expanded = line.expandtabs(4)
+    expanded = expand_markdown_tabs(line)
     _depth, offset = consume_blockquote_prefix(expanded)
     content = expanded[offset:]
     if is_policy_thematic_break(content):
@@ -921,7 +928,9 @@ def quoted_policy_paragraph(line: str, was_paragraph: bool) -> bool | None:
     return True
 
 
-def policy_code_span_ends(lines: list[str]) -> dict[tuple[int, int], tuple[int, int]]:
+def policy_code_span_ends(
+    lines: list[str], footnote_rows: Collection[int] = ()
+) -> dict[tuple[int, int], tuple[int, int]]:
     """Index nearest equal-width backtick runs without rescanning paragraph tails.
 
     Each line and run is visited once in reverse order. Block starts prevent
@@ -931,6 +940,9 @@ def policy_code_span_ends(lines: list[str]) -> dict[tuple[int, int], tuple[int, 
     ends: dict[tuple[int, int], tuple[int, int]] = {}
     next_runs: dict[int, tuple[int, int]] = {}
     for row in range(len(lines) - 1, -1, -1):
+        if row in footnote_rows:
+            next_runs.clear()
+            continue
         line = lines[row]
         for run in reversed(list(re.finditer(r"`+", line))):
             width = run.end() - run.start()
@@ -946,7 +958,8 @@ def policy_code_span_ends(lines: list[str]) -> dict[tuple[int, int], tuple[int, 
             or re.match(
                 r"^(?: {4}| *\t| {0,3}(?:>|#{1,6}(?:[ \t]|$)|<!--|[-+*] |[0-9]+[.)] ))", line
             )
-            or parse_markdown_fence_open(line, MARKDOWN_FENCE_CONTEXT) is not None
+            or parse_markdown_fence_open(expand_markdown_tabs(line), MARKDOWN_FENCE_CONTEXT)
+            is not None
             or policy_html_block_end(line, paragraph_can_continue=True) is not None
             or POLICY_HTML_AMBIGUOUS_START.match(line) is not None
         ):
@@ -987,16 +1000,6 @@ class PolicySourceRow:
     boundary: Literal["atx", "frontmatter"] | None = None
 
 
-def leading_policy_frontmatter_end(lines: list[str]) -> int:
-    """Return the exclusive bound of a complete leading YAML header."""
-    if lines and lines[0] == "---":
-        return next(
-            (index + 1 for index in range(1, len(lines)) if lines[index] == "---"),
-            0,
-        )
-    return 0
-
-
 def policy_table_interrupts_inline(line: str, previous: str) -> bool:
     """Recognize a table separator paired with an apparent source header."""
     if "|" not in line or "|" not in previous or line.startswith(("    ", "\t")):
@@ -1022,7 +1025,7 @@ def policy_inline_block_boundary(line: str, previous: str) -> bool:
         or starts_policy_list(line)
         or is_policy_thematic_break(line)
         or re.match(r"^ {0,3}(?:>|<!--|=+[ \t]*$|\[\^[^\] \t]+\]:)", line) is not None
-        or parse_markdown_fence_open(line, MARKDOWN_FENCE_CONTEXT) is not None
+        or parse_markdown_fence_open(expand_markdown_tabs(line), MARKDOWN_FENCE_CONTEXT) is not None
         or policy_html_block_end(line, paragraph_can_continue=True) is not None
         or POLICY_HTML_AMBIGUOUS_START.match(line) is not None
         or policy_table_interrupts_inline(line, previous)
@@ -1058,7 +1061,15 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
     """
     lines = markdown_lines(text.removeprefix("\ufeff") if anchor_view else text)
     frontmatter_end = leading_policy_frontmatter_end(lines)
-    span_ends = policy_code_span_ends(lines)
+    # The anchor view and the supplemental scan each consume their own BOM.
+    physical = markdown_lines(text) if anchor_view and text.startswith("\ufeff") else lines
+    footnote_outer: dict[int, tuple[support.FenceContainer, ...]] = {}
+    footnotes = set(
+        footnote_fence_rows(
+            physical, markdown_document=True, outer_opening_containers=footnote_outer
+        )
+    )
+    span_ends = policy_code_span_ends(lines, footnotes)
     inline_closers, list_comment_closers = (
         policy_inline_comment_closers(lines) if anchor_view else ([], [])
     )
@@ -1097,8 +1108,9 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                 active_html_end = None
             emit(row)
             continue
+        expanded = expand_markdown_tabs(line)
         if active_fence is not None:
-            content = active_fence_content(line, active_fence)
+            content = active_fence_content(expanded, active_fence)
             if content is not None:
                 if comment_kind == "list-inline" and "-->" in line:
                     comment_kind = None
@@ -1107,6 +1119,7 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                     fence_character=active_fence.character,
                     minimum_length=active_fence.length,
                     allow_arbitrary_indent=active_fence.allow_arbitrary_indent,
+                    source_line=line,
                 ):
                     active_fence = None
                 emit(row)
@@ -1135,18 +1148,24 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                         continue
                 emit(row)
                 continue
-            active_fence = parse_markdown_fence_open(line, MARKDOWN_FENCE_CONTEXT)
+            active_fence = parse_markdown_fence_open(expanded, MARKDOWN_FENCE_CONTEXT)
             if active_fence is not None:
                 if "-->" in line:
                     comment_kind = None
                 emit(row)
                 continue
         if comment_kind is None and code_end is None:
+            if row in footnotes:
+                if (outer := footnote_outer.get(row)) is not None:
+                    list_content_indent = outer[0][1] if outer and outer[0][0] == "list" else None
+                emit(row)
+                paragraph_can_continue = False
+                quoted_paragraph_can_continue = False
+                continue
             if POLICY_HTML_AMBIGUOUS_START.match(line):
                 # These starts differ between CommonMark 0.31.2 and GFM 0.29.
                 # Keep document-level uncertainty visible even outside a section.
                 emit(row, POLICY_HTML_AMBIGUITY_PREFIX + line, mark="ambiguous_html")
-            expanded = line.expandtabs(4)
             indent = len(expanded) - len(expanded.lstrip(" "))
             quote_depth, quote_offset = consume_blockquote_prefix(expanded)
             quote_content = expanded[quote_offset:]
@@ -1185,7 +1204,7 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                 or consume_blockquote_prefix(line)[0] > 0
                 or re.match(r"^ {0,3}<!--", line) is not None
                 or html_end is not None
-                or parse_markdown_fence_open(line, MARKDOWN_FENCE_CONTEXT) is not None
+                or parse_markdown_fence_open(expanded, MARKDOWN_FENCE_CONTEXT) is not None
             )
             if line.strip(" \t") and list_content_indent is not None:
                 if indent >= list_content_indent and (
@@ -1194,7 +1213,7 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                     or consume_blockquote_prefix(line)[0]
                     or re.match(r"^ {0,3}<!--", line)
                     or html_end is not None
-                    or parse_markdown_fence_open(line, MARKDOWN_FENCE_CONTEXT) is not None
+                    or parse_markdown_fence_open(expanded, MARKDOWN_FENCE_CONTEXT) is not None
                 ):
                     emit(row, "[unsupported nested policy] " + line, mark="unsupported")
                     continue
@@ -1229,7 +1248,7 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                     quoted_paragraph_depth = 0
                     emit(row, "[unsupported list code] " + line, mark="unsupported")
                     continue
-            active_fence = parse_markdown_fence_open(line, MARKDOWN_FENCE_CONTEXT)
+            active_fence = parse_markdown_fence_open(expanded, MARKDOWN_FENCE_CONTEXT)
             if active_fence is not None:
                 quoted_paragraph_can_continue = False
                 emit(row)
@@ -1455,7 +1474,8 @@ def fill_plain_phrase_run(run: list[PolicySourceRow], output: list[str]) -> None
             or any(character in value for character in "<[]|")
             or re.match(r"^(?: {4}| *\t)", row.source)
             or re.match(r"^(?: {4}| *\t| {0,3}>)", value)
-            or parse_markdown_fence_open(value, MARKDOWN_FENCE_CONTEXT) is not None
+            or parse_markdown_fence_open(expand_markdown_tabs(value), MARKDOWN_FENCE_CONTEXT)
+            is not None
         ):
             return
         if is_policy_thematic_break(value) or (
@@ -2459,25 +2479,6 @@ def markdown_link_html_block_end(content: str, *, paragraph_active: bool) -> re.
     return None
 
 
-def markdown_thematic_suffix(line: str) -> tuple[int, int]:
-    """Index a possible final thematic run once, avoiding nested suffix rescans."""
-    index = len(line) - 1
-    while index >= 0 and line[index] == " ":
-        index -= 1
-    if index < 0 or line[index] not in "*_-":
-        return len(line), -1
-    marker = line[index]
-    count = 0
-    third_last = -1
-    while index >= 0 and line[index] in (marker, " "):
-        if line[index] == marker:
-            count += 1
-            if count == 3:
-                third_last = index
-        index -= 1
-    return index + 1, third_last
-
-
 def markdown_prefix_end(line: str, offset: int) -> int:
     """Count structural spaces without slicing or rescanning the remaining line."""
     while offset < len(line) and line[offset] == " ":
@@ -2531,11 +2532,30 @@ def markdown_indented_code_lines(
     definition_end = 0
     active_fence: MarkdownFence | None = None
     active_html_end: re.Pattern[str] | None = None
-    for line_number, raw_line in enumerate(markdown_lines(text), 1):
+    physical = markdown_lines(text)
+    outside_openers: dict[int, tuple[support.FenceContainer, ...]] = {}
+    footnotes = footnote_fence_rows(
+        physical, markdown_document=True, outer_opening_containers=outside_openers
+    )
+    for line_number, raw_line in enumerate(physical, 1):
         if line_number <= definition_end:
             continue
+        row = line_number - 1
+        if row in footnotes:
+            if (outside := outside_openers.get(row)) is not None:
+                containers[:] = outside
+                quote_positions[:] = [
+                    index for index, (kind, _) in enumerate(outside) if kind == "quote"
+                ]
+                empty_list = None
+                active_html_end = None
+            code_lines.add(line_number)
+            active_fence = None
+            paragraph_active = False
+            continue
+        line = expand_markdown_tabs(raw_line)
         if active_fence is not None:
-            fence_content = active_fence_content(raw_line, active_fence)
+            fence_content = active_fence_content(line, active_fence)
             if fence_content is not None:
                 code_lines.add(line_number)
                 if parse_fence_close_from_content(
@@ -2543,13 +2563,13 @@ def markdown_indented_code_lines(
                     fence_character=active_fence.character,
                     minimum_length=active_fence.length,
                     allow_arbitrary_indent=active_fence.allow_arbitrary_indent,
+                    source_line=raw_line,
                 ):
                     active_fence = None
                 paragraph_active = False
                 continue
             active_fence = None
-        opened_fence = parse_markdown_fence_open(raw_line, MARKDOWN_FENCE_CONTEXT)
-        line = raw_line.expandtabs(4)
+        opened_fence = parse_markdown_fence_open(line, MARKDOWN_FENCE_CONTEXT)
         offset = 0
         matched = 0
         space_end = 0
@@ -2742,16 +2762,6 @@ def markdown_link_spans(
     )
 
 
-def markdown_source_content(line: str, column: int) -> str:
-    """Remove structural columns while preserving raw content and partial tabs."""
-    offset = 0
-    consumed = 0
-    while offset < len(line) and (consumed < column or line[offset] in " \t"):
-        consumed += 4 - consumed % 4 if line[offset] == "\t" else 1
-        offset += 1
-    return " " * max(0, consumed - column) + line[offset:]
-
-
 def markdown_live_link_spans(
     text: str,
     fence_context: str,
@@ -2767,7 +2777,9 @@ def markdown_live_link_spans(
     lines = (
         tuple(enumerate(markdown_lines(text), 1))
         if fence_context == MARKDOWN_FENCE_CONTEXT
-        else lines_outside_markdown_fences(text, fence_context=fence_context)
+        else lines_outside_markdown_fences(
+            text, fence_context=fence_context, markdown_document=False
+        )
     )
     for line_number, line in lines:
         if line_number in code_lines:
@@ -3304,7 +3316,7 @@ def protected_guide_reference_findings(
                 matches.append((line_number, target))
     else:
         for line_number, line in lines_outside_markdown_fences(
-            text, fence_context=MARKDOWN_FENCE_CONTEXT
+            text, fence_context=MARKDOWN_FENCE_CONTEXT, markdown_document=True
         ):
             matches.extend((line_number, token) for token in obligation.tokens if token in line)
     return tuple(

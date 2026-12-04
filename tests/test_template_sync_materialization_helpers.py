@@ -540,6 +540,53 @@ def test_non_ascii_blank_hygiene_and_marker_guard_mutants() -> None:
         assert helpers.apply_blank_line_hygiene(content, max_consecutive_blank_lines=1) == content
 
 
+@pytest.mark.parametrize("header", ["", "---\ndescription: |\n  <pre>\n---\n"])
+def test_footnote_fence_preserves_its_internal_blank_rows(header: str) -> None:
+    """Blank-line hygiene uses the physical bounds of later footnote fences."""
+    from template_sync_materialization_helpers import apply_blank_line_hygiene
+
+    text = "Ref [^é].\n\n[^é]:\n    ```text\n    value\n\n\n\n    ```\n\n\n\nTail.\n"
+    expected = text.replace("    ```\n\n\n\nTail.", "    ```\n\nTail.")
+    assert (
+        apply_blank_line_hygiene(header + text, max_consecutive_blank_lines=1) == header + expected
+    )
+
+
+def test_tabbed_list_fence_preserves_internal_blank_rows() -> None:
+    """Normal list fences preserve sample bytes and permit outside blank-line cleanup."""
+    from template_sync_materialization_helpers import apply_blank_line_hygiene
+
+    text = "- \t~~~text\n    Orchard.\n\n\n\n    ~~~\n\n\n\nA path.\n"
+    expected = text.replace("    ~~~\n\n\n\nA path.", "    ~~~\n\nA path.")
+    assert apply_blank_line_hygiene(text, max_consecutive_blank_lines=1) == expected
+
+
+def test_marker_reader_preserves_raw_document_rows(monkeypatch: Any) -> None:
+    """The marker reader passes physical line endings and document fence state through."""
+    import template_sync_materialization_helpers as helpers
+
+    lines = [
+        "---\r\n",
+        "description: |\r\n",
+        "  <pre>\r\n",
+        "---\r\n",
+        "\r\n",
+        "[^a]: ~~~text\r\n",
+        "    Violet\r\n",
+        "    ~~~\r\n",
+        "Tail.\r\n",
+    ]
+    seen: list[tuple[int, str, bool]] = []
+
+    def observe(line: str, *, line_number: int, relative_path: str, is_fenced: bool) -> None:
+        assert relative_path == "guide.md"
+        seen.append((line_number, line, is_fenced))
+
+    monkeypatch.setattr(helpers, "live_inline_marker_for_line", observe)
+    helpers.live_inline_marker_lines("".join(lines), relative_path="guide.md")
+    assert seen == [(number, line, 6 <= number <= 8) for number, line in enumerate(lines, 1)]
+
+
 def test_inline_block_removal_uses_yaml_blank_line_limit() -> None:
     """Removing a YAML inline block collapses runs to yamllint's one-blank limit."""
     text = (

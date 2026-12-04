@@ -1522,7 +1522,7 @@ def test_html_block_and_inline_guard_removal_have_native_oracles(tmp_path: Path)
     path = tmp_path / ".github/scripts/instruction_contract_core.py"
     source = path.read_text(encoding="utf-8")
     start = source.index("def markdown_link_html_block_end(")
-    stop = source.index("\ndef markdown_thematic_suffix(", start)
+    stop = source.index("\ndef markdown_prefix_end(", start)
     block_mutant = (
         source[:start]
         + "def markdown_link_html_block_end(content, *, paragraph_active):\n    return None\n\n"
@@ -2703,7 +2703,12 @@ def test_nested_definition_container_mutants_have_independent_native_oracles(
         + "[Guide]: docs/azure-devops-support.md\n\n[Guide]\n",
     )
     require_reference_failure(tmp_path)
-    path = tmp_path / ".github/scripts/instruction_contract_core.py"
+    module = (
+        "instruction_contract_core.py"
+        if mutation == "handoff"
+        else "instruction_contract_support.py"
+    )
+    path = tmp_path / ".github/scripts" / module
     source = path.read_text(encoding="utf-8")
     if mutation == "handoff":
         guard = (
@@ -2721,7 +2726,7 @@ def test_nested_definition_container_mutants_have_independent_native_oracles(
     assert "Traceback" not in mutant.stderr
     with pytest.raises(AssertionError):
         require_reference_failure(tmp_path)
-    assert not list((path.parent / "__pycache__").glob("instruction_contract_core.*.pyc"))
+    assert not list((path.parent / "__pycache__").glob(f"{path.stem}.*.pyc"))
 
 
 @pytest.mark.parametrize("change", ["none", "content", "path", "key", "kind", "target", "retained"])

@@ -28,6 +28,23 @@ policy = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(policy)
 
 
+def test_footnote_example_ignores_complete_document_frontmatter() -> None:
+    """Workflow example scanning uses body fence state and physical row numbers."""
+    lines = [
+        "---",
+        "description: |",
+        "  <pre>",
+        "---",
+        "Example [^a].",
+        "",
+        "[^a]: ~~~text",
+        "    Violet",
+        "    ~~~",
+        "Tail.",
+    ]
+    assert policy.opaque_example_lines(lines) == {6, 7, 8}
+
+
 def copy_policy(root: Path) -> dict[str, Any]:
     """Copy the real policy surface, including copyable documentation examples."""
     contract = policy.load_contract(ROOT)
@@ -1231,6 +1248,86 @@ def test_literal_fences_do_not_hide_live_following_examples(prefix: str) -> None
     """Invalid openers, ended containers and closed literals grant no exemption."""
     with pytest.raises(policy.PolicyError, match="full SHA"):
         policy.check_examples(prefix + "uses: owner/action@v1\n")
+
+
+@pytest.mark.parametrize(
+    ("prefix", "label", "inner", "opens"),
+    [
+        ("> ", "a", "- \t", True),
+        ("> ", "漢", "- \t", False),
+        ("> ", "\0", ">\t   ", True),
+        ("- ", "漢", ">\t   ", True),
+        ("1. ", "é", "- \t", False),
+        (">\t", "😀", "- \t", True),
+    ],
+)
+def test_footnote_example_fence_preserves_outer_column(
+    prefix: str, label: str, inner: str, opens: bool
+) -> None:
+    """Match the pinned GFM opener and keep a later dedented row eligible."""
+    lines = [f"Ref [^{label}].", "", f"{prefix}[^{label}]: {inner}```trace", "TAIL"]
+    assert policy.opaque_example_lines(lines) == ({2} if opens else set())
+
+
+@pytest.mark.parametrize("language", ["text", "yaml", "yml", ""])
+def test_supplemental_example_fence_keeps_existing_info_rule(language: str) -> None:
+    """Only non-YAML literal examples are opaque to the workflow example scan."""
+    lines = ["Note [^orchard].", "", f"[^orchard]: ~~~{language}", "    Orchard.", "    ~~~"]
+    assert policy.opaque_example_lines(lines) == ({2, 3, 4} if language == "text" else set())
+
+
+def test_footnote_example_fence_starts_in_existing_list() -> None:
+    """A later opener and body use the same list and footnote prefix widths."""
+    lines = [
+        "Ref [^漢].",
+        "",
+        "- item",
+        "",
+        "  [^漢]:",
+        "      ```trace",
+        "      opaque",
+        "      ```",
+        "  outside",
+    ]
+    assert policy.opaque_example_lines(lines) == {5, 6, 7}
+
+
+@pytest.mark.parametrize(
+    ("padding", "margin", "expected"),
+    [
+        (" " * 4, 5, {0, 1, 2}),
+        (" " * 5, 6, set()),
+        ("\t", 4, {0, 1, 2}),
+        ("\t ", 5, {0, 1, 2}),
+        ("\t  ", 6, set()),
+    ],
+)
+def test_ordinary_example_fence_respects_list_padding(
+    padding: str, margin: int, expected: set[int]
+) -> None:
+    """More than four visual padding columns start an indented item."""
+    lines = [f"-{padding}~~~text", " " * margin + "A tree in spring.", " " * margin + "~~~"]
+
+    assert policy.opaque_example_lines(lines) == expected
+
+
+@pytest.mark.parametrize("language", ["text", "yaml", "yml", ""])
+def test_tabbed_ordinary_workflow_fence_preserves_payload(monkeypatch: Any, language: str) -> None:
+    """Apply structural tab stops without flattening the YAML scalar's literal tab."""
+    payload = 'name: "orchard\tjournal"'
+    lines = [f">>\t~~~{language}", f">>\t{payload}", ">>\t~~~"]
+    governed = language != "text"
+    assert policy.opaque_example_lines(lines) == (set() if governed else {0, 1, 2})
+    original = policy.example_references
+    parsed: list[str] = []
+
+    def record(text: str) -> list[tuple[int, str]]:
+        parsed.append(text)
+        return cast("list[tuple[int, str]]", original(text))
+
+    monkeypatch.setattr(policy, "example_references", record)
+    assert policy.check_examples("\n".join(lines) + "\n") == 0
+    assert (" " + payload in parsed) == governed
 
 
 @pytest.mark.parametrize("language", ["yaml title=example", "YML extra", "yaml", "yml", ""])
