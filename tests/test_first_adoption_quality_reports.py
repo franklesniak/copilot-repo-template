@@ -2075,6 +2075,52 @@ def test_npm_dependency_evidence_retains_unmatched_audit_path(tmp_path: Path) ->
     assert "moderate 1" in output
 
 
+@pytest.mark.parametrize("source", ("audit", "advisory"))
+@pytest.mark.parametrize("problem", ("unreadable", "different-lock", "unbound-location"))
+def test_npm_checklist_verification_keeps_unbound_evidence_undetermined(
+    tmp_path: Path, source: str, problem: str
+) -> None:
+    _write_npm_evidence_fixture(
+        tmp_path, state="captured", exit_status=1, report=_npm_audit_payload("moderate")
+    )
+    lock_path = tmp_path / "package-lock.json"
+    lock = json.loads(lock_path.read_bytes())
+    lock["packages"]["node_modules/example-cli/node_modules/glob"].pop("deprecated")
+    written = json.dumps(lock).encode()
+    lock_path.write_bytes(written)
+    if source == "audit":
+        path = tmp_path / "npm-evidence.json"
+        evidence = json.loads(path.read_text(encoding="utf-8"))
+        evidence["lock_sha256"] = hashlib.sha256(written).hexdigest()
+        if problem == "unbound-location":
+            evidence["report"]["vulnerabilities"]["example-parser"]["nodes"] = [
+                "node_modules/example-parser"
+            ]
+    else:
+        _write_npm_advisory_fixture(tmp_path)
+        path = tmp_path / "advisory-evidence.json"
+        evidence = json.loads(path.read_text(encoding="utf-8"))
+        if problem == "unbound-location":
+            evidence["observations"][0]["location"] = "node_modules/example-parser"
+    if problem == "different-lock":
+        evidence["lock_sha256"] = "0" * 64
+    _write_text(tmp_path, path.name, "{" if problem == "unreadable" else json.dumps(evidence))
+    args = quality_reports.parse_args(
+        [
+            "--repo-root",
+            str(tmp_path),
+            "npm-dependencies",
+            f"--{source}-evidence",
+            path.name,
+            "--verify-checklist",
+        ]
+    )
+    output = io.StringIO()
+    assert quality_reports.run_report(args, stdout=output) == 1
+    assert "Dependency path verification is undetermined for supplied evidence" in output.getvalue()
+    assert "no known paths to compare" not in output.getvalue()
+
+
 def _write_npm_advisory_fixture(
     repo_root: Path,
     *,
@@ -2322,6 +2368,21 @@ def test_npm_checklist_plan_refuses_ambiguous_owner_content(
     assert (tmp_path / "_TODO-repo-init.md").read_bytes() == baseline
 
 
+def test_npm_checklist_plan_refuses_an_insertion_hidden_by_a_heading_comment(
+    tmp_path: Path,
+) -> None:
+    checklist = importlib.import_module("first_adoption_checklist")
+    baseline = (
+        b"# Repository Initialization Checklist\n\n"
+        b"## Unresolved Settings <!-- Owner's note\n"
+        b"The checklist keeps these instructions. -->\n"
+    )
+    _write_bytes(tmp_path, "_TODO-repo-init.md", baseline)
+    with pytest.raises(quality_reports.TemplateSyncMaterializationError, match="visible unchecked"):
+        checklist.plan_checklist_change(tmp_path, "- [ ] Example follow-up\n  - Evidence")
+    assert (tmp_path / "_TODO-repo-init.md").read_bytes() == baseline
+
+
 def test_npm_checklist_plan_preserves_unterminated_heading_line(tmp_path: Path) -> None:
     """Inserting into the last section preserves its existing bytes and EOF style."""
 
@@ -2491,11 +2552,38 @@ def test_npm_checklist_readback_reconciles_a_writer_failure(
     else:
         assert attempt.writer_return == "failed"
         assert attempt.writer_error is None
-    readback = checklist.reconcile_checklist_write(attempt)
+    readback = checklist.reconcile_checklist_write(attempt, expected_bytes=change.expected)
     assert readback.attempt_id == attempt.attempt_id
     assert readback.effect == readback_effect
     assert readback.observed_sha256 == hashlib.sha256(observed).hexdigest()
+    if readback_effect == "different":
+        assert asdict(readback.difference) == {
+            "first_different_byte": change.expected.index(b"  - Evidence\r\n"),
+            "expected_size": len(change.expected),
+            "observed_size": len(observed),
+            "line_endings_only": False,
+        }
+    else:
+        assert readback.difference is None
     assert writer_calls == [change]
+
+
+def test_npm_checklist_readback_distinguishes_changed_line_endings(
+    checklist_change: tuple[Any, Path, Any],
+) -> None:
+    checklist, target, change = checklist_change
+    attempt = checklist.apply_checklist_change(change, asdict(change.scope))
+    changed_bytes = change.expected.replace(b"\r\n", b"\n")
+    target.write_bytes(changed_bytes)
+
+    readback = checklist.reconcile_checklist_write(attempt, expected_bytes=change.expected)
+    assert readback.effect == "different"
+    assert asdict(readback.difference) == {
+        "first_different_byte": change.expected.index(b"\r"),
+        "expected_size": len(change.expected),
+        "observed_size": len(changed_bytes),
+        "line_endings_only": True,
+    }
 
 
 def test_npm_checklist_emits_intent_before_writing(
@@ -2744,7 +2832,7 @@ def test_npm_checklist_reuses_preview_date_across_plan_and_approval(
     )
     receipt = json.loads(written.split("Checklist attempt receipt\n", maxsplit=1)[1])
     assert receipt["readbacks"][0]["effect"] == "complete"
-    assert b"Local lockfile inspected 2026-12-04" in checklist.read_bytes()
+    assert b"Operator-recorded lock inspection date 2026-12-04" in checklist.read_bytes()
 
 
 @pytest.mark.parametrize(
@@ -2754,11 +2842,18 @@ def test_npm_checklist_reuses_preview_date_across_plan_and_approval(
         ("one-path", 1),
         ("all-paths", 2),
         ("previous-inspection", 2),
+        ("deferred-state", 2),
+        ("manual-review-state", 2),
+        ("invalid-state", 1),
+        ("duplicate-state", 1),
         ("checked", 1),
         ("wrong-lock", 1),
         ("fenced", 0),
         ("fenced-comment-literal", 2),
         ("inline-comment-literal", 2),
+        ("indented-comment-literal", 2),
+        ("indented-code-before-section", 1),
+        ("list-comment-before-section", 1),
         ("commented-fence", 2),
         ("indented-heading", 1),
         ("setext-heading", 1),
@@ -2788,10 +2883,20 @@ def test_npm_checklist_reports_only_matching_actual_followups(
         actual_rows = [advisory]
     elif checklist_state == "previous-inspection":
         actual_rows[1] = re.sub(
-            r"Local lockfile inspected [0-9-]+",
+            r"Operator-recorded lock inspection date [0-9-]+",
             "Local lockfile inspected 2000-01-01",
             deprecation,
         )
+    elif checklist_state == "deferred-state":
+        actual_rows[1] = deprecation.replace("not yet asked", "asked and deferred")
+    elif checklist_state == "manual-review-state":
+        actual_rows[1] = deprecation.replace(
+            "not yet asked", "unavailable through current safe tooling / manual review required"
+        )
+    elif checklist_state == "invalid-state":
+        actual_rows[1] = deprecation.replace("not yet asked", "accepted")
+    elif checklist_state == "duplicate-state":
+        actual_rows[1] += "\n  - Owner follow-up state: `asked and deferred`."
     elif checklist_state == "checked":
         actual_rows[1] = deprecation.replace("- [ ] ", "- [x] ", 1)
     elif checklist_state == "wrong-lock":
@@ -2804,6 +2909,17 @@ def test_npm_checklist_reports_only_matching_actual_followups(
         actual_rows.insert(0, "```markdown\n<!--\n```")
     elif checklist_state == "inline-comment-literal":
         actual_rows.insert(0, "Use ``<!--`` to start an HTML comment.")
+    elif checklist_state == "indented-comment-literal":
+        actual_rows.insert(0, "    <!-- This is a literal code example.")
+    elif checklist_state in ("indented-code-before-section", "list-comment-before-section"):
+        outside_list = (
+            "End of checklist follow-ups.\n\n" if checklist_state.startswith("indented") else ""
+        )
+        actual_rows[1] = (
+            outside_list + "    <!-- This is an indented example.\n\n"
+            "## Resolution Evidence\n\n"
+            "Closing delimiters are written as -->.\n\n" + deprecation
+        )
     elif checklist_state == "commented-fence":
         actual_rows.insert(0, "<!--\n```markdown\n-->")
     elif checklist_state == "indented-heading":

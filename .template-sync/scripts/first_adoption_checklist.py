@@ -17,12 +17,14 @@ from uuid import UUID, uuid4
 
 from first_adoption_state import DEFAULT_ADOPTION_TODO_PATH
 from template_sync_materialization_helpers import (
+    LIST_MARKER_RE,
     MARKDOWN_FENCE_CONTEXT,
     MarkdownFence,
     TemplateSyncMaterializationError,
     active_fence_content,
     classify_repository_file,
     line_body,
+    line_is_outside_list_item,
     markdown_lines,
     os_error_summary,
     parse_fence_close_from_content,
@@ -34,11 +36,20 @@ CHECKLIST_CHANGE_MECHANISM = "first-adoption-checklist-insert"
 CHECKLIST_TITLE = "# Repository Initialization Checklist"
 _INLINE_MARKER = re.compile(r"<!--|`+")
 _NEIGHBORING_SECTION = re.compile(r" {0,3}#{1,2}(?:[ \t]+|$)")
+_ATX_HEADING = re.compile(r" {0,3}#{1,6}(?:[ \t]+|$)")
 _SETEXT_UNDERLINE = re.compile(r" {0,3}(?:=+|-+)[ \t]*")
 _UNRESOLVED_ATX = re.compile(r" {0,3}##[ \t]+Unresolved Settings(?:[ \t]+#+)?[ \t]*")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
+_NEW_FOLLOW_UP_STATE = "  - Owner follow-up state: `not yet asked`."
+_FOLLOW_UP_STATE_PREFIX = "  - Owner follow-up state:"
+_FOLLOW_UP_STATES = (
+    _NEW_FOLLOW_UP_STATE,
+    "  - Owner follow-up state: `asked and deferred`.",
+    "  - Owner follow-up state: `unavailable through current safe tooling / manual review required`.",
+)
 _DEPRECATION_LINE = re.compile(
-    r"  - Local lockfile inspected (?P<observed>[0-9]{4}-[0-9]{2}-[0-9]{2}) \(UTC\)\."
+    r"  - (?:Local lockfile inspected|Operator-recorded lock inspection date)"
+    r" (?P<observed>[0-9]{4}-[0-9]{2}-[0-9]{2}) \(UTC\)\."
     r" This install location has a deprecation declaration\."
 )
 WriterStatus = Literal[
@@ -83,6 +94,16 @@ class ChecklistWriteAttempt:
 
 
 @dataclass(frozen=True)
+class ChecklistDifference:
+    """Identify a byte discrepancy without retaining maintainer-owned prose."""
+
+    first_different_byte: int
+    expected_size: int
+    observed_size: int
+    line_endings_only: bool
+
+
+@dataclass(frozen=True)
 class ChecklistReadback:
     """Record a fresh observation of the exact target separately from the writer."""
 
@@ -91,6 +112,7 @@ class ChecklistReadback:
     effect: ReadbackEffect
     observed_sha256: str | None = None
     read_error: str | None = None
+    difference: ChecklistDifference | None = None
 
 
 @dataclass(frozen=True)
@@ -250,13 +272,16 @@ def _is_observed_at(value: object) -> bool:
 def validate_checklist_readback(raw: object, attempt: ChecklistWriteAttempt) -> None:
     """Reject a saved observation that disagrees with the exact attempt."""
 
-    if not isinstance(raw, dict) or raw.keys() != {
-        field.name for field in fields(ChecklistReadback)
-    }:
+    expected_fields = {field.name for field in fields(ChecklistReadback)}
+    if not isinstance(raw, dict) or raw.keys() not in (
+        expected_fields,
+        expected_fields - {"difference"},
+    ):
         raise TemplateSyncMaterializationError("Expected a complete checklist observation.")
     digest = raw["observed_sha256"]
     effect = raw["effect"]
     error = raw["read_error"]
+    difference = raw.get("difference")
     if (
         raw["attempt_id"] != attempt.attempt_id
         or not _is_observed_at(raw["observed_at"])
@@ -268,8 +293,29 @@ def validate_checklist_readback(raw: object, attempt: ChecklistWriteAttempt) -> 
         or effect != _observed_effect(attempt, digest)
         or (effect != "unknown" and error is not None)
         or (attempt.writer_status == "not_authorized" and digest is not None)
+        or (difference is not None and (effect != "different" or not _valid_difference(difference)))
     ):
         raise TemplateSyncMaterializationError("Checklist observation and attempt disagree.")
+
+
+def _valid_difference(raw: object) -> bool:
+    """Validate the shape of a saved byte discrepancy without its source bytes."""
+
+    if not isinstance(raw, dict) or raw.keys() != {
+        field.name for field in fields(ChecklistDifference)
+    }:
+        return False
+    start, expected, observed = (
+        raw[key] for key in ("first_different_byte", "expected_size", "observed_size")
+    )
+    return (
+        type(start) is int
+        and type(expected) is int
+        and type(observed) is int
+        and 0 <= start <= min(expected, observed)
+        and start < max(expected, observed)
+        and isinstance(raw["line_endings_only"], bool)
+    )
 
 
 def _visible_lines(text: str) -> tuple[str | None, ...]:
@@ -278,8 +324,13 @@ def _visible_lines(text: str) -> tuple[str | None, ...]:
     lines: list[str | None] = []
     fence: MarkdownFence | None = None
     in_comment = False
+    comment_in_list = False
+    in_indented_code = False
+    can_start_indented_code = True
+    list_indent = 0
     for raw in markdown_lines(text):
         line = line_body(raw)
+        expanded = line.expandtabs(4)
         if fence is not None:
             content = active_fence_content(line, fence)
             if content is not None:
@@ -291,13 +342,30 @@ def _visible_lines(text: str) -> tuple[str | None, ...]:
                     allow_arbitrary_indent=fence.allow_arbitrary_indent,
                 ):
                     fence = None
+                    can_start_indented_code = True
                 continue
             fence = None
+        if list_indent and line_is_outside_list_item(expanded, list_indent):
+            list_indent = 0
+            if comment_in_list:
+                in_comment = False
+                comment_in_list = False
         if not in_comment:
+            content = expanded[list_indent:]
+            if (in_indented_code or can_start_indented_code) and (
+                content.startswith("    ") or (in_indented_code and not content.strip())
+            ):
+                in_indented_code = True
+                lines.append(None)
+                continue
+            in_indented_code = False
             fence = parse_markdown_fence_open(line, MARKDOWN_FENCE_CONTEXT)
             if fence is not None:
                 lines.append(None)
                 continue
+            list_marker = LIST_MARKER_RE.match(line)
+            if list_marker is not None and not list_indent:
+                list_indent = list_marker.start("rest")
 
         visible = list(line)
         offset = 0
@@ -315,13 +383,16 @@ def _visible_lines(text: str) -> tuple[str | None, ...]:
             offset = marker.end()
             if marker.group() == "<!--":
                 in_comment = True
+                comment_in_list = list_indent > 0
                 offset = marker.start()
             else:
                 delimiter = marker.group()
                 closing_run = re.search(rf"(?<!`){delimiter}(?!`)", line[offset:])
                 if closing_run is not None:
                     offset += closing_run.end()
-        lines.append("".join(visible))
+        body = "".join(visible)
+        can_start_indented_code = not body.strip() or _ATX_HEADING.match(body) is not None
+        lines.append(body)
     return tuple(lines)
 
 
@@ -407,7 +478,7 @@ def _row_matches(
     positions: list[int],
     item_lines: list[str],
     *,
-    prior_lock_inspection_allowed: bool = False,
+    recorded_follow_up: bool = False,
 ) -> bool:
     """Match the actual visible route and its full evidence inside the section."""
 
@@ -417,12 +488,20 @@ def _row_matches(
     for found, expected in zip(actual, item_lines, strict=True):
         if found == expected:
             continue
-        if prior_lock_inspection_allowed:
+        if recorded_follow_up:
+            if expected == _NEW_FOLLOW_UP_STATE and found in _FOLLOW_UP_STATES:
+                continue
             found_date = _deprecation_date(found)
             expected_date = _deprecation_date(expected)
             if found_date is not None and expected_date is not None and found_date <= expected_date:
                 continue
         return False
+    if recorded_follow_up and _NEW_FOLLOW_UP_STATE in item_lines:
+        for trailing in visible[positions[0] + len(item_lines) : end]:
+            if trailing is None or not trailing.startswith("  - "):
+                break
+            if trailing.startswith(_FOLLOW_UP_STATE_PREFIX):
+                return False
     return True
 
 
@@ -441,7 +520,7 @@ def recorded_checklist_items(repo_root: Path, rendered_items: tuple[str, ...]) -
                 end,
                 rows.get(item_lines[0][6:], []),
                 item_lines,
-                prior_lock_inspection_allowed=True,
+                recorded_follow_up=True,
             )
         )
     return tuple(matches)
@@ -477,7 +556,16 @@ def _expected_checklist_bytes(baseline: bytes, item_lines: list[str]) -> bytes:
     if suffix and not suffix.startswith((b"\r", b"\n")):
         after += ending
     insertion = (before + ending.join(item_lines) + after).encode("utf-8")
-    return baseline[:offset] + insertion + suffix
+    expected = baseline[:offset] + insertion + suffix
+    _, expected_visible, expected_heading, expected_end = _unresolved_section(expected)
+    expected_rows = _task_rows(expected_visible, expected_heading, expected_end)
+    if not _row_matches(
+        expected_visible, expected_end, expected_rows.get(item_lines[0][6:], []), item_lines
+    ):
+        raise TemplateSyncMaterializationError(
+            "The plan would not create one visible unchecked item in the unresolved section."
+        )
+    return expected
 
 
 def plan_checklist_change(
@@ -543,10 +631,15 @@ def _replace_checklist(change: ChecklistChange) -> str:
     temporary: Path | None = None
     try:
         with NamedTemporaryFile(
-            dir=target.parent, prefix=f".{target.name}.", delete=False
+            dir=target.parent,
+            prefix=f".{target.name}.checklist-write-",
+            suffix=".tmp",
+            delete=False,
         ) as stream:
             temporary = Path(stream.name)
             stream.write(change.expected)
+            stream.flush()
+            os.fsync(stream.fileno())
         temporary.chmod(stat.S_IMODE(target.stat().st_mode))
         if _read_checklist(change.scope) != change.baseline:
             return "baseline_changed"
@@ -603,7 +696,9 @@ def apply_checklist_change(
     return replace(attempt, writer_status="returned", writer_return=result)
 
 
-def reconcile_checklist_write(attempt: ChecklistWriteAttempt) -> ChecklistReadback:
+def reconcile_checklist_write(
+    attempt: ChecklistWriteAttempt, *, expected_bytes: bytes | None = None
+) -> ChecklistReadback:
     """Read the same checklist again without invoking the writer or altering the attempt."""
 
     when = datetime.now(UTC).isoformat()
@@ -615,7 +710,29 @@ def reconcile_checklist_write(attempt: ChecklistWriteAttempt) -> ChecklistReadba
         detail = os_error_summary(error) if isinstance(error, OSError) else str(error)
         return ChecklistReadback(attempt.attempt_id, when, "unknown", read_error=detail)
     digest = hashlib.sha256(current).hexdigest()
-    return ChecklistReadback(attempt.attempt_id, when, _observed_effect(attempt, digest), digest)
+    effect = _observed_effect(attempt, digest)
+    difference = None
+    if (
+        effect == "different"
+        and expected_bytes is not None
+        and hashlib.sha256(expected_bytes).hexdigest() == attempt.scope.expected_sha256
+    ):
+        first = next(
+            (
+                index
+                for index, (old, new) in enumerate(zip(expected_bytes, current, strict=False))
+                if old != new
+            ),
+            min(len(expected_bytes), len(current)),
+        )
+        difference = ChecklistDifference(
+            first,
+            len(expected_bytes),
+            len(current),
+            expected_bytes.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+            == current.replace(b"\r\n", b"\n").replace(b"\r", b"\n"),
+        )
+    return ChecklistReadback(attempt.attempt_id, when, effect, digest, difference=difference)
 
 
 def _observed_effect(attempt: ChecklistWriteAttempt, digest: str | None) -> ReadbackEffect:

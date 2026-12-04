@@ -2945,7 +2945,11 @@ def run_npm_dependency_evidence(
         checklist_item_sha256 = decision.scope.item_sha256
 
     print("First-adoption npm dependency evidence", file=stdout)
-    template_sync = load_marker_template_sync(repo_root)
+    try:
+        template_sync = load_marker_template_sync(repo_root)
+    except FirstAdoptionQualityError as error:
+        print(f"  Unable to read the retained profile. {error}", file=stdout)
+        template_sync = None
     included_modules = template_sync.get("included_modules") if template_sync else None
     if not isinstance(included_modules, list) or any(
         not isinstance(module, str) for module in included_modules
@@ -3014,7 +3018,7 @@ def run_npm_dependency_evidence(
             advisory_evidence, instances, matches_inputs=observations_match, stdout=stdout
         )
 
-    verified_adoption_scope = print_npm_audit_capture(
+    audit_scope = print_npm_audit_capture(
         repo_root,
         capture,
         instances,
@@ -3032,13 +3036,27 @@ def run_npm_dependency_evidence(
             current_capture=capture if matches_inputs else None,
             current_advisory_evidence=advisory_evidence if observations_match else None,
             required_kinds=required_kinds,
-            verified_adoption_scope=verified_adoption_scope,
+            verified_adoption_scope=audit_scope.adoption_covered,
         )
         if checklist_preview:
             print_npm_checklist_preview(items, lock_inspected_on=lock_inspected_on, stdout=stdout)
         if checklist_verify:
+            unbound_evidence = (
+                evidence_path is not None and not (matches_inputs and audit_scope.locations_bound)
+            ) or (
+                observations_path is not None
+                and (
+                    advisory_evidence is None
+                    or not observations_match
+                    or separately_observed != len(advisory_evidence.observations)
+                )
+            )
             return verify_npm_checklist(
-                repo_root, items, inventory_available=lock_inventory is not None, stdout=stdout
+                repo_root,
+                items,
+                inventory_available=lock_inventory is not None,
+                unbound_evidence=unbound_evidence,
+                stdout=stdout,
             )
         if checklist_item_sha256 is not None:
             item, change = select_npm_checklist_change(
@@ -3048,6 +3066,14 @@ def run_npm_dependency_evidence(
                 return write_npm_checklist_change(change, decision, stdout=stdout)
             print_npm_checklist_change(item, change, stdout=stdout)
     return 0
+
+
+@dataclass(frozen=True)
+class NpmAuditScope:
+    """Track identifiable result locations separately from whole-graph coverage."""
+
+    adoption_covered: bool = False
+    locations_bound: bool = True
 
 
 def print_npm_audit_capture(
@@ -3060,12 +3086,12 @@ def print_npm_audit_capture(
     separately_observed: int,
     expectation_path: str | None,
     stdout: TextIO,
-) -> bool:
-    """Print scoped evidence and return whether it covers the adoption graph."""
+) -> NpmAuditScope:
+    """Print scoped evidence and retain the coverage and location conclusions."""
 
     if capture is None:
         print("  Audit coverage unknown. Supply a dated audit capture to review it.", file=stdout)
-        return False
+        return NpmAuditScope()
 
     print(f"  Observation date {capture.observed_date.isoformat()}", file=stdout)
     print(f"  Dependency scope {', '.join(capture.dependency_scope)}", file=stdout)
@@ -3078,12 +3104,12 @@ def print_npm_audit_capture(
     print(f"  Configured severity threshold {capture.threshold}", file=stdout)
     if capture.capture_state != "captured":
         print(f"  Audit {capture.capture_state}. Coverage unknown.", file=stdout)
-        return False
+        return NpmAuditScope()
 
     print(f"  npm audit exit status {capture.exit_status}", file=stdout)
     if capture.report is None:
         print("  Audit failed to produce a usable report. Coverage unknown.", file=stdout)
-        return False
+        return NpmAuditScope()
 
     resolved_locations = {
         (instance.package, instance.location)
@@ -3177,7 +3203,10 @@ def print_npm_audit_capture(
             identity = (finding.package, finding.locations, finding.advisory_ids)
             status = "expected" if identity in expected_moderate else "unexpected"
             print(f"    Moderate expectedness {status}.", file=stdout)
-    return verified_audit_scope and required_kinds is not None and not missing_kinds
+    return NpmAuditScope(
+        adoption_covered=verified_audit_scope and required_kinds is not None and not missing_kinds,
+        locations_bound=locations_match,
+    )
 
 
 @dataclass(frozen=True)
@@ -3264,7 +3293,7 @@ def npm_checklist_items(
                 )
             if instance.deprecated:
                 lines.append(
-                    f"  - Local lockfile inspected {inspection_date} (UTC)."
+                    f"  - Operator-recorded lock inspection date {inspection_date} (UTC)."
                     " This install location has a deprecation declaration."
                 )
             lines.append(
@@ -3319,6 +3348,7 @@ def verify_npm_checklist(
     items: tuple[NpmChecklistItem, ...],
     *,
     inventory_available: bool,
+    unbound_evidence: bool,
     stdout: TextIO,
 ) -> int:
     """Verify every known unresolved path using the actual downstream checklist."""
@@ -3332,8 +3362,16 @@ def verify_npm_checklist(
             file=stdout,
         )
         return 1
+    if unbound_evidence:
+        print(
+            "Dependency path verification is undetermined for supplied evidence that could not"
+            " be read or bound to the current lock.",
+            file=stdout,
+        )
     known = tuple(item.markdown for item in items if item.routes_known_path)
     if not known:
+        if unbound_evidence:
+            return 1
         print("The supplied evidence identified no known paths to compare.", file=stdout)
         return 0
     try:
@@ -3345,7 +3383,7 @@ def verify_npm_checklist(
         status = "Recorded" if recorded else "Outstanding"
         print(f"  {status} — {item.splitlines()[0][6:]}", file=stdout)
     print(f"{sum(matches)} of {len(known)} known paths recorded.", file=stdout)
-    return 0 if all(matches) else 1
+    return int(unbound_evidence or not all(matches))
 
 
 def select_npm_checklist_change(
@@ -3405,7 +3443,7 @@ def write_npm_checklist_change(
         attempt = apply_checklist_change(change, scope, before_write=emit_intent)
     except OSError as error:
         raise FirstAdoptionQualityError("Unable to emit the checklist write intent.") from error
-    readback = reconcile_checklist_write(attempt)
+    readback = reconcile_checklist_write(attempt, expected_bytes=change.expected)
     receipt = {
         "owner_decision": asdict(decision),
         "attempt": asdict(attempt),
