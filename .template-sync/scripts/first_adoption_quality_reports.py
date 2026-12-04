@@ -20,6 +20,10 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, NoReturn, Protocol, TextIO, cast
 
 import yaml  # type: ignore[import-untyped]
+
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+
 from template_sync_materialization_helpers import (
     TemplateSyncMaterializationError,
     YamlMergeCompatibilityError,
@@ -2651,6 +2655,7 @@ class CapturedNpmAudit:
     capture_state: str
     exit_status: int | None
     report: NpmAuditReport | None
+    report_rejected: bool
 
 
 def read_npm_evidence_json(repo_root: Path, evidence_path: str) -> object:
@@ -2746,6 +2751,13 @@ def read_npm_audit_capture(repo_root: Path, evidence_path: str) -> CapturedNpmAu
         if not isinstance(version, str) or NPM_VERSION_PATTERN.fullmatch(version) is None:
             raise FirstAdoptionQualityError("npm audit evidence requires valid tool versions.")
 
+    report = parse_npm_audit_payload(report_payload)
+    failure_output = (
+        exit_status not in (None, 0)
+        and isinstance(report_payload, dict)
+        and isinstance(report_payload.get("error"), dict)
+        and not ({"auditReportVersion", "metadata", "vulnerabilities"} & report_payload.keys())
+    )
     return CapturedNpmAudit(
         observed_date=observed_date,
         dependency_scope=tuple(dict.fromkeys(cast(list[str], scope))),
@@ -2756,7 +2768,8 @@ def read_npm_audit_capture(repo_root: Path, evidence_path: str) -> CapturedNpmAu
         threshold=threshold,
         capture_state=capture_state,
         exit_status=cast(int | None, exit_status),
-        report=parse_npm_audit_payload(report_payload),
+        report=report,
+        report_rejected=report_payload is not None and report is None and not failure_output,
     )
 
 
@@ -2947,7 +2960,7 @@ def run_npm_dependency_evidence(
     print("First-adoption npm dependency evidence", file=stdout)
     try:
         template_sync = load_marker_template_sync(repo_root)
-    except FirstAdoptionQualityError as error:
+    except (FirstAdoptionQualityError, UnicodeError) as error:
         print(f"  Unable to read the retained profile. {error}", file=stdout)
         template_sync = None
     included_modules = template_sync.get("included_modules") if template_sync else None
@@ -3108,6 +3121,9 @@ def print_npm_audit_capture(
 
     print(f"  npm audit exit status {capture.exit_status}", file=stdout)
     if capture.report is None:
+        if capture.report_rejected:
+            print("  The supplied audit report was rejected. Coverage unknown.", file=stdout)
+            return NpmAuditScope(locations_bound=False)
         print("  Audit failed to produce a usable report. Coverage unknown.", file=stdout)
         return NpmAuditScope()
 

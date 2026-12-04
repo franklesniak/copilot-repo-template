@@ -1447,7 +1447,7 @@ def test_path_reference_cli_can_fail_on_findings(tmp_path: Path) -> None:
     assert "path-reference.case-mismatch" in stdout.getvalue()
 
 
-def _copy_installed_host_report(root: Path) -> Path:
+def _copy_installed_quality_report(root: Path) -> Path:
     """Copy the support-owned report and its actual installed import closure."""
     for relative in (
         ".template-sync/scripts/first_adoption_quality_reports.py",
@@ -1511,7 +1511,7 @@ def test_installed_host_report_uses_unambiguous_marker(
     tmp_path: Path, marker: str | None, exit_code: int, message: str
 ) -> None:
     """Direct installed CLI reports follow-ups only from unambiguous input."""
-    script = _copy_installed_host_report(tmp_path / "installed")
+    script = _copy_installed_quality_report(tmp_path / "installed")
     target = tmp_path / "target"
     target.mkdir()
     if marker is not None:
@@ -1550,7 +1550,7 @@ def test_host_report_preserves_marker_parser_cause(tmp_path: Path, marker: str) 
 
 def test_host_report_old_wrapper_fails_exact_shape_diagnostic(tmp_path: Path) -> None:
     """A fixed diagnostic oracle catches restoration of the misleading wrapper."""
-    script = _copy_installed_host_report(tmp_path / "installed")
+    script = _copy_installed_quality_report(tmp_path / "installed")
     source = script.read_text(encoding="utf-8")
     translation = "raise FirstAdoptionQualityError(str(error)) from error"
     assert source.count(translation) == 1
@@ -1582,7 +1582,7 @@ def test_host_report_duplicate_guard_removal_restores_false_no_tasks(
 ) -> None:
     """An independent fixed expected-error oracle detects parser guard removal."""
     installed = tmp_path / "installed"
-    script = _copy_installed_host_report(installed)
+    script = _copy_installed_quality_report(installed)
     support = installed / ".github/scripts/instruction_contract_support.py"
     source = support.read_text(encoding="utf-8")
     guard = "_load_yaml_with_merge_compatibility(text, yaml, UniqueKeySafeLoader)"
@@ -1692,6 +1692,54 @@ def _write_npm_evidence_fixture(
         "report": report,
     }
     _write_text(repo_root, "npm-evidence.json", json.dumps(capture))
+
+
+def test_installed_npm_preview_keeps_a_cold_checkout_unchanged(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """The direct CLI can preview even when Python would normally create bytecode."""
+
+    root = tmp_path / "installed"
+    script = _copy_installed_quality_report(root)
+    for helper in (
+        "first_adoption_checklist.py",
+        "first_adoption_npm_evidence.py",
+        "first_adoption_state.py",
+    ):
+        shutil.copyfile(SCRIPT_DIR / helper, script.parent / helper)
+    _write_npm_evidence_fixture(root, state="unavailable", exit_status=None, report=None)
+    monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
+    monkeypatch.delenv("PYTHONPYCACHEPREFIX", raising=False)
+
+    before = {
+        path.relative_to(root): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in root.rglob("*")
+        if path.is_file()
+    }
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-X",
+            "utf8",
+            str(script),
+            "--repo-root",
+            str(root),
+            "npm-dependencies",
+            "--checklist-preview",
+        ],
+        cwd=root,
+        capture_output=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "Proposed follow-ups" in result.stdout
+    after = {
+        path.relative_to(root): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in root.rglob("*")
+        if path.is_file()
+    }
+    assert after == before
 
 
 def _npm_audit_payload(severity: str | None) -> dict[str, object]:
@@ -2378,7 +2426,9 @@ def test_npm_checklist_plan_refuses_an_insertion_hidden_by_a_heading_comment(
         b"The checklist keeps these instructions. -->\n"
     )
     _write_bytes(tmp_path, "_TODO-repo-init.md", baseline)
-    with pytest.raises(quality_reports.TemplateSyncMaterializationError, match="visible unchecked"):
+    with pytest.raises(
+        quality_reports.TemplateSyncMaterializationError, match="ambiguous multiline inline comment"
+    ):
         checklist.plan_checklist_change(tmp_path, "- [ ] Example follow-up\n  - Evidence")
     assert (tmp_path / "_TODO-repo-init.md").read_bytes() == baseline
 

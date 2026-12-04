@@ -325,6 +325,7 @@ def _visible_lines(text: str) -> tuple[str | None, ...]:
     fence: MarkdownFence | None = None
     in_comment = False
     comment_in_list = False
+    inline_comment = False
     in_indented_code = False
     can_start_indented_code = True
     list_indent = 0
@@ -350,6 +351,19 @@ def _visible_lines(text: str) -> tuple[str | None, ...]:
             if comment_in_list:
                 in_comment = False
                 comment_in_list = False
+        if (
+            in_comment
+            and inline_comment
+            and (
+                not expanded.strip()
+                or _ATX_HEADING.match(expanded) is not None
+                or _SETEXT_UNDERLINE.fullmatch(expanded) is not None
+            )
+        ):
+            raise TemplateSyncMaterializationError(
+                "The checklist contains an ambiguous multiline inline comment."
+            )
+        list_marker = LIST_MARKER_RE.match(line)
         if not in_comment:
             content = expanded[list_indent:]
             if (in_indented_code or can_start_indented_code) and (
@@ -363,7 +377,6 @@ def _visible_lines(text: str) -> tuple[str | None, ...]:
             if fence is not None:
                 lines.append(None)
                 continue
-            list_marker = LIST_MARKER_RE.match(line)
             if list_marker is not None and not list_indent:
                 list_indent = list_marker.start("rest")
 
@@ -384,6 +397,8 @@ def _visible_lines(text: str) -> tuple[str | None, ...]:
             if marker.group() == "<!--":
                 in_comment = True
                 comment_in_list = list_indent > 0
+                start = list_marker.start("rest") if list_marker is not None else 0
+                inline_comment = bool(line[start : marker.start()].strip())
                 offset = marker.start()
             else:
                 delimiter = marker.group()
@@ -498,6 +513,8 @@ def _row_matches(
         return False
     if recorded_follow_up and _NEW_FOLLOW_UP_STATE in item_lines:
         for trailing in visible[positions[0] + len(item_lines) : end]:
+            if trailing is not None and not trailing.strip():
+                continue
             if trailing is None or not trailing.startswith("  - "):
                 break
             if trailing.startswith(_FOLLOW_UP_STATE_PREFIX):

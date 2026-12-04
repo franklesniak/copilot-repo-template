@@ -943,7 +943,13 @@ Most markers in both families use AND-retention; a single-module marker requires
 
 The `instruction-enforcement-only` and `instruction-enforcement-reference-only` markers require both `agent-instructions` and `instruction-enforcement`. The former guards the local `validate-instruction-profile` hook inside the baseline-owned pre-commit configuration; the latter guards optional enforcement guidance in retained documents. The `copilot-setup-reference-only` marker requires `agent-instructions`, `agent-copilot` and `github-actions`. The `claude-review-command-reference-only` marker requires `agent-instructions`, `agent-claude` and `github-actions` and guards the command section in `docs/PR_REVIEW_PROMPTS.md`. All use AND-retention.
 
-Two marker families use OR-retention: `azure-devops-guide-reference-only` requires any of `azure-devops-platform`, `azure-pipelines`, or `azure-devops-collaboration`; `pip-dependencies-only` requires `baseline` or `python`. Each is retained when at least one named module is adopted and stripped only when all are excluded.
+The following marker families use OR-retention. Each stays when at least one of its named modules is adopted. Strip it when all of its named modules are excluded.
+
+- `azure-devops-guide-reference-only` requires `azure-devops-platform`, `azure-pipelines`, or `azure-devops-collaboration`.
+- `instruction-contract-schemas-reference-only` requires `instruction-enforcement` or `template-sync-support`.
+- `pip-dependencies-only` requires `baseline` or `python`.
+
+If an incoming protected document uses a newly registered marker, review and apply the matching template-sync helper update before running downstream validation on that document. Follow Step 9 for the helper and protected-document commits. For first adoption, run the matching reviewed materializer bundle. Selecting a newer source checkout, ref, or revision does not upgrade the installed materializer or its helpers.
 
 These inline blocks let a downstream repository keep the containing baseline or cross-module file while removing toolchain assumptions for a module it did not adopt. During Step 6, after path mapping decides whether the containing file itself is in scope, apply these rules:
 
@@ -1461,7 +1467,11 @@ Review each resolved install location and owning chain. A path item proposes an 
 
 Verification returns exit status 1 for an unavailable dependency inventory or supplied evidence that cannot be read or bound to the current lock. It still reports independently known paths when the inventory can be read. If known paths exist, it also returns 1 for an outstanding path or a missing or ambiguous checklist. A recorded path can carry a documented later owner follow-up state. That state does not establish that the owner accepted the risk. With an available inventory and no known paths, verification reports that there is nothing to compare. A skipped or unavailable audit can coexist with verified checklist paths. A request for missing audit evidence cannot satisfy a path check.
 
+A deprecation declaration in a lock entry with no chain from the project root receives an ownership follow-up in the preview. Verify its owner before counting it as an applicable project path. Keep any separately supplied finding that cannot be bound to a current owner chain undetermined.
+
 To record one follow-up in the existing `_TODO-repo-init.md` checklist, use the same repository and evidence as the preview.
+
+If the lock or dated evidence changes and an older item with the same title stays open, preserve its history. Have the owner review and revise or archive the superseded item before planning a replacement.
 
 1. Pass `--plan-checklist-item SHA256` with the selected item's exact digest. For a preview from a previous UTC day, also pass `--lock-inspected-on YYYY-MM-DD` using the inspection date shown in that preview. Review the rendered item and the scope of its insertion under `Unresolved Settings`. The plan binds the original inspection date, repository, destination, item, full baseline and expected file digests, and write mechanism.
 2. Record the owner's actual decision in repository-relative JSON with `decision` (`approved`, `declined`, or `deferred`), `owner`, `decided_on` (YYYY-MM-DD), `reference`, and `scope`. Copy the exact scope object from the plan. Preserve refusals and deferrals as owner decisions without writing the checklist. Use `--apply-checklist-decision PATH` to write only when the owner explicitly approves that exact change.
