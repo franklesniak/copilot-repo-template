@@ -2615,12 +2615,12 @@ def test_npm_checklist_retains_rows_after_literal_html_or_autolinks(
         ),
         pytest.param(
             "| a | b |\n| - | - |\n2. Step\n   <!-- note\n## Next Section\n-->\n",
-            "ambiguous ordered list",
+            "unresolved checklist item ambiguous",
             id="table-border-before-comment",
         ),
         pytest.param(
             "| Name |\n| --- |\n2. Step\n   <!-- note\n## Next Section\n-->\n",
-            "ambiguous ordered list",
+            "unresolved checklist item ambiguous",
             id="one-column-table-border-before-comment",
         ),
         pytest.param(
@@ -2768,11 +2768,68 @@ def test_npm_checklist_does_not_count_a_row_hidden_by_document_markup(
         pytest.param("- Parent\n  ## Inner topic", True, id="nested-atx-heading"),
         pytest.param("- Parent\n  ## Unresolved Settings", True, id="nested-target-heading"),
         pytest.param("- Parent\n  Child topic\n  ----------", True, id="nested-setext-heading"),
+        pytest.param("- Topic\n  ===\nlazy\n  <!-- note", False, id="item-equals-underline"),
+        pytest.param("- Topic\n  --\nlazy\n  <!-- note", False, id="item-dash-underline"),
+        pytest.param("- Topic\n    ---\nlazy\n  <!-- note", False, id="item-indented-underline"),
+        pytest.param(
+            "- Outer\n  > - Inner\n  >   more\n  >   ===\nlazy\n  <!-- note",
+            False,
+            id="quoted-item-owns-underline",
+        ),
+        pytest.param(
+            "- Outer\n  > - Inner\n  >   more\n  > ===\nlazy\n  <!-- note",
+            True,
+            id="quote-alone-does-not-own-underline",
+        ),
+        pytest.param(
+            "- Topic\n  ===\nlazy\n  <!-- note\n## Next Section\n-->\n",
+            True,
+            id="comment-after-item-underline-hides-heading",
+        ),
+        pytest.param("10. Text\n    ---\nNext topic\n---", False, id="wide-item-then-root-setext"),
+        pytest.param(
+            "- Outer\n  - Inner\n  ===\nlazy\n  <!-- note", True, id="underline-outside-inner-item"
+        ),
+        pytest.param(
+            "- Outer\n  - Inner\n    ===\nlazy\n  <!-- note",
+            False,
+            id="underline-inside-inner-item",
+        ),
+        pytest.param(
+            "- Outer\n  > Topic\n  ===\nlazy\n  <!-- note", True, id="underline-outside-quote"
+        ),
+        pytest.param(
+            "- Outer\n  > Topic\n  > ===\nlazy\n  <!-- note", False, id="underline-inside-quote"
+        ),
         pytest.param("> Notes\nNext section\n---", True, id="setext-after-lazy-quote-text"),
         pytest.param("[documentation]: /docs\n---", True, id="rule-after-reference-definition"),
+        pytest.param(
+            "[info]: /about\nNext topic\n---", False, id="setext-after-reference-definition"
+        ),
+        pytest.param("[note]: see the docs\n---", False, id="setext-with-malformed-reference"),
+        pytest.param(
+            "[info]: <space containing destination>\n---", True, id="rule-after-angle-destination"
+        ),
+        pytest.param('[info]: /about "Title"\n---', True, id="rule-after-reference-title"),
+        pytest.param(
+            '[info]: /about\n"Title"\n---', True, id="rule-after-multiline-reference-title"
+        ),
+        pytest.param("[info]:\n/about\n---", True, id="rule-after-multiline-reference-destination"),
         pytest.param("Next topic\n    continuation\n---", False, id="multiline-document-setext"),
         pytest.param("<https://example.invalid>\n---", False, id="setext-autolink"),
         pytest.param("#topic\n---", False, id="setext-inline-hash"),
+        pytest.param("| a |\n---", None, id="root-one-column-table-or-setext"),
+        pytest.param("| a |\n| - |\nNext topic\n---", None, id="root-table-body-or-setext"),
+        pytest.param("| a | b |\n---", False, id="two-column-header-and-one-delimiter"),
+        pytest.param(
+            "| a |\n| - | - |\nNext topic\n---", False, id="one-column-header-and-two-delimiters"
+        ),
+        pytest.param(
+            "- Step\nA <!-- c -->\nmore\n  <!-- note", True, id="lazy-text-before-block-comment"
+        ),
+        pytest.param("- Step\nA <!-- c -->\nmore\n---", True, id="lazy-text-before-thematic-break"),
+        pytest.param("<!-- note\n-->## Next Section", True, id="heading-on-comment-closer"),
+        pytest.param("<!-- note\n-->## Unresolved Settings", True, id="target-on-comment-closer"),
     ),
 )
 def test_npm_checklist_rows_after_list_boundaries(

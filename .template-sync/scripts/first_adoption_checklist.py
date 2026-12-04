@@ -44,7 +44,15 @@ _RAW_HTML_BLOCK_START = re.compile(
 _BARE_LIST_MARKER = re.compile(r" {0,3}(?:[-+*]|[0-9]{1,9}[.)]) *")
 _THEMATIC_BREAK = re.compile(r" {0,3}([-*_])(?: *\1){2,} *")
 _REFERENCE_DEFINITION = re.compile(r" {0,3}\[(?:\\.|[^\]\n])+\]:")
-_PIPE_TABLE_DELIMITER = re.compile(r" {0,3}(?=[ :|\-]*\|)\|? *:?-+:? *(?:\| *:?-+:? *)*\|? *")
+_REFERENCE_DESTINATION = re.compile(r"(?:<(?:\\.|[^<>\\])*>|(?:\\.|[^<>\\ \t])+)")
+_REFERENCE_PARENTHESIS = re.compile(r"\\[()]|[()]")
+_REFERENCE_TITLE_CLOSERS = {
+    '"': re.compile(r'(?:\\.|[^"\\])*"'),
+    "'": re.compile(r"(?:\\.|[^'\\])*'"),
+    "(": re.compile(r"(?:\\.|[^()\\])*\)"),
+}
+_TABLE_CELL_SEPARATOR = re.compile(r"(?<!\\)\|")
+_TABLE_ALIGNMENT_CELL = re.compile(r":?-+:?")
 _NEIGHBORING_SECTION = re.compile(r" {0,3}#{1,2}(?:[ \t]+|$)")
 _ATX_HEADING = re.compile(r" {0,3}#{1,6}(?:[ \t]+|$)")
 _SETEXT_UNDERLINE = re.compile(r" {0,3}(?:=+|-+)[ \t]*")
@@ -368,18 +376,114 @@ def _may_continue_list_paragraph(line: str) -> bool:
     )
 
 
-def _item_leaf_content(line: str) -> str:
-    """Find the first block text within explicit list and quotation prefixes."""
+_ParagraphOwner = tuple[tuple[Literal["list", "quote"], int], ...]
 
+
+def _item_leaf_content(line: str) -> tuple[str, _ParagraphOwner]:
+    """Find the block text and the explicit containers introducing it."""
+
+    owner: list[tuple[Literal["list", "quote"], int]] = []
     while line:
-        _, end = consume_blockquote_prefix(line, allow_arbitrary_indent=False)
-        if end:
+        depth, end = consume_blockquote_prefix(line, allow_arbitrary_indent=False)
+        if depth:
+            owner.append(("quote", depth))
             line = line[end:]
         elif marker := LIST_MARKER_RE.match(line):
+            owner.append(("list", marker.start("rest")))
             line = marker["rest"]
         else:
             break
+    return line, tuple(owner)
+
+
+def _owned_paragraph_line(line: str, owner: _ParagraphOwner) -> str | None:
+    """Return the text explicitly inside every container of the open paragraph."""
+
+    if not owner:
+        return None
+    for kind, width in owner:
+        if kind == "list":
+            if not line.startswith(" " * width):
+                return None
+            line = line[width:]
+        else:
+            for _ in range(width):
+                quote = re.match(r" {0,3}> ?", line)
+                if quote is None:
+                    return None
+                line = line[quote.end() :]
     return line
+
+
+def _table_cells(line: str) -> list[str]:
+    """Count only unescaped separators and omit optional outer pipes."""
+
+    cells = _TABLE_CELL_SEPARATOR.split(line.strip())
+    first = int(not cells[0])
+    last = len(cells) - int(not cells[-1])
+    return cells[first:last]
+
+
+def _table_alignment_width(line: str) -> int:
+    if line.startswith("    ") or len(line.lstrip()) < 2 or line.lstrip().startswith("- "):
+        return 0
+    cells = _table_cells(line)
+    return len(cells) if all(_TABLE_ALIGNMENT_CELL.fullmatch(cell.strip()) for cell in cells) else 0
+
+
+def _reference_title_end(physical: tuple[str, ...], index: int, title: str) -> int | None:
+    """Find a complete optional reference title, including nonblank continuations."""
+
+    closer = _REFERENCE_TITLE_CLOSERS.get(title[:1])
+    if closer is None:
+        return None
+    for current in range(index, len(physical)):
+        content = title[1:] if current == index else physical[current].strip()
+        if current > index and not content:
+            return None
+        closing = closer.match(content)
+        if closing is not None:
+            return current if not content[closing.end() :].strip() else None
+    return None
+
+
+def _reference_block_end(
+    physical: tuple[str, ...], index: int, definition: re.Match[str]
+) -> int | None:
+    """Distinguish a complete root reference block from reference-shaped prose."""
+
+    rest = definition.string[definition.end() :].strip()
+    if not rest:
+        index += 1
+        if index == len(physical):
+            return None
+        rest = physical[index].strip()
+        if _starts_list_boundary(rest):
+            return None
+    destination = _REFERENCE_DESTINATION.match(rest)
+    if destination is None:
+        return None
+    if not destination[0].startswith("<"):
+        depth = 0
+        for mark in _REFERENCE_PARENTHESIS.findall(destination[0]):
+            if mark == "(":
+                depth += 1
+            elif mark == ")":
+                depth -= 1
+                if depth < 0:
+                    return None
+        if depth:
+            return None
+    trailing = rest[destination.end() :]
+    if trailing:
+        if not trailing[0].isspace():
+            return None
+        return _reference_title_end(physical, index, trailing.lstrip())
+    if index + 1 < len(physical):
+        after = _reference_title_end(physical, index + 1, physical[index + 1].strip())
+        if after is not None:
+            return after
+    return index
 
 
 def _uncertain_ordered_block_end(
@@ -458,9 +562,11 @@ def _visible_lines(
     list_indent = 0
     bare_list_indent = 0
     paragraph_context: Literal["closed", "document", "container", "uncertain"] = "closed"
+    paragraph_owner: _ParagraphOwner = ()
+    after_reference = False
     uncertain_ordered_indent = 0
     opaque_until = -1
-    possible_table_header: tuple[int, int] | None = None
+    possible_table_header: tuple[tuple[int, int], int] | None = None
     active_table: tuple[int, int] | None = None
     physical = tuple(line_body(raw) for raw in markdown_lines(text))
     first_target = len(physical)
@@ -481,6 +587,7 @@ def _visible_lines(
             continue
         expanded = line.expandtabs(4)
         prior_paragraph = paragraph_context
+        previous_reference, after_reference = after_reference, False
         lazy_continuation = (
             paragraph_context in ("container", "uncertain")
             and fence is None
@@ -544,20 +651,47 @@ def _visible_lines(
         bare_marker = False
         opened_in_comment = in_comment
         if not in_comment:
+            content = (
+                expanded[list_indent:]
+                if list_indent and not line_is_outside_list_item(expanded, list_indent)
+                else expanded
+            )
+            root_reference = (
+                _REFERENCE_DEFINITION.match(expanded)
+                if not list_indent and (paragraph_context == "closed" or previous_reference)
+                else None
+            )
+            if root_reference is not None:
+                reference_end = _reference_block_end(physical, index, root_reference)
+                if reference_end is not None:
+                    opaque_until = reference_end
+                    paragraph_context = "uncertain"
+                    after_reference = True
+                    can_start_indented_code = False
+                    lines.append(None)
+                    continue
             if _THEMATIC_BREAK.fullmatch(expanded):
+                alignment = _table_alignment_width(content)
+                thematic_table = alignment > 0 and previous_table_header == (
+                    (list_indent, 0),
+                    alignment,
+                )
+                ambiguous_table = ambiguous_table or thematic_table
                 if (
                     not list_indent
+                    and not (container_tables and thematic_table)
                     and previous_document_paragraph is not None
                     and _SETEXT_UNDERLINE.fullmatch(expanded)
                 ):
                     latest_section = previous_document_paragraph
                     document_sections.add(latest_section)
+                if container_tables and thematic_table:
+                    active_table = list_indent, 0
                 paragraph_context = "closed"
                 in_indented_code = False
                 can_start_indented_code = True
                 lines.append(line)
                 continue
-            content = expanded[list_indent:]
             if (in_indented_code or can_start_indented_code) and (
                 content.startswith("    ") or (in_indented_code and not content.strip())
             ):
@@ -621,6 +755,13 @@ def _visible_lines(
             elif list_marker is not None and not list_indent:
                 list_indent = list_marker.start("rest")
 
+        marker_starts_leaf = list_marker is not None and list_marker.start("rest") == list_indent
+        content_column = (
+            list_indent
+            if marker_starts_leaf or not line_is_outside_list_item(expanded, list_indent)
+            else 0
+        )
+        raw_item_line = expanded[content_column:]
         visible = list(line)
         offset = 0
         inline_comment = False
@@ -628,7 +769,8 @@ def _visible_lines(
             if in_comment:
                 end = line.find("-->", offset)
                 in_comment = end == -1
-                stop = len(line) if in_comment else end + 3
+                # A block comment owns the physical line containing its closer.
+                stop = len(line) if in_comment or not inline_comment else end + 3
                 visible[offset:stop] = " " * (stop - offset)
                 offset = stop
                 continue
@@ -649,8 +791,8 @@ def _visible_lines(
                     prefix, allow_arbitrary_indent=False
                 )
                 prefix = prefix[quote_end:]
-                if comment_in_list and not comment_quote_depth:
-                    prefix = prefix[list_indent:]
+                if content_column and not comment_quote_depth:
+                    prefix = prefix[content_column:]
                 elif (not list_label or list_marker is not None) and (
                     item_marker := LIST_MARKER_RE.match(prefix)
                 ):
@@ -680,6 +822,22 @@ def _visible_lines(
         body = "".join(visible)
         quote_depth, _ = consume_blockquote_prefix(expanded, allow_arbitrary_indent=False)
         in_container = bool(list_indent or quote_depth)
+        item_line = body.expandtabs(4)[content_column:]
+        leaf, explicit_prefixes = _item_leaf_content(item_line) if in_container else (item_line, ())
+        owned_line = (
+            _owned_paragraph_line(expanded, paragraph_owner)
+            if prior_paragraph == "container"
+            else None
+        )
+        explicit_item_boundary = owned_line is not None and (
+            _SETEXT_UNDERLINE.fullmatch(owned_line) is not None
+            or _THEMATIC_BREAK.fullmatch(owned_line) is not None
+        )
+        owner = list_indent, quote_depth
+        alignment = _table_alignment_width(leaf)
+        begins_table = (
+            not marker_starts_leaf and alignment > 0 and previous_table_header == (owner, alignment)
+        )
         if not in_container:
             if _NEIGHBORING_SECTION.match(body):
                 latest_section = index
@@ -687,25 +845,13 @@ def _visible_lines(
                 if _UNRESOLVED_ATX.fullmatch(body):
                     first_target = min(first_target, index)
                     targets.add(index)
-            elif previous_document_paragraph is not None and _SETEXT_UNDERLINE.fullmatch(body):
+            elif (
+                previous_document_paragraph is not None
+                and not (container_tables and begins_table)
+                and _SETEXT_UNDERLINE.fullmatch(body)
+            ):
                 latest_section = previous_document_paragraph
                 document_sections.add(latest_section)
-        item_line = (
-            body.expandtabs(4)[list_indent:]
-            if list_indent and not line_is_outside_list_item(expanded, list_indent)
-            else body.expandtabs(4)
-        )
-        leaf = _item_leaf_content(item_line) if in_container else item_line
-        marker_starts_leaf = list_marker is not None and list_marker.start("rest") == list_indent
-        if list_marker is not None and marker_starts_leaf:
-            leaf = _item_leaf_content(list_marker["rest"])
-        owner = list_indent, quote_depth
-        begins_table = (
-            in_container
-            and not marker_starts_leaf
-            and previous_table_header == owner
-            and _PIPE_TABLE_DELIMITER.fullmatch(leaf)
-        )
         continues_table = (
             previous_table == owner
             and not lazy_continuation
@@ -718,9 +864,10 @@ def _visible_lines(
             prior_paragraph in ("document", "container", "uncertain")
             and not opened_in_comment
             and not in_comment
-            and re.match(r" {4,}<!--", expanded[list_indent:])
+            and re.match(r" {4,}<!--", raw_item_line)
         ):
             paragraph_context = prior_paragraph
+            after_reference = previous_reference
             can_start_indented_code = False
         elif begins_table:
             ambiguous_table = True
@@ -728,7 +875,7 @@ def _visible_lines(
                 active_table = owner
                 paragraph_context = "closed"
             else:
-                paragraph_context = "container"
+                paragraph_context = "container" if in_container else "document"
         elif container_tables and continues_table:
             active_table = owner
             paragraph_context = "closed"
@@ -737,33 +884,49 @@ def _visible_lines(
             or (bare_marker and prior_paragraph != "document")
             or opened_in_comment
             or in_comment
-            or re.match(r" {0,3}<!--", expanded[list_indent:])
+            or re.match(r" {0,3}<!--", raw_item_line)
+            or explicit_item_boundary
             or (not lazy_continuation and _THEMATIC_BREAK.fullmatch(leaf))
             or (
                 not lazy_continuation
                 and not marker_starts_leaf
-                and prior_paragraph in ("document", "container")
+                and prior_paragraph == "document"
                 and _SETEXT_UNDERLINE.fullmatch(leaf)
             )
         ):
             paragraph_context = "closed"
         elif in_container:
             paragraph_context = "container"
-        elif _PIPE_TABLE_DELIMITER.fullmatch(expanded) or (
-            paragraph_context != "document" and _REFERENCE_DEFINITION.match(expanded)
-        ):
-            paragraph_context = "uncertain"
+        elif previous_reference and not list_label:
+            paragraph_context = "document"
         elif paragraph_context in ("container", "uncertain"):
             # A dedented line may still lazily continue the preceding container.
             paragraph_context = "uncertain"
         else:
             paragraph_context = "document"
+        if paragraph_context != "container":
+            paragraph_owner = ()
+        elif owned_line is not None and not marker_starts_leaf:
+            _, inner_prefixes = _item_leaf_content(owned_line)
+            paragraph_owner += inner_prefixes
+        elif (
+            marker_starts_leaf
+            or prior_paragraph != "container"
+            or (explicit_prefixes and not _SETEXT_UNDERLINE.fullmatch(leaf))
+        ):
+            outer_owner: _ParagraphOwner = (("list", content_column),) if content_column else ()
+            paragraph_owner = outer_owner + explicit_prefixes
         if paragraph_context == "document":
             document_paragraph = (
                 index if previous_document_paragraph is None else previous_document_paragraph
             )
-        if paragraph_context == "container" and "|" in leaf and not begins_table:
-            possible_table_header = owner
+        if (
+            paragraph_context in ("document", "container")
+            and not begins_table
+            and not leaf.startswith("    ")
+            and "|" in leaf
+        ):
+            possible_table_header = owner, len(_table_cells(leaf))
         lines.append(body)
     return tuple(lines), targets, document_sections, ambiguous_table
 
@@ -790,23 +953,18 @@ def _unresolved_sections(
             text, container_tables=True
         )
         views.append((table_visible, table_targets, table_boundaries))
+    if any(view[1] != targets for view in views[1:]):
+        raise ChecklistStructureError(_AMBIGUOUS_SECTION)
+    if len(targets) != 1:
+        raise TemplateSyncMaterializationError(
+            "The checklist must have one visible Unresolved Settings heading."
+        )
+    (heading,) = targets
     sections = []
-    target = None
-    for visible, headings, boundaries in views:
-        if len(headings) != 1:
-            if len(views) > 1:
-                raise ChecklistStructureError(_AMBIGUOUS_SECTION)
-            raise TemplateSyncMaterializationError(
-                "The checklist must have one visible Unresolved Settings heading."
-            )
-        (heading,) = headings
-        if target is not None and target != heading:
-            raise ChecklistStructureError(_AMBIGUOUS_SECTION)
-        target = heading
+    for visible, _, boundaries in views:
         section_end = min((index for index in boundaries if index > heading), default=len(lines))
         sections.append((visible, section_end))
-    assert target is not None
-    return lines, target, tuple(sections)
+    return lines, heading, tuple(sections)
 
 
 def _task_rows(visible: tuple[str | None, ...], heading: int, end: int) -> dict[str, list[int]]:
