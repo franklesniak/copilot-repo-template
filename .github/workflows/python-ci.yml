@@ -178,6 +178,12 @@ jobs:
         # Update this when upstream support changes (typically annually around October).
         # See: https://devguide.python.org/versions/
         # See: .github/instructions/yaml.instructions.md (GitHub Actions Setup Version Pins).
+        # Each value is part of the check names "Test (<os>, <version>)". When a
+        # branch ruleset requires those names, change its required checks
+        # directly before the merge of the pull request that changes this list.
+        # Remove names that this pull request no longer reports. Require new
+        # names once their checks pass on this pull request. Other pull requests
+        # without those results need new check runs before they can merge.
         python-version: ['3.14', '3.15']
 
     steps:
