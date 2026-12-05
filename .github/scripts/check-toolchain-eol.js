@@ -1007,11 +1007,15 @@ function selectorReleaseLine(selector) {
 }
 
 function parseUtcDateOnly(dateText) {
-    const match = String(dateText).match(/^(\d{4})-(\d{2})-(\d{2})$/);
-    if (!match) {
+    const dateOnly = String(dateText);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateOnly)) {
         throw new Error(`expected date in YYYY-MM-DD form: ${dateText}`);
     }
-    return new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+    const date = new Date(`${dateOnly}T00:00:00.000Z`);
+    if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== dateOnly) {
+        throw new Error(`invalid UTC calendar date: ${dateText}`);
+    }
+    return date;
 }
 
 function normalizeNodeSchedule(scheduleJson) {
@@ -1031,7 +1035,7 @@ function normalizeNodeSchedule(scheduleJson) {
 
 function evaluateSelectors(selectors, scheduleJson, options = {}) {
     const asOfDate = parseUtcDateOnly(
-        options.asOfDate || new Date().toISOString().slice(0, 10),
+        options.asOfDate ?? new Date().toISOString().slice(0, 10),
     );
     const warningWindowDays = Number(options.warningWindowDays ?? DEFAULT_WARNING_WINDOW_DAYS);
     const schedule = normalizeNodeSchedule(scheduleJson);
@@ -1112,6 +1116,13 @@ async function loadSchedule(options) {
     }
 }
 
+function requireOptionValue(option, value, expected = 'a value') {
+    if (!value || !value.trim() || value.startsWith('--') || value === '-h') {
+        throw new Error(`${option} requires ${expected}.`);
+    }
+    return value;
+}
+
 function parseArgs(argv) {
     const options = {
         repoRoot: process.cwd(),
@@ -1126,21 +1137,24 @@ function parseArgs(argv) {
     for (let index = 0; index < argv.length; index++) {
         const arg = argv[index];
         if (arg === '--repo-root') {
-            options.repoRoot = argv[++index];
+            options.repoRoot = requireOptionValue(arg, argv[++index]);
         } else if (arg === '--azure-pipeline') {
-            const selected = argv[++index];
-            if (!selected || !selected.trim() || selected.startsWith('--')) {
-                throw new Error('--azure-pipeline requires a repository-relative YAML path.');
-            }
+            const selected = requireOptionValue(arg, argv[++index], 'a repository-relative YAML path');
             options.azurePipelinePaths.push(selected);
         } else if (arg === '--schedule-file') {
-            options.scheduleFile = argv[++index];
+            options.scheduleFile = requireOptionValue(arg, argv[++index]);
         } else if (arg === '--schedule-url') {
-            options.scheduleUrl = argv[++index];
+            options.scheduleUrl = requireOptionValue(arg, argv[++index]);
         } else if (arg === '--warning-window-days') {
-            options.warningWindowDays = Number(argv[++index]);
+            options.warningWindowDays = Number(requireOptionValue(arg, argv[++index]));
         } else if (arg === '--as-of') {
-            options.asOfDate = argv[++index];
+            const date = requireOptionValue(arg, argv[++index]);
+            try {
+                parseUtcDateOnly(date);
+            } catch (error) {
+                throw new Error(`${arg}: ${error.message}`);
+            }
+            options.asOfDate = date;
         } else if (arg === '--json') {
             options.json = true;
         } else if (arg === '--help' || arg === '-h') {
