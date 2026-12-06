@@ -105,6 +105,8 @@ Pre-commit hooks are NOT optional. They enforce:
 3. Add the fixes to commit history before pushing again: prefer amending the commit(s) that introduced the failures, or include the fixes in your next substantive commit on the same branch, rather than landing a standalone formatting-only or lint-only commit (see "What Not to Do" below). For `copilot/**` branches, the optional workflow described under "Auto-Fix Workflow (Safety Net for Copilot Branches)" generates an untrusted fix preview for local review and application.
 4. Push again (force-push if you amended or rebased earlier commits)
 
+For ordinary placement on a [task-owned PR head](#safe-pr-head-placement), the non-force rule in that section takes precedence over steps 3 and 4 above. Use a validated descendant of the current head that contains the substantive repair, or include the reviewed hook fixes in the next authorized substantive commit on that branch. If only formatting or lint fixes remain and there is no such commit, keep the fixes local and report the publication blocker to the owner.
+
 **CI is a safety net, not a substitute for local checks.**
 
 ### Data-File Validation
