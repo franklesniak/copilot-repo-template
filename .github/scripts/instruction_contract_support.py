@@ -120,19 +120,22 @@ def read_repository_text(
     *,
     encoding: str = "utf-8",
     maximum_bytes: int | None = None,
+    preserve_line_endings: bool = False,
 ) -> str:
     """Read a caller-resolved repository file with strict decoding and safe errors.
 
     A supplied nonnegative byte limit bounds the read before decoding. Without
-    a limit, retain the existing text-reader size behavior. Both paths preserve
-    universal newlines. Callers retain responsibility for path containment.
+    a limit, retain the existing text-reader size behavior. Newlines are
+    normalized unless the caller needs original line endings. Callers retain
+    responsibility for path containment.
     I/O, oversized input, and decoding failures raise the existing domain error.
     """
     if maximum_bytes is not None and maximum_bytes < 0:
         raise ValueError("maximum_bytes must be nonnegative.")
     try:
         if maximum_bytes is None:
-            return path.read_text(encoding=encoding)
+            newline = "" if preserve_line_endings else None
+            return path.read_text(encoding=encoding, newline=newline)
         with path.open("rb") as stream:
             data = stream.read(maximum_bytes + 1)
         if len(data) > maximum_bytes:
@@ -140,7 +143,8 @@ def read_repository_text(
             raise TemplateSyncMaterializationError(
                 f"{relative_path} exceeds the {maximum_bytes}-byte input limit."
             )
-        return data.decode(encoding).replace("\r\n", "\n").replace("\r", "\n")
+        text = data.decode(encoding)
+        return text if preserve_line_endings else text.replace("\r\n", "\n").replace("\r", "\n")
     except OSError as error:
         relative_path = repository_relative_path(path, repo_root)
         raise TemplateSyncMaterializationError(

@@ -14,6 +14,7 @@ import threading
 import time
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, replace
+from dataclasses import field as dataclass_field
 from html import unescape
 from html.entities import html5
 from itertools import pairwise
@@ -2433,8 +2434,14 @@ def markdown_indented_code_lines(
     return code_lines
 
 
-def markdown_reference_definition_ends(spans: list[list[tuple[int, str]]]) -> dict[int, int]:
-    """Index complete definition boundaries with the existing component grammar."""
+def markdown_reference_definition_ends(
+    spans: list[list[tuple[int, str]]],
+    *,
+    github: bool = False,
+    work: MarkdownComponentWork | None = None,
+) -> dict[int, int]:
+    """Index complete definition boundaries in the chosen reading."""
+    active_work = work if work is not None else MarkdownComponentWork()
     ends: dict[int, int] = {}
     for span in spans:
         text = "\n".join(line for _, line in span)
@@ -2443,20 +2450,30 @@ def markdown_reference_definition_ends(spans: list[list[tuple[int, str]]]) -> di
         for _, line in span:
             starts.append(offset)
             offset += len(line) + 1
-        labels, _closes = markdown_delimiter_pairs(text)
+        labels, closes = markdown_delimiter_pairs(text)
         definitions = {
-            opening for opening, closing in labels if text[closing + 1 : closing + 2] == ":"
+            opening: closing
+            for opening, closing in labels
+            if text[closing + 1 : closing + 2] == ":"
         }
         if not definitions:
             continue
-        whitespace = [
-            index
-            for index, character in enumerate(text)
-            if ord(character) <= 32 or ord(character) == 127
-        ]
-        whitespace.append(len(text))
+        span_work = active_work.for_span(text, span[0][0])
+        if work is not None and not github:
+            # Check source starts independently of either reading's earlier consumption.
+            for opening, closing in definitions.items():
+                line_index = bisect_right(starts, opening) - 1
+                line_start = starts[line_index]
+                common = markdown_link_component(
+                    text, opening, closing, closes, None, line_start, work=span_work
+                )
+                alternate = markdown_link_component(
+                    text, opening, closing, closes, None, line_start, github=True, work=span_work
+                )
+                if common != alternate:
+                    active_work.definition_differences.add(span[line_index][0])
         for opening, end, _target_start, _target_end in markdown_link_candidates(
-            text, starts, whitespace
+            text, starts, None, github=github, span_work=span_work, delimiters=(labels, closes)
         ):
             if opening in definitions:
                 first = bisect_right(starts, opening) - 1
@@ -2470,45 +2487,65 @@ def markdown_link_spans(
     fence_context: str,
     reference_labels: set[str] | None = None,
     definition_lines: set[int] | None = None,
+    *,
+    github: bool = False,
+    work: MarkdownComponentWork | None = None,
 ) -> list[list[tuple[int, str]]]:
     """Locate contextual definitions while removing literal blocks from link spans."""
-    if fence_context != MARKDOWN_FENCE_CONTEXT:
-        spans = markdown_live_link_spans(text, fence_context, set())
-        active_definitions = set(markdown_reference_definition_ends(spans))
-        if reference_labels is not None:
-            reference_labels.update(markdown_definition_labels(spans, active_definitions))
-        if definition_lines is not None:
-            definition_lines.update(active_definitions)
-        return spans
+    plain_markdown = fence_context == MARKDOWN_FENCE_CONTEXT
     content_columns: dict[int, int] = {}
-    literal_lines = markdown_indented_code_lines(
-        text, include_indented=False, content_columns=content_columns
-    )
-    spans = markdown_live_link_spans(
-        text, fence_context, literal_lines, content_columns=content_columns
-    )
-    definition_ends = markdown_reference_definition_ends(spans)
-    active_definitions = set()
-    code_lines = markdown_indented_code_lines(
-        text,
-        definition_ends,
-        active_definitions=active_definitions,
-        content_columns=content_columns,
-    )
+    if plain_markdown:
+        literal_lines = markdown_indented_code_lines(
+            text, include_indented=False, content_columns=content_columns
+        )
+        spans = markdown_live_link_spans(
+            text, fence_context, literal_lines, content_columns=content_columns, github=github
+        )
+    else:
+        spans = markdown_live_link_spans(text, fence_context, set())
+    definition_ends = markdown_reference_definition_ends(spans, github=github, work=work)
+    active_definitions: set[int] = set()
+    if plain_markdown:
+        code_lines = markdown_indented_code_lines(
+            text,
+            definition_ends,
+            active_definitions=active_definitions,
+            content_columns=content_columns,
+        )
+    else:
+        code_lines = set()
+        active_definitions.update(definition_ends)
+    if work is not None and not github and work.definition_differences:
+        differing_starts = work.definition_differences
+        if differing_starts & active_definitions:
+            work.definition_differs = True
+        else:
+            # A raw definition lookalike may be hidden by inline syntax in either reading.
+            alternate_ends = markdown_reference_definition_ends(spans, github=True, work=work)
+            if plain_markdown:
+                alternate_definitions: set[int] = set()
+                markdown_indented_code_lines(
+                    text, alternate_ends, active_definitions=alternate_definitions
+                )
+            else:
+                alternate_definitions = set(alternate_ends)
+            work.definition_differs = bool(differing_starts & alternate_definitions)
     if reference_labels is not None:
         reference_labels.update(markdown_definition_labels(spans, active_definitions))
     if definition_lines is not None:
         definition_lines.update(active_definitions)
+    if not plain_markdown:
+        return spans
     return markdown_live_link_spans(
-        text, fence_context, code_lines, content_columns=content_columns
+        text, fence_context, code_lines, content_columns=content_columns, github=github
     )
 
 
-def markdown_source_content(line: str, column: int) -> str:
+def markdown_source_content(line: str, column: int, *, github: bool = False) -> str:
     """Remove structural columns while preserving raw content and partial tabs."""
     offset = 0
     consumed = 0
-    while offset < len(line) and (consumed < column or line[offset] in " \t"):
+    while offset < len(line) and (consumed < column or (not github and line[offset] in " \t")):
         consumed += 4 - consumed % 4 if line[offset] == "\t" else 1
         offset += 1
     return " " * max(0, consumed - column) + line[offset:]
@@ -2520,6 +2557,7 @@ def markdown_live_link_spans(
     code_lines: set[int],
     *,
     content_columns: dict[int, int] | None = None,
+    github: bool = False,
 ) -> list[list[tuple[int, str]]]:
     """Partition live inline text without bridging fences, blank lines or blocks."""
     spans: list[list[tuple[int, str]]] = []
@@ -2555,7 +2593,9 @@ def markdown_live_link_spans(
             quote_depth = 0
         else:
             if content_columns is not None:
-                content = markdown_source_content(line, content_columns.get(line_number, 0))
+                content = markdown_source_content(
+                    line, content_columns.get(line_number, 0), github=github
+                )
             elif list_match:
                 content = list_match.group("rest")
             current.append((line_number, content))
@@ -2697,13 +2737,205 @@ def markdown_code_span_ends(text: str) -> dict[int, int]:
     return ends
 
 
+GITHUB_DESTINATION_SPACES = " \t\r\n"
+GITHUB_INLINE_SPACES = GITHUB_DESTINATION_SPACES + "\v\f"
+
+
+def github_markdown_link_destination(
+    text: str,
+    index: int,
+    closes: dict[int, int],
+    whitespace: list[int] | None,
+    *,
+    reference_boundary: bool,
+) -> tuple[int, int, int] | None:
+    """Read GitHub destination bounds in the original input coordinates."""
+    if index >= len(text):
+        return None
+    start = index
+    if text[index] == "<":
+        index += 1
+        while index < len(text):
+            character = text[index]
+            if character == "\\":
+                index += 2
+                continue
+            if character in "<\n":
+                return None
+            if character == ">":
+                if index + 1 < len(text) or reference_boundary:
+                    return index + 1, start + 1, index
+                return None
+            index += 1
+        return None
+
+    assert whitespace is not None
+    next_space = whitespace[bisect_left(whitespace, start)]
+    if next_space == start:
+        return None
+    while index < next_space:
+        character = text[index]
+        if character == "\\" and index + 1 < next_space and text[index + 1] in ASCII_PUNCTUATION:
+            index += 2
+            continue
+        if character == ")":
+            break
+        if character == "(":
+            closing = closes.get(index, next_space)
+            if closing >= next_space:
+                index = next_space
+                break
+            index = closing + 1
+        else:
+            index += 1
+    if index == len(text) and not reference_boundary:
+        return None
+    return index, start, index
+
+
+def github_markdown_link_title_end(text: str, index: int) -> int:
+    """Find the longest title recognized by the pinned GitHub grammar."""
+    if index >= len(text) or text[index] not in "\"'(":
+        return -1
+    opening = text[index]
+    closing = ")" if opening == "(" else opening
+    best_end = -1
+    for position in range(index + 1, len(text)):
+        character = text[position]
+        if character == "\0":
+            break
+        # The grammar allows literal backslashes as well as escape sequences.
+        # An escaped-looking closing delimiter can also be the final one.
+        can_escape = text[position - 1] == "\\"
+        if character == closing:
+            best_end = position + 1
+            if not can_escape:
+                break
+        elif opening == "(" and character == "(" and not can_escape:
+            break
+    return best_end
+
+
+def github_markdown_link_space(text: str, index: int, *, reference: bool) -> int:
+    """Skip inline separators or one reference-definition line ending."""
+    spaces = " \t" if reference else GITHUB_INLINE_SPACES
+    while index < len(text) and text[index] in spaces:
+        index += 1
+    if reference and index < len(text) and text[index] in "\r\n":
+        index += 2 if text.startswith("\r\n", index) else 1
+        while index < len(text) and text[index] in spaces:
+            index += 1
+    return index
+
+
+def markdown_definition_ending(text: str, start: int, *, github: bool) -> bool:
+    """Check the final source line after a destination or candidate title."""
+    if github:
+        while start < len(text) and text[start] in " \t":
+            start += 1
+        return start == len(text) or text[start] in "\r\n"
+    end = text.find("\n", start)
+    return not text[start : len(text) if end < 0 else end].strip(" \t")
+
+
+def markdown_component_tail(text: str, end: int, *, reference: bool, github: bool) -> int | None:
+    """Finish one known destination under its component and reading rules."""
+    if github:
+        after_space = github_markdown_link_space(text, end, reference=reference)
+        title_end = github_markdown_link_title_end(text, after_space) if after_space > end else -1
+        if reference:
+            for start in (title_end, end):
+                if start < 0:
+                    continue
+                if markdown_definition_ending(text, start, github=True):
+                    return start
+            return None
+        final = (
+            github_markdown_link_space(text, title_end, reference=False)
+            if title_end >= 0
+            else after_space
+        )
+        return final + 1 if final < len(text) and text[final] == ")" else None
+
+    after_space = markdown_link_space(text, end)
+    if after_space < 0:
+        return None
+    if not reference and after_space < len(text) and text[after_space] == ")":
+        return after_space + 1
+    title_end = markdown_link_title_end(text, after_space) if after_space > end else -1
+    if reference:
+        if title_end >= 0 and markdown_definition_ending(text, title_end, github=False):
+            return title_end
+        if markdown_definition_ending(text, end, github=False):
+            return end
+    elif title_end >= 0:
+        final = markdown_link_space(text, title_end)
+        if final >= 0 and final < len(text) and text[final] == ")":
+            return final + 1
+    return None
+
+
+@dataclass
+class MarkdownSpanWork:
+    """Cache coordinate lookups in one physical text span."""
+
+    text: str
+    first_line: int = 0
+    whitespace: dict[bool, list[int]] = dataclass_field(default_factory=dict)
+    tails: dict[tuple[bool, bool, int], int | None] = dataclass_field(default_factory=dict)
+
+    def destination_spaces(self, *, github: bool) -> list[int]:
+        """Index bare destination boundaries only once they are needed."""
+        if github not in self.whitespace:
+            if github:
+                positions = [
+                    i for i, char in enumerate(self.text) if char in GITHUB_DESTINATION_SPACES
+                ]
+            else:
+                positions = [
+                    i for i, char in enumerate(self.text) if ord(char) <= 32 or ord(char) == 127
+                ]
+            positions.append(len(self.text))
+            self.whitespace[github] = positions
+        return self.whitespace[github]
+
+    def tail(self, end: int, *, reference: bool, github: bool) -> int | None:
+        """Reuse accepted and refused tail evaluations for an identical destination end."""
+        key = (reference, github, end)
+        if key not in self.tails:
+            self.tails[key] = markdown_component_tail(
+                self.text, end, reference=reference, github=github
+            )
+        return self.tails[key]
+
+
+@dataclass
+class MarkdownComponentWork:
+    """Remember component comparisons across the document's two readings."""
+
+    inline_differs: bool = False
+    definition_differs: bool = False
+    definition_differences: set[int] = dataclass_field(default_factory=set)
+    spans: dict[tuple[int, str], MarkdownSpanWork] = dataclass_field(default_factory=dict)
+
+    def for_span(self, text: str, first_line: int) -> MarkdownSpanWork:
+        """Resolve a span once before scanning its candidates."""
+        key = (first_line, text)
+        if key not in self.spans:
+            self.spans[key] = MarkdownSpanWork(text, first_line)
+        return self.spans[key]
+
+
 def markdown_link_component(
     text: str,
     opening: int,
     closing: int,
     closes: dict[int, int],
-    whitespace: list[int],
+    whitespace: list[int] | None,
     line_start: int,
+    *,
+    github: bool = False,
+    work: MarkdownSpanWork | None = None,
 ) -> tuple[int, int, int] | None:
     """Return consumed end and raw target indices for a complete link component."""
     component = closing + 1
@@ -2714,34 +2946,27 @@ def markdown_link_component(
         opening - line_start > 3 or text[line_start:opening] not in ("", " ", "  ", "   ")
     ):
         return None
-    index = markdown_link_space(text, component + 1)
-    if index < 0:
+    index = (
+        github_markdown_link_space(text, component + 1, reference=is_reference)
+        if github
+        else markdown_link_space(text, component + 1)
+    )
+    if index < 0 or index >= len(text):
         return None
-    destination = markdown_link_destination(text, index, closes, whitespace)
+    active_work = work if work is not None else MarkdownSpanWork(text)
+    if text[index] != "<" and (whitespace is None or github):
+        whitespace = active_work.destination_spaces(github=github)
+    if github:
+        destination = github_markdown_link_destination(
+            text, index, closes, whitespace, reference_boundary=is_reference
+        )
+    else:
+        destination = markdown_link_destination(text, index, closes, whitespace or [])
     if destination is None:
         return None
     end, target_start, target_end = destination
-    after_space = markdown_link_space(text, end)
-    if after_space < 0:
-        return None
-    if not is_reference and after_space < len(text) and text[after_space] == ")":
-        return after_space + 1, target_start, target_end
-    title_end = markdown_link_title_end(text, after_space) if after_space > end else -1
-    if is_reference:
-        line_end = text.find("\n", end)
-        line_end = len(text) if line_end < 0 else line_end
-        if title_end >= 0:
-            suffix_end = text.find("\n", title_end)
-            suffix_end = len(text) if suffix_end < 0 else suffix_end
-            if text[title_end:suffix_end].strip(" \t"):
-                title_end = -1
-        if title_end >= 0 or not text[end:line_end].strip(" \t"):
-            return title_end if title_end >= 0 else end, target_start, target_end
-    elif title_end >= 0:
-        final = markdown_link_space(text, title_end)
-        if final >= 0 and final < len(text) and text[final] == ")":
-            return final + 1, target_start, target_end
-    return None
+    component_end = active_work.tail(end, reference=is_reference, github=github)
+    return None if component_end is None else (component_end, target_start, target_end)
 
 
 def markdown_reference_label(text: str, opening: int, closing: int) -> str | None:
@@ -2819,9 +3044,16 @@ def markdown_reference_use_end(
 def markdown_link_candidates(
     text: str,
     starts: list[int],
-    whitespace: list[int],
+    whitespace: list[int] | None,
     reference_labels: set[str] | None = None,
     definition_starts: set[int] | None = None,
+    *,
+    github: bool = False,
+    work: MarkdownComponentWork | None = None,
+    span_work: MarkdownSpanWork | None = None,
+    compare_inline: bool = False,
+    delimiters: tuple[list[tuple[int, int]], dict[int, int]] | None = None,
+    definition_openings: set[int] | None = None,
 ) -> list[tuple[int, int, int, int]]:
     """Scan inline labels while keeping destinations and definitions literal.
 
@@ -2829,7 +3061,8 @@ def markdown_link_candidates(
     bounds. Raw parentheses retain their destination grammar. Code spans only
     control brackets in inline text, never backticks inside accepted components.
     """
-    raw_labels, closes = markdown_delimiter_pairs(text)
+    active_span = span_work if span_work is not None else MarkdownSpanWork(text)
+    raw_labels, closes = markdown_delimiter_pairs(text) if delimiters is None else delimiters
     definitions = {
         opening: closing
         for opening, closing in raw_labels
@@ -2869,11 +3102,20 @@ def markdown_link_candidates(
             # contain real links that definition consumption would hide.
             if definition_starts is None or line_start in definition_starts:
                 component = markdown_link_component(
-                    text, opening, closing, closes, whitespace, line_start
+                    text,
+                    opening,
+                    closing,
+                    closes,
+                    whitespace,
+                    line_start,
+                    github=github,
+                    work=active_span,
                 )
                 if component is not None:
                     end, target_start, target_end = component
                     candidates.append((opening, end, target_start, target_end))
+                    if definition_openings is not None:
+                        definition_openings.add(opening)
                     index = end
                     continue
         if character == "[":
@@ -2890,8 +3132,27 @@ def markdown_link_candidates(
             if text[index + 1 : index + 2] == "(":
                 line_start = starts[bisect_right(starts, opening) - 1]
                 component = markdown_link_component(
-                    text, opening, index, closes, whitespace, line_start
+                    text,
+                    opening,
+                    index,
+                    closes,
+                    whitespace,
+                    line_start,
+                    github=github,
+                    work=active_span,
                 )
+                if compare_inline and work is not None and not work.inline_differs:
+                    alternate = markdown_link_component(
+                        text,
+                        opening,
+                        index,
+                        closes,
+                        None,
+                        line_start,
+                        github=True,
+                        work=active_span,
+                    )
+                    work.inline_differs = component != alternate
             reference_end = (
                 markdown_reference_use_end(text, opening, index, bracket_closes, reference_labels)
                 if component is None
@@ -2921,34 +3182,83 @@ def markdown_span_link_targets(
     definition_lines: set[int] | None = None,
 ) -> list[tuple[int, str]]:
     """Extract the supported link surface from one contiguous live text span."""
+    return [
+        (line, target)
+        for line, _, _, target in markdown_span_link_occurrences(
+            span, reference_labels, definition_lines
+        )
+    ]
+
+
+def markdown_span_link_occurrences(
+    span: list[tuple[int, str]],
+    reference_labels: set[str] | None,
+    definition_lines: set[int] | None,
+    *,
+    github: bool = False,
+    work: MarkdownComponentWork | None = None,
+    compare_inline: bool = False,
+    source_lines: list[str] | None = None,
+    line_endings: list[str] | None = None,
+) -> list[tuple[int, int, bool, str]]:
+    """Keep the physical source occurrence until both readings are combined."""
     text = "\n".join(line for _, line in span)
+    if "[" not in text:
+        return []
     starts: list[int] = []
     offset = 0
     for _, line in span:
         starts.append(offset)
         offset += len(line) + 1
-    whitespace = [
-        index
-        for index, character in enumerate(text)
-        if ord(character) <= 32 or ord(character) == 127
-    ]
-    whitespace.append(len(text))
     definition_starts = (
         None
         if definition_lines is None
-        else {start for start, (line, _) in zip(starts, span) if line in definition_lines}
+        else {
+            start for start, (line, _) in zip(starts, span, strict=True) if line in definition_lines
+        }
     )
-    targets: list[tuple[int, str]] = []
+    definition_openings: set[int] = set()
+    candidates = markdown_link_candidates(
+        text,
+        starts,
+        None,
+        reference_labels,
+        definition_starts,
+        github=github,
+        work=work,
+        span_work=work.for_span(text, span[0][0]) if work is not None else None,
+        compare_inline=compare_inline,
+        definition_openings=definition_openings,
+    )
+    targets: list[tuple[int, int, bool, str]] = []
     consumed_until = 0
-    for opening, end, target_start, target_end in sorted(
-        markdown_link_candidates(text, starts, whitespace, reference_labels, definition_starts)
-    ):
+    for opening, end, target_start, target_end in sorted(candidates):
         if opening < consumed_until:
             continue
         if markdown_link_opening_is_image(text, opening):
             continue
         line_index = bisect_right(starts, opening) - 1
-        targets.append((span[line_index][0], text[target_start:target_end]))
+        line_number, content = span[line_index]
+        column = opening - starts[line_index]
+        if source_lines is not None:
+            # The non-space suffix retains its physical offset even after a partial tab.
+            column += len(source_lines[line_number - 1]) - len(content)
+        is_definition = opening in definition_openings
+        target = text[target_start:target_end]
+        if github and line_endings is not None and "\n" in target:
+            first_target_line = bisect_right(starts, target_start) - 1
+            pieces = target.split("\n")
+            original_endings = (
+                line_endings[span[first_target_line + i][0] - 1] for i in range(len(pieces) - 1)
+            )
+            target = (
+                "".join(
+                    piece + ending
+                    for piece, ending in zip(pieces[:-1], original_endings, strict=True)
+                )
+                + pieces[-1]
+            )
+        targets.append((line_number, column, is_definition, target))
         consumed_until = end
     return targets
 
@@ -2956,14 +3266,38 @@ def markdown_span_link_targets(
 def markdown_link_targets_from_text(
     text: str, *, fence_context: str = MARKDOWN_FENCE_CONTEXT
 ) -> tuple[tuple[int, str], ...]:
-    """Extract bounded multiline links, not a general CommonMark rendering tree."""
-    reference_labels: set[str] = set()
-    definition_lines: set[int] = set()
-    spans = markdown_link_spans(text, fence_context, reference_labels, definition_lines)
+    """Preserve the supported CommonMark and GitHub component occurrences."""
+    work = MarkdownComponentWork()
+    source_lines = markdown_lines(text)
+    line_endings = re.findall(r"\r\n|\r|\n", text)
+
+    def read(*, github: bool) -> list[tuple[int, int, bool, str]]:
+        reference_labels: set[str] = set()
+        definition_lines: set[int] = set()
+        spans = markdown_link_spans(
+            text, fence_context, reference_labels, definition_lines, github=github, work=work
+        )
+        return [
+            target
+            for span in spans
+            for target in markdown_span_link_occurrences(
+                span,
+                reference_labels,
+                definition_lines,
+                github=github,
+                work=work,
+                compare_inline=not github,
+                source_lines=source_lines,
+                line_endings=line_endings,
+            )
+        ]
+
+    common = read(github=False)
+    if not work.inline_differs and not work.definition_differs:
+        return tuple((line, target) for line, _, _, target in common)
+    occurrences = dict.fromkeys(common + read(github=True))
     return tuple(
-        target
-        for span in spans
-        for target in markdown_span_link_targets(span, reference_labels, definition_lines)
+        (line, target) for line, _, _, target in sorted(occurrences, key=lambda item: item[:3])
     )
 
 
@@ -3043,7 +3377,12 @@ def protected_guide_reference_findings(
     """Match declared references with bounded input and the shared fence grammar."""
     try:
         path = support.resolve_repo_path(repo_root, obligation.path)
-        text = read_repository_text(path, repo_root, maximum_bytes=MAXIMUM_INPUT_BYTES)
+        text = read_repository_text(
+            path,
+            repo_root,
+            maximum_bytes=MAXIMUM_INPUT_BYTES,
+            preserve_line_endings=obligation.reference_kind == "markdown-relative-link",
+        )
     except support.TemplateSyncMaterializationError as error:
         if not isinstance(error.__cause__, OSError):
             raise
