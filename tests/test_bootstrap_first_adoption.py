@@ -285,7 +285,15 @@ def test_privacy_checkpoint_reuses_the_same_state_in_all_views(
         assert "Status: `resolved`." not in resumed
 
 
-@pytest.mark.parametrize("has_prior_privacy_block", (False, True))
+@pytest.mark.parametrize(
+    ("schema_version", "has_prior_privacy_block", "diagnostic"),
+    (
+        (1, False, "Invalid first-adoption privacy checkpoint."),
+        (1, True, "Invalid first-adoption privacy checkpoint."),
+        ("fictional-unsupported-version", False, "Unsupported bootstrap state schema_version."),
+    ),
+    ids=("invalid-privacy", "invalid-later-privacy", "unsupported-schema"),
+)
 @pytest.mark.parametrize(
     ("bootstrap_mode", "flags"),
     (
@@ -296,19 +304,22 @@ def test_privacy_checkpoint_reuses_the_same_state_in_all_views(
         (False, ("--ledger-only", "--write-ledger", "ledger.md")),
     ),
 )
-def test_invalid_privacy_fields_never_reach_preview_or_write(
+def test_invalid_adoption_state_never_reaches_preview_or_write(
     tmp_path: Path,
     capsys: Any,
     bootstrap_mode: bool,
     flags: tuple[str, ...],
+    schema_version: int | str,
     has_prior_privacy_block: bool,
+    diagnostic: str,
 ) -> None:
-    """Reject unsafe privacy in either block before previews, writes, or logging."""
+    """Reject unsafe privacy or an unsupported state version without exposing inputs."""
     _init_fixture_repo(tmp_path)
     privacy = bootstrap.first_adoption_state
     record = privacy.default_privacy_checkpoint()
-    record["synthetic-private-field"] = "fictional-unsafe-value"
-    state_json = json.dumps({"schema_version": 1, "decisions": [record]})
+    if schema_version == 1:
+        record["synthetic-private-field"] = "fictional-unsafe-value"
+    state_json = json.dumps({"schema_version": schema_version, "decisions": [record]})
     raw = f"{bootstrap.BOOTSTRAP_STATE_BEGIN}\n{state_json}\n{bootstrap.BOOTSTRAP_STATE_END}\n"
     if has_prior_privacy_block:
         safe_state = {"schema_version": 1, "decisions": [privacy.default_privacy_checkpoint()]}
@@ -332,7 +343,7 @@ def test_invalid_privacy_fields_never_reach_preview_or_write(
     assert result.value.code == 1
     captured = capsys.readouterr()
     assert printed.getvalue() == captured.out == ""
-    assert captured.err == "ERROR: Invalid first-adoption privacy checkpoint.\n"
+    assert captured.err == f"ERROR: {diagnostic}\n"
     assert todo.read_bytes() == original
     assert _run_git(tmp_path, "ls-files", "--stage") == index_entries
     assert _run_git(tmp_path, *status_args) == original_status

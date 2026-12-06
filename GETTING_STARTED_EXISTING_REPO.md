@@ -219,6 +219,8 @@ When this is the first import of template content into an existing repository, c
 
 #### Review intended public artifacts for private context
 
+Bootstrap, read-only preflight, and the first-adoption ledger stop when the authoritative structured state block is malformed or has an unsupported schema version. Have the maintainer correct the state before rerunning the helper.
+
 Use this checkpoint for a new repository or the first import into an existing repository. You can do the review by hand without template helpers, language lint tools, or a scanner.
 
 1. **Identify the audience and artifacts.** Include selected existing material and new output. Review the README and other documents, code comments, tests, fixtures, contribution guidance, issue templates, issue drafts, and generated reports. Include examples, fenced text, and ignored files selected for sharing. Git ignore rules and parser exclusions do not determine who will see the material.

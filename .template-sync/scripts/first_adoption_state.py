@@ -290,9 +290,7 @@ def find_bootstrap_state(text: str) -> ExistingBootstrapState:
     state = cast(dict[str, Any], parsed)
     privacy_checkpoint(state)
     if state.get("schema_version") != BOOTSTRAP_STATE_SCHEMA_VERSION:
-        raise BootstrapStateError(
-            f"Unsupported bootstrap state schema_version: {state.get('schema_version')!r}"
-        )
+        raise BootstrapStateError("Unsupported bootstrap state schema_version.")
     if next_line_marker != -1:
         _reject_later_privacy_blocks(text, next_line_marker)
     return ExistingBootstrapState(state=state, start=begin, end=end + len(BOOTSTRAP_STATE_END))

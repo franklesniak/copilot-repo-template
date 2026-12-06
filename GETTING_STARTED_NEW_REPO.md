@@ -632,6 +632,8 @@ Use `--update-existing-todo-state` only when you want the command to insert or r
 
 ### Review intended public artifacts for private context
 
+Bootstrap, read-only preflight, and the first-adoption ledger stop when the authoritative structured state block is malformed or has an unsupported schema version. Have the maintainer correct the state before rerunning the helper.
+
 Identify the audience and everything you intend to share. Include selected existing content and new output, such as the README, code comments, tests, fixtures, contribution guidance, issue templates and drafts, and generated reports. Include examples, fenced text, and ignored files selected for sharing. Use the intended audience to set review scope independently of Git ignore rules and parser exclusions. If you will share the specification or checklist publicly during handoff, have the maintainer review that exact content before sharing it.
 
 Private context includes material unsuitable for the destination and explanations that rely on sources the audience cannot access. Examples include private paths, tenant or device identifiers, customer identities or data, and unpublished roadmap, presentation, or event plans. Before writing for a public audience, turn any necessary private planning fact into a requirement readers can verify from the repository or cite a public reference they can inspect. Verify authorization and suitability for that destination before including any such material. Assess suitability independently of syntax validity or escaping.
