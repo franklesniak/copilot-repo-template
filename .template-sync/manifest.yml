@@ -599,6 +599,10 @@ template_manifest:
       requires_all:
         - terraform
         - azure-pipelines
+    - pattern: '.azuredevops/pipelines/templates/install-terraform.yml'
+      requires_all:
+        - terraform
+        - azure-pipelines
     - pattern: '.azuredevops/pipelines/data-ci.yml'
       requires_all:
         - baseline

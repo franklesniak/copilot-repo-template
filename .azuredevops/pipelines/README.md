@@ -20,6 +20,21 @@ repositories that select the `azure-pipelines` module.
 
 The aggregate and data pipelines install the exact runner from the baseline-owned `requirements-pre-commit.txt` and verify the command's version. The Python tooling runtime is required; the Python language module is optional. A data module selected without baseline retains its content but has no template-managed pre-commit configuration or data pipeline.
 
+## Terraform installer
+
+When Terraform is retained, the aggregate and dedicated pipelines include
+`templates/install-terraform.yml`. The shared step verifies the pinned HashiCorp
+Linux AMD64 archive before extracting Terraform or changing the job PATH. A
+later step verifies that the PATH resolves Terraform to the verified executable.
+
+When upgrading Terraform, verify the signed checksum manifest for the intended
+release using the
+[HashiCorp release verification procedure](https://www.hashicorp.com/en/trust/security#release-archive-checksum-verification).
+Use the digest for the Linux AMD64 ZIP and update the version and digest together
+in the shared step template. Queue both Azure pipelines to verify installation
+and the later Terraform commands. The pipelines download the release ZIP and
+compare it with the checked-in digest.
+
 ## Pull Request Validation
 
 For Azure Repos Git, configure pull request validation with an Azure Repos
@@ -29,7 +44,7 @@ Repos PR validation is driven by branch policies.
 
 Recommended branch policy setup:
 
-1. Create each required pipeline from the YAML file under `.azuredevops/pipelines/`.
+1. Create each required pipeline from its entry YAML file in the table. Reusable files under `.azuredevops/pipelines/templates/` are included as steps.
 2. In Azure Repos branch policies for the protected branch, add build validation
    policies for the checks you want to require.
 3. Mark the aggregate `precommit.yml` pipeline required when pre-commit remains
