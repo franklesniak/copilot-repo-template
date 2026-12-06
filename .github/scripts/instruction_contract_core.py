@@ -15,6 +15,7 @@ import time
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
+from functools import cached_property
 from html import unescape
 from html.entities import html5
 from itertools import pairwise
@@ -2278,6 +2279,7 @@ def markdown_indented_code_lines(
     include_indented: bool = True,
     active_definitions: set[int] | None = None,
     content_columns: dict[int, int] | None = None,
+    lazy_lines: set[int] | None = None,
 ) -> set[int]:
     """Locate literal blocks using container margins and paragraph context.
 
@@ -2382,6 +2384,8 @@ def markdown_indented_code_lines(
         ):
             # Indentation alone cannot interrupt an open paragraph, including
             # lazy continuations that omit a quote or list prefix.
+            if lazy_lines is not None and matched < len(containers):
+                lazy_lines.add(line_number)
             continue
         del containers[matched:]
         while quote_positions and quote_positions[-1] >= matched:
@@ -2494,23 +2498,31 @@ def markdown_link_spans(
     """Locate contextual definitions while removing literal blocks from link spans."""
     plain_markdown = fence_context == MARKDOWN_FENCE_CONTEXT
     content_columns: dict[int, int] = {}
+    lazy_lines: set[int] | None = set() if github else None
     if plain_markdown:
         literal_lines = markdown_indented_code_lines(
-            text, include_indented=False, content_columns=content_columns
+            text, include_indented=False, content_columns=content_columns, lazy_lines=lazy_lines
         )
         spans = markdown_live_link_spans(
-            text, fence_context, literal_lines, content_columns=content_columns, github=github
+            text,
+            fence_context,
+            literal_lines,
+            content_columns=content_columns,
+            lazy_lines=lazy_lines,
         )
     else:
         spans = markdown_live_link_spans(text, fence_context, set())
     definition_ends = markdown_reference_definition_ends(spans, github=github, work=work)
     active_definitions: set[int] = set()
     if plain_markdown:
+        if lazy_lines is not None:
+            lazy_lines.clear()
         code_lines = markdown_indented_code_lines(
             text,
             definition_ends,
             active_definitions=active_definitions,
             content_columns=content_columns,
+            lazy_lines=lazy_lines,
         )
     else:
         code_lines = set()
@@ -2537,15 +2549,17 @@ def markdown_link_spans(
     if not plain_markdown:
         return spans
     return markdown_live_link_spans(
-        text, fence_context, code_lines, content_columns=content_columns, github=github
+        text, fence_context, code_lines, content_columns=content_columns, lazy_lines=lazy_lines
     )
 
 
-def markdown_source_content(line: str, column: int, *, github: bool = False) -> str:
+def markdown_source_content(line: str, column: int, *, expand_remaining_indent: bool = True) -> str:
     """Remove structural columns while preserving raw content and partial tabs."""
     offset = 0
     consumed = 0
-    while offset < len(line) and (consumed < column or (not github and line[offset] in " \t")):
+    while offset < len(line) and (
+        consumed < column or (expand_remaining_indent and line[offset] in " \t")
+    ):
         consumed += 4 - consumed % 4 if line[offset] == "\t" else 1
         offset += 1
     return " " * max(0, consumed - column) + line[offset:]
@@ -2557,7 +2571,7 @@ def markdown_live_link_spans(
     code_lines: set[int],
     *,
     content_columns: dict[int, int] | None = None,
-    github: bool = False,
+    lazy_lines: set[int] | None = None,
 ) -> list[list[tuple[int, str]]]:
     """Partition live inline text without bridging fences, blank lines or blocks."""
     spans: list[list[tuple[int, str]]] = []
@@ -2594,8 +2608,12 @@ def markdown_live_link_spans(
         else:
             if content_columns is not None:
                 content = markdown_source_content(
-                    line, content_columns.get(line_number, 0), github=github
+                    line,
+                    content_columns.get(line_number, 0),
+                    expand_remaining_indent=lazy_lines is None,
                 )
+                if lazy_lines is not None and line_number not in lazy_lines:
+                    content = content.lstrip(" \t")
             elif list_match:
                 content = list_match.group("rest")
             current.append((line_number, content))
@@ -2884,6 +2902,11 @@ class MarkdownSpanWork:
     whitespace: dict[bool, list[int]] = dataclass_field(default_factory=dict)
     tails: dict[tuple[bool, bool, int], int | None] = dataclass_field(default_factory=dict)
 
+    @cached_property
+    def github_tail_text(self) -> str:
+        """Model cmark's source NUL replacement without shifting character offsets."""
+        return self.text.replace("\0", "\ufffd")
+
     def destination_spaces(self, *, github: bool) -> list[int]:
         """Index bare destination boundaries only once they are needed."""
         if github not in self.whitespace:
@@ -2904,7 +2927,10 @@ class MarkdownSpanWork:
         key = (reference, github, end)
         if key not in self.tails:
             self.tails[key] = markdown_component_tail(
-                self.text, end, reference=reference, github=github
+                self.github_tail_text if github else self.text,
+                end,
+                reference=reference,
+                github=github,
             )
         return self.tails[key]
 

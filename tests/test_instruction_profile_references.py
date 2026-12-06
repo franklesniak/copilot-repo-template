@@ -2708,8 +2708,8 @@ def test_nested_definition_container_mutants_have_independent_native_oracles(
         guard = (
             "            if content_columns is not None:\n"
             "                content = markdown_source_content(\n"
-            "                    line, content_columns.get(line_number, 0), github=github\n"
-            "                )\n"
+            "                    line,\n"
+            "                    content_columns.get(line_number, 0),\n"
         )
         replacement = guard.replace("if content_columns is not None:", "if False:")
     else:
@@ -2855,6 +2855,7 @@ def test_nested_definition_container_scanning_remains_bounded() -> None:
     [
         (r'[Guide](target.md "Caption\")', 4),
         ('[Other]: kept.md "Caption\\"\n[Guide]: target.md', 5),
+        (r'[Guide](target.md "Caption\\") then "suffix"', 4),
     ],
 )
 def test_deployed_component_reading_preserves_physical_findings(

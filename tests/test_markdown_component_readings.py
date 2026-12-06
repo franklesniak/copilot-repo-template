@@ -47,6 +47,7 @@ def scan_reading(text: str, *, github: bool) -> tuple[tuple[int, str], ...]:
 
 
 def test_destination_ends_match_independent_grammar() -> None:
+    # This PR proposes this fixed sequence for the issue's 66,429-case suite.
     alphabet = ("a", " ", "\r", "\n", "\\", "(", ")", "<", ">")
     count = 0
     sequence = sha256()
@@ -72,10 +73,16 @@ def test_destination_ends_match_independent_grammar() -> None:
                     actual = core.github_markdown_link_destination(
                         source, start, closes, spaces, reference_boundary=reference_boundary
                     )
-                    end = actual[0] if actual is not None else None
-                    assert end == expected, (value, start, reference_boundary)
-                    if end is not None:
-                        assert start <= end <= len(source)
+                    target_margin = int(value.startswith("<"))
+                    expected_component = (
+                        None
+                        if expected is None
+                        else (expected, start + target_margin, expected - target_margin)
+                    )
+                    assert actual == expected_component, (value, start, reference_boundary)
+                    if actual is not None:
+                        end, target_start, target_end = actual
+                        assert start <= target_start <= target_end <= end <= len(source)
     assert count == 66_429
     assert (
         sequence.hexdigest() == "8737116465d9c0334072a2767c31853f48680198df8833d7943a62fde84d3380"
@@ -176,10 +183,36 @@ def test_keeps_exact_occurrences_from_both_readings(
     assert core.markdown_link_targets_from_text(text) == combined
 
 
-def test_preserves_original_multiline_destination_characters() -> None:
-    assert core.markdown_link_targets_from_text("[A](<alpha\\\r\nbeta.md>)") == (
-        (1, "alpha\\\r\nbeta.md"),
-    )
+@pytest.mark.parametrize(
+    ("prefix", "indent", "kept_indent"),
+    [
+        ("", "   ", ""),
+        ("> ", ">   ", ""),
+        ("> ", "\t", "\t"),
+        ("- ", "    ", ""),
+    ],
+    ids=["paragraph", "marked-quote", "lazy-quote", "list"],
+)
+@pytest.mark.parametrize("newline", ["\n", "\r", "\r\n"], ids=["lf", "cr", "crlf"])
+def test_document_parses_normalized_lines_and_preserves_raw_destination(
+    prefix: str, indent: str, kept_indent: str, newline: str
+) -> None:
+    text = f"{prefix}[A](<alpha\\{newline}{indent}beta.md>)"
+    target = f"alpha\\{newline}{kept_indent}beta.md"
+    assert core.markdown_link_targets_from_text(text) == ((1, target),)
+    assert core.markdown_link_targets_from_text(text.replace("\\" + newline, newline)) == ()
+
+
+def test_inline_component_grammar_distinguishes_raw_cr_and_crlf() -> None:
+    assert destination_end("<alpha\rbeta.md>)") == 15
+    assert destination_end("<alpha\\\r\nbeta.md>)") is None
+
+
+def test_github_document_title_replaces_nul_before_comparing_readings() -> None:
+    text = '[A](one.md "a\0b\\")'
+    assert scan_reading(text, github=False) == ()
+    assert scan_reading(text, github=True) == ((1, "one.md"),)
+    assert core.markdown_link_targets_from_text(text) == ((1, "one.md"),)
 
 
 def test_different_definition_preserves_the_following_one() -> None:
@@ -194,38 +227,87 @@ def test_different_definition_preserves_the_following_one() -> None:
 
 
 @pytest.mark.parametrize(
-    ("text", "expected_readings"),
+    ("text", "expected_ends", "expected_targets"),
     [
-        ("[A](one.md)\n\n[B]: two.md", [False]),
-        ('Paragraph text\n[Example]: one.md "Caption\\"\n\n[Visible](two.md)', [False]),
-        (r'[A](one.md "Caption\")', [False, True]),
-        ('[A]: one.md "caption\\"\n[B]: two.md', [False, True]),
+        ("[A]: one.md\n[B]: two.md", {1: 1, 2: 2}, ((1, "one.md"), (2, "two.md"))),
+        (
+            "[A]: path(one).md\n[B]: two.md",
+            {1: 1, 2: 2},
+            ((1, "path(one).md"), (2, "two.md")),
+        ),
+        (
+            '> [A]: one.md\n>    "caption"\n> [B]: two.md',
+            {1: 2, 3: 3},
+            ((1, "one.md"), (3, "two.md")),
+        ),
+    ],
+    ids=["ordinary", "balanced", "container"],
+)
+def test_unchanged_definition_maps_both_readings(
+    text: str, expected_ends: dict[int, int], expected_targets: tuple[tuple[int, str], ...]
+) -> None:
+    work = core.MarkdownComponentWork()
+    for github in (False, True):
+        spans = core.markdown_link_spans(text, core.MARKDOWN_FENCE_CONTEXT, github=github)
+        assert (
+            core.markdown_reference_definition_ends(spans, github=github, work=work)
+            == expected_ends
+        )
+        assert scan_reading(text, github=github) == expected_targets
+    assert work.definition_differences == set()
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_readings", "expected"),
+    [
+        ("[A](one.md)\n\n[B]: two.md", [False], ((1, "one.md"), (3, "two.md"))),
+        (
+            'Paragraph text\n[Example]: one.md "Caption\\"\n\n[Visible](two.md)',
+            [False],
+            ((4, "two.md"),),
+        ),
+        (r'[A](one.md "Caption\")', [False, True], ((1, "one.md"),)),
+        ('[A]: one.md "caption\\"\n[B]: two.md', [False, True], ((1, "one.md"), (2, "two.md"))),
     ],
 )
 def test_reads_alternate_only_for_an_observed_difference(
-    monkeypatch: MonkeyPatch, text: str, expected_readings: list[bool]
+    monkeypatch: MonkeyPatch,
+    text: str,
+    expected_readings: list[bool],
+    expected: tuple[tuple[int, str], ...],
 ) -> None:
     readings: list[bool] = []
-    original = core.markdown_link_spans
+    scan = core.markdown_link_candidates
 
-    def observed(*args: Any, github: bool = False, **kwargs: Any) -> Any:
-        readings.append(github)
-        return original(*args, github=github, **kwargs)
+    def observed(
+        text: str,
+        starts: list[int],
+        whitespace: list[int] | None,
+        reference_labels: set[str] | None = None,
+        *args: Any,
+        github: bool = False,
+        **kwargs: Any,
+    ) -> Any:
+        if reference_labels is not None and (not readings or readings[-1] != github):
+            readings.append(github)
+        return scan(text, starts, whitespace, reference_labels, *args, github=github, **kwargs)
 
-    monkeypatch.setattr(core, "markdown_link_spans", observed)
-    assert core.markdown_link_targets_from_text(text)
+    monkeypatch.setattr(core, "markdown_link_candidates", observed)
+    assert core.markdown_link_targets_from_text(text) == expected
     assert readings == expected_readings
 
 
 def test_reuses_material_refusals_at_both_scales(monkeypatch: MonkeyPatch) -> None:
     evaluate = core.markdown_component_tail
     scan_component = core.markdown_link_component
+    extract = core.markdown_span_link_occurrences
     cached_tail = core.MarkdownSpanWork.tail
     work_counts: Counter[tuple[int, str, bool, bool, int]] = Counter()
     refusals: set[tuple[int, str, bool, bool, int]] = set()
     reuse: dict[tuple[int, str, bool, bool, int], set[int]] = {}
     active_opening: list[int] = []
     active_line: list[int] = []
+    extraction_readings: set[bool] = set()
 
     def observed_evaluation(text: str, end: int, *, reference: bool, github: bool) -> int | None:
         key = (active_line[-1], text, reference, github, end)
@@ -264,27 +346,48 @@ def test_reuses_material_refusals_at_both_scales(monkeypatch: MonkeyPatch) -> No
     monkeypatch.setattr(core, "markdown_component_tail", observed_evaluation)
     monkeypatch.setattr(core, "markdown_link_component", observed_component)
 
-    def scan(count: int, tail: Callable[..., int | None]) -> int:
+    def observed_extraction(*args: Any, github: bool = False, **kwargs: Any) -> Any:
+        extraction_readings.add(github)
+        return extract(*args, github=github, **kwargs)
+
+    monkeypatch.setattr(core, "markdown_span_link_occurrences", observed_extraction)
+
+    def scan(text: str, tail: Callable[..., int | None]) -> int:
         work_counts.clear()
         refusals.clear()
         reuse.clear()
+        extraction_readings.clear()
         monkeypatch.setattr(core.MarkdownSpanWork, "tail", tail)
-        text = r'[Read](one.md "Caption\")' + "\n\n" + "[Entry](" * count + "name.md ordinary text"
         assert core.markdown_link_targets_from_text(text) == ((1, "one.md"),)
         return work_counts.total()
 
-    totals = []
+    def assert_budget(totals: list[int]) -> None:
+        assert totals[0] == totals[1] <= 12, "equal and bounded material tail evaluations"
+
+    normal_totals = []
+    uncached_totals = []
     for count in 500, 1000:
-        normal = scan(count, observed_tail)
+        witness = "[Entry](" * count + "name.md ordinary text"
+        ordinary = "[Read](one.md)\n\n" + witness
+        assert scan(ordinary, observed_tail) <= 12
+        assert extraction_readings == {False}
+        alternate = r'[Read](one.md "Caption\")'
+        assert scan(alternate, observed_tail) <= 12
+        assert extraction_readings == {False, True}
+        text = alternate + "\n\n" + witness
+        normal = scan(text, observed_tail)
         witnessed = {
             key for key, positions in reuse.items() if key in refusals and len(positions) > 1
         }
         assert witnessed
-        uncached = scan(count, uncached_tail)
+        uncached = scan(text, uncached_tail)
         assert any(key in refusals and work_counts[key] > 1 for key in witnessed)
         assert uncached > normal
-        totals.append(normal)
-    assert totals[0] == totals[1] <= 12
+        normal_totals.append(normal)
+        uncached_totals.append(uncached)
+    assert_budget(normal_totals)
+    with pytest.raises(AssertionError, match="equal and bounded material tail evaluations"):
+        assert_budget(uncached_totals)
 
 
 @pytest.mark.parametrize("count", [500, 1000])
@@ -495,8 +598,8 @@ def test_each_component_rule_has_an_independent_failure_control(
             return scan_spans(*args, github=github, **kwargs)
 
         monkeypatch.setattr(module, "markdown_link_spans", observed_spans)
-        assert module.markdown_link_targets_from_text(text) == expected
-        assert readings == expected_readings
+        assert module.markdown_link_targets_from_text(text) == expected, "accepted target inventory"
+        assert readings == expected_readings, "selected extraction readings"
 
     require_expected_readings_and_occurrences(core)
     original = inspect.getsource(getattr(core, function))
@@ -512,7 +615,12 @@ def test_each_component_rule_has_an_independent_failure_control(
     control = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, spec.name, control)
     spec.loader.exec_module(control)
-    with pytest.raises(AssertionError):
+    violated_check = (
+        "selected extraction readings"
+        if expected_readings == [False]
+        else "accepted target inventory"
+    )
+    with pytest.raises(AssertionError, match=violated_check):
         require_expected_readings_and_occurrences(control)
 
 

@@ -1103,6 +1103,8 @@ def test_reporter_html_context_preserves_fixed_targets_and_embedded_behavior(
     [
         ("md", '[Guide](templates/json/example.json "Caption\\")', 1),
         ("md", '[Other]: kept.md "Caption\\"\n[Guide]: templates/json/example.json', 2),
+        ("md", r'[Guide](templates/json/example.json "Caption\\") then "suffix"', 1),
+        ("yml", 'value: |\n  [Guide](templates/json/example.json "Caption\\")', 2),
         ("md", "[outer [JSON](templates/json/example.json)](kept.md)", 1),
         ("md", "[outer [kept](kept.md)](templates/json/example.json)", None),
         ("mdc", "![outer [JSON](templates/json/example.json)](image.png)", None),

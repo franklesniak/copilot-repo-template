@@ -29,6 +29,11 @@ def destination_end(source: str, start: int = 0, *, reference_boundary: bool = F
     a logical trailing delimiter. It can allow an end equal to len(source).
     An empty source suffix still refuses. An out-of-range start raises
     ValueError.
+
+    This oracle models the component given its literal input buffer. The
+    document parser presents LF for each physical line ending before it
+    interprets components. The inventory restores the original line endings
+    in the accepted raw targets.
     """
     if not 0 <= start <= len(source):
         raise ValueError(f"Destination start {start} is outside source of length {len(source)}")
