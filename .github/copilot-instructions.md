@@ -1,13 +1,13 @@
 <!-- markdownlint-disable MD013 -->
 # Repository Copilot Instructions (Repo-Wide Constitution)
 
-**Version:** 1.6.20261201.0
+**Version:** 1.7.20261204.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-01
+- **Last Updated:** 2026-12-04
 - **Scope:** Repo-wide canonical instructions ("constitution") that govern all changes in this repository. This file is the authoritative source of truth for repository rules; all language-specific instruction files and agent entry points defer to it.
 <!-- template-sync: begin markdown-reference-only -->
 - **Related:** [Documentation Writing Style](instructions/docs.instructions.md)
@@ -671,10 +671,13 @@ This repository includes retained testing infrastructure for the adopted languag
 - Python: pytest, configured by `pyproject.toml` (`[tool.pytest.ini_options]`) and located under `tests/`.
 <!-- template-sync: end python-reference-only -->
 <!-- template-sync: begin powershell-reference-only -->
-- PowerShell: Pester 5.x, configured inline in the retained host CI surface
-  (`.github/workflows/powershell-ci.yml` for GitHub Actions or
-  `.azuredevops/pipelines/powershell-ci.yml` for Azure Pipelines) and located
-  under `tests/PowerShell/`.
+- PowerShell: Each retained ordinary PowerShell CI test job pins Pester 6.2.0 in
+  its definition (`.github/workflows/powershell-ci.yml` for GitHub Actions or
+  `.azuredevops/pipelines/powershell-ci.yml` for Azure Pipelines). Each job
+  derives file-backed `Run.Container` entries from its test root and leaves
+  `Run.Path` empty. For these jobs, this version pin and `Run.Path` configuration
+  take precedence over the corresponding requirements in the PowerShell guide.
+  The template's own PowerShell tests live under `tests/PowerShell/`.
 <!-- template-sync: end powershell-reference-only -->
 <!-- template-sync: begin terraform-reference-only -->
 - Terraform: Terraform test framework, located under `modules/*/tests/` or `tests/`.
