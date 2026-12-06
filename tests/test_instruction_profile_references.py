@@ -1280,6 +1280,7 @@ def test_indented_code_context_removal_and_blanket_skip_mutants(tmp_path: Path) 
     path = tmp_path / ".github/scripts/instruction_contract_core.py"
     source = path.read_text(encoding="utf-8")
     start = source.index("def markdown_indented_code_lines(")
+    header_end = source.index(") -> set[int]:\n", start) + len(") -> set[int]:\n")
     stop = source.index("\ndef markdown_reference_definition_ends(", start)
     for body, expected_exit, replacement in (
         ("    [x](docs/azure-devops-support.md)\n", 0, "return set()"),
@@ -1300,13 +1301,7 @@ def test_indented_code_context_removal_and_blanket_skip_mutants(tmp_path: Path) 
         path.write_text(source, encoding="utf-8", newline="\n")
         positive = run(tmp_path)
         assert positive.returncode == expected_exit, positive.stdout + positive.stderr
-        mutant = (
-            source[:start]
-            + "def markdown_indented_code_lines(text, definition_ends=None, *, include_indented=True, active_definitions=None, content_columns=None):\n    "
-            + replacement
-            + "\n\n"
-            + source[stop:]
-        )
+        mutant = source[:header_end] + "    " + replacement + "\n\n" + source[stop:]
         path.write_text(mutant, encoding="utf-8", newline="\n")
         negative = run(tmp_path)
         assert negative.returncode == 1 - expected_exit, negative.stdout + negative.stderr
