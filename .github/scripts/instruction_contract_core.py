@@ -2276,6 +2276,7 @@ def markdown_indented_code_lines(
     text: str,
     definition_ends: dict[int, int] | None = None,
     *,
+    include_indented: bool = True,
     indented_lines: set[int] | None = None,
     active_definitions: set[int] | None = None,
     content_columns: dict[int, int] | None = None,
@@ -2412,7 +2413,8 @@ def markdown_indented_code_lines(
             content_columns[line_number] = offset
         content = line[offset:]
         if markdown_prefix_end(line, offset) - offset >= 4:
-            code_lines.add(line_number)
+            if include_indented:
+                code_lines.add(line_number)
             if indented_lines is not None:
                 indented_lines.add(line_number)
             continue
