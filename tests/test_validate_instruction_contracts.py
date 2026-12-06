@@ -3279,7 +3279,9 @@ def test_physical_line_and_heading_oracle_detects_removed_guard(tmp_path: Path, 
     if kind == "splitlines":
         text = section["heading"] + "\n\n```\nexample\n```\v\n"
         text += section["required_paragraphs"][0]
-        original, replacement = "lines = markdown_lines(text)", "lines = text.splitlines()"
+        # Target the assignment in operative_markdown_lines, including its line boundaries.
+        original = "\n    lines = markdown_lines(text)\n"
+        replacement = "\n    lines = text.splitlines()\n"
     else:
         text = "\u00a0" + _render_section(section)
         original = 'observed = "".join(visible).strip(" \\t")'
