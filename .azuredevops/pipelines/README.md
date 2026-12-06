@@ -22,17 +22,19 @@ The aggregate and data pipelines install the exact runner from the baseline-owne
 
 ## Terraform installer
 
-When Terraform is retained, the aggregate and dedicated pipelines include
-`templates/install-terraform.yml`. The shared step verifies the pinned HashiCorp
-Linux AMD64 archive before extracting Terraform or changing the job PATH. A
-later step verifies that the PATH resolves Terraform to the verified executable.
+This section applies when both the Azure Pipelines and Terraform modules are
+retained. The dedicated Terraform pipeline includes `templates/install-terraform.yml`.
+The aggregate pre-commit pipeline also includes it when the baseline is retained.
+The shared step verifies the pinned HashiCorp Linux AMD64 archive before extracting
+Terraform or changing the job PATH. A later step verifies that the PATH resolves
+Terraform to the verified executable.
 
 When upgrading Terraform, verify the signed checksum manifest for the intended
 release using the
 [HashiCorp release verification procedure](https://www.hashicorp.com/en/trust/security#release-archive-checksum-verification).
 Use the digest for the Linux AMD64 ZIP and update the version and digest together
-in the shared step template. Queue both Azure pipelines to verify installation
-and the later Terraform commands. The pipelines download the release ZIP and
+in the shared step template. Queue each retained Azure Terraform pipeline to
+verify installation and the later Terraform commands. The pipelines download the release ZIP and
 compare it with the checked-in digest.
 
 ## Pull Request Validation
