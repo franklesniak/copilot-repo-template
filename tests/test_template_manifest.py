@@ -34,6 +34,10 @@ INSTRUCTION_CONTRACTS_PATH = REPO_ROOT / ".template-sync" / "instruction-contrac
 MANIFEST_SCHEMA_PATH = REPO_ROOT / "schemas" / "template-sync-manifest.schema.json"
 MARKER_SCHEMA_PATH = REPO_ROOT / "schemas" / "template-sync-marker.schema.json"
 PROCEDURE_PATH = REPO_ROOT / "TEMPLATE_UPDATE_PROCEDURE.md"
+SOURCE_ONLY_PESTER_MAINTENANCE_PATHS = {
+    ".github/workflows/pester-update.yml",
+    "docs/pester-release-watch.md",
+}
 COPY_READY_REFERENCE_ROOTS = (
     REPO_ROOT / "schemas",
     REPO_ROOT / "templates" / "json",
@@ -1840,6 +1844,8 @@ def _retained_markdown_files(
     for path in _markdown_files():
         relative_path = path.relative_to(REPO_ROOT).as_posix()
         modules = _manifest_modules_for_path(relative_path, path_mapping_rows)
+        if modules is None and relative_path in SOURCE_ONLY_PESTER_MAINTENANCE_PATHS:
+            continue
         assert modules is not None, f"{relative_path} must have a manifest mapping"
         if "template-onboarding" not in modules:
             retained_paths.append(path)
@@ -2556,17 +2562,39 @@ def test_downstream_marker_concrete_integrity_agrees_with_validate_marker(
 
 
 def test_template_manifest_maps_every_tracked_file() -> None:
-    """Every git-tracked path must resolve through manifest matching semantics."""
-    unmapped_paths = _unmapped_tracked_paths(
-        _git_tracked_paths(REPO_ROOT),
-        _path_mapping_rows_from_manifest(),
+    """Only the exact source maintenance assets may be outside template sync."""
+    unmapped_paths = set(
+        _unmapped_tracked_paths(_git_tracked_paths(REPO_ROOT), _path_mapping_rows_from_manifest())
     )
-    failure_message = (
-        "Git-tracked files must resolve to a template sync manifest mapping:\n"
-        + "\n".join(unmapped_paths)
-    )
+    assert unmapped_paths == SOURCE_ONLY_PESTER_MAINTENANCE_PATHS
 
-    assert not unmapped_paths, failure_message
+
+def test_source_maintenance_paths_are_reported_and_deliberately_excluded(tmp_path: Path) -> None:
+    """Existing candidate previews surface each path; the procedure resolves its disposition."""
+    from tests import test_generate_sync_candidates as generator
+
+    generator._init_repo(tmp_path)
+    generator._write_text(tmp_path, "README.md", "base\n")
+    base = generator._commit_all(tmp_path, "base")
+    for relative in SOURCE_ONLY_PESTER_MAINTENANCE_PATHS:
+        generator._write_text(tmp_path, relative, "source repository maintenance\n")
+    head = generator._commit_all(tmp_path, "head")
+    generator._write_yaml(
+        tmp_path,
+        ".template-sync/marker.yml",
+        generator._marker(["baseline"], last_reviewed_template_commit=base),
+    )
+    result = generator._run_generator(tmp_path, "--range-head", head)
+    assert result.returncode == 0, result.stderr
+    procedure = PROCEDURE_PATH.read_text(encoding="utf-8")
+    disposition = next(
+        line for line in procedure.splitlines() if "without requesting a module assignment" in line
+    )
+    for relative in SOURCE_ONLY_PESTER_MAINTENANCE_PATHS:
+        assert f"| {relative} | Added | UNMAPPED | Unmapped |" in result.stdout
+        assert f"`{relative}`" in disposition
+    assert "deliberately excluded" in disposition
+    assert "owner must assign or confirm a module" in result.stdout
 
 
 def test_template_manifest_flags_unmapped_tracked_files(tmp_path: Path) -> None:

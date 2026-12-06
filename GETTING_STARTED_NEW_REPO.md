@@ -446,6 +446,8 @@ Now that you have all the prerequisites installed, you can create your new repos
 1. Click the green **"Use this template"** button near the top of the page
 2. Select **"Create a new repository"** from the dropdown menu
 
+A raw GitHub template copy can include `.github/workflows/pester-update.yml` and `docs/pester-release-watch.md`. These two maintenance files serve the upstream repository. The workflow’s jobs skip in your repository. Include both paths in your initial cleanup review and remove them before enabling strict workflow-security validation.
+
 ### Step 3: Configure Your New Repository
 
 On the "Create a new repository" page:

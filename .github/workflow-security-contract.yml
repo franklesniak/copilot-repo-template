@@ -773,6 +773,12 @@ workflows:
             run_sha256: a789f19adf728f77afad280f08cbc2c77514d08e85ec1dfa3d8bfb22a486e165
           - name: Validate workflow security
             run_sha256: 787ad3997854fb62536c9858830d679b9c7121bb27a610dcf39ee0d6fdf72775
+          - name: Verify Pester release watcher
+            id: verify-source-pester-watcher
+            if: ${{ github.repository == 'franklesniak/copilot-repo-template' }}
+            env:
+              PESTER_WATCH_WORKFLOW_SHA256: cbda4903db333e0155a22335ab838ecb4d115e847fa1c6f75afe445b1404046f
+            run_sha256: 67849bddb8348ad9e1b21cb1254bd7d35881aad15d19518b588e5555bfdd284e
 examples:
   - .github/instructions/yaml.instructions.md
   - OPTIONAL_CONFIGURATIONS.md

@@ -5,6 +5,8 @@ from __future__ import annotations
 import copy
 import hashlib
 import importlib.util
+import json
+import os
 import re
 import shlex
 import shutil
@@ -19,7 +21,13 @@ from tests._pytest_compat import pytest
 
 pytestmark = pytest.mark.upstream_template_only
 ROOT = Path(__file__).resolve().parents[1]
-OWNED_WORKFLOW_COUNT = len(list((ROOT / ".github/workflows").glob("*.yml")))
+SOURCE_PESTER_WORKFLOW = ".github/workflows/pester-update.yml"
+PORTABLE_WORKFLOWS = {
+    path.relative_to(ROOT).as_posix()
+    for path in (ROOT / ".github/workflows").glob("*.yml")
+    if path.relative_to(ROOT).as_posix() != SOURCE_PESTER_WORKFLOW
+}
+OWNED_WORKFLOW_COUNT = len(PORTABLE_WORKFLOWS)
 SPEC = importlib.util.spec_from_file_location(
     "workflow_security_tests", ROOT / ".github/scripts/validate_workflow_security.py"
 )
@@ -687,15 +695,370 @@ def test_owned_scope_and_strict_opt_in(tmp_path: Path) -> None:
 def test_contract_schema_and_inventory(tmp_path: Path) -> None:
     """Schema bounds policy paths and an independent inventory detects dropped owners."""
     contract = copy_policy(tmp_path)
-    assert set(contract["workflows"]) == {
-        path.relative_to(ROOT).as_posix() for path in (ROOT / ".github/workflows").glob("*.yml")
-    }
+    assert set(contract["workflows"]) == PORTABLE_WORKFLOWS
+    assert (ROOT / SOURCE_PESTER_WORKFLOW).is_file()
     malformed = copy.deepcopy(contract)
     malformed["workflows"]["../escape.yml"] = malformed["workflows"].pop(
         next(iter(malformed["workflows"]))
     )
     (tmp_path / policy.CONTRACT).write_text(yaml.safe_dump(malformed), encoding="utf-8")
     assert policy.main(["--repo-root", str(tmp_path)]) == 1
+
+
+def test_source_pester_watcher_proof_and_strict_adopter_denial() -> None:
+    """The real watcher needs explicit source validation; the portable guard still denies it."""
+    assert (
+        policy.validate_repository(ROOT, strict=True, source_maintenance=True)
+        == OWNED_WORKFLOW_COUNT
+    )
+    with pytest.raises(policy.PolicyError, match="read-only.*--source-maintenance"):
+        policy.validate_repository(ROOT, strict=True)
+    with pytest.raises(policy.PolicyError, match="explicit upstream strict"):
+        policy.validate_repository(ROOT, source_maintenance=True)
+    with pytest.raises(policy.PolicyError, match="explicit upstream strict"):
+        policy.validate_repository(ROOT, strict=True, schema_root=ROOT, source_maintenance=True)
+
+
+@pytest.mark.parametrize(
+    ("change", "diagnostic"),
+    [
+        ("digest", "reviewed SHA-256"),
+        ("path", "Missing regular input"),
+        ("job-guard", "job controls"),
+        ("write-contents", "job controls"),
+        ("foreign-event", "unexpected triggers"),
+        ("writer-action", "steps exceed"),
+        ("unrelated-writer", "permissions must be explicit and read-only"),
+        ("missing-proof", "Missing or misplaced"),
+        ("job-level-proof", "Missing or misplaced"),
+        ("environment-override", "Invalid protected"),
+    ],
+)
+def test_source_pester_watcher_rejects_drift(tmp_path: Path, change: str, diagnostic: str) -> None:
+    """Reviewable permission, origin and shape constraints apply even to an updated digest."""
+    contract = copy_policy(tmp_path)
+    watcher = tmp_path / SOURCE_PESTER_WORKFLOW
+    data = policy.read_text(ROOT, SOURCE_PESTER_WORKFLOW)
+    watcher.write_text(data, encoding="utf-8", newline="\n")
+    source_proof = tmp_path / ".github/workflows/workflow-security.yml"
+    proof_source = source_proof.read_text(encoding="utf-8")
+    proof_document = policy.parse_yaml(proof_source)
+    steps = proof_document["jobs"]["validate"]["steps"]
+    proof = next(step for step in steps if step.get("id") == "verify-source-pester-watcher")
+
+    if change == "path":
+        watcher.unlink()
+    elif change == "unrelated-writer":
+        (watcher.parent / "other.yml").write_text(data, encoding="utf-8")
+    elif change == "missing-proof":
+        steps.remove(proof)
+    elif change == "job-level-proof":
+        proof_document["jobs"]["validate"]["if"] = proof.pop("if")
+    elif change == "environment-override":
+        proof["env"]["UNREVIEWED_OVERRIDE"] = "forbidden"
+    else:
+        if change != "digest":
+            watcher_document = policy.parse_yaml(data)
+            writer = watcher_document["jobs"]["open-issue"]
+            if change == "job-guard":
+                writer["if"] = "true"
+            elif change == "write-contents":
+                writer["permissions"]["contents"] = "write"
+            elif change == "foreign-event":
+                watcher_document["on"]["push"] = None
+            else:
+                writer["steps"][0]["uses"] = "actions/checkout@v7"
+            data = yaml.safe_dump(watcher_document, sort_keys=False)
+            proof["env"]["PESTER_WATCH_WORKFLOW_SHA256"] = hashlib.sha256(
+                data.encode("utf-8")
+            ).hexdigest()
+        else:
+            data += "# changed after review\n"
+        watcher.write_text(data, encoding="utf-8", newline="\n")
+
+    annotations = dict(re.findall(r"uses: (\S+) +(# v[^\n]+)", proof_source))
+    rendered = yaml.safe_dump(proof_document, sort_keys=False)
+    for action, annotation in annotations.items():
+        rendered = rendered.replace(f"uses: {action}\n", f"uses: {action} {annotation}\n")
+    source_proof.write_text(rendered, encoding="utf-8", newline="\n")
+    contract["workflows"][".github/workflows/workflow-security.yml"] = policy.describe_workflow(
+        proof_document
+    )
+    (tmp_path / policy.CONTRACT).write_text(yaml.safe_dump(contract), encoding="utf-8")
+    with pytest.raises(policy.PolicyError, match=diagnostic):
+        policy.validate_repository(tmp_path, strict=True, source_maintenance=True)
+
+
+def test_pester_watch_pin_owns_ordinary_ci_and_testing_tools() -> None:
+    """Bind the runtime line matcher to the owned YAML job and keep the other pins aligned."""
+    github = ".github/workflows/powershell-ci.yml"
+    github_text = policy.read_text(ROOT, github)
+    job = policy.parse_yaml(github_text)["jobs"]["test"]
+    version = job["env"]["PESTER_VERSION"]
+    assert isinstance(version, str) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
+    assert github_text.splitlines().count(f"      PESTER_VERSION: '{version}'") == 1
+    contract_env = policy.load_contract(ROOT)["workflows"][github]["jobs"]["test"]["controls"][
+        "env"
+    ]
+    assert contract_env["PESTER_VERSION"] == version
+
+    azure = policy.parse_yaml(policy.read_text(ROOT, ".azuredevops/pipelines/powershell-ci.yml"))
+    azure_job = next(job for job in azure["jobs"] if job["job"] == "pester")
+    azure_test = next(
+        step for step in azure_job["steps"] if step.get("displayName") == "Run Pester tests"
+    )
+    assert re.findall(
+        r"(?m)^[ \t]*\$versionPester = \[version\]'([0-9]+\.[0-9]+\.[0-9]+)'$",
+        azure_test["inputs"]["script"],
+    ) == [version]
+
+    instructions = policy.read_text(ROOT, ".github/copilot-instructions.md")
+    assert re.findall(
+        r"(?m)^- PowerShell: Each retained ordinary PowerShell CI test job pins Pester ([0-9.]+) in$",
+        instructions,
+    ) == [version]
+
+
+def run_pester_watch_step(
+    tmp_path: Path,
+    job: str,
+    replacements: dict[str, str],
+    fixture: dict[str, Any],
+    **overrides: str,
+) -> subprocess.CompletedProcess[str]:
+    """Run the actual workflow body with only the named external I/O calls replaced."""
+    executable = shutil.which("pwsh")
+    if executable is None:
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            pytest.fail("Canonical CI needs pwsh for the Pester watcher tests")
+        pytest.skip("pwsh is not available to run the Pester watcher locally")
+    assert executable is not None
+    document = policy.parse_yaml(policy.read_text(ROOT, SOURCE_PESTER_WORKFLOW))
+    source = document["jobs"][job]["steps"][0]["run"]
+    for function, replacement in replacements.items():
+        pattern = rf"(?ms)^function {re.escape(function)} \{{\n.*?^}}\n"
+        source, count = re.subn(pattern, lambda _, replacement=replacement: replacement, source)
+        assert count == 1, f"Expected one replaceable I/O function {function}"
+    script = tmp_path / "watch-test.ps1"
+    script.write_text(source, encoding="utf-8", newline="\n")
+    data = tmp_path / "fixture.json"
+    data.write_text(json.dumps(fixture), encoding="utf-8")
+    env = {
+        **os.environ,
+        "GITHUB_REPOSITORY": "franklesniak/copilot-repo-template",
+        "GITHUB_REF": "refs/heads/main",
+        "GITHUB_EVENT_NAME": "schedule",
+        "GITHUB_SHA": "a" * 40,
+        "GITHUB_OUTPUT": str(tmp_path / "output.txt"),
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary.md"),
+        "PESTER_BASELINE": "6.2.0",
+        "PESTER_CANDIDATE": "6.3.0",
+        "GH_TOKEN": "local-test-token-that-must-not-be-logged",
+        "PESTER_FIXTURE": str(data),
+        **overrides,
+    }
+    result = subprocess.run(
+        [executable, "-NoLogo", "-NoProfile", "-NonInteractive", "-File", str(script)],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+        check=False,
+    )
+    assert "local-test-token-that-must-not-be-logged" not in result.stdout + result.stderr
+    assert (tmp_path / "summary.md").is_file()
+    return result
+
+
+PESTER_COMPARE_DOUBLE = """\
+$fixture = Get-Content -LiteralPath $env:PESTER_FIXTURE -Raw | ConvertFrom-Json
+function Get-PowerShellCiContent {
+    param([string]$Revision)
+    if ($Revision -cne ('a' * 40)) { throw 'wrong fixture revision' }
+    return $fixture.contents
+}
+function Get-PSResourceRepository {
+    [CmdletBinding()]
+    param([string]$Name)
+    if ($Name -cne 'PSGallery') { throw 'wrong repository selector' }
+    [pscustomobject]@{ Name = $Name; Uri = [uri]$fixture.endpoint }
+}
+function Find-PSResource {
+    [CmdletBinding()]
+    param([string]$Name, [string]$Repository)
+    if ($Name -cne 'Pester' -or $Repository -cne 'PSGallery') { throw 'wrong package selector' }
+    [pscustomobject]@{
+        Name = $fixture.package
+        Repository = $Repository
+        Version = $fixture.latest
+        Prerelease = $fixture.prerelease
+    }
+}
+"""
+
+
+@pytest.mark.parametrize(
+    ("scenario", "latest", "expected"),
+    [
+        ("same", "6.9.0", "unchanged"),
+        ("behind", "6.8.9", "unchanged"),
+        ("two-digit-minor", "6.10.0", "newer"),
+        ("prerelease", "6.10.0", "failed"),
+        ("wrong-feed", "6.10.0", "failed"),
+        ("wrong-package", "6.10.0", "failed"),
+        ("missing-pin", "6.10.0", "failed"),
+        ("duplicate-pin", "6.10.0", "failed"),
+        ("bad-version", "6.10.0-beta", "failed"),
+        ("manual", "6.10.0", "newer"),
+        ("wrong-branch", "6.10.0", "failed"),
+    ],
+)
+def test_pester_watch_comparison(tmp_path: Path, scenario: str, latest: str, expected: str) -> None:
+    """Exercise metadata and pin parsing without connecting to the Gallery or GitHub."""
+    pin = "      PESTER_VERSION: '6.9.0'\n"
+    fixture = {
+        "contents": (
+            "" if scenario == "missing-pin" else pin * (2 if scenario == "duplicate-pin" else 1)
+        ),
+        "latest": latest,
+        "prerelease": "beta" if scenario == "prerelease" else "",
+        "package": "DifferentPackage" if scenario == "wrong-package" else "Pester",
+        "endpoint": (
+            "https://example.invalid/api/v2"
+            if scenario == "wrong-feed"
+            else "https://www.powershellgallery.com/api/v2"
+        ),
+    }
+    overrides: dict[str, str] = {}
+    if scenario == "manual":
+        overrides["GITHUB_EVENT_NAME"] = "workflow_dispatch"
+    if scenario == "wrong-branch":
+        overrides["GITHUB_REF"] = "refs/heads/Main"
+    result = run_pester_watch_step(
+        tmp_path,
+        "compare",
+        {"Get-PowerShellCiContent": PESTER_COMPARE_DOUBLE},
+        fixture,
+        **overrides,
+    )
+    output = tmp_path / "output.txt"
+    if expected == "newer":
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert output.read_text(encoding="utf-8").splitlines() == [
+            "current=6.9.0",
+            f"candidate={latest}",
+        ]
+    else:
+        assert (result.returncode != 0) == (expected == "failed"), result.stdout + result.stderr
+        assert not output.exists()
+
+
+PESTER_ISSUES_DOUBLE = """\
+function Invoke-GitHubIssuesRequest {
+    param([string]$Method, [int]$Page, [string]$Body)
+    $fixture = Get-Content -LiteralPath $env:PESTER_FIXTURE -Raw | ConvertFrom-Json -AsHashtable
+    Add-Content -LiteralPath './issue-requests.txt' -Value "$Method/$Page"
+    if ($Method -ceq 'GET') {
+        $data = $fixture.pages[$Page - 1]
+        return @{
+            StatusCode = $data.status
+            Content = ConvertTo-Json -InputObject $data.entries -Depth 8 -Compress
+            Link = $data.link
+        }
+    }
+    if ($Method -cne 'POST') { throw 'Unexpected mock method' }
+    Set-Content -LiteralPath './issue-payload.json' -Value $Body
+    $answer = ConvertFrom-Json -InputObject $Body -AsHashtable
+    $answer.number = 957
+    if ($fixture.ambiguous) { $answer.body = 'unexpected response' }
+    return @{
+        StatusCode = 201
+        Content = ConvertTo-Json -InputObject $answer -Depth 8 -Compress
+        Link = ''
+    }
+}
+"""
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "create",
+        "closed-on-page-two",
+        "broken-page-two",
+        "ambiguous-post",
+        "manual",
+        "fork",
+        "bad-version",
+    ],
+)
+def test_pester_watch_writer(tmp_path: Path, scenario: str) -> None:
+    """Exercise issue creation, complete pagination, deduplication and schedule-only gating."""
+    marker = "<!-- pester-update:6.3.0 -->"
+    open_human = {"number": 5, "user": {"id": 123, "login": "someone"}, "body": marker}
+    closed_bot = {
+        "number": 6,
+        "user": {"id": 41898282, "login": "github-actions[bot]"},
+        "body": f"previous notice\r\n{marker}\r\nother text",
+        "state": "closed",
+    }
+    bot_pr = {**closed_bot, "number": 7, "pull_request": {}}
+    pages: list[dict[str, Any]] = [{"status": 200, "entries": [open_human, bot_pr], "link": ""}]
+    if scenario in {"closed-on-page-two", "broken-page-two"}:
+        pages[0][
+            "link"
+        ] = '<https://api.github.com/repositories/1132324336/issues?state=all&per_page=100&page=2>; rel="next"'
+        pages.append(
+            {
+                "status": 200 if scenario == "closed-on-page-two" else 503,
+                "entries": [closed_bot],
+                "link": "",
+            }
+        )
+    overrides: dict[str, str] = {}
+    if scenario == "manual":
+        overrides["GITHUB_EVENT_NAME"] = "workflow_dispatch"
+    if scenario == "fork":
+        overrides["GITHUB_REPOSITORY"] = "someone/copilot-repo-template"
+    if scenario == "bad-version":
+        overrides["PESTER_CANDIDATE"] = "6.3.0-beta"
+    result = run_pester_watch_step(
+        tmp_path,
+        "open-issue",
+        {"Invoke-GitHubIssuesRequest": PESTER_ISSUES_DOUBLE},
+        {"pages": pages, "ambiguous": scenario == "ambiguous-post"},
+        **overrides,
+    )
+    log = tmp_path / "issue-requests.txt"
+    expected = {
+        "create": ["GET/1", "POST/0"],
+        "closed-on-page-two": ["GET/1", "GET/2"],
+        "broken-page-two": ["GET/1", "GET/2"],
+        "ambiguous-post": ["GET/1", "POST/0"],
+    }.get(scenario, [])
+    actual = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+    assert actual == expected, result.stdout + result.stderr
+    assert (result.returncode == 0) == (scenario in {"create", "closed-on-page-two"})
+    if scenario == "create":
+        payload = json.loads((tmp_path / "issue-payload.json").read_text(encoding="utf-8"))
+        assert "6.3.0" in payload["title"]
+        assert "local-test-token-that-must-not-be-logged" not in payload["body"]
+        for needle in (
+            marker,
+            "@franklesniak",
+            ".github/copilot-instructions.md",
+            ".github/workflow-security-contract.yml",
+            "franklesniak/PSStyleGuide",
+            ".github/instructions/powershell.instructions.md",
+            ".azuredevops/pipelines/powershell-ci.yml",
+            "docs/upstream-style-guides.md",
+            "git grep -n -F",
+        ):
+            assert needle in payload["body"]
+        assert "#952" not in payload["body"] and "#920" not in payload["body"]
 
 
 def test_schema_cannot_trigger_external_resolution(tmp_path: Path) -> None:
@@ -816,6 +1179,8 @@ def test_native_os_error_diagnostics(operation: str, error_kind: str, summary: s
     """Filesystem failures stay nonzero without exposing either exception filename."""
     script = """
 import importlib.util
+import json
+import os
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -1832,6 +2197,8 @@ def test_workflow_scalar_graph_identity_guard(tmp_path: Path) -> None:
     mutant = load_policy_mutant(tmp_path, changed)
     script = """
 import importlib.util
+import json
+import os
 import sys
 
 spec = importlib.util.spec_from_file_location("scalar_graph", sys.argv[1])

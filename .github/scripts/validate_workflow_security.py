@@ -33,6 +33,16 @@ from instruction_contract_support import (  # noqa: E402
 
 CONTRACT = ".github/workflow-security-contract.yml"
 SCHEMA = "schemas/workflow-security-contract.schema.json"
+PESTER_WATCH_WORKFLOW = ".github/workflows/pester-update.yml"
+WORKFLOW_SECURITY = ".github/workflows/workflow-security.yml"
+PESTER_WATCH_PROOF_STEP = "Verify Pester release watcher"
+PESTER_WATCH_PROOF_ID = "verify-source-pester-watcher"
+PESTER_WATCH_SHA_KEY = "PESTER_WATCH_WORKFLOW_SHA256"
+SOURCE_REPO_CONDITION = "github.repository == 'franklesniak/copilot-repo-template'"
+PESTER_WATCH_PROOF_CONDITION = "${{ " + SOURCE_REPO_CONDITION + " }}"
+PESTER_WATCH_PROOF_COMMAND = (
+    "python .github/scripts/validate_workflow_security.py --strict --source-maintenance"
+)
 LIMIT = 1024 * 1024
 WORKFLOW = re.compile(r"\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml\Z")
 REFERENCE = re.compile(r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?:/[A-Za-z0-9_./-]+)?@([0-9a-f]{40})\Z")
@@ -602,14 +612,126 @@ def check_commented_examples(
             group = []
 
 
+def validate_source_pester_watcher(root: Path, contract: dict[str, Any]) -> None:
+    """Verify the sole upstream-only workflow against its reviewed read-only proof."""
+    if PESTER_WATCH_WORKFLOW in contract["workflows"]:
+        raise PolicyError("The upstream Pester watcher must stay outside the retained contract")
+
+    workflow = contract["workflows"].get(WORKFLOW_SECURITY, {})
+    job = workflow.get("jobs", {}).get("validate", {})
+    steps = job.get("steps", [])
+    proofs = [index for index, step in enumerate(steps) if step.get("id") == PESTER_WATCH_PROOF_ID]
+    if len(proofs) != 1 or proofs[0] == 0 or "if" in job.get("controls", {}):
+        raise PolicyError("Missing or misplaced Pester watcher proof in the retained contract")
+    index = proofs[0]
+    proof = steps[index]
+    if steps[index - 1].get("name") != "Validate workflow security":
+        raise PolicyError("The Pester watcher proof must follow the existing validation step")
+    environment = proof.get("env")
+    digest = environment.get(PESTER_WATCH_SHA_KEY) if isinstance(environment, dict) else None
+    if (
+        not isinstance(digest, str)
+        or not re.fullmatch(r"[0-9a-f]{64}", digest)
+        or proof
+        != {
+            "name": PESTER_WATCH_PROOF_STEP,
+            "id": PESTER_WATCH_PROOF_ID,
+            "if": PESTER_WATCH_PROOF_CONDITION,
+            "env": {PESTER_WATCH_SHA_KEY: digest},
+            "run_sha256": hashlib.sha256(PESTER_WATCH_PROOF_COMMAND.encode("utf-8")).hexdigest(),
+        }
+    ):
+        raise PolicyError("Invalid protected Pester watcher proof record")
+
+    source = read_text(root, PESTER_WATCH_WORKFLOW)
+    if hashlib.sha256(source.encode("utf-8")).hexdigest() != digest:
+        raise PolicyError("The upstream Pester watcher differs from its reviewed SHA-256")
+    document = parse_yaml(source)
+    if (
+        set(document) != {"name", "on", "permissions", "jobs"}
+        or document["on"] != {"schedule": [{"cron": "37 14 * * 1"}], "workflow_dispatch": None}
+        or document["permissions"] != {}
+        or not isinstance(document["jobs"], dict)
+        or set(document["jobs"]) != {"compare", "open-issue"}
+    ):
+        raise PolicyError(
+            "The upstream Pester watcher has unexpected triggers, permissions or jobs"
+        )
+
+    compare_guard = SOURCE_REPO_CONDITION + " && github.ref == 'refs/heads/main'"
+    writer_guard = (
+        compare_guard
+        + " && github.event_name == 'schedule' && needs.compare.result == 'success'"
+        + " && needs.compare.outputs.candidate != ''"
+    )
+    compare = document["jobs"]["compare"]
+    writer = document["jobs"]["open-issue"]
+    if (
+        not isinstance(compare, dict)
+        or not isinstance(writer, dict)
+        or set(compare) != {"if", "runs-on", "timeout-minutes", "permissions", "outputs", "steps"}
+        or set(writer)
+        != {"if", "needs", "runs-on", "timeout-minutes", "permissions", "concurrency", "steps"}
+        or compare["permissions"] != {}
+        or writer["permissions"] != {"issues": "write"}
+        or compare["if"] != compare_guard
+        or writer["if"] != writer_guard
+        or writer["needs"] != "compare"
+        or writer["concurrency"] != {"group": "pester-release-watch", "cancel-in-progress": False}
+        or compare["runs-on"] != "ubuntu-24.04"
+        or writer["runs-on"] != "ubuntu-24.04"
+    ):
+        raise PolicyError("The upstream Pester watcher job controls exceed the reviewed scope")
+
+    for job, step_id, environment in (
+        (compare, "versions", {}),
+        (
+            writer,
+            "create-issue",
+            {
+                "GH_TOKEN": "${{ github.token }}",
+                "PESTER_BASELINE": "${{ needs.compare.outputs.current }}",
+                "PESTER_CANDIDATE": "${{ needs.compare.outputs.candidate }}",
+            },
+        ),
+    ):
+        steps = job["steps"]
+        if not isinstance(steps, list) or len(steps) != 1 or not isinstance(steps[0], dict):
+            raise PolicyError("Every upstream Pester watcher job must contain one inline step")
+        step = steps[0]
+        expected_fields = {"name", "id", "shell", "run"}
+        if environment:
+            expected_fields.add("env")
+        if (
+            set(step) != expected_fields
+            or step["id"] != step_id
+            or step["shell"] != "pwsh"
+            or not isinstance(step["run"], str)
+            or not step["run"].strip()
+            or step.get("env", {}) != environment
+            or type(job["timeout-minutes"]) is not int
+            or not 1 <= job["timeout-minutes"] <= 5
+        ):
+            raise PolicyError("The upstream Pester watcher steps exceed the reviewed scope")
+
+    if compare["outputs"] != {
+        "current": "${{ steps.versions.outputs.current }}",
+        "candidate": "${{ steps.versions.outputs.candidate }}",
+    }:
+        raise PolicyError("The upstream Pester watcher exposes unexpected comparison outputs")
+
+
 def validate_repository(
     root: Path,
     *,
     strict: bool = False,
     verify_releases: bool = False,
     schema_root: Path | None = None,
+    source_maintenance: bool = False,
 ) -> int:
     """Validate owned inputs, optionally including adopter workflows and upstream refs."""
+    if source_maintenance and (not strict or schema_root is not None):
+        raise PolicyError("Source maintenance requires explicit upstream strict validation")
     contract = load_contract(root, schema_root=schema_root)
     cache: dict[tuple[str, str], str] = {}
 
@@ -632,10 +754,23 @@ def validate_repository(
     for path in contract["examples"]:
         text = read_text(root, path)
         check_examples(text, resolver)
+    if source_maintenance:
+        validate_source_pester_watcher(root, contract)
     if strict:
         for path in (root / ".github/workflows").glob("*"):
-            if path.suffix in {".yml", ".yaml"}:
-                validate_workflow(read_text(root, path.relative_to(root).as_posix()), resolver)
+            if path.suffix not in {".yml", ".yaml"}:
+                continue
+            relative = path.relative_to(root).as_posix()
+            if source_maintenance and relative == PESTER_WATCH_WORKFLOW:
+                continue
+            try:
+                validate_workflow(read_text(root, relative), resolver)
+            except PolicyError as error:
+                if relative == PESTER_WATCH_WORKFLOW:
+                    raise PolicyError(
+                        f"{error}; upstream maintainers use --strict --source-maintenance"
+                    ) from error
+                raise
     return len(contract["workflows"])
 
 
@@ -644,11 +779,15 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo-root", type=Path, default=Path.cwd())
     parser.add_argument("--strict", action="store_true")
+    parser.add_argument("--source-maintenance", action="store_true")
     parser.add_argument("--verify-releases", action="store_true")
     args = parser.parse_args(argv)
     try:
         count = validate_repository(
-            args.repo_root.resolve(), strict=args.strict, verify_releases=args.verify_releases
+            args.repo_root.resolve(),
+            strict=args.strict,
+            verify_releases=args.verify_releases,
+            source_maintenance=args.source_maintenance,
         )
     except OSError as error:
         summary = f"{type(error).__name__}: {error.strerror or 'I/O error'}"
@@ -666,6 +805,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Workflow security validation failed: {error}", file=sys.stderr)
         return 1
     print(f"Workflow security: {count} owned workflows passed")
+    if args.source_maintenance:
+        print("Workflow security: upstream Pester release watcher proof passed")
     return 0
 
 

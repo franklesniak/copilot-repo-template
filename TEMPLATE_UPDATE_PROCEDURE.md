@@ -1,13 +1,13 @@
 <!-- markdownlint-disable MD013 -->
 # Downstream Template Update Procedure
 
-**Version:** 1.3.20261203.0
+**Version:** 1.3.20261206.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-03
+- **Last Updated:** 2026-12-06
 - **Scope:** Defines the selective review procedure for downstream repositories that were created from, or adopted files from, this template repository. Covers manual and agent-assisted syncs from later upstream template changes, first-adoption preflight state, the first-adoption bootstrap command, the read-only first-adoption preflight/questionnaire mode, raw first-adoption state reporting, first-adoption quality-debt reports and suppressions, the adoption difficulties journal, one-shot first-adoption materialization, shell-safe first-adoption args files, package identity and collaboration-policy materialization, first-adoption structural convention assessment, first-adoption working-tree validation and doctor diagnostics, downstream local path ownership records, the human-readable view of the template sync manifest, required/recommended/deferred structural-change classification, protected-file decision records, the marker-aware retained-state validation helper command, the excluded-module cleanup report, the sync candidate table generator, post-adoption issue drafting, the generated adoption ledger review artifact, and the concise adoption summary for PR descriptions. Does not define an automated ongoing upstream sync tool.
 - **Related:** [Optional Configurations](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/OPTIONAL_CONFIGURATIONS.md), [Getting Started for New Repositories](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/GETTING_STARTED_NEW_REPO.md), [Getting Started for Existing Repositories](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/GETTING_STARTED_EXISTING_REPO.md), [Repository Copilot Instructions](.github/copilot-instructions.md)
 
@@ -839,7 +839,7 @@ To migrate a manifest from version 1 to version 2:
 5. Remove any `known_limitations` entry whose only purpose was to record a cross-module relation that is now expressed by `requires_any`.
 6. Validate the manifest with `pre-commit run validate-template-sync-manifest --all-files` and run [`tests/test_template_manifest.py`](tests/test_template_manifest.py).
 
-If a changed upstream path does not match the table, classify it as `UNMAPPED` in the sync working notes and ask the owner to assign a module before deciding whether to include it.
+If a changed upstream path does not match the table, classify it as `UNMAPPED` in the sync working notes. The exact paths `.github/workflows/pester-update.yml` and `docs/pester-release-watch.md` are upstream repository maintenance files. Record a deliberately excluded disposition for these paths without requesting a module assignment. For any other unmapped path, ask the owner to assign a module before deciding whether to include it.
 
 Retained Markdown documents, meaning `.md` or `.mdc` paths whose most-specific manifest mapping does not include `template-onboarding`, MUST NOT use relative Markdown links to `template-onboarding` files. Use an absolute upstream URL of the form `https://github.com/franklesniak/copilot-repo-template/blob/HEAD/<path>` when the reference remains useful after downstream onboarding files are removed, or use neutral wording with no link when the retained document does not need to navigate to the onboarding file.
 
@@ -1183,7 +1183,7 @@ For each path from `git diff --name-status -M`:
 2. Include the path in the per-file review table only if every `requires_all` module is present in `included_modules` and, when `requires_any` is present, at least one `requires_any` module is present.
 3. Exclude the path from the per-file review table if any `requires_all` module is absent, or if `requires_any` is present and none of its modules are included.
 4. Summarize excluded paths as unadopted-module activity by module in the sync summary.
-5. Surface unknown modules and unmapped paths for explicit owner review before completing the sync.
+5. Surface unknown modules and unmapped paths for explicit owner review before completing the sync. Record the two source-only Pester maintenance paths as excluded under [Path Mapping](#path-mapping). Candidate previews can still display their generic module assignment note.
 
 Unadopted-module activity and unknown modules are different cases:
 
@@ -1613,7 +1613,7 @@ The sync summary MUST include:
 - upstream template commit range reviewed
 - included modules
 - unadopted-module activity summarized by module
-- unknown modules or unmapped paths surfaced for owner decision
+- unknown modules, unmapped paths surfaced for owner decision, and source-only paths recorded as excluded
 - files adopted unchanged
 - files manually merged
 - files skipped
