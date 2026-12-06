@@ -1,7 +1,7 @@
 <!-- markdownlint-disable MD013 -->
 # Repository Copilot Instructions (Repo-Wide Constitution)
 
-**Version:** 1.7.20261206.0
+**Version:** 1.7.20261206.1
 
 ## Metadata
 
