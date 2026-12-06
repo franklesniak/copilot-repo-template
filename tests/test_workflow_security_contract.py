@@ -711,7 +711,13 @@ def test_source_pester_watcher_proof_and_strict_adopter_denial() -> None:
         policy.validate_repository(ROOT, strict=True, source_maintenance=True)
         == OWNED_WORKFLOW_COUNT
     )
-    with pytest.raises(policy.PolicyError, match="read-only.*--source-maintenance"):
+    with pytest.raises(
+        policy.PolicyError,
+        match=(
+            r"read-only.*For a downstream raw copy, remove \.github/workflows/pester-update\.yml "
+            r"and docs/pester-release-watch\.md before retrying strict validation\."
+        ),
+    ):
         policy.validate_repository(ROOT, strict=True)
     with pytest.raises(policy.PolicyError, match="explicit upstream strict"):
         policy.validate_repository(ROOT, source_maintenance=True)
@@ -1183,8 +1189,6 @@ def test_native_os_error_diagnostics(operation: str, error_kind: str, summary: s
     """Filesystem failures stay nonzero without exposing either exception filename."""
     script = """
 import importlib.util
-import json
-import os
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -2201,8 +2205,6 @@ def test_workflow_scalar_graph_identity_guard(tmp_path: Path) -> None:
     mutant = load_policy_mutant(tmp_path, changed)
     script = """
 import importlib.util
-import json
-import os
 import sys
 
 spec = importlib.util.spec_from_file_location("scalar_graph", sys.argv[1])

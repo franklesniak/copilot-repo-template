@@ -768,7 +768,8 @@ def validate_repository(
             except PolicyError as error:
                 if relative == PESTER_WATCH_WORKFLOW:
                     raise PolicyError(
-                        f"{error}; upstream maintainers use --strict --source-maintenance"
+                        f"{error}. For a downstream raw copy, remove {PESTER_WATCH_WORKFLOW} "
+                        f"and docs/pester-release-watch.md before retrying strict validation."
                     ) from error
                 raise
     return len(contract["workflows"])
