@@ -2531,8 +2531,9 @@ def markdown_link_spans(
     else:
         spans = markdown_live_link_spans(text, fence_context, set())
     definition_ends = markdown_reference_definition_ends(spans, github=github, work=work)
+    comparison_ends = definition_ends
     if comparison_spans is not None:
-        markdown_reference_definition_ends(comparison_spans, work=work)
+        comparison_ends = markdown_reference_definition_ends(comparison_spans, work=work)
     active_definitions: set[int] = set()
     if plain_markdown:
         # GitHub classifies paragraph prefixes before extracting definitions.
@@ -2546,12 +2547,12 @@ def markdown_link_spans(
     else:
         code_lines = set()
         active_definitions.update(definition_ends)
-    if work is not None and not github and work.definition_differences:
+    if work is not None and not github:
         differing_starts = work.definition_differences
         if differing_starts & active_definitions:
             work.definition_differs = True
-        else:
-            # A raw definition lookalike may be hidden by inline syntax in either reading.
+        elif differing_starts or comparison_ends != definition_ends:
+            # Compare the definitions that survive the alternate reading's block context.
             alternate_ends = markdown_reference_definition_ends(
                 comparison_spans if comparison_spans is not None else spans,
                 github=True,
@@ -2564,7 +2565,13 @@ def markdown_link_spans(
                 )
             else:
                 alternate_definitions = set(alternate_ends)
-            work.definition_differs = bool(differing_starts & alternate_definitions)
+            work.definition_differs = (
+                bool(differing_starts & alternate_definitions)
+                or alternate_definitions != active_definitions
+                or any(
+                    definition_ends[start] != alternate_ends[start] for start in active_definitions
+                )
+            )
     if reference_labels is not None:
         reference_labels.update(markdown_definition_labels(spans, active_definitions))
     if definition_lines is not None:

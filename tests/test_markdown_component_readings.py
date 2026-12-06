@@ -308,9 +308,25 @@ def test_three_space_definition_can_still_consume_its_multiline_title() -> None:
 
 def test_literal_safe_comparison_keeps_existing_commonmark_reading() -> None:
     text = "    `code\n[B]: b.md\n    `\n    [X](x.md)"
-    expected = ((4, "x.md"),)
-    assert scan_reading(text, github=False) == expected
-    assert core.markdown_link_targets_from_text(text) == expected
+    assert scan_reading(text, github=False) == ((4, "x.md"),)
+    assert scan_reading(text, github=True) == ((2, "b.md"),)
+    assert core.markdown_link_targets_from_text(text) == ((2, "b.md"), (4, "x.md"))
+
+
+def test_ordinary_definition_after_indented_code_needs_no_additional_reading(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    text = "    code example\n[Guide]: guide.md\n\nSee [Guide]."
+    read_spans = core.markdown_link_spans
+    readings: list[bool] = []
+
+    def observed_spans(*args: Any, github: bool = False, **kwargs: Any) -> Any:
+        readings.append(github)
+        return read_spans(*args, github=github, **kwargs)
+
+    monkeypatch.setattr(core, "markdown_link_spans", observed_spans)
+    assert core.markdown_link_targets_from_text(text) == ((2, "guide.md"),)
+    assert readings == [False]
 
 
 def test_different_definition_preserves_the_following_one() -> None:
@@ -666,6 +682,14 @@ def test_inline_comparison_stops_at_first_difference(monkeypatch: MonkeyPatch) -
             ((1, "kept.md"), (2, "one.md")),
             [False, True],
         ),
+        (
+            "markdown_link_spans",
+            "elif differing_starts or comparison_ends != definition_ends:",
+            "elif differing_starts:",
+            "    `example\n[Guide]: guide.md\n    `\n\nSee [Guide].",
+            ((2, "guide.md"),),
+            [False, True],
+        ),
     ],
     ids=[
         "gate",
@@ -675,6 +699,7 @@ def test_inline_comparison_stops_at_first_difference(monkeypatch: MonkeyPatch) -
         "destination",
         "inline-disagreement",
         "definition-disagreement",
+        "definition-eligibility",
     ],
 )
 def test_each_component_rule_has_an_independent_failure_control(
@@ -699,8 +724,8 @@ def test_each_component_rule_has_an_independent_failure_control(
         assert module.markdown_link_targets_from_text(text) == expected, "accepted target inventory"
         assert readings == expected_readings, "selected extraction readings"
 
-    require_expected_readings_and_occurrences(core)
     original = inspect.getsource(getattr(core, function))
+    require_expected_readings_and_occurrences(core)
     module_path = core.__file__
     assert module_path is not None
     source = Path(module_path).read_text(encoding="utf-8")
