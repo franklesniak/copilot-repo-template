@@ -1678,13 +1678,17 @@ def run_bounded_git(
     if process.returncode not in allowed_returncodes:
         if include_stderr_diagnostic:
             try:
-                detail = bytes(stderr).decode("utf-8", errors="strict").strip()
+                diagnostic = bytes(stderr).decode("utf-8", errors="strict")
             except UnicodeDecodeError as error:
                 raise InstructionContractValidationError(
                     "Git inventory failed and emitted non-UTF-8 diagnostics."
                 ) from error
+            detail = " | ".join(filter(None, (line.strip() for line in diagnostic.splitlines())))
             if detail:
-                detail = detail.splitlines()[-1][:500]
+                limit = 500
+                if len(detail) > limit:
+                    marker = " [...]"
+                    detail = detail[: limit - len(marker)] + marker
                 raise InstructionContractValidationError(f"Git inventory failed: {detail}")
         raise InstructionContractValidationError(
             f"Git inventory failed with exit code {process.returncode}."

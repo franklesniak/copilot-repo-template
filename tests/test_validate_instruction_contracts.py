@@ -6658,6 +6658,93 @@ def test_git_inventory_ignores_repository_config_and_pathspec_environment(
     assert relative_path in result.stdout
 
 
+@pytest.mark.parametrize(
+    ("diagnostic", "expected"),
+    [
+        (
+            b"  initial cause  \r\n\t\n  remedy: first step\n\tlast step\n",
+            "Git inventory failed: initial cause | remedy: first step | last step",
+        ),
+        (
+            b"cause\n" + b"x" * 510 + b"\nfinal hint",
+            "Git inventory failed: cause | " + "x" * 486 + " [...]",
+        ),
+        (b"\t \r\n ", "Git inventory failed with exit code 17."),
+        (b"\xff\n", "Git inventory failed and emitted non-UTF-8 diagnostics."),
+    ],
+    ids=["ordered-lines", "bounded-with-marker", "empty", "invalid-utf8"],
+)
+def test_git_inventory_failure_preserves_bounded_diagnostics(
+    diagnostic: bytes, expected: str
+) -> None:
+    """Render the cause and hints in order with bounded, strictly decoded detail."""
+    program = r"""
+import io
+import sys
+sys.path.insert(0, sys.argv[1])
+import validate_instruction_contracts as validator
+validator = sys.modules.get("instruction_contract_core", validator)
+
+class FakeProcess:
+    stdout = io.BytesIO()
+    stderr = io.BytesIO(bytes.fromhex(sys.argv[2]))
+    returncode = 17
+
+    def wait(self, timeout=None):
+        return self.returncode
+
+validator.subprocess.Popen = lambda *args, **kwargs: FakeProcess()
+try:
+    validator.run_bounded_git(validator.Path.cwd(), ["ls-files", "-z"])
+except validator.InstructionContractValidationError as error:
+    print(error)
+else:
+    raise AssertionError("A failed Git inventory was accepted.")
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", program, str(SCRIPT_PATH.parent), diagnostic.hex()],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.rstrip("\r\n") == expected
+
+
+def test_git_inventory_reports_real_dubious_ownership_cause_and_hint(tmp_path: Path) -> None:
+    """Report both native ownership context and the configuration hint."""
+    _write_claude_import_fixture(tmp_path, "# Fixture\n")
+    _initialize_git_repository(tmp_path)
+    environment = {
+        key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")
+    }
+    environment.update(
+        {
+            "LC_ALL": "C",
+            "GIT_TEST_ASSUME_DIFFERENT_OWNER": "1",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_SYSTEM": os.devnull,
+        }
+    )
+    native = subprocess.run(
+        ["git", "-C", str(tmp_path), "ls-files", "-z"],
+        env=environment,
+        check=False,
+        capture_output=True,
+    )
+    if native.returncode == 0:
+        pytest.skip("Installed Git does not honor GIT_TEST_ASSUME_DIFFERENT_OWNER")
+    assert b"fatal: detected dubious ownership" in native.stderr, native.stderr
+    assert b"safe.directory" in native.stderr, native.stderr
+    result = _run_validator_with_environment(tmp_path, environment)
+    assert result.returncode == 1, result.stdout + result.stderr
+    matching = [line for line in result.stderr.splitlines() if "Git inventory failed:" in line]
+    assert len(matching) == 1, result.stderr
+    assert "fatal: detected dubious ownership" in matching[0]
+    assert " | " in matching[0] and "safe.directory" in matching[0]
+
+
 def test_git_output_limit_is_enforced_during_capture(tmp_path: Path) -> None:
     """The independent low-limit mutant proves Git output cannot grow unchecked."""
     _write_claude_import_fixture(tmp_path, "# Fixture\n")
