@@ -290,8 +290,11 @@ def test_deployed_multiline_reference_fails_without_sync_and_exact_exception_pas
     assert "Exception does not match" in rejected.stderr
 
 
-def test_multiline_link_parser_mutations_have_independent_native_oracles(tmp_path: Path) -> None:
+def test_multiline_link_parser_mutations_have_independent_native_oracles(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
     """Restore the previous parser and remove each boundary separately."""
+    monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
     reference_fixture(tmp_path, "markdown-relative-link")
     body = MULTILINE_LINK_CASES[0]
     append_reference(tmp_path, body)
@@ -341,6 +344,7 @@ def test_multiline_link_parser_mutations_have_independent_native_oracles(tmp_pat
         synthetic = run(tmp_path)
         assert synthetic.returncode == 1, synthetic.stdout + synthetic.stderr
         assert "Stale protected-guide references" in synthetic.stdout
+    assert not list((path.parent / "__pycache__").glob("instruction_contract_core.*.pyc"))
 
 
 def test_multiline_reference_migration_keeps_exact_identity_and_noop(tmp_path: Path) -> None:
