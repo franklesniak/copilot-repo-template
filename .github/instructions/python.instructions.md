@@ -7,13 +7,13 @@ description: "Python coding standards:  portability-first by default, modern-adv
 
 # Python Writing Style
 
-**Version:** 1.11.20261201.0
+**Version:** 1.12.20261206.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-01
+- **Last Updated:** 2026-12-06
 - **Scope:** Defines Python coding standards for all Python files in this repository, including modules, scripts, tests, and tooling. Covers style, structure, error handling, testing, and documentation requirements.
 - **Related:** [Repository Copilot Instructions](../copilot-instructions.md)
 
@@ -426,6 +426,12 @@ run_checks(paths)  # Identical work regardless of --mode; no fixes are ever appl
 - `encoding="utf-8-sig"` only neutralizes an optional leading UTF-8 BOM. It is not general encoding detection and does not handle UTF-16, UTF-32, locale-specific Windows code pages, or other non-UTF-8 encodings. Inputs that may use those encodings need a separate encoding contract, detection strategy, or conversion step.
 - Network and API response decoding is out of scope for this guidance. Code **SHOULD** follow the relevant protocol, content-type, charset, or client-library contract.
 - This guidance does not require changing parser calls that already consume bytes or binary file objects and define their own encoding behavior.
+
+A Markdown scanner that follows the intended ordinary rendering view, including for required-heading checks, **SHOULD** ignore exactly one initial BOM when that renderer does. A scanner that predicts a particular tool **MUST** follow the selected tool and version, including the documented front matter behavior when the target is an import reader. Apply the import-reader requirements independently of the renderer-facing heading checks. Use the intended reader's view when classifying YAML lines and keep the applicable comment and marker rules in the shared classifier.
+
+When the intended reader's rules call for handling a leading BOM, apply that handling in the shared line classifier if the reader uses one. Otherwise, apply it at the reader's classification boundary. Apply this handling once per read path and handle at most one leading BOM. Preserve any additional leading BOM and any interior BOM.
+
+Keep the existing input encodings and decoding policy. Report strict decoding failures at byte offsets in the original file. Use the original source view for writes and preserve the original bytes outside the intended edit.
 
 The examples below are intentionally minimal and scoped to the encoding decision. The `dict[str, object]` return type assumes each args file's top-level value is a JSON object; production code that cannot guarantee that **SHOULD** validate the parsed result and use an annotation that reflects the validated schema. Production code that wraps `json.loads(...)` **MUST** also follow [Error Handling](#error-handling), including raising a domain error with `raise ... from error`.
 
