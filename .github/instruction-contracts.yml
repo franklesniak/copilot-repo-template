@@ -372,8 +372,9 @@ instruction_contracts:
             placement](.github/copilot-instructions.md#safe-pr-head-placement) to diagnostic and
             repair commits. All five preconditions and the existing Git, API and manual-integration
             rules apply. For precondition 4, the diagnosed check may be red on the previous head.
-            The exact candidate must pass `pre-commit run --all-files` and applicable local
-            validation. The update must satisfy all branch protections, required checks enforced for
+            The exact candidate must pass all applicable local validation, including the checks
+            required by the [Essential Repository Summary](#essential-repository-summary).
+            The update must satisfy all branch protections, required checks enforced for
             that update, signing requirements and CI/CD controls. Honor a policy rejection on every
             placement path.
           - >-
