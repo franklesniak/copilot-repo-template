@@ -2335,11 +2335,7 @@ python_functions = ["test_*"]
 
    If your PowerShell files are in different locations, update the find commands in the workflow.
 
-   If your Pester tests aren't in `tests/`, update the configuration:
-
-   ```powershell
-   $config.Run.Path = "your_tests_directory/"
-   ```
+   If your Pester tests use a different directory, set `PESTER_TEST_ROOT` in the `test` job's `env` block to that repository-relative directory. The job uses it to discover and run tests.
 
 ### Data CI Workflow
 
