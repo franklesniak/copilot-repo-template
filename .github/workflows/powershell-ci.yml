@@ -201,20 +201,17 @@ jobs:
         id: find-tests
         shell: pwsh
         run: |
-          $testRoot = $env:PESTER_TEST_ROOT
-          if (Test-Path -LiteralPath $testRoot) {
-            $testFiles = Get-ChildItem -LiteralPath $testRoot -Filter "*.Tests.ps1" -Recurse -File |
-              Where-Object { $_.FullName -notmatch "node_modules" }
+          $ErrorActionPreference = 'Stop'
+          $strInventoryTool = Join-Path $env:GITHUB_WORKSPACE 'src/tools/Resolve-PesterTestInventory.ps1'
+          $strInventoryPath = Join-Path $env:RUNNER_TEMP 'pester-test-inventory.json'
+          $intTestCount = & $strInventoryTool -Mode Discover -CheckoutRoot $env:GITHUB_WORKSPACE `
+              -TestRoot $env:PESTER_TEST_ROOT -InventoryPath $strInventoryPath
+          if ($intTestCount -eq 0) {
+              Write-Host 'No owned Pester test files found.'
+              'found=false' | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding UTF8
           } else {
-            $testFiles = @()
-          }
-          if ($testFiles.Count -eq 0) {
-            Write-Host "No Pester test files found"
-            "found=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          } else {
-            Write-Host "Found $($testFiles.Count) Pester test file(s):"
-            $testFiles | ForEach-Object { Write-Host "  - $($_.FullName)" }
-            "found=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+              Write-Host "Found $intTestCount owned Pester test file(s)."
+              'found=true' | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding UTF8
           }
 
       - name: Install Pester
@@ -398,13 +395,12 @@ jobs:
           }
           Write-Host "Pester version: $versionPester (PowerShell $($PSVersionTable.PSVersion), process $PID)"
 
-          $strTestRoot = $env:PESTER_TEST_ROOT
-          $arrTestFiles = @(Get-ChildItem -LiteralPath $strTestRoot -Filter '*.Tests.ps1' -Recurse -File)
-          if ($arrTestFiles.Count -eq 0) {
-              throw 'No Pester test files remain under the configured test root.'
-          }
-
-          # Keep the previous directory selection. Pester 6 directory discovery includes hidden tests.
+          $strInventoryTool = Join-Path $env:GITHUB_WORKSPACE 'src/tools/Resolve-PesterTestInventory.ps1'
+          $strInventoryPath = Join-Path $env:RUNNER_TEMP 'pester-test-inventory.json'
+          $arrTestFiles = @(
+              & $strInventoryTool -Mode Read -CheckoutRoot $env:GITHUB_WORKSPACE `
+                  -TestRoot $env:PESTER_TEST_ROOT -InventoryPath $strInventoryPath
+          )
           $objConfig = New-PesterConfiguration
           $objConfig.Run.Path = @()
           $objConfig.Run.Container = @(

@@ -424,7 +424,7 @@ workflows:
           - name: Find Pester test files
             id: find-tests
             shell: pwsh
-            run_sha256: 3d0998fddd5fab89aff388fa789463659aa872ff3bdbbb102827352cbe765f60
+            run_sha256: 943a482efd497c35cbe0db9a3e8e7e33910989ea878c3c5244eae5a6ec87db43
           - name: Install Pester
             if: steps.find-tests.outputs.found == 'true'
             shell: pwsh
@@ -432,7 +432,7 @@ workflows:
           - name: Run Pester tests
             if: steps.find-tests.outputs.found == 'true'
             shell: pwsh
-            run_sha256: 483b6413358fcb4df12267baaab40abf56971e3bc199511dde543cb8c8a46f61
+            run_sha256: 5bd81c3dd0bc8e8ac95751066ad5fbaff748bb6e299a5419eb8bd972a1500f79
           - name: Skip - No Pester tests
             if: steps.find-tests.outputs.found != 'true'
             run_sha256: 4a372ac175a15d7196eb999e0c8e5179fd52c9eb6b0252eec73db86dcf2e2544
