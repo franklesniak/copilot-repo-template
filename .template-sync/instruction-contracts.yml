@@ -1562,8 +1562,16 @@ instruction_contracts:
               - - Accepted request still pending
                 - Poll; do not send a duplicate
                 - Pending, not clean
-              - - Attributable terminal failed, canceled, skipped, timed-out, or expired result; fewer
-                  than three service attempts
+              - - Attributable terminal failure that the service itself reports as a configuration
+                  failure, such as instructions above its prompt limit; fewer than three service
+                  attempts
+                - Do not retry this input while the reported cause is unchanged; record the failure
+                  identity, the cause, and the operator action that removes it; a new input still
+                  gets its own request
+                - Blocked, not clean; the unused attempts remain for the same input after a recorded
+                  change of the cause
+              - - Attributable terminal failed, canceled, skipped, timed-out, or expired result that
+                  is not a reported configuration failure; fewer than three service attempts
                 - Wait at least 60 seconds; capture a fresh baseline; retry only that service
                 - Pending only after confirmed acceptance; prior failure retained
               - - Attributable terminal non-success after three service attempts
