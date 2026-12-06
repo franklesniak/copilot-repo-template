@@ -2515,14 +2515,13 @@ def markdown_link_spans(
     definition_ends = markdown_reference_definition_ends(spans, github=github, work=work)
     active_definitions: set[int] = set()
     if plain_markdown:
-        if lazy_lines is not None:
-            lazy_lines.clear()
+        # GitHub classifies paragraph prefixes before extracting definitions.
+        # The masking pass must preserve that source view for inline scanning.
         code_lines = markdown_indented_code_lines(
             text,
             definition_ends,
             active_definitions=active_definitions,
-            content_columns=content_columns,
-            lazy_lines=lazy_lines,
+            content_columns=None if github else content_columns,
         )
     else:
         code_lines = set()
@@ -2600,21 +2599,24 @@ def markdown_live_link_spans(
         ):
             spans.append(current)
             current = []
-        if not content.strip(" \t"):
+        blank = not content.strip(" \t")
+        if not blank and content_columns is not None:
+            content = markdown_source_content(
+                line,
+                content_columns.get(line_number, 0),
+                expand_remaining_indent=lazy_lines is None,
+            )
+            if lazy_lines is not None and line_number not in lazy_lines:
+                content = content.lstrip(" \t")
+            # A container-only row must not join adjacent inline components.
+            blank = not content.strip(" \t")
+        if blank:
             if current:
                 spans.append(current)
                 current = []
             quote_depth = 0
         else:
-            if content_columns is not None:
-                content = markdown_source_content(
-                    line,
-                    content_columns.get(line_number, 0),
-                    expand_remaining_indent=lazy_lines is None,
-                )
-                if lazy_lines is not None and line_number not in lazy_lines:
-                    content = content.lstrip(" \t")
-            elif list_match:
+            if content_columns is None and list_match:
                 content = list_match.group("rest")
             current.append((line_number, content))
             if heading or separator:

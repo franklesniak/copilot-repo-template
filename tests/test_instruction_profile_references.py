@@ -318,7 +318,7 @@ def test_multiline_link_parser_mutations_have_independent_native_oracles(tmp_pat
     assert missed.returncode == 0, missed.stdout + missed.stderr
     for guard, replacement, fragment in (
         ("line_number != previous_line + 1", "False", NON_LINK_CASES[1]),
-        (r'if not content.strip(" \t"):', "if False:", NON_LINK_CASES[2]),
+        ("if blank:", "if False:", NON_LINK_CASES[2]),
     ):
         boundary_start = source.index("def markdown_link_spans(")
         boundary_stop = source.index("def markdown_delimiter_pairs(", boundary_start)
@@ -2701,12 +2701,12 @@ def test_nested_definition_container_mutants_have_independent_native_oracles(
     source = path.read_text(encoding="utf-8")
     if mutation == "handoff":
         guard = (
-            "            if content_columns is not None:\n"
-            "                content = markdown_source_content(\n"
-            "                    line,\n"
-            "                    content_columns.get(line_number, 0),\n"
+            "        if not blank and content_columns is not None:\n"
+            "            content = markdown_source_content(\n"
+            "                line,\n"
+            "                content_columns.get(line_number, 0),\n"
         )
-        replacement = guard.replace("if content_columns is not None:", "if False:")
+        replacement = guard.replace("if not blank and content_columns is not None:", "if False:")
     else:
         guard = '    return " " * max(0, consumed - column) + line[offset:]\n'
         replacement = "    return line[column:]\n"

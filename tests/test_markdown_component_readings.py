@@ -208,11 +208,67 @@ def test_inline_component_grammar_distinguishes_raw_cr_and_crlf() -> None:
     assert destination_end("<alpha\\\r\nbeta.md>)") is None
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("> [A]: <alpha\\\n\tbeta.md>", ((1, "alpha\\\n\tbeta.md"),)),
+        ("> [A]: one.md\n[B](<alpha\\\n\tbeta.md>)", ((1, "one.md"), (2, "alpha\\\n\tbeta.md"))),
+        (
+            "- > [A]: one.md\n[B](<alpha\\\n  \tbeta.md>)",
+            ((1, "one.md"), (2, "alpha\\\n\tbeta.md")),
+        ),
+        (
+            "- > [A]: one.md\n[B](<alpha\\\n\tbeta.md>)",
+            ((1, "one.md"), (2, "alpha\\\n  beta.md")),
+        ),
+        ("> [A]: <alpha\\\n>   beta.md>", ((1, "alpha\\\nbeta.md"),)),
+        (
+            "- > [A]: one.md\n\n[B](<alpha\\\n  \tbeta.md>)",
+            ((1, "one.md"), (3, "alpha\\\nbeta.md")),
+        ),
+    ],
+    ids=[
+        "inside-definition",
+        "after-definition",
+        "outer-margin",
+        "partial-tab",
+        "explicit-quote",
+        "new-paragraph",
+    ],
+)
+def test_definition_mask_preserves_original_github_container_view(
+    text: str, expected: tuple[tuple[int, str], ...]
+) -> None:
+    assert scan_reading(text, github=True) == expected
+    assert core.markdown_link_targets_from_text(text) == expected
+
+
 def test_github_document_title_replaces_nul_before_comparing_readings() -> None:
     text = '[A](one.md "a\0b\\")'
     assert scan_reading(text, github=False) == ()
     assert scan_reading(text, github=True) == ((1, "one.md"),)
     assert core.markdown_link_targets_from_text(text) == ((1, "one.md"),)
+
+
+@pytest.mark.parametrize("marker", ["-", "-\t", "-  "], ids=["empty", "tab", "spaces"])
+def test_list_margin_only_row_does_not_bridge_definition_and_inline_link(
+    monkeypatch: MonkeyPatch, marker: str
+) -> None:
+    text = f"[B]: z.md\n{marker}\n  [A](a.md)"
+    expected = ((1, "z.md"), (3, "a.md"))
+    assert scan_reading(text, github=False) == expected
+    assert scan_reading(text, github=True) == expected
+
+    readings: set[bool] = set()
+    extract = core.markdown_span_link_occurrences
+
+    def observed(*args: Any, github: bool = False, **kwargs: Any) -> Any:
+        readings.add(github)
+        return extract(*args, github=github, **kwargs)
+
+    monkeypatch.setattr(core, "markdown_span_link_occurrences", observed)
+    assert core.markdown_link_targets_from_text(text) == expected
+    assert readings == {False}
 
 
 def test_different_definition_preserves_the_following_one() -> None:
