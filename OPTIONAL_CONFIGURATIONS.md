@@ -3220,18 +3220,14 @@ When this mode is enabled, record the warning debt in `_TODO-repo-init.md` durin
 
 ### Customizing Pester Test Paths
 
-By default, Pester tests are run from the `tests/` directory. To use a different directory, modify the `$config.Run.Path` setting in the "Run Pester tests" step:
-
-```powershell
-$config.Run.Path = "your_tests_directory/"  # Change from default "tests/"
-```
+The `test` job discovers and runs Pester tests under `tests/` by default. To use a different directory, set `PESTER_TEST_ROOT` in the `test` job's `env` block to the repository-relative directory containing your tests.
 
 ### Customizing Test Output Format
 
 The default test output format is `NUnitXml`. To use a different format:
 
 ```powershell
-$config.TestResult.OutputFormat = "JUnitXml"  # Default is "NUnitXml"
+$objConfig.TestResult.OutputFormat = "JUnitXml"  # Default is "NUnitXml"
 ```
 
 Available formats include `NUnitXml`, `JUnitXml`, and `NUnit2.5`.
