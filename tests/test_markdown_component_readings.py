@@ -271,6 +271,48 @@ def test_list_margin_only_row_does_not_bridge_definition_and_inline_link(
     assert readings == {False}
 
 
+@pytest.mark.parametrize(
+    ("text", "line"),
+    [
+        ('    [A]: a.md "open\n[B]: b(foo\n    "\n\n[B]', 2),
+        ('\t[A]: a.md "open\n[B]: b(foo\n    "\n\n[B]', 2),
+        ('>     [A]: a.md "open\n> [B]: b(foo\n>     "\n>\n> [B]', 2),
+        ('- section\n\n      [A]: a.md "open\n  [B]: b(foo\n      "\n\n  [B]', 4),
+        ("    `code\n[B]: b(foo\n    `\n\n[B]", 2),
+    ],
+    ids=["four-spaces", "tab", "quote", "list", "code-span-lookalike"],
+)
+def test_indented_code_cannot_hide_a_later_github_definition(text: str, line: int) -> None:
+    expected = ((line, "b(foo"),)
+    assert scan_reading(text, github=False) == ()
+    assert scan_reading(text, github=True) == expected
+    # The definition must activate the additional reading without an unrelated link.
+    assert core.markdown_link_targets_from_text(text) == expected
+
+
+def test_comparison_can_see_a_definition_ending_before_nested_indented_code() -> None:
+    text = "\n".join([r'- - [B]: b.md "caption\"', '    >     "x', "", "[B]"])
+    expected = ((1, "b.md"),)
+    assert scan_reading(text, github=False) == ()
+    assert scan_reading(text, github=True) == expected
+    assert core.markdown_link_targets_from_text(text) == expected
+
+
+def test_three_space_definition_can_still_consume_its_multiline_title() -> None:
+    text = '   [A]: a.md "open\n[B]: b(foo\n    "\n\n[B]'
+    expected = ((1, "a.md"),)
+    assert scan_reading(text, github=False) == expected
+    assert scan_reading(text, github=True) == expected
+    assert core.markdown_link_targets_from_text(text) == expected
+
+
+def test_literal_safe_comparison_keeps_existing_commonmark_reading() -> None:
+    text = "    `code\n[B]: b.md\n    `\n    [X](x.md)"
+    expected = ((4, "x.md"),)
+    assert scan_reading(text, github=False) == expected
+    assert core.markdown_link_targets_from_text(text) == expected
+
+
 def test_different_definition_preserves_the_following_one() -> None:
     source = [
         (3, '[A]: one.md "caption\\"'),

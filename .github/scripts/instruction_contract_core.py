@@ -2276,7 +2276,7 @@ def markdown_indented_code_lines(
     text: str,
     definition_ends: dict[int, int] | None = None,
     *,
-    include_indented: bool = True,
+    indented_lines: set[int] | None = None,
     active_definitions: set[int] | None = None,
     content_columns: dict[int, int] | None = None,
     lazy_lines: set[int] | None = None,
@@ -2412,8 +2412,9 @@ def markdown_indented_code_lines(
             content_columns[line_number] = offset
         content = line[offset:]
         if markdown_prefix_end(line, offset) - offset >= 4:
-            if include_indented:
-                code_lines.add(line_number)
+            code_lines.add(line_number)
+            if indented_lines is not None:
+                indented_lines.add(line_number)
             continue
         if definition_ends is not None and line_number in definition_ends:
             definition_end = definition_ends[line_number]
@@ -2498,21 +2499,38 @@ def markdown_link_spans(
     """Locate contextual definitions while removing literal blocks from link spans."""
     plain_markdown = fence_context == MARKDOWN_FENCE_CONTEXT
     content_columns: dict[int, int] = {}
-    lazy_lines: set[int] | None = set() if github else None
+    lazy_lines: set[int] = set()
+    comparison_spans = None
     if plain_markdown:
+        indented_lines: set[int] = set()
         literal_lines = markdown_indented_code_lines(
-            text, include_indented=False, content_columns=content_columns, lazy_lines=lazy_lines
+            text,
+            indented_lines=None if github else indented_lines,
+            content_columns=content_columns,
+            lazy_lines=lazy_lines if github or work is not None else None,
         )
         spans = markdown_live_link_spans(
             text,
             fence_context,
-            literal_lines,
+            literal_lines if github else literal_lines - indented_lines,
             content_columns=content_columns,
-            lazy_lines=lazy_lines,
+            lazy_lines=lazy_lines if github else None,
         )
+        # Keep the CommonMark inventory and compare definitions without letting
+        # earlier literal text consume a GitHub-only definition.
+        if not github and work is not None and indented_lines and "]:" in text:
+            comparison_spans = markdown_live_link_spans(
+                text,
+                fence_context,
+                literal_lines,
+                content_columns=content_columns,
+                lazy_lines=lazy_lines,
+            )
     else:
         spans = markdown_live_link_spans(text, fence_context, set())
     definition_ends = markdown_reference_definition_ends(spans, github=github, work=work)
+    if comparison_spans is not None:
+        markdown_reference_definition_ends(comparison_spans, work=work)
     active_definitions: set[int] = set()
     if plain_markdown:
         # GitHub classifies paragraph prefixes before extracting definitions.
@@ -2532,7 +2550,11 @@ def markdown_link_spans(
             work.definition_differs = True
         else:
             # A raw definition lookalike may be hidden by inline syntax in either reading.
-            alternate_ends = markdown_reference_definition_ends(spans, github=True, work=work)
+            alternate_ends = markdown_reference_definition_ends(
+                comparison_spans if comparison_spans is not None else spans,
+                github=True,
+                work=work,
+            )
             if plain_markdown:
                 alternate_definitions: set[int] = set()
                 markdown_indented_code_lines(
@@ -2548,7 +2570,11 @@ def markdown_link_spans(
     if not plain_markdown:
         return spans
     return markdown_live_link_spans(
-        text, fence_context, code_lines, content_columns=content_columns, lazy_lines=lazy_lines
+        text,
+        fence_context,
+        code_lines,
+        content_columns=content_columns,
+        lazy_lines=lazy_lines if github else None,
     )
 
 
