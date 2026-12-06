@@ -837,7 +837,11 @@ def run_pester_watch_step(
     source = document["jobs"][job]["steps"][0]["run"]
     for function, replacement in replacements.items():
         pattern = rf"(?ms)^function {re.escape(function)} \{{\n.*?^}}\n"
-        source, count = re.subn(pattern, lambda _, replacement=replacement: replacement, source)
+
+        def replace_literal(_: re.Match[str], text: str = replacement) -> str:
+            return text
+
+        source, count = re.subn(pattern, replace_literal, source)
         assert count == 1, f"Expected one replaceable I/O function {function}"
     script = tmp_path / "watch-test.ps1"
     script.write_text(source, encoding="utf-8", newline="\n")
