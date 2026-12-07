@@ -1,13 +1,13 @@
 <!-- markdownlint-disable MD013 -->
 # Repository Copilot Instructions (Repo-Wide Constitution)
 
-**Version:** 1.6.20261204.0
+**Version:** 1.7.20261207.1
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-04
+- **Last Updated:** 2026-12-07
 - **Scope:** Repo-wide canonical instructions ("constitution") that govern all changes in this repository. This file is the authoritative source of truth for repository rules; all language-specific instruction files and agent entry points defer to it.
 <!-- template-sync: begin markdown-reference-only -->
 - **Related:** [Documentation Writing Style](instructions/docs.instructions.md)
@@ -104,6 +104,8 @@ Pre-commit hooks are NOT optional. They enforce:
 2. Run pre-commit checks locally and review the fixes
 3. Add the fixes to commit history before pushing again: prefer amending the commit(s) that introduced the failures, or include the fixes in your next substantive commit on the same branch, rather than landing a standalone formatting-only or lint-only commit (see "What Not to Do" below). For `copilot/**` branches, the optional workflow described under "Auto-Fix Workflow (Safety Net for Copilot Branches)" generates an untrusted fix preview for local review and application.
 4. Push again (force-push if you amended or rebased earlier commits)
+
+For ordinary placement on a [task-owned PR head](#safe-pr-head-placement), the non-force rule in that section takes precedence over steps 3 and 4 above. Use a validated descendant of the current head that contains the substantive repair, or include the reviewed hook fixes in the next authorized substantive commit on that branch. If only formatting or lint fixes remain and there is no such commit, keep the fixes local and report the publication blocker to the owner.
 
 **CI is a safety net, not a substitute for local checks.**
 
@@ -460,6 +462,8 @@ For example, replace “Apply the previously discussed fix” with “Set `persi
 
 ### Safe PR-head placement
 
+A push of a task-owned working branch that is also the PR head branch is ordinary placement, not direct PR-head placement. A working branch is task-owned when the PR head is in the same repository and either the current task created the branch or the owner explicitly named it as the task's working branch. Ordinary placement needs no separate branch-placement grant. The existing outgoing-commit audit, required-check, and remote-readback rules still apply. Use a non-force update for ordinary placement. If the update is rejected as non-fast-forward or by branch protection, reconcile the head or stop. Direct PR-head placement is every other update of a PR head branch: commits from a different working branch, or a push to a PR head branch that the task does not own. Branch-placement authority in platform rules applies only to direct PR-head placement.
+
 When direct PR-head placement is already authorized, agents MUST apply this procedure before each Git or API update. It adds safety checks, not authority. Keep the retained platform's content, placement, branch-protection, signing, CI, and fallback rules.
 
 Before placement, identify the authorized repository and PR head ref through authenticated tooling. Fetch its current head and record the expected commit. Verify that this fetched head is an ancestor of the candidate commit. Do not use a stale tracking ref as proof.
@@ -515,7 +519,8 @@ Agents MUST apply this table to each service using fresh evidence for the curren
 | Complete fresh negative readback after at least 120 seconds and fewer than two delivery attempts | Retry delivery once with a fresh baseline | Pending only after confirmed acceptance |
 | Two delivery attempts without confirmed acceptance | Pause the affected gate and report evidence | Exhausted, not clean |
 | Accepted request still pending | Poll; do not send a duplicate | Pending, not clean |
-| Attributable terminal failed, canceled, skipped, timed-out, or expired result; fewer than three service attempts | Wait at least 60 seconds; capture a fresh baseline; retry only that service | Pending only after confirmed acceptance; prior failure retained |
+| Attributable terminal failure that the service itself reports as a configuration failure, such as instructions above its prompt limit; fewer than three service attempts | Do not retry this input while the reported cause is unchanged; record the failure identity, the cause, and the operator action that removes it; a new input still gets its own request | Blocked, not clean; the unused attempts remain for the same input after a recorded change of the cause |
+| Attributable terminal failed, canceled, skipped, timed-out, or expired result that is not a reported configuration failure; fewer than three service attempts | Wait at least 60 seconds; capture a fresh baseline; retry only that service | Pending only after confirmed acceptance; prior failure retained |
 | Attributable terminal non-success after three service attempts | Pause the affected gate and report the failure identities | Exhausted, not clean |
 | Missing, stale, ambiguous, or automatic-only result | Continue bounded observation; do not treat it as a terminal failure that permits retry | Unknown, not clean |
 | Attributable completed review with findings | Inventory and process every finding; repair and validate | Not clean until reconciliation and a clean final review |
@@ -671,10 +676,13 @@ This repository includes retained testing infrastructure for the adopted languag
 - Python: pytest, configured by `pyproject.toml` (`[tool.pytest.ini_options]`) and located under `tests/`.
 <!-- template-sync: end python-reference-only -->
 <!-- template-sync: begin powershell-reference-only -->
-- PowerShell: Pester 5.x, configured inline in the retained host CI surface
-  (`.github/workflows/powershell-ci.yml` for GitHub Actions or
-  `.azuredevops/pipelines/powershell-ci.yml` for Azure Pipelines) and located
-  under `tests/PowerShell/`.
+- PowerShell: Each retained ordinary PowerShell CI test job pins Pester 6.2.0 in
+  its definition (`.github/workflows/powershell-ci.yml` for GitHub Actions or
+  `.azuredevops/pipelines/powershell-ci.yml` for Azure Pipelines). Each job
+  derives file-backed `Run.Container` entries from its test root and leaves
+  `Run.Path` empty. For these jobs, this version pin and `Run.Path` configuration
+  take precedence over the corresponding requirements in the PowerShell guide.
+  The template's own PowerShell tests live under `tests/PowerShell/`.
 <!-- template-sync: end powershell-reference-only -->
 <!-- template-sync: begin terraform-reference-only -->
 - Terraform: Terraform test framework, located under `modules/*/tests/` or `tests/`.
