@@ -1,7 +1,7 @@
 <!-- markdownlint-disable MD013 -->
 # Agent Instructions for OpenAI Codex CLI
 
-**Version:** 1.5.20261207.0
+**Version:** 1.5.20261207.1
 
 ## Metadata
 
@@ -244,7 +244,7 @@ These terms apply to the review-comment workflow below and defer to the canonica
 - A brief summary of the reviewer's concern and which file/line it applies to
 - The options and scoring tables
 - The specific question the owner needs to answer
-- Instructions: *"Reply to this PR comment with your chosen option or direction, then bring the reply back to your active Codex session so Codex can act on it. Posting `@codex` in the reply only routes the comment to Codex when the user's runtime is configured to forward it."*
+- Instructions: *"Reply to this PR comment with your chosen option or direction, then bring the reply back to your active Codex session so Codex can act on it. Mentioning Codex in the reply only routes the comment to Codex when the user's runtime is configured to forward it."*
 
 **PAUSE** processing of this comment until the owner responds. Continue processing other independent review comments in the meantime.
 
