@@ -145,14 +145,14 @@ jobs:
           }
 
           Write-Output ""
-          foreach ($summaryLine in $gateResult.SummaryLines) {
+          foreach ($summaryLine in $gateResult.ConsoleSummaryLines) {
             Write-Output $summaryLine
           }
 
-          if ($gateResult.IssueReadyMarkdown.Count -gt 0) {
+          if ($gateResult.ConsoleIssueReadyMarkdown.Count -gt 0) {
             Write-Output ""
             Write-Output "Issue-ready PSScriptAnalyzer cleanup text:"
-            foreach ($issueLine in $gateResult.IssueReadyMarkdown) {
+            foreach ($issueLine in $gateResult.ConsoleIssueReadyMarkdown) {
               Write-Output $issueLine
             }
           }

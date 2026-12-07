@@ -241,16 +241,25 @@ Describe "Resolve-PSScriptAnalyzerGate" {
             $objResult.AnnotationCommands[0] | Should -Match '^##vso\[task\.logissue type=warning;'
         }
 
-        It "Fails closed when Auto mode sees conflicting CI host indicators" {
+        It "Uses Plain for conflicting indicators without changing the gate decision" {
             # Arrange
             $env:GITHUB_ACTIONS = 'true'
             $env:TF_BUILD = 'True'
             $objFinding = Get-SyntheticAnalyzerFinding -Severity 'Warning'
 
-            # Act / Assert
-            {
-                Resolve-PSScriptAnalyzerGate -Mode 'strict' -AnalyzerFinding @($objFinding)
-            } | Should -Throw -ExpectedMessage '*Pass an explicit -AnnotationFormat value*'
+            # Act
+            $objStrict = Resolve-PSScriptAnalyzerGate -Mode 'strict' -AnalyzerFinding @($objFinding)
+            $objAdoption = Resolve-PSScriptAnalyzerGate -Mode 'first-adoption' -AnalyzerFinding @($objFinding)
+
+            # Assert
+            $objStrict.AnnotationFormat | Should -Be 'Plain'
+            $objAdoption.AnnotationFormat | Should -Be 'Plain'
+            $objStrict.Summary.WarningCount | Should -Be 1
+            $objAdoption.Summary.WarningCount | Should -Be 1
+            $objStrict.ShouldFail | Should -BeTrue
+            $objAdoption.ShouldFail | Should -BeFalse
+            $objStrict.AnnotationCommands | Should -HaveCount 1
+            $objStrict.AnnotationCommands[0] | Should -Match '^PSScriptAnalyzer Warning:'
         }
     }
 
@@ -647,6 +656,57 @@ Describe "Resolve-PSScriptAnalyzerGate" {
             $objResult.AnnotationCommands[0] | Should -Not -Match '^::|^##vso'
             $objResult.AnnotationCommands[0].Contains("`r") | Should -BeFalse
             $objResult.AnnotationCommands[0].Contains("`n") | Should -BeFalse
+        }
+    }
+
+    Context "When rendering display-only diagnostics" {
+        It "Keeps every plain finding value on one line and preserves original fields" {
+            # Arrange
+            $strSeverity = "Unknown#tier`n%23"
+            $strPath = "src/Guide#1`r`n%23.ps1"
+            $strRule = ("PSRule#1{0}%23" -f [char]0x85)
+            $strMessage = ("Chapter #1{0}literal %23" -f [char]0x2028)
+            $objFinding = Get-SyntheticAnalyzerFinding `
+                -Severity $strSeverity -ScriptPath $strPath -RuleName $strRule -Message $strMessage
+
+            # Act
+            $objResult = Resolve-PSScriptAnalyzerGate -Mode 'strict' -AnalyzerFinding @($objFinding) -AnnotationFormat 'Plain'
+
+            # Assert
+            $objResult.AnnotationCommands | Should -HaveCount 1
+            $objResult.AnnotationCommands[0] | Should -Be 'PSScriptAnalyzer Unknown (Unknown%23tier %2523): src/Guide%231 %2523.ps1:5:9 [PSRule%231 %2523] Chapter %231 literal %2523'
+            $objResult.Findings | Should -HaveCount 1
+            $objResult.Findings[0].OriginalSeverity | Should -BeExactly $strSeverity
+            $objResult.Findings[0].ScriptPath | Should -BeExactly $strPath
+            $objResult.Findings[0].RuleName | Should -BeExactly $strRule
+            $objResult.Findings[0].Message | Should -BeExactly $strMessage
+            $objResult.ShouldFail | Should -BeTrue
+        }
+
+        It "Keeps raw report rows and encodes only the console Markdown values" {
+            # Arrange
+            $strRule = "PSChapter#1`n%23"
+            $strPath = 'src/Guide#1.ps1'
+            $objFinding = Get-SyntheticAnalyzerFinding -Severity 'Information' -RuleName $strRule -ScriptPath $strPath
+
+            # Act
+            $objResult = Resolve-PSScriptAnalyzerGate -Mode 'first-adoption' -AnalyzerFinding @($objFinding) -RepositoryRoot '/agent/project' -AnnotationFormat 'AzurePipelines'
+
+            # Assert
+            $objResult.ShouldFail | Should -BeFalse
+            $objResult.Summary.InformationCount | Should -Be 1
+            $objResult.AnnotationCommands | Should -HaveCount 1
+            $objResult.AnnotationCommands[0] | Should -Be 'PSScriptAnalyzer Information: /agent/project/src/Guide%231.ps1:5:9 [PSChapter%231 %2523] Synthetic analyzer finding.'
+            $objResult.SummaryLines | Should -Contain ('Top rule findings: {0} (1).' -f $strRule)
+            $objResult.ConsoleSummaryLines | Should -Contain 'Top rule findings: PSChapter%231 %2523 (1).'
+            $objResult.ConsoleSummaryLines | Should -Contain 'Top files by findings: src/Guide%231.ps1 (1).'
+            ($objResult.ConsoleSummaryLines -is [string[]]) | Should -BeTrue
+            $strMarkdownRow = '- `{0}`: 1' -f $strRule
+            $objResult.IssueReadyMarkdown | Should -Contain $strMarkdownRow
+            $objResult.ConsoleIssueReadyMarkdown | Should -Contain '## PSScriptAnalyzer First-Adoption Debt Cleanup'
+            $objResult.ConsoleIssueReadyMarkdown | Should -Contain '- `PSChapter%231 %2523`: 1'
+            $objResult.ConsoleIssueReadyMarkdown | Should -Contain '- `src/Guide%231.ps1`: 1'
+            ($objResult.ConsoleIssueReadyMarkdown -is [string[]]) | Should -BeTrue
         }
     }
 

@@ -586,8 +586,8 @@ function ConvertTo-PSScriptAnalyzerSingleLineText {
     # Converts text to a single physical output line.
     #
     # .DESCRIPTION
-    # Converts a value to a string and replaces carriage returns and newlines
-    # with spaces so plain console rendering emits one output line per finding.
+    # Encodes percent and number signs for console display. Replaces line
+    # breaks with spaces so a dynamic value stays on one physical line.
     #
     # .PARAMETER Value
     # The value to convert. Null values are emitted as an empty string.
@@ -607,7 +607,7 @@ function ConvertTo-PSScriptAnalyzerSingleLineText {
     # API surface. Parameters, return shape, and positional contract may
     # change without notice.
     #
-    # Version: 1.0.20260619.0
+    # Version: 1.1.20261206.0
     # Positional parameters are not supported.
     #
     [CmdletBinding(PositionalBinding = $false)]
@@ -624,9 +624,12 @@ function ConvertTo-PSScriptAnalyzerSingleLineText {
     }
 
     $strSingleLineValue = [string]$Value
+    $strSingleLineValue = $strSingleLineValue.Replace('%', '%25')
+    $strSingleLineValue = $strSingleLineValue.Replace('#', '%23')
     $strSingleLineValue = $strSingleLineValue.Replace("`r`n", ' ')
     $strSingleLineValue = $strSingleLineValue.Replace("`r", ' ')
     $strSingleLineValue = $strSingleLineValue.Replace("`n", ' ')
+    $strSingleLineValue = $strSingleLineValue -replace '[\x0B\x0C\x85\u2028\u2029]', ' '
 
     return $strSingleLineValue
 }
@@ -662,7 +665,7 @@ function ConvertTo-PSScriptAnalyzerPlainTextLine {
     # API surface. Parameters, return shape, and positional contract may
     # change without notice.
     #
-    # Version: 1.0.20260619.0
+    # Version: 1.1.20261206.0
     # Positional parameters are not supported.
     #
     [CmdletBinding(PositionalBinding = $false)]
@@ -695,10 +698,11 @@ function ConvertTo-PSScriptAnalyzerPlainTextLine {
         }
     }
 
+    $strDisplaySeverity = ConvertTo-PSScriptAnalyzerSingleLineText -Value $Finding.DisplaySeverity
     $strRuleName = ConvertTo-PSScriptAnalyzerSingleLineText -Value $Finding.RuleName
     $strMessage = ConvertTo-PSScriptAnalyzerSingleLineText -Value $Finding.Message
 
-    return ('PSScriptAnalyzer {0}: {1} [{2}] {3}' -f $Finding.DisplaySeverity, $strLocation, $strRuleName, $strMessage)
+    return ('PSScriptAnalyzer {0}: {1} [{2}] {3}' -f $strDisplaySeverity, $strLocation, $strRuleName, $strMessage)
 }
 
 function ConvertTo-PSScriptAnalyzerGitHubAnnotationCommand {
@@ -902,8 +906,8 @@ function Resolve-PSScriptAnalyzerAnnotationFormat {
     #
     # .DESCRIPTION
     # Resolves explicit annotation formats directly and auto-detects supported
-    # CI hosts from environment indicators. Auto mode fails closed when both
-    # GitHub Actions and Azure Pipelines indicators are present.
+    # CI hosts from environment indicators. Auto uses plain output when neither
+    # or both of the supported host indicators are enabled.
     #
     # .PARAMETER AnnotationFormat
     # The requested format: Auto, GitHubActions, AzurePipelines, or Plain.
@@ -923,7 +927,7 @@ function Resolve-PSScriptAnalyzerAnnotationFormat {
     # API surface. Parameters, return shape, and positional contract may
     # change without notice.
     #
-    # Version: 1.0.20260619.0
+    # Version: 1.1.20261206.0
     # Positional parameters are not supported.
     #
     [CmdletBinding(PositionalBinding = $false)]
@@ -954,7 +958,7 @@ function Resolve-PSScriptAnalyzerAnnotationFormat {
     $boolAzurePipelines = Test-PSScriptAnalyzerCiIndicator -Value $env:TF_BUILD
 
     if (($boolGitHubActions) -and ($boolAzurePipelines)) {
-        throw 'Both GITHUB_ACTIONS and TF_BUILD indicate supported CI hosts. Pass an explicit -AnnotationFormat value (GitHubActions, AzurePipelines, or Plain).'
+        return 'Plain'
     }
 
     if ($boolGitHubActions) {
@@ -1003,8 +1007,8 @@ function Resolve-PSScriptAnalyzerGate {
     # The annotation/output format to render. Supported values are Auto,
     # GitHubActions, AzurePipelines, and Plain. Auto uses GitHub Actions when
     # GITHUB_ACTIONS indicates GitHub Actions, Azure Pipelines when TF_BUILD
-    # indicates Azure Pipelines, Plain when no supported CI host is detected,
-    # and fails closed if both supported CI indicators are present.
+    # indicates Azure Pipelines, and Plain when neither or both supported
+    # host indicators are enabled.
     #
     # .EXAMPLE
     # $objGate = Resolve-PSScriptAnalyzerGate -Mode 'first-adoption' -AnalyzerFinding $arrFinding
@@ -1019,10 +1023,12 @@ function Resolve-PSScriptAnalyzerGate {
     # [pscustomobject] Gate result with Mode, ShouldFail, Summary,
     # SummaryLines, AnnotationFormat, AnnotationCommands, Findings, RuleCounts,
     # FileCounts, TopRules, TopFiles, RecommendedMode, and IssueReadyMarkdown
-    # properties.
+    # properties. ConsoleSummaryLines and ConsoleIssueReadyMarkdown contain
+    # display-only copies for CI stdout. SummaryLines and IssueReadyMarkdown
+    # retain their report values.
     #
     # .NOTES
-    # Version: 1.2.20260619.1
+    # Version: 1.3.20261206.0
     # Positional parameters are not supported.
     #
     [CmdletBinding(PositionalBinding = $false)]
@@ -1314,6 +1320,7 @@ function Resolve-PSScriptAnalyzerGate {
     }
 
     $listIssueMarkdown = [System.Collections.Generic.List[string]]::new()
+    $hashtableConsoleIssueLine = @{}
     if ($strRecommendedMode -eq 'first-adoption') {
         $listIssueMarkdown.Add('## PSScriptAnalyzer First-Adoption Debt Cleanup')
         $listIssueMarkdown.Add('')
@@ -1325,6 +1332,8 @@ function Resolve-PSScriptAnalyzerGate {
             $listIssueMarkdown.Add('')
             $listIssueMarkdown.Add('### Top Rules')
             foreach ($objRuleCount in $arrTopRule) {
+                $strDisplayRule = ConvertTo-PSScriptAnalyzerSingleLineText -Value $objRuleCount.RuleName
+                $hashtableConsoleIssueLine[$listIssueMarkdown.Count] = '- `{0}`: {1}' -f $strDisplayRule, $objRuleCount.Count
                 $listIssueMarkdown.Add(('- `{0}`: {1}' -f $objRuleCount.RuleName, $objRuleCount.Count))
             }
         }
@@ -1332,6 +1341,8 @@ function Resolve-PSScriptAnalyzerGate {
             $listIssueMarkdown.Add('')
             $listIssueMarkdown.Add('### Top Files')
             foreach ($objFileCount in $arrTopFile) {
+                $strDisplayFile = ConvertTo-PSScriptAnalyzerSingleLineText -Value $objFileCount.ScriptPath
+                $hashtableConsoleIssueLine[$listIssueMarkdown.Count] = '- `{0}`: {1}' -f $strDisplayFile, $objFileCount.Count
                 $listIssueMarkdown.Add(('- `{0}`: {1}' -f $objFileCount.ScriptPath, $objFileCount.Count))
             }
         }
@@ -1340,6 +1351,16 @@ function Resolve-PSScriptAnalyzerGate {
         $listIssueMarkdown.Add('- PSScriptAnalyzer Warning and Information findings are remediated or intentionally suppressed with narrow justification.')
         $listIssueMarkdown.Add('- `PSSCRIPTANALYZER_GATE_MODE` is returned to `strict` after cleanup.')
     }
+
+    $arrConsoleIssueMarkdown = [string[]]$listIssueMarkdown.ToArray()
+    foreach ($intIndex in $hashtableConsoleIssueLine.Keys) {
+        $arrConsoleIssueMarkdown[$intIndex] = $hashtableConsoleIssueLine[$intIndex]
+    }
+    $arrConsoleSummaryLine = @(
+        foreach ($strSummaryLine in $listSummaryLine) {
+            ConvertTo-PSScriptAnalyzerSingleLineText -Value $strSummaryLine
+        }
+    )
 
     $arrAnnotationCommand = @(
         ConvertTo-PSScriptAnalyzerOutputLine `
@@ -1352,6 +1373,7 @@ function Resolve-PSScriptAnalyzerGate {
         ShouldFail = $boolShouldFail
         Summary = $objSummary
         SummaryLines = [string[]]$listSummaryLine.ToArray()
+        ConsoleSummaryLines = [string[]]$arrConsoleSummaryLine
         AnnotationFormat = $strResolvedAnnotationFormat
         AnnotationCommands = [string[]]$arrAnnotationCommand
         Findings = [object[]]$listNormalizedFinding.ToArray()
@@ -1361,5 +1383,6 @@ function Resolve-PSScriptAnalyzerGate {
         TopFiles = [object[]]$arrTopFile
         RecommendedMode = $strRecommendedMode
         IssueReadyMarkdown = [string[]]$listIssueMarkdown.ToArray()
+        ConsoleIssueReadyMarkdown = $arrConsoleIssueMarkdown
     }
 }
