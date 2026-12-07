@@ -933,6 +933,158 @@ def test_json_args_file_supplies_shell_sensitive_identity_and_package_metadata(
     assert package_lock["packages"]["node_modules/left-pad"]["version"] == "1.3.0"
 
 
+@pytest.mark.parametrize("mode", ["apply", "dry-run", "args-file"])
+@pytest.mark.parametrize(
+    ("author", "paths"),
+    [
+        ({"name": "existing-value", "role": "private-value"}, ('$.author["role"]',)),
+        (
+            {"contacts": [{"email": "private-value"}, ["nested-value"]]},
+            (
+                '$.author["contacts"]',
+                '$.author["contacts"][0]',
+                '$.author["contacts"][0]["email"]',
+                '$.author["contacts"][1]',
+                '$.author["contacts"][1][0]',
+            ),
+        ),
+        ({'odd"key': "private-value"}, (r'$.author["odd\"key"]',)),
+        ({"email": []}, ('$.author["email"]',)),
+        (
+            {"url": {"preferred": "private-value"}},
+            ('$.author["url"]', '$.author["url"]["preferred"]'),
+        ),
+        (["private-value"], ("$.author", "$.author[0]")),
+        ([], ("$.author",)),
+    ],
+)
+def test_package_author_refusal_preserves_planned_files(
+    tmp_path: Path, capsys: Any, mode: str, author: object, paths: tuple[str, ...]
+) -> None:
+    """Refuse every protected author shape before touching the planned files."""
+    package = write_json(
+        tmp_path / "package.json", {"name": "fixture", "version": "1.0.0", "author": author}
+    )
+    lockfile = write_json(
+        tmp_path / "package-lock.json",
+        {"version": "1.0.0", "lockfileVersion": 3, "packages": {"": {"version": "1.0.0"}}},
+    )
+    conduct = write_file(
+        tmp_path / "CODE_OF_CONDUCT.md",
+        "To report a possible violation, contact us via: [INSERT CONTACT METHOD]\n",
+    )
+    before = {path: path.read_bytes() for path in (package, lockfile, conduct)}
+    args = [
+        "replace",
+        "--repo-root",
+        str(tmp_path),
+        "--package-version",
+        "2.0.0",
+        "--conduct-contact-sentence",
+        "Use the private conduct form.",
+    ]
+    if mode == "args-file":
+        args_file = write_json(tmp_path / "identity.json", {"package_author": "New Author"})
+        args.extend(["--args-file", str(args_file)])
+    else:
+        args.extend(["--package-author", "New Author"])
+    if mode == "dry-run":
+        args.append("--dry-run")
+
+    assert placeholder_helper.main(args) == 1
+    error = capsys.readouterr().err
+    expected = ", ".join(paths)
+    assert error.split(". For direct replacement", 1)[0] == (
+        f"ERROR: package.json author replacement would discard data at {expected}"
+    )
+    assert "--package-author or package_author" in error
+    assert "private-value" not in error and "nested-value" not in error
+    assert {path: path.read_bytes() for path in before} == before
+
+
+@pytest.mark.parametrize(
+    "author_fields",
+    [
+        {},
+        {"author": None},
+        {"author": "Old Author"},
+        {"author": 7},
+        {"author": False},
+        {"author": {"name": "Old Author", "email": "old@example.com", "url": None}},
+        {"author": {}},
+    ],
+)
+def test_package_author_replacement_keeps_standard_shapes_and_is_repeatable(
+    tmp_path: Path, author_fields: dict[str, object]
+) -> None:
+    """Keep the supported whole-author replacement and leave the lockfile alone."""
+    package = write_json(tmp_path / "package.json", {"name": "fixture", **author_fields})
+    lockfile = write_json(
+        tmp_path / "package-lock.json",
+        {"name": "fixture", "lockfileVersion": 3, "packages": {"": {"name": "fixture"}}},
+    )
+    lock_bytes = lockfile.read_bytes()
+    author = "New Author <author@example.com> (https://example.com)"
+    args = ["replace", "--repo-root", str(tmp_path), "--package-author", author]
+
+    assert placeholder_helper.main(args) == 0
+    assert json.loads(read_file(package)) == {"name": "fixture", "author": author}
+    updated = package.read_bytes()
+    assert placeholder_helper.main(args) == 0
+    assert package.read_bytes() == updated
+    assert lockfile.read_bytes() == lock_bytes
+
+
+def test_package_author_refusal_sees_shadowed_object_members(tmp_path: Path, capsys: Any) -> None:
+    """A later JSON member cannot hide earlier custom author data from the guard."""
+    package = write_file(
+        tmp_path / "package.json",
+        '{"author":{"name":{"early":"private-value"},'
+        '"name":{"late":"private-value"},"name":"ordinary"},"author":"Old Author"}\n',
+    )
+    before = package.read_bytes()
+
+    assert (
+        placeholder_helper.main(
+            ["replace", "--repo-root", str(tmp_path), "--package-author", "New Author"]
+        )
+        == 1
+    )
+    error = capsys.readouterr().err
+    assert '$.author["name"], $.author["name"]["early"], $.author["name"]["late"].' in error
+    assert "private-value" not in error
+    assert package.read_bytes() == before
+
+
+def test_package_author_replacement_accepts_shadowed_scalar_members(tmp_path: Path) -> None:
+    """Repeated members with scalar values keep existing compatible behavior."""
+    package = write_file(tmp_path / "package.json", '{"author":"First","author":"Last"}\n')
+    args = ["replace", "--repo-root", str(tmp_path), "--package-author", "New Author"]
+
+    assert placeholder_helper.main(args) == 0
+    assert json.loads(read_file(package)) == {"author": "New Author"}
+
+
+def test_package_version_without_author_preserves_custom_author(tmp_path: Path) -> None:
+    """A version-only request does not inspect or replace downstream author data."""
+    author = {"name": "Old Author", "contacts": [{"local": ["private-value"]}]}
+    package = write_json(tmp_path / "package.json", {"version": "1.0.0", "author": author})
+    lockfile = write_json(
+        tmp_path / "package-lock.json",
+        {"version": "1.0.0", "lockfileVersion": 3, "packages": {"": {"version": "1.0.0"}}},
+    )
+
+    assert (
+        placeholder_helper.main(
+            ["replace", "--repo-root", str(tmp_path), "--package-version", "2.0.0"]
+        )
+        == 0
+    )
+    assert json.loads(read_file(package)) == {"version": "2.0.0", "author": author}
+    updated_lock = json.loads(read_file(lockfile))
+    assert updated_lock["version"] == updated_lock["packages"][""]["version"] == "2.0.0"
+
+
 def test_cli_values_take_precedence_over_args_file_values(tmp_path: Path) -> None:
     """Direct CLI flags override lower-priority args-file values."""
     write_file(tmp_path / ".github" / "CODEOWNERS", "* @OWNER\n")

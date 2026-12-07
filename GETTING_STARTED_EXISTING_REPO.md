@@ -1582,7 +1582,7 @@ If your project doesn't have a `package.json`:
 
 1. Copy `package.json` and its matching `package-lock.json` from the template
 
-2. Update the metadata for your project, either manually or by passing package identity fields such as `package_name`, `package_description`, and `package_author` through the placeholder helper's `--args-file`:
+2. Update the metadata for your project, either manually or by passing package identity fields such as `package_name`, `package_description`, and `package_author` through the placeholder helper's `--args-file`. For a manual edit, use the corresponding `package.json` fields:
 
    ```json
    {
@@ -1601,6 +1601,8 @@ If your project doesn't have a `package.json`:
    ```
 
    When the helper changes `package_name`, it also updates the root `name` fields in `package-lock.json` when that lockfile is present. It updates lockfile version fields only when `package_version` is explicitly supplied.
+
+   Before replacing the author, the helper checks the existing `package.json`. If the author is an array or has custom fields or structured values, the helper reports their JSON paths and stops before writing files. Edit the author field directly to keep the custom data, or remove the replacement from `--package-author` or `package_author` in the args file and rerun the helper.
 
 ### If You Already Have package.json
 

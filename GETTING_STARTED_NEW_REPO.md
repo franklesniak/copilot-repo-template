@@ -818,6 +818,8 @@ For GitHub Enterprise Server, add `"github_host": "github.company.com"` to the a
 
 For simple values, direct flags remain supported. CLI flags take precedence over values from `--args-file`, so you can override one field without editing the file.
 
+The helper refuses an author replacement if `package.json` contains an author array, a custom author field, or an object or array inside `name`, `email`, or `url`. It reports the affected JSON paths before writing any files. Edit the author field directly, or remove `--package-author` or `package_author` from the input that supplies the replacement and rerun the helper.
+
 The helper does not edit `LICENSE`, because `Frank Lesniak` is not a pattern-based placeholder. Update that file manually with your name or organization name.
 
 ### Option B: Exact Find and Replace Fallbacks

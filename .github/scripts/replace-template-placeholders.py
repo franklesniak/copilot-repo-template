@@ -52,6 +52,7 @@ CONDUCT_CONTACT_SENTENCE_PLACEHOLDER = (
     "To report a possible violation, contact us via: [INSERT CONTACT METHOD]"
 )
 StructuredObject = dict[str, Any]
+JsonObjectPairs = tuple[tuple[str, object], ...]
 
 
 class PlaceholderError(RuntimeError):
@@ -2508,6 +2509,50 @@ def package_json_updates(context: ReplacementContext) -> dict[str, Any]:
     return updates
 
 
+def validate_package_author_replacement(package_text: str) -> None:
+    """Refuse to discard custom author fields and report their JSON paths."""
+    # Keep object members as pairs while inspecting the author so a repeated
+    # name cannot hide earlier metadata. The writer still uses normal JSON.
+    fields = cast(JsonObjectPairs, json.loads(package_text, object_pairs_hook=tuple))
+    affected: list[tuple[str, object]] = []
+    for field_name, author in reversed(fields):
+        if field_name != "author":
+            continue
+        if isinstance(author, list):
+            affected.append(("$.author", author))
+        elif isinstance(author, tuple):
+            author_fields = sorted(cast(JsonObjectPairs, author), key=itemgetter(0))
+            for key, value in reversed(author_fields):
+                if key not in {"name", "email", "url"} or isinstance(value, (tuple, list)):
+                    affected.append((f"$.author[{json.dumps(key)}]", value))
+
+    if not affected:
+        return
+
+    paths: list[str] = []
+    while affected:
+        path, value = affected.pop()
+        paths.append(path)
+        if isinstance(value, tuple):
+            children = sorted(cast(JsonObjectPairs, value), key=itemgetter(0))
+            affected.extend(
+                (f"{path}[{json.dumps(key)}]", child) for key, child in reversed(children)
+            )
+        elif isinstance(value, list):
+            items = cast(list[object], value)
+            affected.extend(
+                (f"{path}[{index}]", items[index]) for index in range(len(items) - 1, -1, -1)
+            )
+
+    affected_paths = ", ".join(dict.fromkeys(paths))
+    raise PlaceholderError(
+        f"package.json author replacement would discard data at {affected_paths}. "
+        "For direct replacement, edit the author field yourself or remove "
+        "--package-author or package_author from the input that supplies it. "
+        "For materialization, remove the author replacement from the materializer input and retry."
+    )
+
+
 def update_package_json_metadata(
     file_texts: dict[str, str],
     context: ReplacementContext,
@@ -2518,7 +2563,10 @@ def update_package_json_metadata(
     updates = package_json_updates(context)
     if not updates:
         return ()
-    document = load_json_object_from_text(file_texts["package.json"], "package.json")
+    package_text = file_texts["package.json"]
+    document = load_json_object_from_text(package_text, "package.json")
+    if "author" in updates:
+        validate_package_author_replacement(package_text)
     change_count = 0
     for field_name, value in updates.items():
         change_count += set_json_field(document, field_name, value)
