@@ -3188,7 +3188,7 @@ The PowerShell CI workflow runs PSScriptAnalyzer linting and Pester tests for Po
 The workflow consists of two jobs:
 
 1. **powershell-lint** (display name: "Lint (PSScriptAnalyzer)"): Runs PSScriptAnalyzer on `.ps1`, `.psm1`, and `.psd1` files (skips if no analyzer inputs are selected after policy classification)
-2. **test** (display name: "PowerShell Tests (Pester)"): Runs Pester tests on Windows, macOS, and Linux (skips if no `*.Tests.ps1` files found)
+2. **test** (display name: "PowerShell Tests (Pester)"): Runs the owned Pester test inventory on Windows, macOS, and Linux.
 
 The workflow uses automatic detection, so you don't need to configure anything if you have PowerShell files—it just works.
 
@@ -3218,7 +3218,9 @@ When this mode is enabled, record the warning debt in `_TODO-repo-init.md` durin
 
 ### Customizing Pester Test Paths
 
-The `test` job discovers and runs Pester tests under `tests/` by default. To use a different directory, set `PESTER_TEST_ROOT` in the `test` job's `env` block to the repository-relative directory containing your tests.
+The `test` job discovers and runs Pester tests under `tests/` by default. To use a different directory, set `PESTER_TEST_ROOT` in the `test` job's `env` block to a valid repository-relative test directory. The job skips before installing Pester if that directory is absent or the owned test inventory is empty.
+
+The inventory includes hidden files and requires the exact, case-sensitive `.Tests.ps1` suffix. Discovery skips ordinary directories named `node_modules`, `.git`, `.svn`, or `.hg` before entering them. Directory exclusions are case-insensitive on Windows and case-sensitive on Unix. Linked entries and unsupported file types that discovery encounters fail the job. The test run uses that inventory without repeating discovery.
 
 ### Customizing Test Output Format
 
