@@ -178,16 +178,19 @@ instruction_contracts:
           - '- The specific question the owner needs to answer'
           - '- Instructions: *"Reply to this comment starting with `@claude` followed by your chosen
             option or direction."*'
-          - Operational complexity in an already-selected or already-documented fallback path is **not**
-            a valid escalation trigger. Escalation remains appropriate only when one of conditions
-            (a)-(d) in the **Operationalized escalation gate** below applies. When a documented fallback
-            path (such as the GitHub MCP/API file-write path in **Automated Review Loop** step 7 **Push
-            mechanism**) already determines what the agent should do, the agent **MUST NOT** post
-            owner-decision options — including options that ask the owner to choose between MCP/API
-            placement and manual integration — merely because that documented path is more cumbersome
-            than the preferred mechanism. For concrete examples of operational complexity that **do
-            not** justify escalation, see the canonical example list in **Automated Review Loop**
-            step 7 **Push mechanism** ("Operational complexity is not failure or unavailability").
+          - 'Operational complexity in an already-selected or already-documented fallback path is
+            insufficient to escalate. Escalation remains appropriate only when one of conditions
+            (a)-(d) in the **Operationalized escalation gate** below applies. For the GitHub MCP/API
+            fallback under **Push mechanism**, first reconcile any uncertain local Git outcome
+            against the authenticated PR head, exact tree, and fix reachability. Once the applicable
+            local Git transport failure is definitive, use an available tool that satisfies [Safe
+            PR-head placement](.github/copilot-instructions.md#safe-pr-head-placement) for every
+            complete tree it would publish. Apply **Operational complexity is not failure or
+            unavailability** under **Direct PR-head placement during an active loop**. While a
+            qualifying path exists, the agent **MUST NOT** pause the loop, ask the owner to choose a
+            route, or post owner-decision options solely because the path requires work such as
+            preparing payload chunks. Reconcile any uncertain Git or API outcome against the
+            authenticated PR head, exact tree, and fix reachability before choosing another route.'
           - When escalation has been chosen, **PAUSE** processing of this comment until the owner
             responds. Continue processing other independent review comments in the meantime.
           - '**Operationalized escalation gate.** The agent **MUST** select the unique highest-scoring
@@ -264,8 +267,14 @@ instruction_contracts:
             expand any existing loop-scoped authorization for direct PR-head placement, which continues
             to govern only where an authorized commit lands.
           - 'The goal is for the change to become visible on the PR (i.e., reachable from the PR''s
-            head ref). If the agent''s current development branch is not the PR head branch, the following
-            rules determine how and when that visibility is achieved:'
+            head ref). When the development branch is a task-owned PR head branch, as defined in
+            [Safe PR-head placement](.github/copilot-instructions.md#safe-pr-head-placement), the
+            step-7 push is the placement and needs no separate grant. Otherwise, apply the following
+            placement rules. Any push for manual owner integration **MUST** go to an authorized
+            development branch other than the PR head. If the unowned PR head is the development
+            branch and direct placement conditions are unmet, move the fix to a separate authorized
+            development branch and apply the placement rules to that branch. If no such branch is
+            available, keep the fix local and report the owner action needed.'
           - '- **Outside an active automated review loop:** Cross-branch integration onto the PR head
             is a manual owner action. The agent **MUST NOT** push directly to the PR head branch.
             Instead, the agent **MUST** state in its step-6 reply which branch the commit will be
@@ -288,15 +297,17 @@ instruction_contracts:
             a PR-created event or the owner's `@claude start review loop` comment, initiate the following
             cycle. Do not claim automatic wake-up when event routing is unavailable.
       - heading: '### Loop procedure'
-        next_heading: '### Polling protocol'
+        next_heading: '### CI failure processing'
         required_paragraphs:
-          - 1. **Request the reviewer pair.** Capture complete native request, review, inline-comment,
+          - >-
+            1. **Request the reviewer pair.** Apply [CI failure processing](#ci-failure-processing)
+            before sending either request. Capture complete native request, review, inline-comment,
             conversation, and relevant-run baselines, the head and material PR description for each
-            service. Prefer supported Copilot Balanced selection and accept Lite fallback. Use `request_copilot_review`
-            or a supported equivalent; CLI fallback is `gh pr edit PR-NUMBER --add-reviewer '@copilot'`.
-            Confirm delivery through fresh authenticated evidence before sending the exact remote
-            Codex trigger `@codex review`. Follow the shared serialization and bounded recovery table;
-            an accepted request is not completion.
+            service. Prefer supported Copilot Balanced selection and accept Lite fallback. Use
+            `request_copilot_review` or a supported equivalent; CLI fallback is `gh pr edit
+            PR-NUMBER --add-reviewer '@copilot'`. Confirm delivery through fresh authenticated
+            evidence before sending the exact remote Codex trigger `@codex review`. Follow the
+            shared serialization and bounded recovery table; an accepted request is not completion.
           - 2. **Wait for both reviews (active polling).** Apply the shared independent per-service
             counters, five-observation body limit, attribution, and terminal-failure recovery rules.
             Immediately after requesting the reviews, begin an active poll loop — do **not** rely
@@ -308,11 +319,14 @@ instruction_contracts:
             not zero findings. Report partial file coverage when known, for example, `Copilot reviewed
             7 of 9 changed files; the remaining files need additional inspection.` Partial coverage
             alone does not require another request.
-          - 4. **Check completion.** One zero-comment review does not complete the loop. Require both
+          - >-
+            4. **Check completion.** After a clean reviewer result, sweep the whole PR for
+            unprocessed findings and apply [CI failure processing](#ci-failure-processing) on the
+            current head. One zero-comment review does not complete the loop. Require both
             attributable clean reviews on the final unchanged input, complete earlier dispositions,
             successful required CI, and any required independent checks. An acknowledgment, failed
-            service, unknown result, timeout, or exhausted retry remains incomplete. Review completion
-            grants no new merge authority.
+            service, unknown result, timeout, or exhausted retry remains incomplete. Review
+            completion grants no new merge authority.
           - 5. **Process each finding.** Follow Handling Code Review Comments and the shared decision
             process for every real finding. A protected-content authorization question pauses only
             the dependent action; continue independent findings and CI repair. Resolve completed threads
@@ -327,6 +341,101 @@ instruction_contracts:
             any merge, rebase, or cherry-pick that changes commit IDs; intermediate authored commit
             SHA(s) that were superseded by equivalent PR-head commit SHA(s) **MUST NOT** block re-requesting
             review on their own. Apply Direct PR-head placement during an active loop below.
+      - heading: '### CI failure processing'
+        next_heading: '### Polling protocol'
+        required_paragraphs:
+          - >-
+            This subsection is retained as Claude platform protocol. Thin-entry-point pruning must
+            preserve it unless the repository owner explicitly waives Claude CI-failure processing
+            protocol for the retained Claude entry point.
+          - >-
+            Before each reviewer request, inspect the relevant CI on the exact current PR head with
+            authenticated structured GitHub tooling. Process known PR-attributable failures before
+            sending a new request on that head. Hold new requests while a known failure's
+            attribution is unresolved. Request eligible reviews alongside queued or running checks
+            once the observation is complete and no such failure remains. If the input changes
+            between requests, reconcile earlier requests and capture fresh applicable baselines
+            under the shared service budgets and duplicate-request rules.
+          - >-
+            Follow [CI diagnosis and
+            completion](.github/copilot-instructions.md#ci-diagnosis-and-completion). Read each
+            failing job's native logs, state and test a root-cause hypothesis, and decide whether
+            the evidence confirms the cause or requires focused instrumentation. Apply the [shared
+            decision process](.github/copilot-instructions.md#shared-review-governance) to each
+            material instrumentation choice and confirmed repair. Instrumentation means local
+            diagnostic output in code, tests, or CI configuration. Apply protected-file
+            authorization to diagnostic edits and obtain explicit approval before adding telemetry
+            or external logging. Remove diagnosis-only output with the confirmed repair unless a
+            documented durable use justifies retaining it.
+          - >-
+            Record the full evaluation, run and input identities, prevention assessment and
+            disposition in the existing task-private decision record. When the current task's owner
+            or maintainer explicitly requests PR-visible CI evaluations, publish an attributable
+            standalone PR comment for each requested evaluation and include any related prevention
+            prompt in that comment. The placement audits, base-failure notices and pause reports
+            below have their own triggers. Use review-thread reactions and closure only for actual
+            review threads.
+          - >-
+            For diagnostic and repair commits, classify placement under [Safe PR-head
+            placement](.github/copilot-instructions.md#safe-pr-head-placement). For ordinary
+            placement, follow the task-owned working-branch rules. For direct placement, apply
+            [Direct PR-head placement during an active
+            loop](#direct-pr-head-placement-during-an-active-loop) with all five preconditions and
+            the existing Git, API and manual-integration rules.
+            For precondition 4, the diagnosed check may be red on the previous head.
+            The exact candidate must pass all applicable local validation, including the checks
+            required by the [Essential Repository Summary](#essential-repository-summary).
+            The update must satisfy all branch protections, required checks enforced for
+            that update, signing requirements and CI/CD controls. Honor a policy rejection on every
+            placement path.
+          - >-
+            Before direct placement of each CI diagnostic or repair commit, post the intended
+            PR-head placement in an attributable standalone PR comment. An authorized standalone
+            evaluation comment can also carry this notice. Identify the check, source run and head,
+            commit purpose and instrumentation attempt count. After verified placement, post a
+            follow-up identifying the original notice, actual mechanism, resulting PR-head SHA(s),
+            development-branch SHA(s) when different, and verified reachability. Include the readily
+            available reason for a Git-to-API fallback. Reconcile uncertain writes before retrying
+            or claiming placement. If the required posting route or identity is unavailable or
+            unauthorized, record the evidence privately, report the needed operator action through
+            the authorized channel and hold the dependent action.
+          - >-
+            After diagnostic placement, actively poll for new logs and repeat hypothesis testing.
+            Preserve the shared interval of at least 60 seconds and the limit of thirty successful
+            pending CI observations. Process evidence returned by a successful source even if
+            another source fails. A partial, failed or pagination-incomplete read cannot clear a
+            request gate, prove completion, or advance or reset a successful observation count.
+            Apply [Polling and
+            continuation](.github/copilot-instructions.md#polling-and-continuation) to recover the
+            needed observation. Count each focused instrumentation attempt against the same failing
+            check across heads and rounds in the invocation. After five attempts, reassess the
+            evidence. If further instrumentation is needed, pause before a sixth attempt. A
+            confirmed cause can proceed to an authorized repair.
+          - >-
+            Prove a base-branch failure separately on its actual input. Report it once on the PR
+            with the check, head and base evidence, exclude it from PR-specific instrumentation, and
+            continue eligible reviews and independent work. A failed required check holds completion
+            until successful required CI is verified on the final input or genuine non-applicability
+            is established with evidence. An optional proven base failure alone permits completion
+            when all required gates pass. For a required base failure, use the single PR notice as
+            the resumable hold report for the CI completion gate.
+          - >-
+            When bounded recovery leaves the needed CI status or attribution unknown, or the
+            pending-observation or instrumentation bound is exhausted with work unresolved, pause
+            the affected gate. Post an attributable `Review loop paused: …` PR comment naming the
+            check or unavailable source, input, available run evidence, applicable counters,
+            unresolved state and concrete resume condition. Include the existing `@claude resume
+            review loop` route. Apply the same format to a required base-failure hold. Continue
+            independent authorized work. Reconcile the hold, inputs, counters and outstanding
+            requests on verified resume. Use the authorized-channel fallback above if a required
+            notice cannot be posted.
+          - >-
+            After the final validated repair is reachable from the PR head, return to step 1 for
+            fresh paired reviews on the changed head. Queued or running repair CI may proceed
+            alongside the reviews. Diagnose a later failure even after a clean review. Charge CI
+            work to the six-hour invocation limit and each CI-driven fresh review round to the
+            eight-round limit. At either invocation limit, use the existing safety-limit pause.
+            Apply step 4 on the final unchanged input.
       - heading: '### Polling protocol'
         next_heading: '### Direct PR-head placement during an active loop'
         required_paragraphs:
@@ -491,7 +600,7 @@ instruction_contracts:
             owner instruction forbids the push.
           - Outside an active loop, or for any work not driven by the documented loop steps, the generic
             session-level branch-scoping rule continues to apply unchanged and the agent **MUST NOT**
-            push directly to the PR head branch (see "Handling Code Review Comments" step 7, "Outside
+            use direct PR-head placement (see "Handling Code Review Comments" step 7, "Outside
             an active automated review loop").
           - '**Push mechanism.** When all five direct PR-head placement preconditions above are satisfied,
             the agent **SHOULD** first attempt direct `git push` to the PR head branch. If the direct
@@ -518,24 +627,32 @@ instruction_contracts:
             failure. Only after **both** direct `git push` and the available GitHub MCP/API file-write
             path fail, are unavailable, or are disallowed by a legitimate GitHub policy or higher-priority
             instruction does the documented manual-integration fallback below apply.'
-          - '**Operational complexity is not failure or unavailability.** Operational complexity of
-            the GitHub MCP/API file-write path — such as splitting a round''s fix across multiple
-            file-write calls, chunking large file contents to fit local read or payload limits, JSON-encoding
-            large payloads, or making repeated single-file update calls — is **not** by itself a "fail
-            or unavailable" condition for the purpose of the manual-integration fallback below. The
-            agent **MUST NOT** pause the loop or ask the owner to choose between MCP/API placement
-            and manual integration while the documented GitHub MCP/API file-write path remains available
-            and can safely create the intended non-destructive PR-head commit(s). The agent **MUST**
-            continue attempting the MCP/API path until it succeeds, is disallowed by a legitimate
-            GitHub policy or higher-priority instruction, or actually fails despite reasonable use
-            of the available tooling. If the MCP/API path actually fails, the agent **MUST** record
-            the concrete failure mode — for example, API rejection, missing tool capability, payload
-            limit that cannot be worked around by splitting or chunking, permission denial, branch-protection
-            rejection, required-signing rejection, restricted pushes, or network/service failure —
-            so the manual-integration fallback below is invoked only on substantive infeasibility
-            rather than on inconvenience. This clarification does not relax any existing safety boundary:
-            force-pushes, branch-protection bypass, required-signing bypass, restricted-push bypass,
-            and direct PR-head placement outside an active automated review loop remain prohibited.'
+          - '**Operational complexity is not failure or unavailability.** The agent **MAY** prepare
+            encoded payloads or use chunked calls to assemble one complete candidate locally or in
+            unreferenced objects before publication, without updating the PR head or any extra ref
+            as part of that placement. A sequence of visible commits is eligible only when each
+            entire tree independently passes [Safe PR-head
+            placement](.github/copilot-instructions.md#safe-pr-head-placement) before its commit
+            becomes visible on the PR head. Verify the actual tool''s expected-parent handling and
+            ability to preserve the authorized changes, including deletions, renames, and modes.
+            Authenticate the repository, ref, and expected head. Audit the full outgoing range,
+            validate the exact complete candidate tree, and satisfy non-force ancestry, signing,
+            branch protection, and all applicable repository controls. For **Push mechanism** above
+            and the manual **Fallback** below, an API qualifies for publication only when it can
+            establish these guarantees for the intended fix. An API that would expose an unchecked
+            partial tree is unavailable for that fix. Determine availability before any PR-head
+            write. For **Push mechanism**, establish an applicable local Git transport failure as
+            definitive through reconciliation when its outcome is uncertain. Under this cross-branch
+            active-loop grant, the agent **MUST** then use an available qualifying API path. While a
+            qualifying path remains available, the agent **MUST NOT** pause the loop or ask the
+            owner to choose between API placement and manual integration solely because that path
+            requires more work. Continue reasonable use of that path until placement is confirmed,
+            the path is legitimately disallowed, or it definitively fails. Record the concrete
+            limitation or failure. Reconcile any uncertain Git or API outcome against the
+            authenticated PR head, exact tree, and fix reachability before another update. After
+            publication, verify the resulting head, exact tree, and fix reachability through
+            authenticated readback. Preserve the required replies, commit identities, and
+            development history.'
           - When direct PR-head placement is used, the agent **MUST** record the resulting PR-head
             commit SHA(s) for the reachability check below. In the reply posted for **Handling Code
             Review Comments** step 6, the agent **MUST** state that it intends to place the fix directly
@@ -560,19 +677,25 @@ instruction_contracts:
             constraint (such as branch protection, required signing, or restricted pushes) does the
             agent treat the fix as not yet placed on the PR head and pause for manual integration
             per this fallback.'
-          - 'Manual integration via this fallback applies **only** after the available GitHub MCP/API
-            file-write path has actually been attempted and has failed, is unavailable, or is disallowed
-            by a legitimate GitHub policy or higher-priority instruction. The agent **MUST NOT** pause
-            for manual integration, **MUST NOT** post owner-decision options, and **MUST NOT** ask
-            the owner to choose between MCP/API placement and manual integration solely because the
-            MCP/API path is more cumbersome than a direct `git push` — that is, for any of the operational-complexity
-            reasons enumerated in the canonical example list under **Push mechanism** above ("Operational
-            complexity is not failure or unavailability"). Cumbersome is not the same as failed, unavailable,
-            or disallowed: per **Push mechanism** above, the agent **MUST** continue attempting the
-            MCP/API path under those conditions rather than treat it as a fallback failure. This restriction
-            does not weaken any existing safety boundary; force-pushes, branch-protection bypass,
-            required-signing bypass, restricted-push bypass, and direct PR-head placement outside
-            an active automated review loop remain prohibited.'
+          - 'Manual integration via this fallback applies only when the direct routes are
+            unavailable, legitimately disallowed, or definitively fail to place the intended fix.
+            Reconcile any uncertain Git or API outcome against the authenticated PR head, exact
+            tree, and fix reachability before choosing manual integration. When the readback already
+            verifies placement, record the outcome and follow the existing placement reply and
+            reachability steps. Keep reconciling an unresolved outcome before changing routes. For a
+            verified direct-route limitation or definitive failure, record the concrete evidence and
+            use the existing authorized manual-integration route where repository policy permits.
+            The agent **MUST** give the authorized integrator the authenticated repository, PR head
+            ref and expected commit, the exact validated candidate tree identity, and the audit and
+            validation evidence. Before any manual ref update, the authorized integrator **MUST**
+            authenticate the repository, ref, and expected head, audit the complete outgoing
+            changes, validate the exact complete candidate tree, and satisfy non-force ancestry,
+            signing, branch protection, and applicable repository controls. If the head or
+            integration tree changes, repeat the affected audit and validation before the update.
+            After integration, the agent **MUST** verify the authenticated resulting head, exact
+            tree, and fix reachability, repeat applicable validation on that exact integration, and
+            record the resulting commit identities. A failed or uncertain readback leaves placement
+            incomplete.'
           - When all intended fixes are reachable, reconcile older in-flight requests and apply the
             shared input-invalidation rules before returning to step 1. A new head requires both reviews.
             A material description change invalidates affected reviews. An unchanged input permits
@@ -905,7 +1028,7 @@ instruction_contracts:
           - '- The options and scoring tables'
           - '- The specific question the owner needs to answer'
           - '- Instructions: *"Reply to this PR comment with your chosen option or direction, then
-            bring the reply back to your active Codex session so Codex can act on it. Posting `@codex`
+            bring the reply back to your active Codex session so Codex can act on it. Mentioning Codex
             in the reply only routes the comment to Codex when the user''s runtime is configured to
             forward it."*'
           - '**PAUSE** processing of this comment until the owner responds. Continue processing other
@@ -947,7 +1070,16 @@ instruction_contracts:
           - 'This checkpoint governs only authorization to change protected-file content. It does
             not expand any existing authorization for direct PR-head placement, which continues to
             govern only where an authorized commit lands. To make the fix visible on the PR (i.e.,
-            reachable from the PR''s head ref), choose the appropriate placement strategy:'
+            reachable from the PR''s head ref), first compare the working branch with the PR head
+            branch. When the working branch is a task-owned PR head branch, as defined in [Safe
+            PR-head placement](.github/copilot-instructions.md#safe-pr-head-placement), the step-7
+            push is the placement and needs no separate grant. Otherwise, apply the placement
+            strategies below to the step-7 push. Any push under the default strategy, including a
+            fallback to it, **MUST** go to an authorized working branch other than the PR head. If
+            the unowned PR head is the working branch and direct placement conditions are unmet,
+            move the fix to a separate authorized working branch and apply the placement rules to
+            that branch. If no such branch is available, keep the fix local and report the owner
+            action needed.'
           - '- **Default — push to the working branch only.** Cross-branch integration onto the PR
             head is a manual owner action. State in the step-6 reply which branch the commit will
             be pushed to and whether a merge or cherry-pick will be required to make it visible on
@@ -993,9 +1125,9 @@ instruction_contracts:
           - 4. **Place fixes and reconcile input.** Re-request both services after a new head only
             after all intended fixes are reachable from the PR head and older in-flight requests are
             reconciled. If fixes exist only on the working branch, use step 7's placement rules and
-            report the resulting PR-head SHAs. Without direct-head authority, pause for owner integration.
-            Material description changes invalidate affected reviews; status-only updates do not justify
-            another request.
+            report the resulting PR-head SHAs. When placement needs direct-head authority and that
+            authority is absent, pause for owner integration. Material description changes invalidate
+            affected reviews; status-only updates do not justify another request.
           - 5. **Complete the gate.** Verify both attributable clean reviews on the final unchanged
             input, all earlier finding dispositions, successful required CI, and any required independent
             checks. Report the actual remaining limitation when a gate is incomplete. Review completion
@@ -1373,6 +1505,18 @@ instruction_contracts:
       - heading: '### Safe PR-head placement'
         next_heading: '### Protected authority and deferral'
         required_paragraphs:
+          - >-
+            A push of a task-owned working branch that is also the PR head branch is ordinary
+            placement, not direct PR-head placement. A working branch is task-owned when the PR
+            head is in the same repository and either the current task created the branch or the
+            owner explicitly named it as the task's working branch. Ordinary placement needs no
+            separate branch-placement grant. The existing outgoing-commit audit, required-check,
+            and remote-readback rules still apply. Use a non-force update for ordinary placement.
+            If the update is rejected as non-fast-forward or by branch protection, reconcile the
+            head or stop. Direct PR-head placement is every other update of a PR head branch:
+            commits from a different working branch, or a push to a PR head branch that the task
+            does not own. Branch-placement authority in platform rules applies only to direct
+            PR-head placement.
           - >-
             When direct PR-head placement is already authorized, agents MUST apply this procedure before each
             Git or API update. It adds safety checks, not authority. Keep the retained platform's content,
