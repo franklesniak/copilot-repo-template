@@ -1,13 +1,13 @@
 <!-- markdownlint-disable MD013 -->
 # Repository Copilot Instructions (Repo-Wide Constitution)
 
-**Version:** 1.7.20261206.0
+**Version:** 1.7.20261207.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-06
+- **Last Updated:** 2026-12-07
 - **Scope:** Repo-wide canonical instructions ("constitution") that govern all changes in this repository. This file is the authoritative source of truth for repository rules; all language-specific instruction files and agent entry points defer to it.
 <!-- template-sync: begin markdown-reference-only -->
 - **Related:** [Documentation Writing Style](instructions/docs.instructions.md)
@@ -104,6 +104,8 @@ Pre-commit hooks are NOT optional. They enforce:
 2. Run pre-commit checks locally and review the fixes
 3. Add the fixes to commit history before pushing again: prefer amending the commit(s) that introduced the failures, or include the fixes in your next substantive commit on the same branch, rather than landing a standalone formatting-only or lint-only commit (see "What Not to Do" below). For `copilot/**` branches, the optional workflow described under "Auto-Fix Workflow (Safety Net for Copilot Branches)" generates an untrusted fix preview for local review and application.
 4. Push again (force-push if you amended or rebased earlier commits)
+
+For ordinary placement on a [task-owned PR head](#safe-pr-head-placement), the non-force rule in that section takes precedence over steps 3 and 4 above. Use a validated descendant of the current head that contains the substantive repair, or include the reviewed hook fixes in the next authorized substantive commit on that branch. If only formatting or lint fixes remain and there is no such commit, keep the fixes local and report the publication blocker to the owner.
 
 **CI is a safety net, not a substitute for local checks.**
 
@@ -459,6 +461,8 @@ Agents MUST use this self-contained Simplified Technical English subset for sele
 For example, replace “Apply the previously discussed fix” with “Set `persist-credentials: false` on the checkout in `.github/workflows/precommit-ci.yml`.” Then state the reason, test result, and acceptance condition. These are selected-action writing requirements; structural contract checks do not prove arbitrary prose conforms to a language standard.
 
 ### Safe PR-head placement
+
+A push of a task-owned working branch that is also the PR head branch is ordinary placement, not direct PR-head placement. A working branch is task-owned when the PR head is in the same repository and either the current task created the branch or the owner explicitly named it as the task's working branch. Ordinary placement needs no separate branch-placement grant. The existing outgoing-commit audit, required-check, and remote-readback rules still apply. Use a non-force update for ordinary placement. If the update is rejected as non-fast-forward or by branch protection, reconcile the head or stop. Direct PR-head placement is every other update of a PR head branch: commits from a different working branch, or a push to a PR head branch that the task does not own. Branch-placement authority in platform rules applies only to direct PR-head placement.
 
 When direct PR-head placement is already authorized, agents MUST apply this procedure before each Git or API update. It adds safety checks, not authority. Keep the retained platform's content, placement, branch-protection, signing, CI, and fallback rules.
 
