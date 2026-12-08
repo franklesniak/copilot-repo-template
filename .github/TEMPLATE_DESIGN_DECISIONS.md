@@ -6,7 +6,7 @@
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-09-29
+- **Last Updated:** 2026-12-08
 - **Scope:** Durable design-decision record for this repository template, including rationale for GitHub configuration, instruction files, validation policy, template structure, maintenance conventions, and the documentation-tier inventory below.
 - **Related:** [Repository Copilot Instructions](copilot-instructions.md), [upstream Documentation Writing Style](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/instructions/docs.instructions.md)
 
@@ -31,6 +31,7 @@ This document records design decisions made during the creation and maintenance 
   - [Multi-Agent Instruction Files at Repository Root](#design-decision-multi-agent-instruction-files-at-repository-root)
   - [Agent Files as Minimal Entry-Point Summaries (Not Canonical)](#design-decision-agent-files-as-minimal-entry-point-summaries-not-canonical)
   - [Reference-Only Template-Sync Blocks for Retained Shared Documents](#design-decision-reference-only-template-sync-blocks-for-retained-shared-documents)
+  - [One Owner Request Contract](#design-decision-one-owner-request-contract)
 - [Data File Standards (JSON/YAML)](#data-file-standards-jsonyaml)
   - [Parity Status](#parity-status)
   - [Dedicated JSON and YAML Instruction Files](#design-decision-dedicated-json-and-yaml-instruction-files)
@@ -506,6 +507,16 @@ Retained shared documents may contain `*-reference-only` template-sync blocks ar
 1. **Reuse `*-only` for prose references:** Rejected because it hides the difference between owned module configuration and incidental textual references, making downstream review less precise.
 
 2. **Do not mark protected-file or baseline-doc references:** Rejected because downstream repositories that exclude optional stacks would need broad protected-file and contributor-doc rewrites, increasing the risk of deleting retained platform protocol or baseline contributor guidance.
+
+---
+
+### Design Decision: One Owner Request Contract
+
+The owner request contract in `.github/copilot-instructions.md` keeps decision ownership, missing permission, question content, and outstanding responses consistent across retained agent platforms. Native posting, placement, and wake-up rules stay in each platform's entry point.
+
+Close scores deserve scrutiny when the practical choice is material. A testable difference in an affected outcome and verified decision authority guide that scrutiny. A fixed margin would vary with the rubric's weights. Independent review challenges the options, criteria, scores, and claimed ownership. An evidence-supported delegated choice goes in the existing decision record. An owner-only value or decisive unresolved fact needs a reproducible explanation before referral.
+
+A fixed-solution permission request gives the owner the exact edit and context, with the full analysis available in the linked record. One shared batch includes up to three required answers across decisions, permissions, and research handoffs. A partial response releases its dependent work. These choices preserve the permission checkpoint while keeping routine technical work moving. [Issue #908](https://github.com/franklesniak/copilot-repo-template/issues/908)
 
 ---
 

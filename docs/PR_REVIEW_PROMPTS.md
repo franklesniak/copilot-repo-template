@@ -4,7 +4,7 @@
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-07
+- **Last Updated:** 2026-12-08
 - **Scope:** Ready-to-use prompts for responding to PR comments, code review
   feedback, branch management, and common false positives during code review.
 - **Related:** [Copilot Chat Prompts for Template Adoption](../COPILOT_CHAT_PROMPTS.md)
@@ -61,15 +61,17 @@ they pointed out is valid, then I agree with the code reviewer's comment.
 Use this when the selected fix should be implemented, but a secondary style-guide change should be proposed for a separate task. This explicit prompt-only restriction applies to the secondary recommendation even when an earlier grant would permit that change.
 
 ```markdown
-Read and follow Shared Review Governance and Protected Instruction Files in
-.github/copilot-instructions.md. Validate this finding and complete the
+Read Shared Review Governance and Protected Instruction Files in
+.github/copilot-instructions.md. Apply Owner decisions and authorization requests
+to any substantive question, fixed-solution permission item, or reply batch.
+Validate this finding and complete the
 finding-specific options, fresh weighted rubric, displayed scores, pre-edit
 evaluation, authorized implementation, tests, guide-impact assessment and
 disposition required there.
 
 Keep the selected option fixed at the protected-content checkpoint. Use
-specific authority already granted for this task; ask one narrow question for
-an uncovered protected-content change and continue independent work. This
+verified authority already granted for this task. Use one bounded permission
+item for an uncovered protected-content change. Continue independent work. This
 prompt grants no protected-content, branch-placement or merge authority.
 
 For a secondary style-guide recommendation, return only a ready-to-file
@@ -83,17 +85,19 @@ task, even if earlier authority would allow it.
 Use this when specific guide changes have already been authorized in the task. Name or link that grant in the request. Copying this variant does not supply missing authorization.
 
 ```markdown
-Read and follow Shared Review Governance and Protected Instruction Files in
-.github/copilot-instructions.md. Validate this finding and complete the
+Read Shared Review Governance and Protected Instruction Files in
+.github/copilot-instructions.md. Apply Owner decisions and authorization requests
+to any substantive question, fixed-solution permission item, or reply batch.
+Validate this finding and complete the
 finding-specific options, fresh weighted rubric, displayed scores, pre-edit
 evaluation, authorized implementation, tests, guide-impact assessment and
 disposition required there.
 
 Implement a selected fix or secondary style-guide change only when specific
 current-task authority covers its content. Keep the selected option fixed.
-Do not ask again for unchanged authority already granted. For an uncovered
-protected-content change, provide the ready-to-file prompt and ask the narrow
-authorization question required by the canonical process. Continue independent
+Reuse verified authority within its limits. Use one bounded permission item for
+an uncovered protected-content change. For a secondary guide change that lacks
+authority, provide the ready-to-file issue prompt. Continue independent
 authorized work while that change is pending.
 
 This prompt grants no protected-content, branch-placement or merge authority.
@@ -104,14 +108,16 @@ This prompt grants no protected-content, branch-placement or merge authority.
 Use this when the guide itself is the selected fix, or when no separate guide proposal is requested. A guide that is part of the selected fix still needs specific protected-content authority.
 
 ```markdown
-Read and follow Shared Review Governance and Protected Instruction Files in
-.github/copilot-instructions.md. Validate this finding and complete the
+Read Shared Review Governance and Protected Instruction Files in
+.github/copilot-instructions.md. Apply Owner decisions and authorization requests
+to any substantive question, fixed-solution permission item, or reply batch.
+Validate this finding and complete the
 finding-specific options, fresh weighted rubric, displayed scores, pre-edit
 evaluation, authorized implementation, tests and disposition required there.
 
 Keep the selected option fixed at the protected-content checkpoint. Use
-specific authority already granted for this task; ask one narrow question for
-an uncovered protected-content change and continue independent work. This
+verified authority already granted for this task. Use one bounded permission
+item for an uncovered protected-content change. Continue independent work. This
 prompt grants no protected-content, branch-placement or merge authority.
 
 Assess guide impact, but do not prepare or implement a separate secondary
