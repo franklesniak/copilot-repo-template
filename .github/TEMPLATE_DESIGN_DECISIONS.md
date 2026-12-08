@@ -28,6 +28,7 @@ This document records design decisions made during the creation and maintenance 
   - [Instruction Files Scope (Code Authoring, Not CI/CD)](#design-decision-instruction-files-scope-code-authoring-not-cicd)
   - [Terraform Registry Reference URLs Use /latest/](#design-decision-terraform-registry-reference-urls-use-latest)
 - [Agent Instruction Files](#agent-instruction-files)
+  - [Shared Decision Process and Local Stakeholder Needs](#design-decision-shared-decision-process-and-local-stakeholder-needs)
   - [Multi-Agent Instruction Files at Repository Root](#design-decision-multi-agent-instruction-files-at-repository-root)
   - [Agent Files as Minimal Entry-Point Summaries (Not Canonical)](#design-decision-agent-files-as-minimal-entry-point-summaries-not-canonical)
   - [Reference-Only Template-Sync Blocks for Retained Shared Documents](#design-decision-reference-only-template-sync-blocks-for-retained-shared-documents)
@@ -433,6 +434,22 @@ This template intentionally does not ship a pre-commit hook or custom lint rule 
 ---
 
 ## Agent Instruction Files
+
+### Design Decision: Shared Decision Process and Local Stakeholder Needs
+
+**Context:** Review decisions can drift when each agent entry point repeats evaluation rules. Downstream repositories also need to maintain their own stakeholder lists.
+
+**Decision:** The `agent-instructions` module keeps one shared decision process in `.github/decision-making-process.md` and a separately configurable roster in `.github/decision-making-stakeholders.md`. The canonical repository instructions govern authority. The retained agent entry points keep their native placement, reply and review protocols.
+
+**Consequences:** A common process makes independent challenges comparable across platforms. It requires a bounded option search against affected needs, a checked weighted evaluation, and sensitivity cases. Reporting the actual eligible remedy count exposes genuine low-option cases. A separate independent exhaustion finding checks the search when zero or one eligible remedy remains.
+
+A local roster lets maintainers name stakeholders and needs for their environment. Marker and standalone validation check the roster's live table structure and recognize valid local rows. A deliberate protected SKIP can retain a locally maintained roster while the adopter takes an updated shared process. This separation preserves local ownership and gives adopters an explicit maintenance responsibility.
+
+**Alternatives considered:** A fixed roster would make template maintenance simpler and impose upstream choices on local work. A numerical option target would reward splitting equivalent remedies and could conceal a missed option. Separate platform algorithms would increase the opportunity for drift.
+
+**Date:** 2026-11-29
+
+See [issue #909](https://github.com/franklesniak/copilot-repo-template/issues/909) for the accepted process requirements and [issue #908](https://github.com/franklesniak/copilot-repo-template/issues/908) for the coordinated owner-decision policy.
 
 ### Design Decision: Multi-Agent Instruction Files at Repository Root
 

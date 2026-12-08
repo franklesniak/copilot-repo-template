@@ -1321,7 +1321,7 @@ def test_intact_upstream_claude_contract_passes() -> None:
 
     assert result.returncode == 0, result.stderr
     assert "Instruction-contract validation passed." in result.stdout
-    assert "Contracts checked: 10" in result.stdout
+    assert "Contracts checked: 12" in result.stdout
 
 
 FOLLOW_UP_GOVERNANCE_MUTATIONS = (
@@ -1831,16 +1831,16 @@ GOVERNANCE_REFINEMENT_MUTATIONS = (
     pytest.param(
         "AGENTS.md",
         "## Execution",
-        "Preserve its narrow mechanical-reuse conditions and its distinction between general decisions and PR-specific duties.",
-        "Apply PR-specific duties to every general decision.",
+        "Preserve the [canonical scope and reuse conditions](.github/copilot-instructions.md#shared-review-governance).",
+        "Apply PR-specific duties to every material non-review finding.",
         "paragraph",
         id="codex-entry-link",
     ),
     pytest.param(
         "CLAUDE.md",
         "## Execution",
-        "Preserve its narrow mechanical-reuse conditions and its distinction between general decisions and PR-specific duties.",
-        "Apply PR-specific duties to every general decision.",
+        "Preserve the [canonical scope and reuse conditions](.github/copilot-instructions.md#shared-review-governance).",
+        "Apply PR-specific duties to every material non-review finding.",
         "paragraph",
         id="claude-entry-link",
     ),
@@ -2204,7 +2204,12 @@ def test_review_prompt_variants_keep_copyable_scope(variant: str, required_scope
     prompt = " ".join(prompts[0].split())
     assert "Shared Review Governance and Protected Instruction Files" in prompt
     assert ".github/copilot-instructions.md" in prompt
-    assert "fresh weighted rubric, displayed scores, pre-edit evaluation" in prompt
+    assert ".github/decision-making-process.md" in prompt
+    assert ".github/decision-making-stakeholders.md" in prompt
+    assert "independent review before selection or closure" in prompt
+    assert "checked totals and stability tests" in prompt
+    assert "independent exhaustion check for zero or one eligible remedy" in prompt
+    assert "evaluation before editing" in prompt
     assert "This prompt grants no protected-content, branch-placement or merge authority." in prompt
     assert required_scope in prompt
 
@@ -3522,6 +3527,12 @@ def _render_section(section: dict[str, Any]) -> str:
     blocks = [section["heading"]]
     for kind in order:
         blocks.append(paragraphs.pop(0) if kind == "paragraph" else tables.pop(0))
+    columns = section.get("required_table_columns", [])
+    if columns:
+        header = "| " + " | ".join(columns) + " |"
+        separator = "| " + " | ".join("---" for _ in columns) + " |"
+        data = "| " + " | ".join(f"Value {offset + 1}" for offset in range(len(columns))) + " |"
+        blocks.append(f"{header}\n{separator}\n{data}")
     if section.get("next_heading") is not None:
         blocks.append(section["next_heading"])
     return "\n\n".join(blocks) + "\n"
@@ -3573,6 +3584,126 @@ def test_scoped_policy_cli_rejects_semantic_mutations(
     result = _run_validator(tmp_path, "--mode", "downstream", "--require-marker")
     assert result.returncode == 1, result.stdout + result.stderr
     assert "missing required section content" in result.stdout
+
+
+ROSTER_TABLE = (
+    "| ID | Stakeholder | What they need |\n"
+    "| --- | --- | --- |\n"
+    "| local-1 | Operator | Reliable release |\n"
+)
+ROSTER_GROUP_TABLE = (
+    "What they need | Notes | ID | Stakeholder\n"
+    ":--- | :--: | --: | ---\n"
+    "Keep `a\\|b` | | local-2 | Réviseur 🛠️\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("content", "expected_exit", "finding"),
+    [
+        pytest.param(ROSTER_TABLE, 0, "", id="one-live-table"),
+        pytest.param(ROSTER_TABLE + "---\n", 0, "", id="thematic-break-after-wrapped-table"),
+        pytest.param(
+            ROSTER_GROUP_TABLE + "---\n", 0, "", id="thematic-break-after-unwrapped-table"
+        ),
+        pytest.param(ROSTER_TABLE + "===\n", 1, ":table-columns:", id="ragged-row-not-setext"),
+        pytest.param(ROSTER_TABLE + "--\n", 1, ":table-columns:", id="short-dashes-are-ragged-row"),
+        pytest.param(ROSTER_TABLE + "-\n", 0, "", id="list-marker-ends-table"),
+        pytest.param(
+            ROSTER_TABLE + "\nLocal | Research | Scope\n---\n",
+            1,
+            ":boundary:",
+            id="setext-title-with-literal-pipe",
+        ),
+        pytest.param(
+            ROSTER_TABLE + "\nLocal | Research | Scope\n===\n",
+            1,
+            ":boundary:",
+            id="level-one-setext-title-with-literal-pipe",
+        ),
+        pytest.param(
+            "### Release\n\n" + ROSTER_TABLE + "\n### Review\n\n" + ROSTER_GROUP_TABLE,
+            0,
+            "",
+            id="grouped-reordered-unicode-escaped",
+        ),
+        pytest.param(
+            ROSTER_TABLE + "\n### Group\n\n" + ROSTER_GROUP_TABLE.replace("local-2", "local-1"),
+            1,
+            ":table-columns:",
+            id="duplicate-id-across-groups",
+        ),
+        pytest.param(
+            ROSTER_TABLE
+            + "\n### Group\n\n"
+            + ROSTER_GROUP_TABLE.replace("ID | Stakeholder", "ID twice | Stakeholder"),
+            1,
+            ":table-columns:",
+            id="second-table-missing-exact-header",
+        ),
+        pytest.param(
+            ROSTER_TABLE.replace("| ID | Stakeholder |", "| ID | ID |"),
+            1,
+            ":table-columns:",
+            id="duplicate-required-header",
+        ),
+        pytest.param(
+            ROSTER_TABLE.replace("| Reliable release |", "|  |"),
+            1,
+            ":table-columns:",
+            id="empty-required-cell",
+        ),
+        pytest.param(
+            ROSTER_TABLE + "A short row without pipes\n",
+            1,
+            ":table-columns:",
+            id="ragged-unwrapped-data-row",
+        ),
+        pytest.param(
+            ROSTER_TABLE + "\n### Malformed\n\nID | Stakeholder | What they need\n"
+            "No alignment | No alignment | No alignment\nAnother | Persona | Need\n",
+            1,
+            ":table-columns:",
+            id="malformed-second-unwrapped-table",
+        ),
+        pytest.param(
+            ROSTER_TABLE.rsplit("| local-1", 1)[0],
+            1,
+            ":table-columns:",
+            id="missing-data-row",
+        ),
+        pytest.param(
+            "```markdown\n" + ROSTER_TABLE + "```\n",
+            1,
+            ":table-columns:",
+            id="fenced-decoy",
+        ),
+        pytest.param(
+            "Different section\n----------------\n\n" + ROSTER_TABLE,
+            1,
+            ":boundary:",
+            id="earlier-setext-boundary",
+        ),
+    ],
+)
+def test_roster_table_shape_in_marker_mode(
+    tmp_path: Path, content: str, expected_exit: int, finding: str
+) -> None:
+    """An independent roster shape works with the native marker contract loader."""
+    section = {
+        "heading": "## Stakeholders",
+        "next_heading": "## Research",
+        "required_table_columns": ["ID", "Stakeholder", "What they need"],
+    }
+    _write_scoped_repo(
+        tmp_path, section, "## Stakeholders\n\n" + content + "\n## Research\n\n" + ROSTER_TABLE
+    )
+    result = _run_validator(tmp_path, "--mode", "downstream", "--require-marker")
+    assert result.returncode == expected_exit, result.stdout + result.stderr
+    if expected_exit:
+        assert f"section:## Stakeholders{finding}" in result.stdout
+        boundary = "section:## Stakeholders:boundary:" in result.stdout
+        assert boundary == (finding == ":boundary:")
 
 
 @pytest.mark.parametrize("decoy", ["fence", "quote", "lazy-quote", "indent", "comment", "sibling"])
@@ -3675,6 +3806,11 @@ def test_every_catalog_invariant_has_downstream_cli_mutation_coverage(
             mutations.append(
                 content.replace(original, original.replace(row[-1], "Changed gate"), 1)
             )
+    columns = section.get("required_table_columns", [])
+    if columns:
+        header = "| " + " | ".join(columns) + " |"
+        changed_header = "| " + " | ".join(("Unexpected header", *columns[1:])) + " |"
+        mutations.append(content.replace(header, changed_header, 1))
     assert mutations, "Every scoped contract must enforce actual content."
     for index, mutated in enumerate(mutations):
         _write_text(tmp_path, "CLAUDE.md", mutated)

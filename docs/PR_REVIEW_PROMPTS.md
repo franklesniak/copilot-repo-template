@@ -61,12 +61,15 @@ they pointed out is valid, then I agree with the code reviewer's comment.
 Use this when the selected fix should be implemented, but a secondary style-guide change should be proposed for a separate task. This explicit prompt-only restriction applies to the secondary recommendation even when an earlier grant would permit that change.
 
 ```markdown
-Read Shared Review Governance and Protected Instruction Files in
+Read and follow Shared Review Governance and Protected Instruction Files in
 .github/copilot-instructions.md. Apply Owner decisions and authorization requests
 to any substantive question, fixed-solution permission item, or reply batch.
-Validate this finding and complete the
-finding-specific options, fresh weighted rubric, displayed scores, pre-edit
-evaluation, authorized implementation, tests, guide-impact assessment and
+Follow .github/decision-making-process.md and read
+.github/decision-making-stakeholders.md. Complete the applicable P01–P09
+steps for this finding, including the independent review before selection or
+closure, checked totals and stability tests when scoring applies, and the
+independent exhaustion check for zero or one eligible remedy. Record the
+evaluation before editing and complete authorized implementation and tests, guide-impact assessment and
 disposition required there.
 
 Keep the selected option fixed at the protected-content checkpoint. Use
@@ -85,20 +88,23 @@ task, even if earlier authority would allow it.
 Use this when specific guide changes have already been authorized in the task. Name or link that grant in the request. Copying this variant does not supply missing authorization.
 
 ```markdown
-Read Shared Review Governance and Protected Instruction Files in
+Read and follow Shared Review Governance and Protected Instruction Files in
 .github/copilot-instructions.md. Apply Owner decisions and authorization requests
 to any substantive question, fixed-solution permission item, or reply batch.
-Validate this finding and complete the
-finding-specific options, fresh weighted rubric, displayed scores, pre-edit
-evaluation, authorized implementation, tests, guide-impact assessment and
+Follow .github/decision-making-process.md and read
+.github/decision-making-stakeholders.md. Complete the applicable P01–P09
+steps for this finding, including the independent review before selection or
+closure, checked totals and stability tests when scoring applies, and the
+independent exhaustion check for zero or one eligible remedy. Record the
+evaluation before editing and complete authorized implementation and tests, guide-impact assessment and
 disposition required there.
 
 Implement a selected fix or secondary style-guide change only when specific
 current-task authority covers its content. Keep the selected option fixed.
-Reuse verified authority within its limits. Use one bounded permission item for
-an uncovered protected-content change. For a secondary guide change that lacks
-authority, provide the ready-to-file issue prompt. Continue independent
-authorized work while that change is pending.
+Do not ask again for unchanged authority already granted. Use one bounded
+permission item for an uncovered protected-content change. For a secondary
+guide change that lacks authority, provide the ready-to-file issue prompt.
+Continue independent authorized work while that change is pending.
 
 This prompt grants no protected-content, branch-placement or merge authority.
 ```
@@ -108,12 +114,15 @@ This prompt grants no protected-content, branch-placement or merge authority.
 Use this when the guide itself is the selected fix, or when no separate guide proposal is requested. A guide that is part of the selected fix still needs specific protected-content authority.
 
 ```markdown
-Read Shared Review Governance and Protected Instruction Files in
+Read and follow Shared Review Governance and Protected Instruction Files in
 .github/copilot-instructions.md. Apply Owner decisions and authorization requests
 to any substantive question, fixed-solution permission item, or reply batch.
-Validate this finding and complete the
-finding-specific options, fresh weighted rubric, displayed scores, pre-edit
-evaluation, authorized implementation, tests and disposition required there.
+Follow .github/decision-making-process.md and read
+.github/decision-making-stakeholders.md. Complete the applicable P01–P09
+steps for this finding, including the independent review before selection or
+closure, checked totals and stability tests when scoring applies, and the
+independent exhaustion check for zero or one eligible remedy. Record the
+evaluation before editing and complete authorized implementation and tests and disposition required there.
 
 Keep the selected option fixed at the protected-content checkpoint. Use
 verified authority already granted for this task. Use one bounded permission

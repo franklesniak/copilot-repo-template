@@ -1,7 +1,7 @@
 <!-- markdownlint-disable MD013 -->
 # Agent Instructions for Claude Code
 
-**Version:** 1.7.20261208.0
+**Version:** 1.7.20261208.1
 
 ## Metadata
 
@@ -31,7 +31,7 @@ For supported Copilot request interfaces and observed effort, use the [shared Co
 
 Agents MUST follow [Agent Execution](.github/copilot-instructions.md#agent-execution) for task input records, unrelated-work preservation, exclusive ownership, bounded delegation, verification, and continuity after interruption. Use only capabilities available in the active runtime.
 
-Agents MUST apply the [shared decision process](.github/copilot-instructions.md#shared-review-governance) to material non-review findings as well as review feedback. Preserve its narrow mechanical-reuse conditions and its distinction between general decisions and PR-specific duties. Apply [Owner decisions and authorization requests](.github/copilot-instructions.md#owner-decisions-and-authorization-requests) whenever the outcome needs an owner response.
+Agents MUST apply the [shared decision-making process](.github/decision-making-process.md) and read the [configured stakeholder needs](.github/decision-making-stakeholders.md) for material non-review findings and substantive PR feedback. Preserve the [canonical scope and reuse conditions](.github/copilot-instructions.md#shared-review-governance). Apply [Owner decisions and authorization requests](.github/copilot-instructions.md#owner-decisions-and-authorization-requests) when the outcome needs an owner response.
 
 ## Shared Instruction Integrity
 
@@ -43,9 +43,8 @@ The repository MUST NOT track any file whose exact basename is `CLAUDE.local.md`
 
 Instruction files, style guides, the instruction-contract catalogs and profile (when retained), and the workflow security contract (when retained) are protected governance files. The canonical [Protected Instruction Files](.github/copilot-instructions.md#protected-instruction-files) rule is authoritative for these files and other protected paths.
 
-In this repository, protected governance files include the following paths.
+In this repository, protected governance files include `.github/copilot-instructions.md`, `.github/decision-making-process.md`, `.github/decision-making-stakeholders.md`, files under `.github/instructions/`, files under `.cursor/rules/`, and root agent instruction files (`.hermes.md`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`).
 
-- `.github/copilot-instructions.md`, files under `.github/instructions/`, files under `.cursor/rules/`, and root agent instruction files (`.hermes.md`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`).
   <!-- template-sync: begin template-sync-support-reference-only -->
 - The template-sync instruction catalog (`.template-sync/instruction-contracts.yml`).
   <!-- template-sync: end template-sync-support-reference-only -->
@@ -192,9 +191,11 @@ Claude MUST follow [Shared Review Governance](.github/copilot-instructions.md#sh
 
 ### Protected-file authorization terms
 
-These terms apply to the review-comment workflow below and defer to the canonical **Protected Instruction Files** rule in [`.github/copilot-instructions.md`](.github/copilot-instructions.md):
+During step 2, a proposed refutation requires the [P01 evidence check](.github/decision-making-process.md#p01-understand-and-validate) and the [P08 independent review](.github/decision-making-process.md#p08-review-independently-then-select) before the native reply or closure. P08 also governs reuse of a prior disposition. The skip in step 2 applies after these checks.
 
-- **Protected instruction file:** Any file covered by the canonical Protected Instruction Files rule, including the retained `.template-sync/instruction-contracts.yml` catalog, `.github/copilot-instructions.md`, the root agent entry points (`.hermes.md`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`), files under `.github/instructions/`, and files under `.cursor/rules/`.
+These terms apply to the review-comment workflow below and defer to the canonical **Protected Instruction Files** rule in [`.github/copilot-instructions.md`](.github/copilot-instructions.md).
+
+- **Protected instruction file:** Any file covered by the canonical Protected Instruction Files rule, including the retained `.template-sync/instruction-contracts.yml` catalog, `.github/copilot-instructions.md`, `.github/decision-making-process.md`, `.github/decision-making-stakeholders.md`, the root agent entry points (`.hermes.md`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`), files under `.github/instructions/`, and files under `.cursor/rules/`.
 - **Explicit protected-file authorization:** A direct maintainer or owner instruction in the current task authorizing the specific protected instruction-file change, either by naming the file or by clearly bounding the protected-file change set. The following are not sufficient on their own: a PR existing, a review comment existing, a generic "address the feedback" request, a reusable prompt, an automated review loop or active review workflow, or generic branch-placement authorization.
 - **Already in the PR's scope:** The protected file appears in the PR's changed-files list or diff against its base branch before the review-driven edit under consideration. This is relevant context, not authorization.
 - **Newly introduced protected file:** A protected file the PR did not modify before the review-driven edit. A grant restricted to the PR's existing files cannot cover it. Apply the fixed-solution authorization request in step 7 when authority is missing.
@@ -205,30 +206,23 @@ These terms apply to the review-comment workflow below and defer to the canonica
 
 2. **Validate the concern.** Determine whether the reviewer's feedback identifies a genuine gap, bug, style violation, or improvement opportunity. If the concern is not valid, explain why in a reply, skip steps 3-8, and continue to step 9 to complete any required thread resolution and cleanup.
 
-3. **List options.** Address each reviewer concern **one at a time**. For each concern, think hard about possible ways to resolve the problem or address the feedback and enumerate all **materially distinct reasonable options**. Where appropriate, consult vendor or official documentation (for example, language, framework, cloud-provider, API, or tooling docs) so the option set reflects current authoritative guidance, not just generalized prior knowledge. If documentation materially informs the option set or scoring, name or cite the source in the evaluation reply. Where it would materially change the outcome, consider permutations and combinations of base options (for example, "Option A plus a narrowed part of Option C") rather than treating only mutually exclusive base options. Take the time needed to reach a defensibly complete list before scoring, while collapsing duplicate or materially equivalent options.
+3. **List options.** Follow [P02 and P03 of the shared process](.github/decision-making-process.md#p02-read-the-configured-needs). Finish the validated finding's options and record actual counts before building the rubric.
 
-4. **Build an evaluation rubric.** Define and display a fresh weighted rubric with 4–6 scoring criteria relevant to the concern (for example, style-guide compliance, correctness, security, performance, maintainability, code simplicity, PII safety, PS 5.1 compatibility, test reliability, user impact, backward compatibility, or long-term clarity). Finish the options before defining the rubric. Display criteria, weights, and their rationale before scoring each criterion on a 1–5 scale. Apply Rubric weighting below. Take the time needed to ensure the rubric is **comprehensive and defensible**: each criterion should be one a reasonable maintainer would accept as relevant, and the criteria collectively should cover the substantive technical considerations of the concern, not just surface-level ones. Apply the independent scrutiny in [Owner decisions and authorization requests](.github/copilot-instructions.md#owner-decisions-and-authorization-requests) where required.
+4. **Build an evaluation rubric.** Use [P04](.github/decision-making-process.md#p04-define-a-fresh-base-rubric) for the fresh weighted rubric, criteria, anchors and rationale.
 
-5. **Score and select.** Apply the rubric to every option, taking the time needed to score each criterion defensibly. Present the results in a Markdown table. Display each criterion's weight and every option's checked weighted total before selection. Select the highest-supported eligible option. Retain a fixed base and label sensitivity scenarios separately. Apply [Owner decisions and authorization requests](.github/copilot-instructions.md#owner-decisions-and-authorization-requests) for the technical-tie rule, substantive V or F referral, and the separate fixed-solution permission checkpoint.
+5. **Score and select.** Apply [P05 through P08](.github/decision-making-process.md#p05-calculate-and-show-scores) for scripted checked totals, sensitivity, independent challenge and selection. Apply Escalation protocol below if the canonical rule requires owner input. Carry the selected fix to the separate protected-content checkpoint.
 
 6. **Post the evaluation.** Before editing, publish the complete shared finding evaluation with options, fresh rubric, score table, selected action, references, tests, and intended placement. After implementation, reply with the resulting PR-head SHA and validation evidence.
 
-7. **Implement the fix.** Apply the selected option, commit, and push when authorized. Apply the fixed-solution authorization check and separate placement requirements in Protected content and placement before editing or placing the fix.
+7. **Implement the fix.** Follow [P09](.github/decision-making-process.md#p09-implement-verify-and-assess-prevention-within-authority) and the Protected content and placement section below before editing or placing the fix. Commit and push authorized fixes.
 
-8. **Evaluate style guide impact.** Read the full applicable guide and follow the shared prevention and deferral rules. Implement a secondary guide change when explicit current-task authority covers it. Otherwise, post the required ready-to-file fenced prompt. Apply [Owner decisions and authorization requests](.github/copilot-instructions.md#owner-decisions-and-authorization-requests) to any required permission response. For a GitHub inline finding, use the same native review thread. For a GitHub body-only finding, use a standalone PR comment that records its synthetic finding key, source review identity, reviewed commit, and location when available. Record the prompt comment's native identity, keep the guide action pending until attributable disposition, and continue independent authorized work.
+8. **Evaluate style guide impact.** Read the full applicable guide and follow P09 and [Protected authority and deferral](.github/copilot-instructions.md#protected-authority-and-deferral). Implement a secondary guide change when explicit current-task authority covers it. Otherwise, post the required ready-to-file fenced prompt. Apply [Owner decisions and authorization requests](.github/copilot-instructions.md#owner-decisions-and-authorization-requests) to any required permission response. For a GitHub inline finding, use the same native review thread. For a GitHub body-only finding, use a standalone PR comment that records its synthetic finding key, source review identity, reviewed commit, and location when available. Record the prompt comment's native identity, keep the guide action pending until attributable disposition, and continue independent authorized work.
 
 9. **Resolve or leave open.** Reply with the fix or refutation evidence and close a complete finding when no guide action remains pending. For body-only findings, record an attributable disposition. Inspect the runtime's actual reaction and thread-resolution capabilities; retrieve the GraphQL thread ID through an authenticated equivalent when needed. If resolution is unavailable, state the manual owner action and leave it incomplete. Remove the temporary `eyes` reaction when supported. A resolved flag alone is not proof that the finding is complete.
 
 ### Rubric weighting
 
-**Criterion-weighting guidance.** When the rubric includes either of the following criteria, weight them **less than** substantive technical criteria such as correctness, security, maintainability, style-guide compliance, compatibility, test reliability, and long-term clarity, unless the reviewer's concern is itself primarily about that criterion:
-
-- **Difficulty to implement** (effort required, churn introduced, complexity of the change)
-- **Tightness of PR scope** (how narrowly the change stays within the PR's stated boundary)
-
-These two criteria are legitimate considerations but can favor a narrow change over a substantively better option. Apply the lower weights required above and explain their amounts in the posted rubric. Keep the 1–5 scale for all criteria and show the rationale and weights in the posted rubric.
-
-Apply the independent scrutiny and fixed-base sensitivity rules in [Owner decisions and authorization requests](.github/copilot-instructions.md#owner-decisions-and-authorization-requests). An explicit scope boundary requires separate permission before exceeding it. Use the substantive referral conditions when the owner still owns a consequential choice.
+Use [P04](.github/decision-making-process.md#p04-define-a-fresh-base-rubric) to set and explain the fixed base rubric. Compute totals under P05 and run the separately labeled P06 scenarios. Send the complete evaluation for P08 review. Follow Escalation protocol for the [canonical owner-decision rule](.github/copilot-instructions.md#owner-decisions-and-authorization-requests).
 
 ### Escalation protocol
 
@@ -238,7 +232,7 @@ For a PR referral, post the complete reviewed brief as a **standalone PR comment
 
 **Fixed-solution permission.** Use the canonical selected-change permission request for a missing or exceeded grant, including an explicit scope restriction. Preserve the selected remedy. An explicit scope restriction that also leaves a decisive substantive choice requires the V or F brief. A documented placement fallback remains governed by Automated Review Loop step 7. Apply the canonical escalation rule before advisory text at the same or lower instruction priority. Score inferred scope concerns in the rubric and enforce any applicable authority or safety boundary.
 
-**Rubric discipline.** Apply a fixed base evaluation and retain its scores and weights. Record evidence-backed sensitivity cases separately. Revise the affected analysis when material new evidence changes it. Show the resulting differences and rerun affected checks before relying on the revision.
+Follow P04–P08 of the shared process for the fixed base rubric, sensitivity, independent challenge and verified repairs.
 
 Pause only the action that depends on an unanswered item. Continue independent review findings and CI work. Record the attributable response or disposition before treating that item as answered.
 
@@ -270,8 +264,8 @@ When this active session creates a pull request, or a supported runtime route de
 
 3. **Check review bodies and coverage.** Retrieve both submitted review bodies, suppressed/advisory findings, all-state inline threads, and attributable conversation results. Reconcile declared counts. Apply the shared five-observation missing-body bound; an unavailable summary is not zero findings. Report partial file coverage when known, for example, `Copilot reviewed 7 of 9 changed files; the remaining files need additional inspection.` Partial coverage alone does not require another request.
 4. **Check completion.** After a clean reviewer result, sweep the whole PR for unprocessed findings and apply [CI failure processing](#ci-failure-processing) on the current head. One zero-comment review does not complete the loop. Require both attributable clean reviews on the final unchanged input, complete earlier dispositions, successful required CI, and any required independent checks. An acknowledgment, failed service, unknown result, timeout, or exhausted retry remains incomplete. Review completion grants no new merge authority.
-5. **Process each finding.** Follow Handling Code Review Comments and the shared decision process for every real finding. Apply [Owner decisions and authorization requests](.github/copilot-instructions.md#owner-decisions-and-authorization-requests) to owner questions. Pause only the dependent action. Continue independent findings and CI repair. Resolve completed threads or state the manual action when tooling is absent. Clean up temporary processing reactions.
-6. **Handle prevention and deferrals.** Implement guide changes already covered by explicit authority. For uncovered changes, post the required ready-to-file prompt and apply the canonical permission request and batch rules. Keep that action pending until its attributable disposition. Apply the shared deferral rules and whole-PR sweep. Continue independent authorized work.
+5. **Process each finding.** Follow Handling Code Review Comments and the [shared decision-making process](.github/decision-making-process.md) for each real finding, including refutations and reused dispositions. Apply [Owner decisions and authorization requests](.github/copilot-instructions.md#owner-decisions-and-authorization-requests) to owner questions. Pause only the dependent action. Continue independent findings and CI repair. Resolve completed threads or state the manual action when tooling is absent. Clean up temporary processing reactions.
+6. **Handle prevention and deferrals.** Apply P09 and [Protected authority and deferral](.github/copilot-instructions.md#protected-authority-and-deferral). Implement explicitly authorized guide changes. For uncovered changes, post the ready-to-file prompt and apply the canonical permission and batch rules. Keep that action pending until its attributable disposition. Preserve whole-PR sweep and native venue requirements. Continue independent authorized work.
 7. **Re-request review.** Before re-requesting, the agent **MUST** verify that the final fix commit(s) for the current round that are intended to land on the PR head are reachable from the PR's head ref. The agent **MUST** record those PR-head fix commit SHA(s) after any merge, rebase, or cherry-pick that changes commit IDs; intermediate authored commit SHA(s) that were superseded by equivalent PR-head commit SHA(s) **MUST NOT** block re-requesting review on their own. Apply Direct PR-head placement during an active loop below.
 
 ### CI failure processing
