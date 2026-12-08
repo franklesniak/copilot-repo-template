@@ -2648,6 +2648,36 @@ def test_retained_agent_protection_lists(
         assert workflow.returncode == 0, workflow.stdout + workflow.stderr
 
 
+@pytest.mark.parametrize("decision", ["TAKE", "SKIP"])
+def test_policy_only_roster_normalizes_selected_root(tmp_path: Path, decision: str) -> None:
+    """The policy-only roster preflight accepts a trusted caller path alias."""
+    stage = tmp_path / "stage"
+    target = tmp_path / "target"
+    stage.mkdir()
+    target.mkdir()
+    (tmp_path / "unused").mkdir()
+    roster = ".github/decision-making-stakeholders.md"
+    selected = stage if decision == "TAKE" else target
+    write(selected, roster, (ROOT / roster).read_text(encoding="utf-8"))
+    alias = tmp_path / "unused" / ".." / selected.name
+    before = {root: snapshot_enforcement_target(root) for root in (stage, target)}
+    marker = {
+        "template_sync": {
+            "included_modules": ["baseline", "agent-instructions"],
+            "protected_file_decisions": [{"path": roster, "decision": decision}],
+        }
+    }
+
+    result = run_migration_schema_control(
+        alias if decision == "TAKE" else stage,
+        alias if decision == "SKIP" else target,
+        marker_document=marker,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert {root: snapshot_enforcement_target(root) for root in (stage, target)} == before
+
+
 def test_policy_only_materialization_does_not_require_profile(tmp_path: Path) -> None:
     """Optional enforcement remains optional in the actual materializer."""
     marker = enforcement_adoption_decisions({"baseline", "agent-instructions", "agent-codex"})

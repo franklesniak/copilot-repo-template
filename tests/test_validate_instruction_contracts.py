@@ -3832,6 +3832,42 @@ def test_roster_shape_composes_with_exact_section_checks(
         assert f"section:## Stakeholders{failure}" in result.stdout
 
 
+@pytest.mark.parametrize("successor", ["unique", "missing", "duplicate", "child", "end-of-file"])
+def test_roster_boundary_identity_uses_declared_region(tmp_path: Path, successor: str) -> None:
+    """A shape boundary failure records the complete declared section."""
+    section = {
+        "heading": "## Stakeholders",
+        "next_heading": None if successor == "end-of-file" else "## Research",
+        "required_table_columns": ["ID", "Stakeholder", "What they need"],
+    }
+    content = f"## Stakeholders\n\n{ROSTER_TABLE}\n## Earlier heading\n\nOwner note.\n"
+    if successor in {"unique", "duplicate"}:
+        content += "\n## Research\n\nSeparate topic.\n"
+    if successor == "duplicate":
+        content += "\n## Research\n\nSecond occurrence.\n"
+    elif successor == "child":
+        section["next_heading"] = "### Research"
+        content = f"## Stakeholders\n\n{ROSTER_TABLE}\n### Research\n\nOwner note.\n"
+        content += "\n## Later heading\n"
+
+    def boundary_identity(text: str) -> str:
+        result = _run_roster_section(tmp_path, "marker", section, text)
+        assert result.returncode == 1, result.stdout + result.stderr
+        anchors = re.findall(r"section:## Stakeholders:boundary:[0-9a-f]{64}", result.stdout)
+        assert len(anchors) == 1, result.stdout + result.stderr
+        return anchors[0]
+
+    original = boundary_identity(content)
+    assert boundary_identity(content.replace("Owner note.", "Revised note.")) != original
+    if successor == "unique":
+        assert boundary_identity(content.replace("Separate topic.", "Another topic.")) == original
+    elif successor == "duplicate":
+        assert (
+            boundary_identity(content.replace("Second occurrence.", "Changed occurrence."))
+            != original
+        )
+
+
 def test_semantic_loader_rejects_invalid_table_columns() -> None:
     """Direct semantic loading rejects invalid lists even without schema validation."""
     program = """

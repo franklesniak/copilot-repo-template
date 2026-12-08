@@ -440,7 +440,7 @@ def validate_selected_stakeholder_roster(
         selected = effective
     report = core.validate_contracts(
         mode="migration",
-        repo_root=selected_root,
+        repo_root=selected_root.resolve(),
         contracts=(selected,),
         included_modules=modules,
     )

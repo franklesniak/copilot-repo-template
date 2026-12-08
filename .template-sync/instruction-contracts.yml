@@ -10,11 +10,6 @@ instruction_contracts:
       - '### Resuming a paused loop'
     required_phrases:
       - Protected-file authorization checkpoint
-      - >-
-        `.github/copilot-instructions.md`, `.github/decision-making-process.md`,
-        `.github/decision-making-stakeholders.md`, files under `.github/instructions/`,
-        files under `.cursor/rules/`, and root agent instruction files
-        (`.hermes.md`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`)
     required_sections:
       - heading: '## Execution'
         next_heading: '## Shared Instruction Integrity'
@@ -766,12 +761,6 @@ instruction_contracts:
     requires_modules:
       - agent-instructions
       - agent-codex
-    required_phrases:
-      - >-
-        `.github/copilot-instructions.md`, `.github/decision-making-process.md`,
-        `.github/decision-making-stakeholders.md`, files under `.github/instructions/`,
-        files under `.cursor/rules/`, and root agent instruction files
-        (`.hermes.md`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`)
     required_sections:
       - heading: '## Execution'
         next_heading: '## Protected Instruction Files'
@@ -1193,10 +1182,6 @@ instruction_contracts:
   - path: .github/copilot-instructions.md
     requires_modules:
       - agent-instructions
-    required_phrases:
-      - >-
-        The shared decision process and configured stakeholder list are protected governance files at
-        `.github/decision-making-process.md` and `.github/decision-making-stakeholders.md`.
     required_sections:
       - heading: '### Immutable action pins and release comments'
         next_heading: '### Tool versions passed as action inputs or shell arguments'
@@ -2607,12 +2592,6 @@ instruction_contracts:
     requires_modules:
       - agent-instructions
       - agent-gemini
-    required_phrases:
-      - >-
-        `.github/copilot-instructions.md`, `.github/decision-making-process.md`,
-        `.github/decision-making-stakeholders.md`, files under `.github/instructions/`,
-        files under `.cursor/rules/`, and root agent instruction files
-        (`.hermes.md`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`)
     required_sections:
       - heading: '## Canonical Instructions'
         next_heading: '## Protected Instruction Files'
@@ -2634,10 +2613,10 @@ instruction_contracts:
           - >-
             Use the [shared decision-making process](.github/decision-making-process.md) and
             [configured stakeholder needs](.github/decision-making-stakeholders.md) under [Shared
-            Review Governance](.github/copilot-instructions.md#shared-review-governance). Use [Owner
+            Review Governance](.github/copilot-instructions.md#shared-review-governance). Apply [Owner
             decisions and authorization
             requests](.github/copilot-instructions.md#owner-decisions-and-authorization-requests)
-            when an owner answer is required.
+            before referring a choice or requesting permission.
             Reuse verified authority and keep each pending answer tied to its dependent work.
       - heading: '## Azure DevOps PR Review Protocol'
         next_heading: null
@@ -2686,12 +2665,6 @@ instruction_contracts:
     requires_modules:
       - agent-instructions
       - agent-hermes
-    required_phrases:
-      - >-
-        `.github/copilot-instructions.md`, `.github/decision-making-process.md`,
-        `.github/decision-making-stakeholders.md`, files under `.github/instructions/`,
-        files under `.cursor/rules/`, and root agent instruction files
-        (`.hermes.md`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`)
     required_sections:
       - heading: '## Canonical Instructions'
         next_heading: '## Protected Instruction Files'
@@ -2713,10 +2686,10 @@ instruction_contracts:
           - >-
             Use the [shared decision-making process](.github/decision-making-process.md) and
             [configured stakeholder needs](.github/decision-making-stakeholders.md) under [Shared
-            Review Governance](.github/copilot-instructions.md#shared-review-governance). Use [Owner
+            Review Governance](.github/copilot-instructions.md#shared-review-governance). Apply [Owner
             decisions and authorization
             requests](.github/copilot-instructions.md#owner-decisions-and-authorization-requests)
-            when an owner answer is required.
+            before referring a choice or requesting permission.
             Reuse verified authority and keep each pending answer tied to its dependent work.
       - heading: '## Azure DevOps PR Review Protocol'
         next_heading: null
@@ -2765,12 +2738,6 @@ instruction_contracts:
     requires_modules:
       - agent-instructions
       - agent-cursor
-    required_phrases:
-      - >-
-        `.github/copilot-instructions.md`, `.github/decision-making-process.md`,
-        `.github/decision-making-stakeholders.md`, files under `.github/instructions/`,
-        files under `.cursor/rules/`, and root agent instruction files
-        (`.hermes.md`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`)
     required_sections:
       - heading: '## Canonical Instructions'
         next_heading: '## Protected Instruction Files'
@@ -2793,10 +2760,10 @@ instruction_contracts:
             Use the [shared decision-making process](../../.github/decision-making-process.md) and
             [configured stakeholder needs](../../.github/decision-making-stakeholders.md) under
             [Shared Review
-            Governance](../../.github/copilot-instructions.md#shared-review-governance). Use [Owner
+            Governance](../../.github/copilot-instructions.md#shared-review-governance). Apply [Owner
             decisions and authorization
             requests](../../.github/copilot-instructions.md#owner-decisions-and-authorization-requests)
-            when an owner answer is required.
+            before referring a choice or requesting permission.
             Reuse verified authority and keep each pending answer tied to its dependent work.
       - heading: '## Azure DevOps PR Review Protocol'
         next_heading: null

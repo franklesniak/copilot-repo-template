@@ -43,8 +43,9 @@ The repository MUST NOT track any file whose exact basename is `CLAUDE.local.md`
 
 Instruction files, style guides, the instruction-contract catalogs and profile (when retained), and the workflow security contract (when retained) are protected governance files. The canonical [Protected Instruction Files](.github/copilot-instructions.md#protected-instruction-files) rule is authoritative for these files and other protected paths.
 
-In this repository, protected governance files include `.github/copilot-instructions.md`, `.github/decision-making-process.md`, `.github/decision-making-stakeholders.md`, files under `.github/instructions/`, files under `.cursor/rules/`, and root agent instruction files (`.hermes.md`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`).
+In this repository, protected governance files include the following paths.
 
+- `.github/copilot-instructions.md`, `.github/decision-making-process.md`, `.github/decision-making-stakeholders.md`, files under `.github/instructions/`, files under `.cursor/rules/`, and root agent instruction files (`.hermes.md`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`).
   <!-- template-sync: begin template-sync-support-reference-only -->
 - The template-sync instruction catalog (`.template-sync/instruction-contracts.yml`).
   <!-- template-sync: end template-sync-support-reference-only -->

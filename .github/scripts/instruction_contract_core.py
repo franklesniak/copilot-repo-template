@@ -2123,9 +2123,15 @@ def roster_section_failures(
     next_heading = lines[end] if end < len(lines) else None
     expected = section.next_heading
     failures: list[str] = []
-    unique = expected is None or len(index.positions.get(expected, [])) == 1
+    successors = index.positions.get(expected, []) if expected is not None else []
+    unique = expected is None or len(successors) == 1
     if next_heading != expected or not unique:
-        identity = policy_inventory_digest(expected, [next_heading, unique, lines[start:end]])
+        declared_end = (
+            successors[0] if len(successors) == 1 and successors[0] >= end else len(lines)
+        )
+        identity = policy_inventory_digest(
+            expected, [next_heading, unique, lines[start:declared_end]]
+        )
         failures.append(f"{prefix}:boundary:{identity}")
 
     body = lines[start:end]
