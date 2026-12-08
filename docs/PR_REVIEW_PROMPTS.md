@@ -95,9 +95,9 @@ disposition required there.
 
 Implement a selected fix or secondary style-guide change only when specific
 current-task authority covers its content. Keep the selected option fixed.
-Reuse verified authority within its limits. For an uncovered
-protected-content change, provide the ready-to-file prompt and ask the narrow
-authorization question required by the canonical process. Continue independent
+Reuse verified authority within its limits. Use one bounded permission item for
+an uncovered protected-content change. For a secondary guide change that lacks
+authority, provide the ready-to-file issue prompt. Continue independent
 authorized work while that change is pending.
 
 This prompt grants no protected-content, branch-placement or merge authority.

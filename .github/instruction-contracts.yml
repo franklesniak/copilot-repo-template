@@ -99,18 +99,17 @@ instruction_contracts:
             gap, bug, style violation, or improvement opportunity. If the concern is not valid, explain
             why in a reply, skip steps 3-8, and continue to step 9 to complete any required thread
             resolution and cleanup.
-          - >-
-            3. **List options.** Address each reviewer concern **one at a time**. For each concern,
-            think hard about possible ways to resolve the problem or address the feedback and
-            enumerate all **materially distinct reasonable options**. Where appropriate, consult
-            vendor or official documentation (for example, language, framework, cloud-provider, API,
-            or tooling docs) so the option set reflects current authoritative guidance, not just
-            generalized prior knowledge. If documentation materially informs the option set or
-            scoring, name or cite the source in the evaluation reply. Where it would materially
-            change the outcome, consider permutations and combinations of base options (for example,
-            "Option A plus a narrowed part of Option C") rather than treating only mutually
-            exclusive base options. Take the time needed to reach a defensibly complete list before
-            scoring, while collapsing duplicate or materially equivalent options.
+          - 3. **List options.** Address each reviewer concern **one at a time**. For each concern,
+            think hard about possible ways to resolve the problem or address the feedback and enumerate
+            all **materially distinct reasonable options**. Where appropriate, consult vendor or official
+            documentation (for example, language, framework, cloud-provider, API, or tooling docs)
+            so the option set reflects current authoritative guidance, not just generalized prior
+            knowledge. If documentation materially informs the option set or scoring, name or cite
+            the source in the evaluation reply. Where it would materially change the outcome, consider
+            permutations and combinations of base options (for example, "Option A plus a narrowed
+            part of Option C") rather than treating only mutually exclusive base options. Take the
+            time needed to reach a defensibly complete list before scoring, while collapsing duplicate
+            or materially equivalent options.
           - >-
             4. **Build an evaluation rubric.** Define and display a fresh weighted rubric with 4–6
             scoring criteria relevant to the concern (for example, style-guide compliance,
@@ -297,8 +296,8 @@ instruction_contracts:
             current head. One zero-comment review does not complete the loop. Require both
             attributable clean reviews on the final unchanged input, complete earlier dispositions,
             successful required CI, and any required independent checks. An acknowledgment, failed
-            service, unknown result, timeout, or exhausted retry remains incomplete. Review completion
-            grants no new merge authority.
+            service, unknown result, timeout, or exhausted retry remains incomplete. Review
+            completion grants no new merge authority.
           - >-
             5. **Process each finding.** Follow Handling Code Review Comments and the shared
             decision process for every real finding. Apply [Owner decisions and authorization
@@ -1495,8 +1494,9 @@ instruction_contracts:
             search against relevant stakeholders, the criteria and their weights, the evidence and
             scoring, and who owns the choice. Record the reviewer role, exact inputs, objections,
             repairs and disposition even when the choice stays delegated. Verify material repairs
-            before relying on the analysis. After applying the owner-input test, resolve an
-            outcome-equivalent choice or technical tie between equally safe and correct options by
+            before relying on the analysis. After checking whether either condition below requires the owner's input,
+            resolve an outcome-equivalent choice or technical tie between equally safe and correct
+            options by
             preferring the simpler reversible option within verified authority. If equivalent
             options remain, apply an existing convention or record the delegated choice and why it
             fits. A small margin, general uncertainty, governance topic, recent provenance, adjacent
