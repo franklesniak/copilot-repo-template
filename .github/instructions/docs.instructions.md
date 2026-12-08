@@ -7,13 +7,13 @@ description: "Documentation standards:  contract-first, traceable, drift-resista
 
 # Documentation Writing Style
 
-**Version:** 1.6.20260923.0
+**Version:** 1.7.20261208.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-09-23
+- **Last Updated:** 2026-12-08
 - **Scope:** Defines documentation standards for Markdown (`**/*.md`) and Cursor Markdown rule (`**/*.mdc`) files in this repository, including specs, design docs, runbooks, ADRs, instruction files, and developer documentation. Does not cover code comments or inline documentation in source files.
 - **Related:** [Repository Copilot Instructions](../copilot-instructions.md)
 
@@ -400,6 +400,12 @@ When writing or updating requirements in specification documents:
   - **Verification:** how it will be tested (unit/integration/e2e/manual)
 
 Avoid "implementation leakage" in requirements unless the constraint is truly required (e.g., "MUST NOT store secrets at rest").
+
+### Specification Completeness
+
+These rules apply to specifications and to the documents that support them, such as data models, samples, and ADRs. A supporting document meets these rules for a behavior that a requirement defines when it cites that requirement. Each rule names a class of gap that lets two conforming implementations behave differently or leaves a reader without a defined result. When a repository tracks formal requirements, these rules apply at their stated requirement levels.
+
+- **Configuration keys for configurable behavior.** When a specification defines configuration keys, each requirement that lets an operator set a value or change a behavior MUST name the key, or MUST carry an **Open Question:** entry instead. The key MUST accept every value that the requirement allows and every input of the rule that it changes, or the requirement MUST name the exceptions. When one evaluation uses two or more values of one setting, such as one value per source, the requirement MUST state which value applies, also when a value is missing or empty, and MUST name any processing order that this choice depends on. For example: "Operators MAY set the retry limit with `max_retries`."
 
 ### Traceability to Implementation
 
