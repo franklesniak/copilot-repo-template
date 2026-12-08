@@ -1,7 +1,7 @@
 <!-- markdownlint-disable MD013 -->
 # Agent Instructions for OpenAI Codex CLI
 
-**Version:** 1.5.20261207.1
+**Version:** 1.5.20261207.2
 
 ## Metadata
 
@@ -276,7 +276,7 @@ When direct PR-head placement is used, record the resulting PR-head commit SHA(s
 
 When the PR owner explicitly asks Codex to drive multiple review rounds inside an active session (for example, *"run the review cycle on PR #N"*), Codex MAY iterate on the following loop. The loop runs only while the Codex session is active; it MUST NOT be presented as autonomous.
 
-1. **Request the reviewer pair.** Apply the shared input, attribution, and recovery rules. Capture both native baselines, prefer supported Copilot Balanced selection, and accept Lite fallback. Use the GitHub plugin first; the documented CLI fallback is `gh pr edit PR-NUMBER --add-reviewer '@copilot'`. Confirm Copilot delivery before sending the exact remote trigger `@codex review`. Do not duplicate a pending request.
+1. **Request the reviewer pair.** Apply the shared input, attribution, and recovery rules. Capture both native baselines, prefer supported Copilot Balanced selection, and accept Lite fallback. Use the GitHub plugin first; the documented CLI fallback is `gh pr edit PR-NUMBER --add-reviewer '@copilot'`. Confirm Copilot delivery before sending the exact remote trigger `@codex review`, except in the exception cases of [Review inputs and attribution](.github/copilot-instructions.md#review-inputs-and-attribution). Do not duplicate a pending request.
 2. **Observe both services.** While the session is active, poll each pending service at least 60 seconds apart through authenticated tooling. Collect complete reviews, all-state inline threads with nested pagination, conversation results, and relevant runs. Codex MUST apply the shared ten-observation limit independently to each pending reviewer, the five-observation missing-body limit, and the terminal-failure/retry table. Repeated stale results or one completed reviewer cannot freeze the other's counter. Missing capability or exhausted recovery leaves the gate incomplete.
 3. **Process every finding.** Use the per-comment and shared finding process, including review-body findings. Reuse only a still-valid evidence-backed disposition. Continue independent fixes and CI repair while either reviewer is pending. One clean service cannot complete the pair.
 4. **Place fixes and reconcile input.** Re-request both services after a new head only after all intended fixes are reachable from the PR head and older in-flight requests are reconciled. If fixes exist only on the working branch, use step 7's placement rules and report the resulting PR-head SHAs. When placement needs direct-head authority and that authority is absent, pause for owner integration. Material description changes invalidate affected reviews; status-only updates do not justify another request.

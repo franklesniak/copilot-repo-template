@@ -1,7 +1,7 @@
 <!-- markdownlint-disable MD013 -->
 # Agent Instructions for Claude Code
 
-**Version:** 1.7.20261207.1
+**Version:** 1.7.20261207.2
 
 ## Metadata
 
@@ -290,7 +290,7 @@ When this active session creates a pull request, or a supported runtime route de
 
 ### Loop procedure
 
-1. **Request the reviewer pair.** Apply [CI failure processing](#ci-failure-processing) before sending either request. Capture complete native request, review, inline-comment, conversation, and relevant-run baselines, the head and material PR description for each service. Prefer supported Copilot Balanced selection and accept Lite fallback. Use `request_copilot_review` or a supported equivalent; CLI fallback is `gh pr edit PR-NUMBER --add-reviewer '@copilot'`. Confirm delivery through fresh authenticated evidence before sending the exact remote Codex trigger `@codex review`. Follow the shared serialization and bounded recovery table; an accepted request is not completion.
+1. **Request the reviewer pair.** Apply [CI failure processing](#ci-failure-processing) before sending either request. Capture complete native request, review, inline-comment, conversation, and relevant-run baselines, the head and material PR description for each service. Prefer supported Copilot Balanced selection and accept Lite fallback. Use `request_copilot_review` or a supported equivalent; CLI fallback is `gh pr edit PR-NUMBER --add-reviewer '@copilot'`. Confirm delivery through fresh authenticated evidence before sending the exact remote Codex trigger `@codex review`, except in the exception cases of [Review inputs and attribution](.github/copilot-instructions.md#review-inputs-and-attribution). Follow the shared serialization and bounded recovery table; an accepted request is not completion.
 2. **Wait for both reviews (active polling).** Apply the shared independent per-service counters, five-observation body limit, attribution, and terminal-failure recovery rules. Immediately after requesting the reviews, begin an active poll loop — do **not** rely solely on webhook delivery, which may be delayed or never arrive. The poll loop **MUST** follow Polling protocol below.
 
 3. **Check review bodies and coverage.** Retrieve both submitted review bodies, suppressed/advisory findings, all-state inline threads, and attributable conversation results. Reconcile declared counts. Apply the shared five-observation missing-body bound; an unavailable summary is not zero findings. Report partial file coverage when known, for example, `Copilot reviewed 7 of 9 changed files; the remaining files need additional inspection.` Partial coverage alone does not require another request.
