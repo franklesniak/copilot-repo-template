@@ -3598,16 +3598,54 @@ ROSTER_GROUP_TABLE = (
 )
 
 
+def _run_roster_section(
+    root: Path, mode: str, section: dict[str, Any], text: str
+) -> subprocess.CompletedProcess[str]:
+    """Run the same section through either deployed catalog and validator."""
+    if mode == "marker":
+        _write_scoped_repo(root, section, text)
+        return _run_validator(root, "--mode", "downstream", "--require-marker")
+
+    from tests.test_instruction_profile import profile, run
+
+    profile(root)
+    contracts = {
+        "instruction_contracts": [
+            {
+                "path": "AGENTS.md",
+                "requires_modules": ["agent-instructions"],
+                "required_sections": [section],
+            }
+        ]
+    }
+    _write_yaml(root, ".github/instruction-contracts.yml", contracts)
+    _write_text(root, "AGENTS.md", text)
+    assert not (root / ".template-sync").exists()
+    return run(root)
+
+
+@pytest.mark.parametrize(
+    "mode",
+    ["marker", pytest.param("standalone", marks=pytest.mark.upstream_template_only)],
+)
 @pytest.mark.parametrize(
     ("content", "expected_exit", "finding"),
     [
         pytest.param(ROSTER_TABLE, 0, "", id="one-live-table"),
         pytest.param(ROSTER_TABLE + "---\n", 0, "", id="thematic-break-after-wrapped-table"),
         pytest.param(
-            ROSTER_GROUP_TABLE + "---\n", 0, "", id="thematic-break-after-unwrapped-table"
+            ROSTER_GROUP_TABLE + "---\n",
+            0,
+            "",
+            id="thematic-break-after-unwrapped-table",
         ),
         pytest.param(ROSTER_TABLE + "===\n", 1, ":table-columns:", id="ragged-row-not-setext"),
-        pytest.param(ROSTER_TABLE + "--\n", 1, ":table-columns:", id="short-dashes-are-ragged-row"),
+        pytest.param(
+            ROSTER_TABLE + "--\n",
+            1,
+            ":table-columns:",
+            id="short-dashes-are-ragged-row",
+        ),
         pytest.param(ROSTER_TABLE + "-\n", 0, "", id="list-marker-ends-table"),
         pytest.param(
             ROSTER_TABLE + "\nLocal | Research | Scope\n---\n",
@@ -3642,10 +3680,24 @@ ROSTER_GROUP_TABLE = (
             id="second-table-missing-exact-header",
         ),
         pytest.param(
-            ROSTER_TABLE.replace("| ID | Stakeholder |", "| ID | ID |"),
+            ROSTER_TABLE.replace(" | What they need |", " | What they need | ID |")
+            .replace("--- | --- | ---", "--- | --- | --- | ---")
+            .replace("Reliable release |", "Reliable release | second |"),
             1,
             ":table-columns:",
             id="duplicate-required-header",
+        ),
+        pytest.param(
+            ROSTER_TABLE.replace("| local-1 |", "| |"),
+            1,
+            ":table-columns:",
+            id="empty-id",
+        ),
+        pytest.param(
+            ROSTER_TABLE.replace("| Operator |", "| |"),
+            1,
+            ":table-columns:",
+            id="empty-stakeholder",
         ),
         pytest.param(
             ROSTER_TABLE.replace("| Reliable release |", "|  |"),
@@ -3686,24 +3738,124 @@ ROSTER_GROUP_TABLE = (
         ),
     ],
 )
-def test_roster_table_shape_in_marker_mode(
-    tmp_path: Path, content: str, expected_exit: int, finding: str
+def test_roster_table_shape_in_both_modes(
+    tmp_path: Path, mode: str, content: str, expected_exit: int, finding: str
 ) -> None:
-    """An independent roster shape works with the native marker contract loader."""
+    """The same roster shape is enforced by both native catalog loaders."""
     section = {
         "heading": "## Stakeholders",
         "next_heading": "## Research",
         "required_table_columns": ["ID", "Stakeholder", "What they need"],
     }
-    _write_scoped_repo(
-        tmp_path, section, "## Stakeholders\n\n" + content + "\n## Research\n\n" + ROSTER_TABLE
+    result = _run_roster_section(
+        tmp_path,
+        mode,
+        section,
+        "## Stakeholders\n\n" + content + "\n## Research\n\n" + ROSTER_TABLE,
     )
-    result = _run_validator(tmp_path, "--mode", "downstream", "--require-marker")
     assert result.returncode == expected_exit, result.stdout + result.stderr
     if expected_exit:
         assert f"section:## Stakeholders{finding}" in result.stdout
         boundary = "section:## Stakeholders:boundary:" in result.stdout
         assert boundary == (finding == ":boundary:")
+
+
+@pytest.mark.parametrize(
+    "mode",
+    ["marker", pytest.param("standalone", marks=pytest.mark.upstream_template_only)],
+)
+@pytest.mark.parametrize(
+    ("shape", "failure"),
+    [
+        ("wrapped", ""),
+        ("unwrapped", ""),
+        ("child", ""),
+        ("child-paragraph", ":paragraph:"),
+        ("extra-paragraph", ":paragraphs:"),
+        ("exact", ""),
+        ("changed-exact", ":tables:"),
+        ("malformed-shape", ":table-columns:"),
+        ("singleton", ""),
+        ("singleton-setext", ":boundary:"),
+        ("singleton-with-paragraph", ""),
+        ("singleton-aligned", ""),
+        ("singleton-bare-aligned", ""),
+    ],
+)
+def test_roster_shape_composes_with_exact_section_checks(
+    tmp_path: Path, mode: str, shape: str, failure: str
+) -> None:
+    """Shape tables and direct exact inventories retain their separate coverage."""
+    paragraph = "Read every configured perspective."
+    section: dict[str, Any] = {
+        "heading": "## Stakeholders",
+        "next_heading": "## Research",
+        "required_table_columns": ["ID", "Stakeholder", "What they need"],
+        "required_paragraphs": [paragraph],
+    }
+    table = ROSTER_GROUP_TABLE if shape == "unwrapped" else ROSTER_TABLE
+    if shape in {"exact", "changed-exact"}:
+        section["required_tables"] = [
+            {
+                "headers": ["ID", "Stakeholder", "What they need"],
+                "rows": [["local-1", "Operator", "Reliable release"]],
+            }
+        ]
+        section["required_block_order"] = ["paragraph", "table"]
+        if shape == "changed-exact":
+            table = table.replace("Reliable release", "Auditable release")
+    elif shape.startswith("singleton"):
+        section["required_table_columns"] = ["ID"]
+        table = "| ID |\n| --- |\n| local-1 |\n"
+        if shape != "singleton-with-paragraph":
+            del section["required_paragraphs"]
+            paragraph = ""
+            table += "---\n"
+        if shape == "singleton-setext":
+            table = "Unrelated heading\n---\n\n" + table
+        elif shape == "singleton-aligned":
+            table = table.replace("| --- |", ":---:")
+        elif shape == "singleton-bare-aligned":
+            table = table.replace("| ID |\n| --- |", "ID\n:---")
+    elif shape == "malformed-shape":
+        table = table.replace("| local-1 |", "| |")
+    elif shape == "extra-paragraph":
+        paragraph += "\n\nAn unexpected direct paragraph."
+    elif shape == "child":
+        table = "### Local group\n\n" + table
+    elif shape == "child-paragraph":
+        paragraph = "### Local group\n\n" + paragraph
+    content = f"## Stakeholders\n\n{paragraph}\n\n{table}\n## Research\n"
+    result = _run_roster_section(tmp_path, mode, section, content)
+    assert result.returncode == bool(failure), result.stdout + result.stderr
+    if failure:
+        assert f"section:## Stakeholders{failure}" in result.stdout
+
+
+def test_semantic_loader_rejects_invalid_table_columns() -> None:
+    """Direct semantic loading rejects invalid lists even without schema validation."""
+    program = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import instruction_contract_core as core
+
+for columns in ([], ["ID", "ID"], ["What  they need"]):
+    raw = {"required_sections": [{"heading": "## Stakeholders", "next_heading": None,
+                                 "required_table_columns": columns}]}
+    try:
+        core.parse_required_sections(raw)
+    except core.InstructionContractValidationError as error:
+        assert "Invalid required table columns" in str(error), str(error)
+    else:
+        raise AssertionError(f"Invalid column list accepted: {columns!r}")
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", program, str(CORE_PATH.parent)],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 @pytest.mark.parametrize("decoy", ["fence", "quote", "lazy-quote", "indent", "comment", "sibling"])

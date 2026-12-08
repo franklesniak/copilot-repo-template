@@ -115,7 +115,8 @@ def declaration_applies(
             if anchor == prefix or (
                 anchor.startswith(prefix + ":")
                 and re.fullmatch(
-                    r"(?:boundary|html-grammar|hard-break|paragraph|paragraphs|tables|blocks):[0-9a-f]{64}",
+                    r"(?:boundary|html-grammar|hard-break|paragraph|paragraphs|tables|table-columns"
+                    r"|blocks):[0-9a-f]{64}",
                     anchor[len(prefix) + 1 :],
                 )
             ):

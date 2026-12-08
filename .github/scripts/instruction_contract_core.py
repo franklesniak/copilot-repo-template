@@ -2018,13 +2018,15 @@ def roster_block_boundary(line: str) -> bool:
 ROSTER_TABLE_ALIGNMENT_CELL = re.compile(r":?-+:?")
 
 
-def validate_roster_tables(lines: list[str], columns: tuple[str, ...]) -> None:
+def validate_roster_tables(
+    lines: list[str], columns: tuple[str, ...], table_spans: list[range]
+) -> None:
     """Validate live row shape without pinning local prose, labels, or row order."""
     required = set(columns)
     ids: set[str] = set()
-    table_count = 0
     row = 0
     while row < len(lines):
+        start = row
         header = lines[row]
         if roster_block_boundary(header):
             row += 1
@@ -2045,7 +2047,7 @@ def validate_roster_tables(lines: list[str], columns: tuple[str, ...]) -> None:
             ROSTER_TABLE_ALIGNMENT_CELL.fullmatch(cell) is not None for cell in separator_cells
         )
         looks_like_table = looks_like_header or (
-            ("|" in header or "|" in separator) and any(alignment)
+            ("|" in header or "|" in separator or ":" in separator) and any(alignment)
         )
         if not looks_like_table:
             row += 1
@@ -2073,15 +2075,15 @@ def validate_roster_tables(lines: list[str], columns: tuple[str, ...]) -> None:
             row += 1
         if row == first_data_row:
             raise InstructionContractValidationError("Roster table has no data rows.")
-        table_count += 1
-    if not table_count:
+        table_spans.append(range(start, row))
+    if not table_spans:
         raise InstructionContractValidationError("Roster section has no live tables.")
 
 
 def roster_section_failures(
-    lines: list[str], section: RequiredSection, index: PolicyLineIndex
+    lines: list[str], section: RequiredSection, index: PolicyLineIndex, table_spans: list[range]
 ) -> list[str]:
-    """Check a table-shape section through child headings and up to its live successor."""
+    """Check a table-shape section and collect verified spans relative to its body."""
     prefix = f"section:{section.heading}"
     starts = index.positions.get(section.heading, [])
     if len(starts) != 1:
@@ -2110,10 +2112,11 @@ def roster_section_failures(
         elif not in_table and position + 1 < len(lines):
             # A table's rows cannot be promoted to Setext headings.
             header = roster_table_cells(line)
-            separator = roster_table_cells(lines[position + 1])
+            separator_line = lines[position + 1]
+            separator = roster_table_cells(separator_line)
             in_table = (
                 len(header) == len(separator)
-                and len(header) > 1
+                and (len(header) > 1 or "|" in separator_line or ":" in separator_line)
                 and all(ROSTER_TABLE_ALIGNMENT_CELL.fullmatch(cell) for cell in separator)
             )
 
@@ -2127,7 +2130,7 @@ def roster_section_failures(
 
     body = lines[start:end]
     try:
-        validate_roster_tables(body, section.required_table_columns)
+        validate_roster_tables(body, section.required_table_columns, table_spans)
     except InstructionContractValidationError as error:
         identity = policy_inventory_digest(section.required_table_columns, [str(error), body])
         failures.append(f"{prefix}:table-columns:{identity}")
@@ -2170,8 +2173,9 @@ def section_failures(
         boundary = applicable_section_boundary(
             section, sections_by_heading, live_lines, included_modules, successor_cache
         )
+        roster_tables: list[range] = []
         if section.required_table_columns:
-            failures.extend(roster_section_failures(lines, boundary, line_index))
+            failures.extend(roster_section_failures(lines, boundary, line_index, roster_tables))
             if not section.required_paragraphs and not section.required_tables:
                 continue
         else:
@@ -2182,6 +2186,14 @@ def section_failures(
         if body is None:
             failures.append(prefix)
             body = []
+        if not section.required_tables:
+            # Shape-only tables can separate direct paragraphs without becoming
+            # an unexpected exact table. Child tables stay outside this body.
+            for table in roster_tables:
+                if table.start >= len(body):
+                    break
+                end = min(table.stop, len(body))
+                body[table.start : end] = [""] * (end - table.start)
         hard_breaks: list[str] = []
         paragraphs, _ = parse_policy_body(
             ["" if line.startswith("|") else line for line in body],

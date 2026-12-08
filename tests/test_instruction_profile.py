@@ -662,10 +662,12 @@ def run_migration_schema_control(
         f"    marker_document={marker_document!r})\n"
     )
     return subprocess.run(
-        [sys.executable, "-c", program, str(stage), str(target)],
+        # The embedded migration source can exceed Windows' argument limit.
+        [sys.executable, "-X", "utf8", "-", str(stage), str(target)],
+        input=program,
         check=False,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
     )
 
 
@@ -942,8 +944,9 @@ def test_migration_root_normalization_keeps_external_symlink_escape_rejected(
 
 @pytest.mark.parametrize("source", ["standalone", "marker"])
 @pytest.mark.parametrize("heading", ["## Azure review", "## Azure: review"])
+@pytest.mark.parametrize("kind", ["paragraph", "table-columns"])
 def test_migration_retires_scoped_section_declaration_and_detects_mutant(
-    tmp_path: Path, source: str, heading: str
+    tmp_path: Path, source: str, heading: str, kind: str
 ) -> None:
     """A retained file cannot keep a declaration for an excluded section scope."""
     stage, target = tmp_path / "stage", tmp_path / "target"
@@ -951,7 +954,11 @@ def test_migration_retires_scoped_section_declaration_and_detects_mutant(
     document = profile(target)
     document["modules"].append("azure-devops-collaboration")
     paragraph = "Owner MUST review Azure changes."
-    anchor = f"section:{heading}:paragraph:{hashlib.sha256(paragraph.encode()).hexdigest()}"
+    obligation = (
+        {"required_paragraphs": [paragraph]}
+        if kind == "paragraph"
+        else {"required_table_columns": ["ID", "Stakeholder", "What they need"]}
+    )
     for root in (stage, target):
         catalog_path = root / ".github/instruction-contracts.yml"
         catalog = yaml.safe_load(catalog_path.read_text())
@@ -959,13 +966,19 @@ def test_migration_retires_scoped_section_declaration_and_detects_mutant(
             {
                 "heading": heading,
                 "next_heading": None,
-                "required_paragraphs": [paragraph],
+                **obligation,
                 "requires_modules": ["azure-devops-collaboration"],
             }
         ]
         write(root, ".github/instruction-contracts.yml", yaml.safe_dump(catalog))
         with (root / "AGENTS.md").open("a", encoding="utf-8") as stream:
             stream.write(f"\n{heading}\n")
+    write(target, ".github/instruction-profile.yml", yaml.safe_dump(document))
+    active = run(target)
+    assert active.returncode == 1, active.stdout + active.stderr
+    anchors = re.findall(re.escape(f"section:{heading}:{kind}:") + r"[0-9a-f]{64}", active.stdout)
+    assert len(anchors) == 1, active.stdout + active.stderr
+    (anchor,) = anchors
     declaration = {
         "path": "AGENTS.md",
         "anchor": anchor,
@@ -2242,7 +2255,13 @@ def test_local_roster_skip_requires_valid_existing_bytes_before_writes(
 
 
 @pytest.mark.parametrize("sync", [False, True])
-def test_selected_catalog_must_enforce_stakeholder_roster(tmp_path: Path, sync: bool) -> None:
+@pytest.mark.parametrize(
+    "weakening",
+    ["missing", "columns", "successor", "section-heading", "heading", "phrase", "module"],
+)
+def test_selected_catalog_must_enforce_stakeholder_roster(
+    tmp_path: Path, sync: bool, weakening: str
+) -> None:
     """A preserved catalog may remain local when it still checks the roster."""
     modules = {"baseline", "agent-instructions", "agent-codex", "instruction-enforcement"}
     relative = ".github/instruction-contracts.yml"
@@ -2253,9 +2272,24 @@ def test_selected_catalog_must_enforce_stakeholder_roster(tmp_path: Path, sync: 
     decisions = enforcement_adoption_decisions(modules, skipped_path=relative)
     current = (ROOT / relative).read_text(encoding="utf-8")
     old = yaml.safe_load(current)
-    old["instruction_contracts"] = [
-        record for record in old["instruction_contracts"] if record["path"] != roster
-    ]
+    records = old["instruction_contracts"]
+    record = next(item for item in records if item["path"] == roster)
+    section = next(item for item in record["required_sections"] if "required_table_columns" in item)
+    match weakening:
+        case "missing":
+            records.remove(record)
+        case "columns":
+            section["required_table_columns"].remove("Stakeholder")
+        case "successor":
+            section["next_heading"] = "## A different successor"
+        case "section-heading":
+            section["heading"] = "## Alternate roster"
+        case "heading":
+            record["required_headings"].remove("## Scope")
+        case "phrase":
+            del record["required_phrases"]
+        case "module":
+            section["requires_modules"] = ["azure-devops-collaboration"]
 
     rejected = tmp_path / "old"
     write(rejected, relative, yaml.safe_dump(old))
@@ -2268,6 +2302,9 @@ def test_selected_catalog_must_enforce_stakeholder_roster(tmp_path: Path, sync: 
         in missing.stderr
     )
     assert before == snapshot_enforcement_target(rejected)
+
+    if weakening != "missing":
+        return
 
     allowed = tmp_path / "reviewed"
     write(allowed, relative, current)
