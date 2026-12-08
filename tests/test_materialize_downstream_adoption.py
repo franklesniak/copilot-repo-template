@@ -5560,6 +5560,60 @@ def test_materializer_json_args_file_supplies_package_metadata(
     assert package_lock["packages"]["node_modules/example"]["version"] == "9.9.9"
 
 
+def test_materializer_author_refusal_precedes_downstream_reconciliation(tmp_path: Path) -> None:
+    """A staged source author guard leaves the downstream tree and marker untouched."""
+    template_root = tmp_path / "template"
+    target_root = tmp_path / "target"
+    target_root.mkdir()
+    prepare_template(
+        template_root,
+        [
+            {"pattern": ".template-sync/marker.yml", "requires_all": ["template-sync-support"]},
+            {"pattern": "package.json", "requires_all": ["markdown"]},
+            {"pattern": "package-lock.json", "requires_all": ["markdown"]},
+            {"pattern": "package-notes.md", "requires_all": ["markdown"]},
+        ],
+        include_placeholder_helper=True,
+    )
+    args = [
+        "--source-repo",
+        SOURCE_REPO,
+        "--included-module",
+        "markdown",
+        "--included-module",
+        "template-sync-support",
+    ]
+    initial = run_materialize(template_root, target_root, *args)
+    assert initial.returncode == 0, initial.stdout + initial.stderr
+    assert (target_root / ".template-sync" / "marker.yml").is_file()
+    write_file(target_root / "work-in-progress.md", "downstream bytes\n")
+    before = snapshot_fixture_files(target_root)
+    author = {"name": "Old Author", "contacts": [{"local": "private-value"}]}
+    write_json(template_root / "package.json", {"version": "1.0.0", "author": author})
+    write_json(
+        template_root / "package-lock.json",
+        {"version": "1.0.0", "lockfileVersion": 3, "packages": {"": {"version": "1.0.0"}}},
+    )
+    write_file(template_root / "package-notes.md", "new retained template document\n")
+
+    refused = run_materialize(template_root, target_root, *args, "--package-author", "New Author")
+    assert refused.returncode == 1, refused.stdout + refused.stderr
+    assert '$.author["contacts"], $.author["contacts"][0], $.author["contacts"][0]["local"]' in (
+        refused.stderr
+    )
+    assert "remove the author replacement from the materializer input and retry" in refused.stderr
+    assert "private-value" not in refused.stderr
+    assert snapshot_fixture_files(target_root) == before
+
+    retried = run_materialize(template_root, target_root, *args, "--package-version", "2.0.0")
+    assert retried.returncode == 0, retried.stdout + retried.stderr
+    assert json.loads(read_file(target_root / "package.json")) == {
+        "version": "2.0.0",
+        "author": author,
+    }
+    assert read_file(target_root / "package-notes.md") == "new retained template document\n"
+
+
 def test_materializer_args_file_cli_values_take_precedence(tmp_path: Path) -> None:
     """Direct CLI values override lower-priority args-file values."""
     args_file = tmp_path / "materialize.args.json"
