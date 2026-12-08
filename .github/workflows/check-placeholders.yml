@@ -27,14 +27,11 @@
 #   if: github.repository != 'franklesniak/copilot-repo-template'
 #
 # This means:
-#   - ✅ Zero configuration required for adopters
-#   - ✅ Workflow activates automatically on first push/PR
 #   - ✅ Template maintainers don't get spurious failures
 #
-# NO CONFIGURATION REQUIRED - the workflow runs automatically on:
-#   - Pull requests to any branch
-#   - Pushes to any branch
-#   - Manual workflow_dispatch triggers
+# Runs on: qualifying pull requests, pushes to main, and manual dispatch.
+# A new PR run can cancel an older run for the same workflow and PR.
+# Adopters with another default branch must update on.push.branches.
 #
 # =============================================================================
 # HISTORICAL CONTEXT
@@ -51,8 +48,16 @@ name: Check Placeholders
 
 on:
   push:
+    branches: ["main"]
   pull_request:
   workflow_dispatch:
+
+concurrency:
+  group: >-
+    ${{ github.event_name == 'pull_request'
+    && format('{0}-pr-{1}', github.workflow, github.ref)
+    || format('{0}-run-{1}', github.workflow, github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import shlex
 import shutil
 import subprocess
@@ -16,7 +17,14 @@ import yaml  # type: ignore[import-untyped]
 from tests import test_materialize_downstream_adoption as lifecycle
 from tests._pytest_compat import pytest
 from tests.test_contract_wiring import assert_ci, assert_hook
-from tests.test_workflow_security_contract import ROOT, policy
+from tests.test_workflow_security_contract import (
+    CI_WORKFLOW_JOBS,
+    ROOT,
+    assert_ci_scheduling,
+    ci_workflow,
+    policy,
+    selected_event,
+)
 
 pytestmark = pytest.mark.upstream_template_only
 YAML_EXAMPLE = ".github/instructions/yaml.instructions.md"
@@ -225,7 +233,6 @@ def test_retained_profiles_pass_without_unrelated_stacks(
 ) -> None:
     """Selected language workflows and policy runtime survive real materialization."""
     target = lifecycle.materialize_module_fixture(tmp_path, modules, authorize_protected_files=True)
-    assert policy.validate_repository(target) >= 1
     contract = policy.load_contract(target)
     _, _, mappings = lifecycle.materializer.load_validated_manifest_context(ROOT)
     expected = {
@@ -238,7 +245,35 @@ def test_retained_profiles_pass_without_unrelated_stacks(
         and relation.is_retained_by(modules)
     }
     assert set(contract["workflows"]) == expected
+    assert policy.validate_repository(target, strict=True) == len(expected)
     assert contract["examples"] == list(expected_examples)
+    for name, jobs in CI_WORKFLOW_JOBS.items():
+        relative = f".github/workflows/{name}.yml"
+        if relative not in expected:
+            assert not (target / relative).exists()
+            continue
+        source = ci_workflow(ROOT, name)
+        adopted = ci_workflow(target, name)
+        assert_ci_scheduling(adopted)
+        assert adopted["on"] == source["on"]
+        assert adopted["concurrency"] == source["concurrency"]
+        assert adopted["name"] == source["name"]
+        assert adopted["jobs"].keys() == jobs
+        for job in jobs:
+            for key in ("name", "strategy", "if"):
+                assert adopted["jobs"][job].get(key) == source["jobs"][job].get(key)
+        assert policy.describe_workflow(adopted) == contract["workflows"][relative]
+        if name == "check-placeholders":
+            assert selected_event(adopted["on"], "push", "refs/heads/main")
+            field, operator, excluded_repository = adopted["jobs"][name]["if"].split(maxsplit=2)
+            assert (field, operator) == ("github.repository", "!=")
+            assert excluded_repository.startswith("'") and excluded_repository.endswith("'")
+            repositories = ("franklesniak/copilot-repo-template", "example-owner/adopted-template")
+            actual = tuple(
+                repository.casefold() != excluded_repository[1:-1].casefold()
+                for repository in repositories
+            )
+            assert actual == (False, True)
     for module, filename in [
         ("markdown", "markdownlint"),
         ("python", "python-ci"),
@@ -919,17 +954,34 @@ def test_template_update_requires_review_and_preserves_adopter_workflow(
     local.write_text(local_content, encoding="utf-8")
     workflow_path = ".github/workflows/workflow-security.yml"
     workflow = source / workflow_path
-    original_control, updated_control = {
-        "command": (
-            "run: python .github/scripts/validate_workflow_security.py",
-            "run: python .github/scripts/validate_workflow_security.py --strict",
-        ),
-        "job-name": ("    name: Workflow Security\n", "    name: Reviewed workflow check\n"),
-        "concurrency": ("jobs:\n", "concurrency: reviewed-${{ github.ref }}\n\njobs:\n"),
-    }[change]
     workflow_text = workflow.read_text(encoding="utf-8")
+    if change == "concurrency":
+        reviewed_group = policy.load_contract(source)["workflows"][workflow_path]["concurrency"][
+            "group"
+        ]
+        assert policy.parse_yaml(workflow_text)["concurrency"]["group"] == reviewed_group
+        groups = re.findall(r"(?m)^  group: >-\n(?:^    .+\n)+", workflow_text)
+        assert len(groups) == 1
+        original_control = groups[0]
+        assert policy.parse_yaml(f"concurrency:\n{original_control}")["concurrency"]["group"] == (
+            reviewed_group
+        )
+        updated_control = "  group: reviewed-${{ github.ref }}\n"
+    else:
+        original_control, updated_control = {
+            "command": (
+                "run: python .github/scripts/validate_workflow_security.py",
+                "run: python .github/scripts/validate_workflow_security.py --strict",
+            ),
+            "job-name": ("    name: Workflow Security\n", "    name: Reviewed workflow check\n"),
+        }[change]
     assert workflow_text.count(original_control) == 1
-    workflow.write_text(workflow_text.replace(original_control, updated_control), encoding="utf-8")
+    proposed = workflow_text.replace(original_control, updated_control, 1)
+    if change == "concurrency":
+        assert proposed.count("\nconcurrency:\n") == 1
+        updated_group = policy.parse_yaml(proposed)["concurrency"]["group"]
+        assert updated_group != reviewed_group
+    workflow.write_text(proposed, encoding="utf-8")
     # Unreviewed source drift must not be blessed by rendering new fingerprints.
     rejected = lifecycle.run_materialize(source, target, "--decisions-file", "decisions.yml")
     assert rejected.returncode == 1, rejected.stdout + rejected.stderr
@@ -978,7 +1030,11 @@ def test_template_update_requires_review_and_preserves_adopter_workflow(
     )
     updated = lifecycle.run_materialize(source, target, "--decisions-file", "decisions.yml")
     assert updated.returncode == 0, updated.stdout + updated.stderr
-    assert updated_control in (target / workflow_path).read_text(encoding="utf-8")
+    installed_text = (target / workflow_path).read_text(encoding="utf-8")
+    assert updated_control.strip() in installed_text
+    if change == "concurrency":
+        assert installed_text.count("\nconcurrency:\n") == 1
+        assert policy.parse_yaml(installed_text)["concurrency"]["group"] == updated_group
     assert policy.validate_repository(target, strict=True) == 1
     installed = policy.parse_yaml((target / workflow_path).read_text(encoding="utf-8"))
     gate = installed["jobs"]["validate"]["steps"][-1]["run"]

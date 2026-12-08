@@ -20,14 +20,24 @@
 # Note: This workflow is optional only if the repository removes pre-commit
 # entirely or replaces aggregate hook enforcement with an equivalent gate.
 
+# Runs on: qualifying pull requests, pushes to main, and manual dispatch.
+# A new PR run can cancel an older run for the same workflow and PR.
+
 name: Pre-commit CI
 
 on:
   push:
-    branches: ["**"]
+    branches: ["main"]
   pull_request:
     branches: ["**"]
   workflow_dispatch:
+
+concurrency:
+  group: >-
+    ${{ github.event_name == 'pull_request'
+    && format('{0}-pr-{1}', github.workflow, github.ref)
+    || format('{0}-run-{1}', github.workflow, github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read

@@ -25,8 +25,8 @@
 # 3. Template Repository Consideration:
 #    This workflow does NOT use path-based filtering because this is a template
 #    repository. Path filtering would prevent the workflow from being properly tested
-#    and copied by users of the template. Template repositories should run all
-#    workflows on all changes to ensure accuracy when the template is used.
+#    and copied by users of the template. Template repositories should check all
+#    files for each qualifying event to ensure accuracy when the template is used.
 #
 # 4. Terraform Version Policy:
 #    Pin to a specific Terraform version for reproducibility. All jobs use
@@ -46,14 +46,24 @@
 #
 # Note: This workflow is optional. Remove if your project doesn't use Terraform.
 
+# Runs on: qualifying pull requests, pushes to main, and manual dispatch.
+# A new PR run can cancel an older run for the same workflow and PR.
+
 name: Terraform CI
 
 on:
   push:
-    branches: ["**"]
+    branches: ["main"]
   pull_request:
     branches: ["**"]
   workflow_dispatch:
+
+concurrency:
+  group: >-
+    ${{ github.event_name == 'pull_request'
+    && format('{0}-pr-{1}', github.workflow, github.ref)
+    || format('{0}-run-{1}', github.workflow, github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read

@@ -1,7 +1,8 @@
 # PowerShell CI Workflow
 #
 # Purpose: Run PSScriptAnalyzer linting and Pester tests for PowerShell files
-# Runs on: push and pull_request events
+# Runs on: qualifying pull requests and pushes to main.
+# A new PR run can cancel an older run for the same workflow and PR.
 #
 # Jobs:
 #   - powershell-lint: Runs PSScriptAnalyzer on .ps1, .psm1, and .psd1 files (skips if no analyzer inputs are selected after policy classification)
@@ -29,16 +30,23 @@
 # This workflow does NOT use path-based filtering (on.push.paths or
 # on.pull_request.paths) because this is a template repository. Path
 # filtering would prevent the workflow from being properly tested and
-# copied by users of the template. Template repositories should run all
-# workflows on all changes to ensure accuracy when the template is used.
+# copied by users of the template. Template repositories should check all
+# files for each qualifying event to ensure accuracy when the template is used.
 
 name: PowerShell CI
 
 on:
   push:
-    branches: ["**"]
+    branches: ["main"]
   pull_request:
     branches: ["**"]
+
+concurrency:
+  group: >-
+    ${{ github.event_name == 'pull_request'
+    && format('{0}-pr-{1}', github.workflow, github.ref)
+    || format('{0}-run-{1}', github.workflow, github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
