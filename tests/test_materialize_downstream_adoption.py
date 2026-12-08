@@ -287,6 +287,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 materializer = cast(Any, importlib.import_module("materialize_downstream_adoption"))
 excluded_reporter = cast(Any, importlib.import_module("report_excluded_module_references"))
+downstream_validator = cast(Any, importlib.import_module("validate_downstream_adoption"))
 
 
 def write_file(path: Path, content: str) -> None:
@@ -763,6 +764,163 @@ def materialize_module_fixture(
             REPO_ROOT / INSTRUCTION_CONTRACTS_PATH
         ).read_bytes()
     return target_root
+
+
+@pytest.mark.parametrize(
+    ("modules", "unsafe_terraform_link"),
+    [
+        pytest.param(("baseline", "terraform"), False, id="without-agent-instructions"),
+        pytest.param(
+            ("baseline", "terraform", "github-platform", "github-templates"),
+            False,
+            id="github-without-agent-instructions",
+        ),
+        pytest.param(
+            ("baseline", "terraform", "agent-instructions"), False, id="policy-only-no-github"
+        ),
+        pytest.param(
+            ("baseline", "terraform", "agent-instructions", "github-platform", "github-templates"),
+            False,
+            id="github-policy-only",
+        ),
+        pytest.param(
+            (
+                "baseline",
+                "terraform",
+                "agent-instructions",
+                "instruction-enforcement",
+                "template-sync-support",
+            ),
+            False,
+            id="with-instruction-enforcement",
+        ),
+        pytest.param(("baseline", "agent-instructions"), True, id="unsafe-without-terraform"),
+    ],
+)
+def test_materialized_agent_instruction_reference_links(
+    tmp_path: Path, modules: tuple[str, ...], unsafe_terraform_link: bool
+) -> None:
+    """Apply the new boundary while checking each target's actual manifest condition."""
+    source = tmp_path / "template"
+    target = tmp_path / "downstream"
+    target.mkdir()
+    copilot_guide = ".github/copilot-instructions.md"
+    terraform_source = "templates/terraform/README.md"
+    source_paths = [
+        ".template-sync/manifest.yml",
+        "schemas/template-sync-manifest.schema.json",
+        "schemas/template-sync-marker.schema.json",
+        copilot_guide,
+        TERRAFORM_GUIDE_PATH,
+        INSTRUCTION_CONTRACTS_PATH,
+        ".github/instruction-profile.yml",
+        "schemas/instruction-profile.schema.json",
+        ".github/scripts/validate_instruction_profile.py",
+        ".github/scripts/instruction_contract_core.py",
+        ".github/scripts/instruction_contract_support.py",
+    ]
+    for path in source_paths:
+        copy_template_file(source, path)
+
+    begin = "<!-- template-sync: begin agent-instructions-reference-only -->\n"
+    end = "<!-- template-sync: end agent-instructions-reference-only -->\n"
+    enforcement = (
+        "<!-- template-sync: begin instruction-enforcement-reference-only -->\n"
+        "Enforcement guidance.\n"
+        "<!-- template-sync: end instruction-enforcement-reference-only -->\n"
+    )
+    readme_links = f"[Copilot guide]({copilot_guide})\n"
+    if unsafe_terraform_link:
+        readme_links += f"[Terraform guide]({TERRAFORM_GUIDE_PATH})\n"
+    terraform_link = f"[Terraform guide](../../{TERRAFORM_GUIDE_PATH})\n"
+    readme_block = f"{begin}{readme_links}{end}"
+    terraform_block = f"{begin}{terraform_link}{end}"
+    write_file(source / "README.md", f"# Overview\n{readme_block}{enforcement}After.\n")
+    write_file(source / terraform_source, f"# Terraform\n{terraform_block}After.\n")
+
+    protected_decisions = [
+        decision
+        for decision in protected_take_decisions_for_modules(modules)
+        if decision["path"] in source_paths
+    ]
+    write_yaml(
+        target / "decisions.yml",
+        marker_document(list(modules), protected_file_decisions=protected_decisions),
+    )
+    result = run_materialize(source, target, "--decisions-file", "decisions.yml")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+    has_instructions = "agent-instructions" in modules
+    has_terraform = "terraform" in modules
+    has_enforcement = "instruction-enforcement" in modules
+    assert (target / copilot_guide).is_file() is has_instructions
+    assert (target / TERRAFORM_GUIDE_PATH).is_file() is (has_instructions and has_terraform)
+    assert (target / ".github/instruction-profile.yml").is_file() is has_enforcement
+    expected_readme = "# Overview\n"
+    if has_instructions:
+        expected_readme += readme_block
+    if has_enforcement:
+        expected_readme += enforcement
+    assert read_file(target / "README.md") == expected_readme + "After.\n"
+    retained_sources = ["README.md"]
+    if has_terraform:
+        expected_terraform = terraform_block if has_instructions else ""
+        assert read_file(target / terraform_source) == f"# Terraform\n{expected_terraform}After.\n"
+        retained_sources.append(terraform_source)
+    else:
+        assert not (target / terraform_source).is_file()
+
+    _, _, mappings = materializer.load_validated_manifest_context(source)
+    failures = downstream_validator.validate_retained_markdown_links(
+        target, retained_sources, mappings, set(modules), ()
+    )
+    assert [(failure.path, failure.line_number, failure.target_path) for failure in failures] == (
+        [("README.md", 4, TERRAFORM_GUIDE_PATH)] if unsafe_terraform_link else []
+    )
+
+
+@pytest.mark.parametrize(
+    "included_modules",
+    [
+        pytest.param(("baseline",), id="instructions-omitted"),
+        pytest.param(("baseline", "agent-instructions"), id="instructions-retained"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("markers", "diagnostic"),
+    [
+        pytest.param(("end",), "Unmatched template-sync inline marker end", id="end-only"),
+        pytest.param(("begin",), "Unclosed template-sync inline marker", id="begin-only"),
+        pytest.param(("begin", "begin"), "Nested template-sync inline marker", id="nested"),
+        pytest.param(("begin", "different-end"), "does not match begin marker", id="mismatched"),
+    ],
+)
+def test_materializer_rejects_malformed_agent_instruction_reference_blocks(
+    tmp_path: Path, markers: tuple[str, ...], diagnostic: str, included_modules: tuple[str, ...]
+) -> None:
+    """Surface the existing structural errors before writing the retained file."""
+    source = tmp_path / "template"
+    target = tmp_path / "downstream"
+    target.mkdir()
+    prepare_template(source, [{"pattern": "README.md", "requires_all": ["baseline"]}])
+    marker_lines = {
+        "begin": "<!-- template-sync: begin agent-instructions-reference-only -->\n",
+        "end": "<!-- template-sync: end agent-instructions-reference-only -->\n",
+        "different-end": "<!-- template-sync: end python-reference-only -->\n",
+    }
+    write_file(
+        source / "README.md", "# Overview\n" + "".join(marker_lines[name] for name in markers)
+    )
+
+    module_args = [
+        argument for module in included_modules for argument in ("--included-module", module)
+    ]
+    result = run_materialize(source, target, "--source-repo", SOURCE_REPO, *module_args)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert diagnostic in result.stderr
+    assert "README.md:" in result.stderr
+    assert not (target / "README.md").is_file()
 
 
 def finish_review_profile_link_cleanup(target: Path, profile: str) -> None:
