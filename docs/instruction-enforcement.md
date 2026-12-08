@@ -5,7 +5,7 @@
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-04
+- **Last Updated:** 2026-12-08
 - **Scope:** Optional static instruction checks, applicability, local declarations, and migration.
 - **Related:** [Repository instructions](../.github/copilot-instructions.md)
 

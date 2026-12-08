@@ -1,13 +1,13 @@
 <!-- markdownlint-disable MD013 -->
 # Agent Instructions for OpenAI Codex CLI
 
-**Version:** 1.5.20261204.1
+**Version:** 1.5.20261208.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-04
+- **Last Updated:** 2026-12-08
 - **Scope:** Agent-specific entry point for OpenAI Codex CLI and compatible AI coding agents operating in this repository. Mirrors a minimal inline summary of the highest-priority shared rules; `.github/copilot-instructions.md` remains the canonical source of truth.
 <!-- template-sync: begin markdown-reference-only -->
 - **Related:** [Repository Copilot Instructions](.github/copilot-instructions.md), [Documentation Writing Style](.github/instructions/docs.instructions.md)
@@ -239,7 +239,7 @@ These terms apply to the review-comment workflow below and defer to the canonica
 
 ### Escalation protocol
 
-**Substantive owner questions.** Apply the V or F conditions and full brief in [Owner decisions and authorization requests](.github/copilot-instructions.md#owner-decisions-and-authorization-requests). Give a provisional recommendation, show the unresolved choice, and use the canonical independent review and batch rules. For a PR referral, post a **standalone PR comment** through the GitHub plugin. Ask the owner to reply with the chosen option or direction and bring it back to the active Codex session. An `@codex` reply routes only when the user's runtime forwards it.
+**Substantive owner questions.** Apply the V or F conditions and full brief in [Owner decisions and authorization requests](.github/copilot-instructions.md#owner-decisions-and-authorization-requests). Give a provisional recommendation, show the unresolved choice, and use the canonical independent review and batch rules. For a PR referral, post a **standalone PR comment** through the GitHub plugin. Ask the owner to reply with the chosen option or direction and bring it back to the active Codex session. Mentioning Codex in the reply only routes the comment to Codex when the user's runtime is configured to forward it.
 
 **Fixed-solution permission.** Apply the separate authorization checkpoint in Protected content and placement. Use the same preparation and batch rules in chat, an interactive prompt, or a standalone PR comment.
 
@@ -257,7 +257,7 @@ Apply the shared [Continuity and recovery](.github/copilot-instructions.md#conti
 - If authority is missing or exceeded, use the fixed-solution permission request in [Owner decisions and authorization requests](.github/copilot-instructions.md#owner-decisions-and-authorization-requests). Identify the exact edit and the current PR scope when applicable. Ask in the active Codex session when the owner is present. For a PR-mediated workflow, use a standalone PR comment through the GitHub plugin and wait for the user to bring the attributable response back to the active session.
 - If authorization is declined, record the decision and resolve or leave the review thread according to step 9.
 
-This checkpoint governs only authorization to change protected-file content. It does not expand any existing authorization for direct PR-head placement, which continues to govern only where an authorized commit lands. To make the fix visible on the PR (i.e., reachable from the PR's head ref), choose the appropriate placement strategy:
+This checkpoint governs only authorization to change protected-file content. It does not expand any existing authorization for direct PR-head placement, which continues to govern only where an authorized commit lands. To make the fix visible on the PR (i.e., reachable from the PR's head ref), first compare the working branch with the PR head branch. When the working branch is a task-owned PR head branch, as defined in [Safe PR-head placement](.github/copilot-instructions.md#safe-pr-head-placement), the step-7 push is the placement and needs no separate grant. Otherwise, apply the placement strategies below to the step-7 push. Any push under the default strategy, including a fallback to it, **MUST** go to an authorized working branch other than the PR head. If the unowned PR head is the working branch and direct placement conditions are unmet, move the fix to a separate authorized working branch and apply the placement rules to that branch. If no such branch is available, keep the fix local and report the owner action needed.
 
 - **Default — push to the working branch only.** Cross-branch integration onto the PR head is a manual owner action. State in the step-6 reply which branch the commit will be pushed to and whether a merge or cherry-pick will be required to make it visible on the PR head.
 - **Direct PR-head push (only with explicit user authorization).** Codex MAY push directly to the PR head branch only when **all** of the following hold:
@@ -276,7 +276,7 @@ When the PR owner explicitly asks Codex to drive multiple review rounds inside a
 1. **Request the reviewer pair.** Apply the shared input, attribution, and recovery rules. Capture both native baselines, prefer supported Copilot Balanced selection, and accept Lite fallback. Use the GitHub plugin first; the documented CLI fallback is `gh pr edit PR-NUMBER --add-reviewer '@copilot'`. Confirm Copilot delivery before sending the exact remote trigger `@codex review`, except in the exception cases of [Review inputs and attribution](.github/copilot-instructions.md#review-inputs-and-attribution). Do not duplicate a pending request.
 2. **Observe both services.** While the session is active, poll each pending service at least 60 seconds apart through authenticated tooling. Collect complete reviews, all-state inline threads with nested pagination, conversation results, and relevant runs. Codex MUST apply the shared ten-observation limit independently to each pending reviewer, the five-observation missing-body limit, and the terminal-failure/retry table. Repeated stale results or one completed reviewer cannot freeze the other's counter. Missing capability or exhausted recovery leaves the gate incomplete.
 3. **Process every finding.** Use the per-comment and shared finding process, including review-body findings. Reuse only a still-valid evidence-backed disposition. Continue independent fixes and CI repair while either reviewer is pending. One clean service cannot complete the pair.
-4. **Place fixes and reconcile input.** Re-request both services after a new head only after all intended fixes are reachable from the PR head and older in-flight requests are reconciled. If fixes exist only on the working branch, use step 7's placement rules and report the resulting PR-head SHAs. Without direct-head authority, pause for owner integration. Material description changes invalidate affected reviews; status-only updates do not justify another request.
+4. **Place fixes and reconcile input.** Re-request both services after a new head only after all intended fixes are reachable from the PR head and older in-flight requests are reconciled. If fixes exist only on the working branch, use step 7's placement rules and report the resulting PR-head SHAs. When placement needs direct-head authority and that authority is absent, pause for owner integration. Material description changes invalidate affected reviews; status-only updates do not justify another request.
 5. **Complete the gate.** Verify both attributable clean reviews on the final unchanged input, all earlier finding dispositions, successful required CI, and any required independent checks. Report the actual remaining limitation when a gate is incomplete. Review completion grants no new merge authority.
 
 ### Safety limits for the optional review cycle
