@@ -3853,9 +3853,9 @@ def test_roster_boundary_identity_uses_declared_region(tmp_path: Path, successor
     def boundary_identity(text: str) -> str:
         result = _run_roster_section(tmp_path, "marker", section, text)
         assert result.returncode == 1, result.stdout + result.stderr
-        anchors = re.findall(r"section:## Stakeholders:boundary:[0-9a-f]{64}", result.stdout)
-        assert len(anchors) == 1, result.stdout + result.stderr
-        return anchors[0]
+        matches = list(re.finditer(r"section:## Stakeholders:boundary:[0-9a-f]{64}", result.stdout))
+        assert len(matches) == 1, result.stdout + result.stderr
+        return matches[0].group()
 
     original = boundary_identity(content)
     assert boundary_identity(content.replace("Owner note.", "Revised note.")) != original
