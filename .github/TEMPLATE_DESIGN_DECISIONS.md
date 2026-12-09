@@ -6,7 +6,7 @@
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-08
+- **Last Updated:** 2026-12-09
 - **Scope:** Durable design-decision record for this repository template, including rationale for GitHub configuration, instruction files, validation policy, template structure, maintenance conventions, and the documentation-tier inventory below.
 - **Related:** [Repository Copilot Instructions](copilot-instructions.md), [upstream Documentation Writing Style](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/instructions/docs.instructions.md)
 
@@ -774,7 +774,7 @@ If a future `check-jsonschema` release adds a mature built-in schema for any of 
 - Built-in schema names and the schemas they reference track `check-jsonschema` releases. Schema updates arrive through the normal `check-jsonschema` release cycle rather than through hand-vendored snapshots.
 - Dependabot `pre-commit` ecosystem updates help keep schema support current; reviewers SHOULD treat `check-jsonschema` bumps as schema-content changes, not just dependency hygiene.
 - Documentation that recommends optional keys for a default-validated vendor configuration MUST stay within the surface accepted by the pinned built-in schema, or the hook must move to an opt-in path with clear downstream wiring instructions.
-- Downstream adopters who delete a validated file family **MUST** also remove the corresponding `check-jsonschema` hook (and any matching `data-ci.yml` step), per the removal guidance below.
+- Downstream adopters who delete a validated file family **MUST** also remove the corresponding `check-jsonschema` hook (and any matching `data-ci.yml` step), per the removal guidance below. When `.github/workflow-security-contract.yml` lists `.github/workflows/data-ci.yml`, adding, removing, renaming, or moving a step or changing its command requires updating that workflow's contract entries in the same change and in workflow order. Obtain the explicit authorization required by [Protected Instruction Files](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/copilot-instructions.md#protected-instruction-files) before editing the contract. For each added or changed run command, review it and compute its `run_sha256` with `describe_workflow` as described in the [workflow security guide](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/docs/workflow-security.md#updates-and-removal). Never regenerate the contract merely to make validation pass. The contract covers only workflows under `.github/workflows/`, so changes to `.azuredevops/pipelines/data-ci.yml` require no contract update.
 - External schemas can be stricter, looser, or differently timed than the consuming tool's actual behavior. Hooks that produce noisy or misleading failures **SHOULD** be evaluated carefully and either narrowed in scope or removed.
 
 **Downstream removal guidance:**
@@ -784,6 +784,9 @@ To remove built-in schema validation for a single file family in a downstream re
 1. Delete or stop using the validated file (for example, remove `.github/dependabot.yml`).
 2. When baseline is retained, remove the corresponding `check-jsonschema` hook entry (or its `alias:`) from the local `.pre-commit-config.yaml`.
 3. If the granular `data-ci.yml` step list explicitly invokes the hook by ID or alias, remove the corresponding step from [`.github/workflows/data-ci.yml`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/workflows/data-ci.yml). Steps that invoke a hook by ID continue to work for any remaining files; only remove the step if the entire hook is being retired.
+
+   When `.github/workflow-security-contract.yml` lists `.github/workflows/data-ci.yml`, adding, removing, renaming, or moving a step or changing its command requires updating that workflow's contract entries in the same change and in workflow order. Obtain the explicit authorization required by [Protected Instruction Files](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/copilot-instructions.md#protected-instruction-files) before editing the contract. For each added or changed run command, review it and compute its `run_sha256` with `describe_workflow` as described in the [workflow security guide](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/docs/workflow-security.md#updates-and-removal). Never regenerate the contract merely to make validation pass. The contract covers only workflows under `.github/workflows/`, so changes to `.azuredevops/pipelines/data-ci.yml` require no contract update.
+
 4. Update documentation that lists the active schema-validated files, including the table in this ADR, [`schemas/README.md`](../schemas/README.md), and [`OPTIONAL_CONFIGURATIONS.md`](../OPTIONAL_CONFIGURATIONS.md).
 
 **Trade-offs:**
