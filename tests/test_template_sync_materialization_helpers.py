@@ -383,6 +383,8 @@ def test_protected_file_classification_uses_shared_rules() -> None:
     assert not is_protected_instruction_path("README.md")
     for path in (
         ".github/copilot-instructions.md",
+        ".github/decision-making-process.md",
+        ".github/decision-making-stakeholders.md",
         ".hermes.md",
         "AGENTS.md",
         "CLAUDE.md",

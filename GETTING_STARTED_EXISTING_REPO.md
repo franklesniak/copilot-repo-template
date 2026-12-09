@@ -374,6 +374,7 @@ These settings may be completed through the GitHub UI even when `gh` is unavaila
 ## Protected-File Adoption Decisions
 
 - [ ] Protected instruction files identified before editing: `.github/copilot-instructions.md`, `.github/instructions/*.instructions.md`, `.cursor/rules/*.mdc`, `.hermes.md`, `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md`.
+- [ ] When `agent-instructions` is retained, `.github/decision-making-process.md` and `.github/decision-making-stakeholders.md` identified as separate protected paths before editing.
 - [ ] Protected-file edits authorized by maintainer: `[none, path-scoped authorization, or deferred]`
 - [ ] Protected-file removals authorized by maintainer: `[none, path-scoped authorization, or deferred]`
 - [ ] Protected-file authorization bundle selected: `[full selected-agent bundle, Copilot + Codex only, Copilot + Claude Code only, defer all protected files, or path-by-path tailored selection]`
@@ -459,7 +460,7 @@ Use this catalog with the [Stack Selection Cleanup Checklist](#stack-selection-c
 | Test roots expected by CI | `tests/`, `tests/PowerShell/`, Terraform test paths, schema example fixtures, or other roots referenced by retained workflows, package metadata, or pre-commit hooks. | Required when retained validation invokes those paths. Deferred when test reorganization is cleanup and every retained command already points at the downstream path. |
 | Template sync marker and schema support | `.template-sync/marker.yml`, `.template-sync/manifest.yml`, instruction contracts, schemas, and validation scripts retained by `template-sync-support`. | Required when future template sync support is retained. Not required when the downstream repository deliberately excludes the module and records that choice. |
 | Workflow and config locations | `.github/workflows/**`, `.pre-commit-config.yaml`, `.yamllint.yml`, `.markdownlint.jsonc`, `package.json` scripts, schema files, and other locations consumed by retained validators. | Required when the tool or platform only reads the conventional path, or when the retained workflow references that path. Recommended when a tool supports an explicit alternate path and the alternate path is already documented. |
-| Instruction-contract files | `.github/copilot-instructions.md`, `.github/instructions/*.instructions.md`, root agent files, and `.cursor/rules/**` retained by the `agent-instructions` module. | Required when retained instruction-contract validation expects the file and no authorized removal or waiver exists. Protected-file authorization is still required before changing protected instruction files. |
+| Instruction-contract files | `.github/copilot-instructions.md`, `.github/decision-making-process.md`, `.github/decision-making-stakeholders.md`, `.github/instructions/*.instructions.md`, root agent files, and `.cursor/rules/**` retained by the `agent-instructions` module. | Required when retained instruction-contract validation expects the file and no authorized removal or waiver exists. Protected-file authorization is still required before changing protected instruction files. |
 | Documentation command references | README, contributing docs, runbooks, issue templates, PR templates, and onboarding docs that name adopted commands or paths. | Required whenever adopted structure changes a user-facing command, workflow name, path, prerequisite, or validation step. |
 
 For any move or rename, record which reason applies:
@@ -1352,7 +1353,7 @@ GitHub Copilot Instructions guide AI-assisted development by providing project-s
 
 ### Protected-File Adoption Step
 
-The template treats `.github/copilot-instructions.md`, `.github/instructions/**`, `.cursor/rules/**`, root agent instruction files such as `.hermes.md`, `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md`, and the retained `.template-sync/instruction-contracts.yml` catalog as protected governance files. When adopting into an existing repository:
+The template treats `.github/copilot-instructions.md`, `.github/decision-making-process.md`, `.github/decision-making-stakeholders.md`, `.github/instructions/**`, `.cursor/rules/**`, root agent instruction files such as `.hermes.md`, `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md`, and the retained `.template-sync/instruction-contracts.yml` catalog as protected governance files. When adopting into an existing repository:
 
 1. Perform non-protected cleanup first, including unused workflows, source examples, tests, templates, and lint configuration.
 2. Record the adoption mode for the protected files that remain. Use `minimal-preservation` by default; choose `tailored` only when the maintainer explicitly approves broader rewriting for named files.
@@ -1377,6 +1378,13 @@ I authorize minimal-preservation TAKE of .template-sync/instruction-contracts.ym
 ```
 
 Record that decision under `template_sync.protected_file_decisions` with the exact catalog path, `decision: TAKE`, `adoption_mode: minimal-preservation`, the maintainer's wording as `authorization_basis`, and the stated scope as `authorized_scope`. A substantive catalog `MERGE` needs its own explicitly bounded authorization. Candidate-local validation does not prove that authorization. Excluding `template-sync-support` does not require a catalog decision or retain the catalog.
+
+When you retain `agent-instructions`, record separate exact-path decisions for
+`.github/decision-making-process.md` and `.github/decision-making-stakeholders.md`.
+Authorize the reviewed process copy and either the default roster or a specific
+tailored roster. The agent bundles below cover their listed paths. If you retain
+template sync support, follow the roster selection in Same-Sync Protected Edits
+in `TEMPLATE_UPDATE_PROCEDURE.md` for subsequent syncs.
 
 1. **Full selected-agent bundle (`minimal-preservation`)**
 
