@@ -2260,7 +2260,7 @@ def test_push_scope_examples_preserve_explicit_ref_intent() -> None:
     """The two real guide examples express the documented GitHub event shapes."""
     guide = (REPO_ROOT / ".github/instructions/yaml.instructions.md").read_text(encoding="utf-8")
     section = guide.split("## GitHub Actions Push Ref and Path Scope\n", 1)[1].split(
-        "## GitHub Actions Setup Version Pins\n", 1
+        "## GitHub Actions Runs for Both Push and Pull Request Events\n", 1
     )[0]
     examples = re.findall(r"```yaml\n(.*?)```", section, re.DOTALL)
     assert len(examples) == 2

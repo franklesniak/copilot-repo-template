@@ -2244,7 +2244,7 @@ instruction_contracts:
             schematic examples as live placeholders or substitute the adopter's repository into an upstream
             action reference.
       - heading: '## GitHub Actions Push Ref and Path Scope'
-        next_heading: '## GitHub Actions Setup Version Pins'
+        next_heading: '## GitHub Actions Runs for Both Push and Pull Request Events'
         required_paragraphs:
           - >-
             When a GitHub Actions `push` event uses `paths` or `paths-ignore`, authors MUST define its branch
