@@ -7,13 +7,13 @@ description: "Python coding standards:  portability-first by default, modern-adv
 
 # Python Writing Style
 
-**Version:** 1.11.20261201.0
+**Version:** 1.11.20261204.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-01
+- **Last Updated:** 2026-12-04
 - **Scope:** Defines Python coding standards for all Python files in this repository, including modules, scripts, tests, and tooling. Covers style, structure, error handling, testing, and documentation requirements.
 - **Related:** [Repository Copilot Instructions](../copilot-instructions.md)
 
@@ -418,10 +418,18 @@ run_checks(paths)  # Identical work regardless of --mode; no fixes are ever appl
 - This guidance implements the repo-wide rule "Refuse path traversal and symlink escapes" in [`.github/copilot-instructions.md`](../copilot-instructions.md) § "Non-negotiable Safety and Security Rules" item 3, "Allowlisted file access only".
 - **SHOULD NOT** rely on current working directory; **SHOULD** resolve paths from a clear root (e.g., repo root or config).
 
+### Parsing Paths from Git Output
+
+- Code that uses Git output as path or configuration-name identity **MUST** capture bytes. Use the command's documented machine-readable record format. For a NUL-delimited list, split on NUL bytes before decoding and check the framing expected by the command.
+- Code **MUST** decode semantic repository-relative Git paths and Git configuration names as strict UTF-8. Preserve each accepted name exactly and report malformed records or invalid UTF-8 at the caller's controlled error boundary. Keep diagnostic escape strings out of path and configuration lookups.
+- Code **MUST** preserve the caller's platform-specific decoding and identity for an absolute filesystem path returned by Git. Use `os.fsdecode()` when the caller's path contract expects native filesystem bytes. Report a decoding failure at the caller's controlled error boundary and retain the existing containment checks.
+
 ## Text Encoding
 
 - When reading local text files from disk that may be authored outside the repository's own write path, especially operator-provided configuration, data, or argument files produced by external tools, code **SHOULD** use `encoding="utf-8-sig"` when the input contract accepts UTF-8 with an optional leading byte order mark (BOM). This guidance applies to JSON and other structured text formats only when the parser path receives decoded text where a leading `\ufeff` would affect parsing.
 - `encoding="utf-8"` remains appropriate for repository-controlled text that the project writes or otherwise guarantees to be BOM-free, and for strict input contracts where a leading BOM should be rejected as invalid.
+- When code decodes a file whose input contract requires UTF-8, it **MUST** decode with the strict error handler (the default `errors="strict"`) and follow the contract's existing BOM policy. Handle `UnicodeDecodeError` at the caller's controlled error boundary. Report the failure with a safe file identifier when appropriate. When wrapping a failure, preserve the original exception as its cause. Keep diagnostic escapes separate from structured parsing. When a parser owns decoding from bytes, preserve its declared encoding contract.
+- Code that captures the output of a child process, such as npm, PowerShell, or a shell, **MUST NOT** decode it in text mode with the strict error handler, for example with `subprocess.run(..., text=True, encoding="utf-8")`. On Windows, an invalid byte can stop the reader thread and leave `stdout` or `stderr` as `None`; on POSIX, `UnicodeDecodeError` can escape. Capture bytes and decode them according to their use, as [Parsing Paths from Git Output](#parsing-paths-from-git-output) requires for Git output. For display text, use UTF-8 with an error handler such as `errors="backslashreplace"`. A Windows console program such as `cmd.exe` can write messages in the console code page, so its output is not always UTF-8. A display escape is not validation of structured output: an existing backslash can quote the backslash of a replacement escape, and a JSON parser can then accept changed data. Before code parses structured output whose contract is UTF-8, it **MUST** validate the original bytes as strict UTF-8 in the calling thread and report invalid bytes through the caller's controlled error boundary. Keep any separately escaped diagnostic view out of the operative parse.
 - This is read-side guidance. Code **MUST NOT** use `encoding="utf-8-sig"` for project-controlled writes unless the output contract explicitly requires a UTF-8 BOM, because `utf-8-sig` prepends a BOM on encoding.
 - `encoding="utf-8-sig"` only neutralizes an optional leading UTF-8 BOM. It is not general encoding detection and does not handle UTF-16, UTF-32, locale-specific Windows code pages, or other non-UTF-8 encodings. Inputs that may use those encodings need a separate encoding contract, detection strategy, or conversion step.
 - Network and API response decoding is out of scope for this guidance. Code **SHOULD** follow the relevant protocol, content-type, charset, or client-library contract.
