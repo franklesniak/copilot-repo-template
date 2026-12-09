@@ -12,6 +12,7 @@ This guide walks you through creating a brand-new repository using `franklesniak
 
 - [What This Template Provides](#what-this-template-provides)
   - [Repo Layout Examples](#repo-layout-examples)
+- [Optional Agent-Assisted First Adoption](#optional-agent-assisted-first-adoption)
 - [Prerequisites](#prerequisites)
   - [Windows Setup](#windows-setup)
   - [macOS Setup](#macos-setup)
@@ -105,6 +106,24 @@ my-modules/
 ```
 
 Choose the structure that best fits your project when customizing the template.
+
+---
+
+## Optional Agent-Assisted First Adoption
+
+Start here if you want an agent to help with first adoption. You can also follow the [plain manual route](#creating-your-repository-on-github) and [optional CLI bootstrap](#first-adoption-preflight-checklist).
+
+1. **Plan.** We recommend a short specification for agent-assisted initialization or for nontrivial structure or policy. A simple manual adoption may omit it. Use `docs/spec/` as the default working location and see the [canonical specification guidance](OPTIONAL_CONFIGURATIONS.md#customizing-canonical-source-of-truth). Give a coding agent the [initialization prompt](docs/new-repo/agent-init-prompt.md) and any supplied specification to tailor the prompt and fill in the pre-run checklist. A supplied specification stays read-only throughout initialization.
+2. **Set up as maintainer.** Use the [pre-run checklist](docs/new-repo/pre-run-setup.md) to create the repository from the template. Set the description and topics from settled specification values and ask about missing or conflicting values. Place the optional specification and maintainer-owned `_TODO-repo-init.md` in the new repository. Commit the supplied inputs there before handoff. The maintainer owns identity, metadata, host settings, and checklist entries. To return to manual setup or use read-only CLI proposals, follow the [existing first-adoption instructions](#first-adoption-preflight-checklist). If you selected a custom journal, pass its repository-relative path with `--journal-path` in the CLI preview and any approved write invocation. Only the maintainer or a separately authorized setup operator using bootstrap can seed the missing checklist. Follow the existing explicit write and draft-marker opt-ins. The bootstrap preserves any existing marker.
+3. **Initialize.** Give the tailored prompt to an agent working in the new repository. Its first response inspects the repository and specification, reports settled facts, missing inputs, decisions and manual actions, then stops. A missing first-adoption marker is expected. The agent leaves files, index, and marker untouched and installs no dependencies. During preflight, the initializing agent leaves bootstrap execution to the maintainer. After preflight, the agent may use read-only bootstrap when the authorized scope calls for it. For the durable adoption state used by the tailored prompt, including `.template-sync/marker.yml` when retained, see the [First-Adoption Preflight Checklist](#first-adoption-preflight-checklist). Follow the tailored prompt's inspection and owner-request rules during the first response. Later initialization requires settled decisions and permissions for the agreed scope.
+
+### Owner response and handoff
+
+Use the [prompt's copy-and-return Q&A form](docs/new-repo/agent-init-prompt.md#owner-questions-and-authorization). The maintainer reviews, may edit, and returns one prefilled block of up to three distinct response requests. Later questions stay queued in the durable inventory. Use the repository's accepted canonical decision and owner-request process at its applicable steps. When a required check prevents display, record the missing evidence, affected work, responsible party if known, and condition for display as status in the decision and authorization inventory. Omit the request itself from the entire report, including drafts, summaries, and next steps. Put requests for an answer, missing evidence, or review help only in the active Q&A. At an authorization-only checkpoint, keep the selected action fixed and ask for the exact grant. Wait for attributable answers or explicit dispositions for each current item before asking a new batch. A partial response leaves unanswered items pending. A deferral blocks dependent work unless the scope changes and remaining dependencies permit that work. Continue independent authorized work. On resume, reread the full inventory, verified prior answers, applicable grants, and outstanding prerequisites. A recommendation, silence, timeout, restart, or broad adoption-mode selection supplies no additional grant. Reviewing or approving only the wording of a request, or displaying or reusing it, supplies no grant for the action.
+
+Review the [prompt's Repository Metadata handoff](docs/new-repo/agent-init-prompt.md#repository-metadata-handoff). The agent proposes a checklist item only when the supplied specification has a settled **Repository Metadata** section and any separately supplied description and topics agree with it. The item quotes the complete description and every topic verbatim and cites the specification path and heading. Where retained, check that repository-host metadata, README wording, package metadata, and module-manifest metadata convey the same meaning. Record settled table-only values without asking again. If the agreed work requires the cited checklist item, record a missing specification as pending. Keep missing or conflicting metadata pending when planning or alignment is in scope or the scope is unconfirmed. Mark planning inapplicable only when the verified handoff excludes it. Record a deferral of host changes separately from the status of metadata planning.
+
+The maintainer applies proposed checklist additions. The initializing agent must never create, edit, rewrite, or reformat `_TODO-repo-init.md`, including after a bootstrap seeds it or when work resumes. During initialization, the agent must never use bootstrap write flags. After preflight, put authorized observations only in the selected adoption journal. Before the first entry in a missing journal, verify a grant that covers creation at the selected path. If no such grant is recorded, the maintainer can create it or grant permission. Use `_ADOPTION-DIFFICULTIES.md` by default and keep an existing custom choice and file on resume. Protected-file edits or deletions, upstream changes, and public host settings require separate authorization.
 
 ---
 
@@ -695,6 +714,7 @@ These settings may be completed through the GitHub UI even when `gh` is unavaila
 ## Protected-File Adoption Decisions
 
 - [ ] Protected instruction files identified before editing: `.github/copilot-instructions.md`, `.github/instructions/*.instructions.md`, `.cursor/rules/*.mdc`, `.hermes.md`, `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md`.
+- [ ] When `agent-instructions` is retained, `.github/decision-making-process.md` and `.github/decision-making-stakeholders.md` identified as separate protected paths before editing.
 - [ ] Protected-file edits authorized by maintainer: `[none, path-scoped authorization, or deferred]`
 - [ ] Protected-file removals authorized by maintainer: `[none, path-scoped authorization, or deferred]`
 - [ ] `.template-sync/marker.yml` protected-file decisions updated if template sync support is retained.
@@ -2140,7 +2160,7 @@ The `.github/copilot-instructions.md` file contains repository-wide coding stand
 
 ### Protected-File Adoption Step
 
-The template protects `.github/copilot-instructions.md`, files under `.github/instructions/`, `.cursor/rules/`, and root agent files such as `.hermes.md`, `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md`. Stack selection usually requires legitimate updates to those files, but make those updates deliberately:
+The template protects `.github/copilot-instructions.md`, `.github/decision-making-process.md`, `.github/decision-making-stakeholders.md`, files under `.github/instructions/`, `.cursor/rules/`, and root agent files such as `.hermes.md`, `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md`. Stack selection usually requires legitimate updates to those files, but make those updates deliberately:
 
 1. Perform non-protected cleanup first, such as deleting unused workflows, templates, source files, and lint configuration.
 2. Record the adoption mode for the protected files that remain. Use `minimal-preservation` by default; choose `tailored` only when the maintainer explicitly approves broader rewriting for named files.
@@ -2149,6 +2169,11 @@ The template protects `.github/copilot-instructions.md`, files under `.github/in
 5. Update `.github/copilot-instructions.md`, any remaining root agent files, and relevant `.github/instructions/*.instructions.md` files so they no longer reference deleted tools or stacks.
 6. Bump `Last Updated` and `Version` metadata in protected files that carry those fields.
 7. Use durable adoption language. Avoid temporary implementation notes such as "for this migration" in governance docs that downstream maintainers will keep.
+
+When you retain `agent-instructions`, authorize the reviewed process and either
+the default stakeholder list or an exact tailored list as separate protected
+paths. If you retain template sync support, follow the separate roster decision
+in Same-Sync Protected Edits in `TEMPLATE_UPDATE_PROCEDURE.md` for subsequent syncs.
 
 ### Customizing the Source of Truth Section
 
