@@ -21,7 +21,7 @@ For the first import into an existing repository, the separate one-shot material
 
 ## Terminology
 
-References to Template Sync Marker Records in this procedure use the local subsection when available. If the repository retained template-sync support without the local rulebook, use the [upstream subsection](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/copilot-instructions.md#template-sync-marker-records). When the marker's reviewed template commit contains the subsection, use that commit in place of `HEAD` in the link.
+References to Template Sync Marker Records in this procedure use the local subsection when available. If the repository retained template-sync support without the local rulebook, use the [upstream subsection](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/copilot-instructions.md#template-sync-marker-records). If the marker after the change has a `last_reviewed_template_commit` that contains the subsection, replace `HEAD` in the link with that commit.
 
 - **Module:** A unit in the taxonomy defined by `.template-sync/manifest.yml` and rendered in this procedure, such as `markdown`, `powershell`, or `terraform`. Procedure logic operates on modules.
 - **Stack:** Informal shorthand for a related grouping of modules. For example, a "PowerShell stack" may mean `powershell`, `markdown`, `yaml`, and `agent-instructions`, depending on what the downstream repository adopted. Stack is acceptable in prose, but sync decisions MUST be recorded in module terms.
