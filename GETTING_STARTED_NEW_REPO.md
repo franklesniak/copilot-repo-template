@@ -695,6 +695,7 @@ These settings may be completed through the GitHub UI even when `gh` is unavaila
 ## Protected-File Adoption Decisions
 
 - [ ] Protected instruction files identified before editing: `.github/copilot-instructions.md`, `.github/instructions/*.instructions.md`, `.cursor/rules/*.mdc`, `.hermes.md`, `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md`.
+- [ ] When `agent-instructions` is retained, `.github/decision-making-process.md` and `.github/decision-making-stakeholders.md` identified as separate protected paths before editing.
 - [ ] Protected-file edits authorized by maintainer: `[none, path-scoped authorization, or deferred]`
 - [ ] Protected-file removals authorized by maintainer: `[none, path-scoped authorization, or deferred]`
 - [ ] `.template-sync/marker.yml` protected-file decisions updated if template sync support is retained.
@@ -2140,7 +2141,7 @@ The `.github/copilot-instructions.md` file contains repository-wide coding stand
 
 ### Protected-File Adoption Step
 
-The template protects `.github/copilot-instructions.md`, files under `.github/instructions/`, `.cursor/rules/`, and root agent files such as `.hermes.md`, `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md`. Stack selection usually requires legitimate updates to those files, but make those updates deliberately:
+The template protects `.github/copilot-instructions.md`, `.github/decision-making-process.md`, `.github/decision-making-stakeholders.md`, files under `.github/instructions/`, `.cursor/rules/`, and root agent files such as `.hermes.md`, `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md`. Stack selection usually requires legitimate updates to those files, but make those updates deliberately:
 
 1. Perform non-protected cleanup first, such as deleting unused workflows, templates, source files, and lint configuration.
 2. Record the adoption mode for the protected files that remain. Use `minimal-preservation` by default; choose `tailored` only when the maintainer explicitly approves broader rewriting for named files.
@@ -2149,6 +2150,11 @@ The template protects `.github/copilot-instructions.md`, files under `.github/in
 5. Update `.github/copilot-instructions.md`, any remaining root agent files, and relevant `.github/instructions/*.instructions.md` files so they no longer reference deleted tools or stacks.
 6. Bump `Last Updated` and `Version` metadata in protected files that carry those fields.
 7. Use durable adoption language. Avoid temporary implementation notes such as "for this migration" in governance docs that downstream maintainers will keep.
+
+When you retain `agent-instructions`, authorize the reviewed process and either
+the default stakeholder list or an exact tailored list as separate protected
+paths. If you retain template sync support, follow the separate roster decision
+in Same-Sync Protected Edits in `TEMPLATE_UPDATE_PROCEDURE.md` for subsequent syncs.
 
 ### Customizing the Source of Truth Section
 

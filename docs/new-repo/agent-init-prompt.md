@@ -3,7 +3,7 @@
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-04
+- **Last Updated:** 2026-12-09
 - **Scope:** Optional agent-assisted first adoption in a new repository created from this template.
 - **Related:** [Maintainer setup checklist](pre-run-setup.md) and [canonical specification guidance](../../OPTIONAL_CONFIGURATIONS.md#customizing-canonical-source-of-truth).
 

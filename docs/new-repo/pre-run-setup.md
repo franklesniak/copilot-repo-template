@@ -3,7 +3,7 @@
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-04
+- **Last Updated:** 2026-12-09
 - **Scope:** Maintainer planning, repository creation, setup, and handoff for first adoption.
 - **Related:** [Agent initialization prompt](agent-init-prompt.md) and [canonical specification guidance](../../OPTIONAL_CONFIGURATIONS.md#customizing-canonical-source-of-truth).
 

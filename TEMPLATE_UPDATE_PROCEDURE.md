@@ -1,13 +1,13 @@
 <!-- markdownlint-disable MD013 -->
 # Downstream Template Update Procedure
 
-**Version:** 1.3.20261204.0
+**Version:** 1.3.20261209.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-04
+- **Last Updated:** 2026-12-09
 - **Scope:** Defines the selective review procedure for downstream repositories that were created from, or adopted files from, this template repository. Covers manual and agent-assisted syncs from later upstream template changes, first-adoption preflight state, the first-adoption bootstrap command, the read-only first-adoption preflight/questionnaire mode, raw first-adoption state reporting, first-adoption quality-debt reports and suppressions, the adoption difficulties journal, one-shot first-adoption materialization, shell-safe first-adoption args files, package identity and collaboration-policy materialization, first-adoption structural convention assessment, first-adoption working-tree validation and doctor diagnostics, downstream local path ownership records, the human-readable view of the template sync manifest, required/recommended/deferred structural-change classification, protected-file decision records, the marker-aware retained-state validation helper command, the excluded-module cleanup report, the sync candidate table generator, post-adoption issue drafting, the generated adoption ledger review artifact, and the concise adoption summary for PR descriptions. Does not define an automated ongoing upstream sync tool.
 - **Related:** [Optional Configurations](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/OPTIONAL_CONFIGURATIONS.md), [Getting Started for New Repositories](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/GETTING_STARTED_NEW_REPO.md), [Getting Started for Existing Repositories](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/GETTING_STARTED_EXISTING_REPO.md), [Repository Copilot Instructions](.github/copilot-instructions.md)
 
@@ -212,6 +212,7 @@ These settings may be completed through the GitHub UI even when `gh` is unavaila
 ## Protected-File Adoption Decisions
 
 - [ ] Protected instruction files identified before editing: `.github/copilot-instructions.md`, `.github/instructions/*.instructions.md`, `.cursor/rules/*.mdc`, `.hermes.md`, `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md`.
+- [ ] When `agent-instructions` is retained, `.github/decision-making-process.md` and `.github/decision-making-stakeholders.md` identified as separate protected paths before editing.
 - [ ] When `template-sync-support` is retained, `.template-sync/instruction-contracts.yml` identified as a separate protected governance path, including in profiles with no agent platform.
 - [ ] Protected-file edits authorized by maintainer: `[none, path-scoped authorization, or deferred]`
 - [ ] Protected-file removals authorized by maintainer: `[none, path-scoped authorization, or deferred]`
@@ -750,7 +751,7 @@ Manifest version 2 and version 3 rows MAY also use `requires_any`: the path is i
 | `.github/workflows/instruction-contracts.yml` | `agent-instructions`, `instruction-enforcement`, `github-actions` |
 | `.azuredevops/pipelines/instruction-contracts.yml` | `agent-instructions`, `instruction-enforcement`, `azure-pipelines` |
 | `.template-sync/marker.yml`, `.template-sync/manifest.yml`, `.template-sync/instruction-contracts.yml`, `.template-sync/first-adoption/**`, `.template-sync/scripts/**`, `templates/adoption/**` | `template-sync-support` |
-| `.github/copilot-instructions.md` | `agent-instructions` |
+| `.github/copilot-instructions.md`, `.github/decision-making-process.md`, `.github/decision-making-stakeholders.md` | `agent-instructions` |
 | `.github/instructions/docs.instructions.md` | `markdown`, `agent-instructions` |
 | `.github/instructions/gitattributes.instructions.md` | `baseline`, `agent-instructions` |
 | `.github/instructions/javascript.instructions.md` | `markdown`, `agent-instructions` |
@@ -1316,6 +1317,8 @@ Protected governance and instruction files require explicit owner authorization 
 Protected files include:
 
 - `.github/copilot-instructions.md`
+- `.github/decision-making-process.md`
+- `.github/decision-making-stakeholders.md`
 - `.github/instructions/*.instructions.md`
 - `.cursor/rules/*`
 - `.hermes.md`
@@ -1328,6 +1331,10 @@ The default decision for protected-file changes is `PROTECTED-REVIEW`.
 The default adoption mode for protected-file candidates is `minimal-preservation`, but that default only constrains the edit once authorization exists. It does not replace the explicit owner authorization requirement. A maintainer MAY select `tailored` for a protected file, but that selection still requires the same path-scoped protected-file authorization before editing.
 
 ### Same-Sync Protected Edits
+
+When you retain `agent-instructions`, review `.github/decision-making-stakeholders.md` as its own protected input. On first adoption, authorize the default candidate or a tailored replacement. Once you have a valid local roster, keep the exact path's protected `SKIP` decision in the marker for later candidate generation. The read-only generator reports that decision alongside the upstream change. If you deliberately rerun materialization, include the same applicable `SKIP` in the explicit `--decisions-file`. Materialization checks the selected roster before target writes and preserves its local bytes.
+
+To compare a later upstream default, run `git diff BASE_SHA HEAD_SHA -- .github/decision-making-stakeholders.md` in the trusted template checkout with the reviewed revisions. Apply approved shared-process updates through their own path decision for `.github/decision-making-process.md`.
 
 Protected-file changes MAY be included in the same sync change set, whether it finalizes as a PR-ready branch or a completed local branch, only when the owner gives explicit, current-task authorization for the specific protected path or paths being changed.
 
