@@ -132,6 +132,7 @@ class RequiredSection:
     next_heading: str | None = None
     requires_modules: tuple[str, ...] = ()
     required_block_order: tuple[str, ...] = ()
+    required_table_columns: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -406,6 +407,13 @@ def parse_required_sections(raw_contract: dict[str, object]) -> tuple[RequiredSe
             tables.append(RequiredTable(headers, rows))
         if len(set(tables)) != len(tables):
             raise InstructionContractValidationError(f"Duplicate contract table: {heading}")
+        columns = _required_string_list(raw, "required_table_columns")
+        if "required_table_columns" in raw and (
+            not columns
+            or len(set(columns)) != len(columns)
+            or any(POLICY_CELL_PATTERN.fullmatch(column) is None for column in columns)
+        ):
+            raise InstructionContractValidationError(f"Invalid required table columns: {heading}")
         block_order = _required_string_list(raw, "required_block_order")
         if "required_block_order" in raw and (
             any(kind not in {"paragraph", "table"} for kind in block_order)
@@ -423,6 +431,7 @@ def parse_required_sections(raw_contract: dict[str, object]) -> tuple[RequiredSe
                 next_heading,
                 requires_modules,
                 block_order,
+                columns,
             )
         )
     successors = {section.heading: section.next_heading for section in sections}
@@ -1976,6 +1985,164 @@ def applicable_section_boundary(
     return replace(section, next_heading=successor)
 
 
+def roster_table_cells(line: str) -> tuple[str, ...]:
+    """Split a source row at unescaped pipes and discard optional outer pipes."""
+    source = line.strip(" \t")
+    pipes = [match.start() for match in re.finditer(r"\\[\\|]|\|", source) if match[0] == "|"]
+    if not pipes:
+        return (source,)
+    first = 0
+    cells: list[str] = []
+    for end in pipes:
+        cells.append(source[first:end].strip(" \t"))
+        first = end + 1
+    cells.append(source[first:].strip(" \t"))
+    if pipes[0] == 0:
+        del cells[0]
+    if pipes[-1] == len(source) - 1:
+        cells.pop()
+    return tuple(cell.replace(r"\|", "|") for cell in cells)
+
+
+def roster_block_boundary(line: str) -> bool:
+    """Detect operative block starts that end a table row run."""
+    return (
+        not line
+        or line.startswith(">")
+        or is_policy_heading(line)
+        or starts_policy_list(line)
+        or is_policy_thematic_break(line)
+    )
+
+
+ROSTER_TABLE_ALIGNMENT_CELL = re.compile(r":?-+:?")
+
+
+def validate_roster_tables(
+    lines: list[str], columns: tuple[str, ...], table_spans: list[range]
+) -> None:
+    """Validate live row shape without pinning local prose, labels, or row order."""
+    required = set(columns)
+    ids: set[str] = set()
+    row = 0
+    while row < len(lines):
+        start = row
+        header = lines[row]
+        if roster_block_boundary(header):
+            row += 1
+            continue
+        header_cells = roster_table_cells(header)
+        looks_like_header = header.lstrip(" \t").startswith("|") or (
+            len(header_cells) > 1 and not required.isdisjoint(header_cells)
+        )
+        if row + 1 == len(lines) or roster_block_boundary(lines[row + 1]):
+            if looks_like_header:
+                raise InstructionContractValidationError("Roster table has no separator.")
+            row += 1
+            continue
+
+        separator = lines[row + 1]
+        separator_cells = roster_table_cells(separator)
+        alignment = tuple(
+            ROSTER_TABLE_ALIGNMENT_CELL.fullmatch(cell) is not None for cell in separator_cells
+        )
+        looks_like_table = looks_like_header or (
+            ("|" in header or "|" in separator or ":" in separator) and any(alignment)
+        )
+        if not looks_like_table:
+            row += 1
+            continue
+        if not separator_cells or not all(alignment) or len(header_cells) != len(separator_cells):
+            raise InstructionContractValidationError("Malformed roster table separator.")
+        if any(header_cells.count(column) != 1 for column in columns):
+            raise InstructionContractValidationError("Missing or duplicate required roster header.")
+
+        required_indices = [offset for offset, name in enumerate(header_cells) if name in required]
+        id_index = header_cells.index("ID") if "ID" in required else None
+        row += 2
+        first_data_row = row
+        while row < len(lines) and not roster_block_boundary(lines[row]):
+            cells = roster_table_cells(lines[row])
+            if len(cells) != len(header_cells):
+                raise InstructionContractValidationError("Ragged roster table row.")
+            if any(not cells[offset].strip() for offset in required_indices):
+                raise InstructionContractValidationError("Empty required roster cell.")
+            if id_index is not None:
+                identifier = cells[id_index].strip()
+                if identifier in ids:
+                    raise InstructionContractValidationError("Duplicate stakeholder ID.")
+                ids.add(identifier)
+            row += 1
+        if row == first_data_row:
+            raise InstructionContractValidationError("Roster table has no data rows.")
+        table_spans.append(range(start, row))
+    if not table_spans:
+        raise InstructionContractValidationError("Roster section has no live tables.")
+
+
+def roster_section_failures(
+    lines: list[str], section: RequiredSection, index: PolicyLineIndex, table_spans: list[range]
+) -> list[str]:
+    """Check a table-shape section and collect verified spans relative to its body."""
+    prefix = f"section:{section.heading}"
+    starts = index.positions.get(section.heading, [])
+    if len(starts) != 1:
+        return [prefix]
+    start = starts[0] + 1
+    level = len(section.heading.split(maxsplit=1)[0])
+    end = len(lines)
+    in_table = False
+    for position in range(start, len(lines)):
+        line = lines[position]
+        heading = re.match(r"^ {0,3}(#{1,6})(?:[ \t]|$)", line)
+        if heading and len(heading[1]) <= level:
+            end = position
+            break
+        if (
+            not in_table
+            and position > start
+            and re.fullmatch(r" {0,3}(?:=+|-+)[ \t]*", line)
+            and not roster_block_boundary(lines[position - 1])
+            and (line.lstrip(" ").startswith("=") or level >= 2)
+        ):
+            end = position - 1
+            break
+        if roster_block_boundary(line):
+            in_table = False
+        elif not in_table and position + 1 < len(lines):
+            # A table's rows cannot be promoted to Setext headings.
+            header = roster_table_cells(line)
+            separator_line = lines[position + 1]
+            separator = roster_table_cells(separator_line)
+            in_table = (
+                len(header) == len(separator)
+                and (len(header) > 1 or "|" in separator_line or ":" in separator_line)
+                and all(ROSTER_TABLE_ALIGNMENT_CELL.fullmatch(cell) for cell in separator)
+            )
+
+    next_heading = lines[end] if end < len(lines) else None
+    expected = section.next_heading
+    failures: list[str] = []
+    successors = index.positions.get(expected, []) if expected is not None else []
+    unique = expected is None or len(successors) == 1
+    if next_heading != expected or not unique:
+        declared_end = (
+            successors[0] if len(successors) == 1 and successors[0] >= end else len(lines)
+        )
+        identity = policy_inventory_digest(
+            expected, [next_heading, unique, lines[start:declared_end]]
+        )
+        failures.append(f"{prefix}:boundary:{identity}")
+
+    body = lines[start:end]
+    try:
+        validate_roster_tables(body, section.required_table_columns, table_spans)
+    except InstructionContractValidationError as error:
+        identity = policy_inventory_digest(section.required_table_columns, [str(error), body])
+        failures.append(f"{prefix}:table-columns:{identity}")
+    return failures
+
+
 def section_failures(
     text: str,
     sections: tuple[RequiredSection, ...],
@@ -1996,13 +2163,15 @@ def section_failures(
         prefix = f"section:{section.heading}"
         expected_blocks = expected_policy_blocks(section)
         if ambiguous_html:
-            expected_section = (
+            expected_section: tuple[object, ...] = (
                 section.heading,
                 section.next_heading,
                 section.required_paragraphs,
                 [(table.headers, table.rows) for table in section.required_tables],
                 section.required_block_order,
             )
+            if section.required_table_columns:
+                expected_section = (*expected_section, section.required_table_columns)
             identity = policy_inventory_digest(
                 expected_section, [ambiguous_html, document_identity]
             )
@@ -2010,13 +2179,27 @@ def section_failures(
         boundary = applicable_section_boundary(
             section, sections_by_heading, live_lines, included_modules, successor_cache
         )
-        boundary_failure = section_boundary_failure(lines, boundary, line_index)
-        if boundary_failure is not None:
-            failures.append(boundary_failure)
+        roster_tables: list[range] = []
+        if section.required_table_columns:
+            failures.extend(roster_section_failures(lines, boundary, line_index, roster_tables))
+            if not section.required_paragraphs and not section.required_tables:
+                continue
+        else:
+            boundary_failure = section_boundary_failure(lines, boundary, line_index)
+            if boundary_failure is not None:
+                failures.append(boundary_failure)
         body = section_body(lines, section.heading, line_index)
         if body is None:
             failures.append(prefix)
             body = []
+        if not section.required_tables:
+            # Shape-only tables can separate direct paragraphs without becoming
+            # an unexpected exact table. Child tables stay outside this body.
+            for table in roster_tables:
+                if table.start >= len(body):
+                    break
+                end = min(table.stop, len(body))
+                body[table.start : end] = [""] * (end - table.start)
         hard_breaks: list[str] = []
         paragraphs, _ = parse_policy_body(
             ["" if line.startswith("|") else line for line in body],
@@ -3138,7 +3321,15 @@ def validate_contracts(
         checked_contracts.append(contract)
         if contract.path.rsplit("/", 1)[-1] == "CLAUDE.md":
             active_imports.extend(active_claude_imports(contract.path, text))
-        scannable_text = strip_fenced_code_blocks(text)
+        has_live_roster = any(
+            section.required_table_columns and section_applies(section, included_modules)
+            for section in contract.required_sections
+        )
+        scannable_text = (
+            "\n".join(operative_markdown_lines(text))
+            if has_live_roster
+            else strip_fenced_code_blocks(text)
+        )
         for heading in contract.required_headings:
             if heading_is_present(scannable_text, heading):
                 continue
@@ -3153,8 +3344,15 @@ def validate_contracts(
                         anchor=heading,
                     )
                 )
+        phrase_text = (
+            "\n\n".join(
+                normalize_policy_paragraph(paragraph) for paragraph in scannable_text.split("\n\n")
+            )
+            if has_live_roster
+            else scannable_text
+        )
         for phrase in contract.required_phrases:
-            if phrase in scannable_text:
+            if phrase in phrase_text:
                 continue
             waiver = find_waiver(waivers, contract.path, phrase)
             if waiver is not None:
