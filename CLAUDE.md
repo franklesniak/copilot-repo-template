@@ -1,7 +1,7 @@
 <!-- markdownlint-disable MD013 -->
 # Agent Instructions for Claude Code
 
-**Version:** 1.7.20261209.0
+**Version:** 1.7.20261209.1
 
 ## Metadata
 
@@ -262,7 +262,6 @@ When this active session creates a pull request, or a supported runtime route de
 
 1. **Request the reviewer pair.** Apply [CI failure processing](#ci-failure-processing) before sending either request. Capture complete native request, review, inline-comment, conversation, and relevant-run baselines, the head and material PR description for each service. Prefer supported Copilot Balanced selection and accept Lite fallback. Use `request_copilot_review` or a supported equivalent; CLI fallback is `gh pr edit PR-NUMBER --add-reviewer '@copilot'`. Confirm delivery through fresh authenticated evidence before sending the exact remote Codex trigger `@codex review`, except in the exception cases of [Review inputs and attribution](.github/copilot-instructions.md#review-inputs-and-attribution). Follow the shared serialization and bounded recovery table; an accepted request is not completion.
 2. **Wait for both reviews (active polling).** Apply the shared independent per-service counters, five-observation body limit, attribution, and terminal-failure recovery rules. Immediately after requesting the reviews, begin an active poll loop — do **not** rely solely on webhook delivery, which may be delayed or never arrive. The poll loop **MUST** follow Polling protocol below.
-
 3. **Check review bodies and coverage.** Retrieve both submitted review bodies, suppressed/advisory findings, all-state inline threads, and attributable conversation results. Reconcile declared counts. Apply the shared five-observation missing-body bound; an unavailable summary is not zero findings. Report partial file coverage when known, for example, `Copilot reviewed 7 of 9 changed files; the remaining files need additional inspection.` Partial coverage alone does not require another request.
 4. **Check completion.** After a clean reviewer result, sweep the whole PR for unprocessed findings and apply [CI failure processing](#ci-failure-processing) on the current head. One zero-comment review does not complete the loop. Require both attributable clean reviews on the final unchanged input, complete earlier dispositions, successful required CI, and any required independent checks. An acknowledgment, failed service, unknown result, timeout, or exhausted retry remains incomplete. Review completion grants no new merge authority.
 5. **Process each finding.** Follow Handling Code Review Comments and the [shared decision-making process](.github/decision-making-process.md) for each real finding, including refutations and reused dispositions. Apply [Owner decisions and authorization requests](.github/copilot-instructions.md#owner-decisions-and-authorization-requests) to owner questions. Pause only the dependent action. Continue independent findings and CI repair. Resolve completed threads or state the manual action when tooling is absent. Clean up temporary processing reactions.
