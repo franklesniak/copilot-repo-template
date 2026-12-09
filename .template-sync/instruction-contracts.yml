@@ -503,10 +503,14 @@ instruction_contracts:
             Attribute the comment only through its own verified parent review, using
             `pull_request_review_id` or `pullRequestReview`. On REST, verify the linked review
             author as `copilot-pull-request-reviewer[bot]` with actor type `Bot`. On GraphQL,
-            verify the linked review''s native Copilot reviewer author with actor type `Bot` and
-            require the review''s `isCopilotCodeReview` field to be `true` when exposed. Use an
-            authenticated equivalent to resolve a missing parent link or missing or conflicting
-            required evidence for the same linked native review. Exclude a verified non-reviewer
+            verify the linked review''s native Copilot reviewer author with actor type `Bot`. When
+            either interface supplies a Copilot code-review provenance flag for the linked review,
+            require that flag to be the Boolean `true` before attributing the comment. The observed
+            field names are `is_copilot_code_review` on REST and `isCopilotCodeReview` on GraphQL. A
+            supplied false or malformed flag on an otherwise matching reviewer is conflicting
+            evidence. Use an authenticated equivalent to resolve a missing parent link or missing or
+            conflicting required evidence for the same linked native review. Exclude a verified
+            non-reviewer
             parent from Copilot attribution. If unresolved evidence could affect current-round
             detection or the required finding inventory, leave the comment unattributed and treat
             that source as indeterminate under the existing bounded recovery. A discovery alias,
