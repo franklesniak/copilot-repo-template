@@ -94,9 +94,9 @@ This preflight is gated to first-time adoption or missing first-adoption state. 
 
 ## Adoption Mode Opt-Ins
 
-`minimal-preservation` is the default for protected files and template-derived governance, community, process, workflow, and collaboration files. In this mode, keep upstream wording and structure; substitute placeholders, remove complete delimited sections owned by unadopted manifest modules, fix broken links, and record required local overrides in `.template-sync/marker.yml`.
+`minimal-preservation` is the default for protected files and template-derived governance, community, process, workflow, and collaboration files. In this mode, keep upstream wording and structure; substitute placeholders, remove complete delimited sections owned by unadopted manifest modules, fix broken links, and record the applicable local overrides when the marker remains after the change. For a stale section listed in the instruction catalog, follow the conditions in [Step 7 of the upstream template update procedure](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/TEMPLATE_UPDATE_PROCEDURE.md#step-7-review-each-candidate-file).
 
-Choose `tailored` only when the maintainer explicitly wants broader downstream rewriting for a specific file or file set. Legitimate opt-ins include:
+Choose `tailored` only when the maintainer explicitly approves an edit beyond `minimal-preservation`, such as one new local rule or a broader rewrite, for a specific file or file set. Legitimate opt-ins include:
 
 - Existing issue or PR templates with established fields, labels, or project-specific review checklists that must be merged with the template rather than preserved verbatim.
 - Community-health files such as `SECURITY.md`, `CODE_OF_CONDUCT.md`, or `CONTRIBUTING.md` when the downstream project has confirmed local policy text that goes beyond placeholder substitution.
@@ -104,9 +104,9 @@ Choose `tailored` only when the maintainer explicitly wants broader downstream r
 - Root README or onboarding guides that become downstream-owned product documentation after initial adoption.
 - Protected instruction files only after the maintainer separately grants explicit path-scoped protected-file authorization.
 
-The tradeoff is sync drift: `tailored` files are easier to make project-specific, but future upstream template changes require more manual review and may need path-specific `local_overrides`. Selecting `tailored` MUST NOT weaken security, validation, or pre-commit expectations, and it does not bypass protected-file authorization.
+The tradeoff is sync drift: `tailored` files are easier to make project-specific, but future upstream template changes require more manual review. When the marker remains, record local policies of non-protected template-managed files under `local_overrides`. Selecting `tailored` MUST NOT weaken security, validation, or pre-commit expectations, and it does not bypass protected-file authorization.
 
-Record the choice in `_TODO-repo-init.md`, `.template-sync/marker.yml` local overrides, or another committed adoption note before editing. If no explicit opt-in is recorded, agents should apply `minimal-preservation` without repeatedly prompting.
+Record the choice before editing in `_TODO-repo-init.md`, an applicable marker override, or another committed adoption note. When the marker remains after adoption, also make the applicable same-change marker record updates. Use the local Template Sync Marker Records subsection when available, or the [upstream subsection](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/copilot-instructions.md#template-sync-marker-records). If the marker after the change has a `last_reviewed_template_commit` that contains the subsection, replace `HEAD` in the link with that commit. If no explicit opt-in is recorded, agents should apply `minimal-preservation` without repeatedly prompting.
 
 ---
 
@@ -2679,13 +2679,13 @@ The main `.github/copilot-instructions.md` file provides repository-wide instruc
 
 ### Protected Instruction-File Cleanup
 
-The template protects `.github/copilot-instructions.md`, `.github/instructions/**`, `.cursor/rules/**`, and root agent files such as `.hermes.md`, `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md`. During stack selection:
+The template protects `.github/copilot-instructions.md`, `.github/decision-making-process.md`, `.github/decision-making-stakeholders.md`, `.github/instructions/**`, `.cursor/rules/**`, and root agent files such as `.hermes.md`, `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md`. During stack selection:
 
 1. Complete non-protected cleanup first, such as unused workflows, examples, templates, and lint configuration.
-2. Record the adoption mode for the protected files that remain. Use `minimal-preservation` by default; choose `tailored` only when the maintainer explicitly approves broader rewriting for named files.
+2. Record the adoption mode for the protected files that remain. Use `minimal-preservation` by default; choose `tailored` only when the maintainer explicitly approves an edit beyond `minimal-preservation`, such as one new local rule or a broader rewrite, for named files.
 3. Record the protected-file changes needed to remove references to deleted tools or stacks.
 4. Get explicit maintainer authorization for those protected-file edits. `minimal-preservation` limits the scope of an authorized edit but does not authorize protected-file changes by itself.
-5. Update `.github/copilot-instructions.md`, remaining root agent files, and relevant `.github/instructions/*.instructions.md` files.
+5. Update `.github/copilot-instructions.md`, remaining root agent files, and relevant `.github/instructions/*.instructions.md` files. When `.template-sync/marker.yml` will exist after the change, make the applicable marker record updates in the same change as the cleanup and any protected edits or removals. Use the local Template Sync Marker Records subsection when available, or the [upstream subsection](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/copilot-instructions.md#template-sync-marker-records). If the marker after the change has a `last_reviewed_template_commit` that contains the subsection, replace `HEAD` in the link with that commit. Apply this rule to the named edits and removals in the stack and agent setup steps as well.
 6. Bump `Last Updated` and `Version` metadata where those fields exist.
 7. Avoid temporary migration wording in governance docs that downstream maintainers will keep.
 
@@ -3218,18 +3218,14 @@ When this mode is enabled, record the warning debt in `_TODO-repo-init.md` durin
 
 ### Customizing Pester Test Paths
 
-By default, Pester tests are run from the `tests/` directory. To use a different directory, modify the `$config.Run.Path` setting in the "Run Pester tests" step:
-
-```powershell
-$config.Run.Path = "your_tests_directory/"  # Change from default "tests/"
-```
+The `test` job discovers and runs Pester tests under `tests/` by default. To use a different directory, set `PESTER_TEST_ROOT` in the `test` job's `env` block to the repository-relative directory containing your tests.
 
 ### Customizing Test Output Format
 
 The default test output format is `NUnitXml`. To use a different format:
 
 ```powershell
-$config.TestResult.OutputFormat = "JUnitXml"  # Default is "NUnitXml"
+$objConfig.TestResult.OutputFormat = "JUnitXml"  # Default is "NUnitXml"
 ```
 
 Available formats include `NUnitXml`, `JUnitXml`, and `NUnit2.5`.
