@@ -254,6 +254,12 @@ template_manifest:
         Remove each
         delimited reference-only block when its module is excluded while
         preserving required shared protocol text.
+    - pattern: '.github/decision-making-process.md'
+      requires_all:
+        - agent-instructions
+    - pattern: '.github/decision-making-stakeholders.md'
+      requires_all:
+        - agent-instructions
     - pattern: '.github/instructions/docs.instructions.md'
       requires_all:
         - markdown

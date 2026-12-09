@@ -59,6 +59,10 @@ Before comparing a destination with a catalog path, the checker decodes Markdown
 
 ## Local exceptions and migration
 
+Retained instructions use the [shared decision process](../.github/decision-making-process.md) and [configured stakeholder needs](../.github/decision-making-stakeholders.md). Both enforcement modes check the roster's required headings and live tables. The table rule covers the Stakeholders section and its lower-level groups. Each live table needs data and exact `ID`, `Stakeholder`, and `What they need` headers. Required cells need values and IDs must be unique across groups. Adopters can add local groups, rows, and columns.
+
+An explicit roster `SKIP` selects the existing valid file. The materializer checks this selection before writing in marker, standalone, and policy-only adoption. When enforcement is selected, the effective catalog for that mode must retain the roster checks. Review the actual selection when carrying forward a local catalog. Policy-only operation keeps the decision and reading rules without an installed enforcement profile or checker.
+
 Each standalone exception names one exact `path`, one exact reported `anchor`, the file's `content_sha256`, a `reason`, and an `authorization_basis` declaration. The content digest is SHA-256 over strict UTF-8 text with CRLF/CR normalized to LF. `file:absent` uses the literal digest `absent`. Paths cannot name directories or traversal. An unrelated content edit invalidates the declaration; one exception cannot excuse another file or anchor. Active Claude imports and tracked local memory remain failures and cannot be excepted.
 
 Every applied exception is reported. A schema-valid declaration is auditable local data, **not independent proof of owner authorization**. Owner approval remains an external repository process. Candidate-owned static checks cannot establish human permission, arbitrary natural-language compliance, future agent behavior, or resistance to an attacker editing the checker and its catalog together.

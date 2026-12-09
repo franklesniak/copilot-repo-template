@@ -1,7 +1,7 @@
 <!-- markdownlint-disable MD013 -->
 # Agent Instructions for Gemini Code Assist
 
-**Version:** 1.4.20261208.0
+**Version:** 1.4.20261208.1
 
 ## Metadata
 
@@ -23,7 +23,7 @@ This file intentionally keeps only a minimal inline summary of the highest-prior
 
 **Thin entry point classification:** A thin entry point keeps shared repository rules brief; it does not mean platform-specific or required protocol sections may be discarded. Sections explicitly labeled as platform protocol or required protocol must be preserved unless the repository owner explicitly waives that protocol for the retained agent platform.
 
-Apply [Owner decisions and authorization requests](.github/copilot-instructions.md#owner-decisions-and-authorization-requests) before referring a choice or requesting permission. Reuse verified authority and keep each pending answer tied to its dependent work.
+Use the [shared decision-making process](.github/decision-making-process.md) and [configured stakeholder needs](.github/decision-making-stakeholders.md) under [Shared Review Governance](.github/copilot-instructions.md#shared-review-governance). Apply [Owner decisions and authorization requests](.github/copilot-instructions.md#owner-decisions-and-authorization-requests) before referring a choice or requesting permission. Reuse verified authority and keep each pending answer tied to its dependent work.
 
 ## Protected Instruction Files
 
@@ -31,7 +31,7 @@ Instruction files, style guides, the instruction-contract catalogs and profile (
 
 In this repository, protected governance files include the following paths.
 
-- `.github/copilot-instructions.md`, files under `.github/instructions/`, files under `.cursor/rules/`, and root agent instruction files (`.hermes.md`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`).
+- `.github/copilot-instructions.md`, `.github/decision-making-process.md`, `.github/decision-making-stakeholders.md`, files under `.github/instructions/`, files under `.cursor/rules/`, and root agent instruction files (`.hermes.md`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`).
   <!-- template-sync: begin template-sync-support-reference-only -->
 - The template-sync instruction catalog (`.template-sync/instruction-contracts.yml`).
   <!-- template-sync: end template-sync-support-reference-only -->
