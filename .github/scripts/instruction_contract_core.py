@@ -1591,7 +1591,11 @@ def os_error_diagnostic(error: OSError) -> str:
 
 
 def run_bounded_git(
-    repo_root: Path, arguments: list[str], *, allowed_returncodes: tuple[int, ...] = (0,)
+    repo_root: Path,
+    arguments: list[str],
+    *,
+    allowed_returncodes: tuple[int, ...] = (0,),
+    include_stderr_diagnostic: bool = True,
 ) -> bytes:
     """Run one shell-free Git query with bounded captured output."""
     try:
@@ -1681,15 +1685,16 @@ def run_bounded_git(
             "Git inventory output exceeded the one-mebibyte per-stream limit."
         )
     if process.returncode not in allowed_returncodes:
-        try:
-            detail = bytes(stderr).decode("utf-8", errors="strict").strip()
-        except UnicodeDecodeError as error:
-            raise InstructionContractValidationError(
-                "Git inventory failed and emitted non-UTF-8 diagnostics."
-            ) from error
-        if detail:
-            detail = detail.splitlines()[-1][:500]
-            raise InstructionContractValidationError(f"Git inventory failed: {detail}")
+        if include_stderr_diagnostic:
+            try:
+                detail = bytes(stderr).decode("utf-8", errors="strict").strip()
+            except UnicodeDecodeError as error:
+                raise InstructionContractValidationError(
+                    "Git inventory failed and emitted non-UTF-8 diagnostics."
+                ) from error
+            if detail:
+                detail = detail.splitlines()[-1][:500]
+                raise InstructionContractValidationError(f"Git inventory failed: {detail}")
         raise InstructionContractValidationError(
             f"Git inventory failed with exit code {process.returncode}."
         )
@@ -1708,21 +1713,29 @@ def decode_git_output(output: bytes, purpose: str) -> str:
 
 def git_inventory_safe_prefix(repo_root: Path) -> list[str]:
     """Prevent repository-configured fsmonitor callbacks before reading the index."""
-    version_text = decode_git_output(run_bounded_git(repo_root, ["--version"]), "version")
-    match = re.match(r"^git version ([0-9]+)\.([0-9]+)", version_text.strip())
-    if match is not None and tuple(map(int, match.groups())) >= (2, 36):
-        return ["-c", "core.fsmonitor=false"]
-    # Git <=2.35.1 treats even 'false' as a hook pathname, not a Boolean.
-    # NUL termination distinguishes a configured empty value from an absent key.
-    configured = run_bounded_git(
-        repo_root, ["config", "-z", "--get-all", "core.fsmonitor"], allowed_returncodes=(0, 1)
+    version_output = run_bounded_git(repo_root, ["--version"]).strip()
+    match = re.match(rb"^git version ([0-9]{1,9})\.([0-9]{1,9})(?:[.\s]|$)", version_output)
+    modern = match is not None and tuple(map(int, match.groups())) >= (2, 36)
+    # Older Git needs an explicitly empty override instead of a Boolean.
+    value = "false" if modern else ""
+    prefix = ["-c", f"core.fsmonitor={value}"]
+    preflight_error = (
+        "Git inventory could not verify the command-scoped core.fsmonitor override. "
+        "Check the Git executable and repository configuration, or use a current Git release."
     )
-    if configured:
-        raise InstructionContractValidationError(
-            "Safe Git inventory requires Git detected as >=2.36 or an unconfigured "
-            "core.fsmonitor setting for the validation root."
+    try:
+        configured = run_bounded_git(
+            repo_root,
+            [*prefix, "config", "-z", "--get", "core.fsmonitor"],
+            include_stderr_diagnostic=False,
         )
-    return []
+    except InstructionContractValidationError as error:
+        raise InstructionContractValidationError(f"{preflight_error} {error}") from error
+
+    # Preserve the distinction between a present empty value and no value.
+    if configured != value.encode("ascii") + b"\0":
+        raise InstructionContractValidationError(preflight_error)
+    return prefix
 
 
 def tracked_claude_local_memory(
