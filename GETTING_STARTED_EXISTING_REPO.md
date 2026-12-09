@@ -283,7 +283,7 @@ python .template-sync/scripts/materialize_downstream_adoption.py \
   --license-source-path LICENSE.txt
 ```
 
-This preservation path copies the existing source text byte-for-byte to root `LICENSE`, suppresses the template `LICENSE`, records a `template_sync.local_overrides` `SKIP` decision for `LICENSE` when template-sync support is retained, and leaves the source file in place as a residual manual-cleanup path for the operator to review and remove later. Do not use these flags when the downstream repository already has root `LICENSE`; same-path preservation stays on the ordinary `template_sync.local_overrides` `SKIP` path.
+This preservation path copies the existing source text byte for byte to root `LICENSE`, suppresses the template `LICENSE`, and records a `template_sync.local_overrides` `SKIP` decision for `LICENSE` when template-sync support is retained. It leaves the source in place and reports it for [separate manual review](OPTIONAL_CONFIGURATIONS.md#review-a-preserved-alternate-license-before-removal). If the downstream repository already has root `LICENSE`, use the ordinary same-path `template_sync.local_overrides` `SKIP` decision. Do not use the alternate-path flags in that case.
 
 Use the existing review-artifact commands around materialization instead of broad manual source reads: `python .template-sync/scripts/generate_sync_candidates.py --ledger`, `python .template-sync/scripts/generate_sync_candidates.py --ledger-only`, and `python .template-sync/scripts/generate_sync_candidates.py --summary`.
 
@@ -1119,10 +1119,10 @@ The template includes an MIT License file with the template author's name as the
 
 **Steps:**
 
-1. **If you want to use the MIT License:**
-   - Copy `LICENSE` from the template to your repository root
-   - Replace `Frank Lesniak` with your name or organization name (the copyright holder)
-   - Optionally update the copyright year to the current year or your project's start year
+1. **If the owner chooses the template's MIT terms for a repository without an existing license:**
+   - Copy the template's `LICENSE` to the repository root when the owner authorizes its adoption.
+   - Replace `Frank Lesniak` with the verified and authorized copyright holder.
+   - Apply any authorized copyright year change.
 
 2. **If you already have a LICENSE file:**
    - Keep your existing license text unless the repository owner explicitly requests a license-text edit
@@ -1132,10 +1132,11 @@ The template includes an MIT License file with the template author's name as the
    - Confirm with the repository owner that this is the license text to preserve
    - Run the first-adoption materializer with `--preserve-existing-license --license-source-path LICENSE.txt` or the owner-approved source path
    - Review the generated root `LICENSE` and the residual source path reported by the materializer
-   - Remove the original source file only after manual owner review; the materializer does not delete it
+   - Apply the [three separate removal checks](OPTIONAL_CONFIGURATIONS.md#review-a-preserved-alternate-license-before-removal) before any optional manual removal
 
 4. **If you want a different license type:**
-   - See the [License Customization](OPTIONAL_CONFIGURATIONS.md#license-customization) section in `OPTIONAL_CONFIGURATIONS.md` for guidance on Apache 2.0, proprietary licenses, and updating all license references across your project
+   - See [License Customization](OPTIONAL_CONFIGURATIONS.md#license-customization) for the existing software-license workflow
+   - For owner-supplied content terms, complete the [content license and attribution review](OPTIONAL_CONFIGURATIONS.md#review-content-license-and-attribution-changes) before changing affected text, attribution, or metadata
 
 ### Code of Conduct
 
