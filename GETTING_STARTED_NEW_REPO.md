@@ -631,7 +631,7 @@ This preflight is for first-time template adoption only. Do not recreate it or r
 
 Use repository files and Git metadata for discoverable facts, such as the repository name, default branch, current placeholder values, and existing files. Use the checklist for manual GitHub settings and maintainer policy decisions that cannot be inferred safely from files, such as private vulnerability reporting, Discussions, branch protection, label availability, conduct reporting, security reporting, CODEOWNERS identity, GHES host override, and any explicit opt-in to broader rewriting of template-derived files. The checklist also tracks protected-file adoption decisions, unresolved settings with deferral states, and resolution evidence.
 
-The default adoption mode for protected files and template-derived governance, community, process, workflow, and collaboration files is `minimal-preservation`: keep upstream wording and structure, substitute placeholders, trim sections owned by unadopted manifest modules, fix broken links, and record required local overrides in `.template-sync/marker.yml` when template sync support is retained. Select `tailored` only when the maintainer explicitly wants broader downstream rewriting for a specific file or file set. Record that choice before editing so agents do not repeatedly prompt when the default applies.
+The default adoption mode for protected files and template-derived governance, community, process, workflow, and collaboration files is `minimal-preservation`: keep upstream wording and structure, substitute placeholders, trim sections owned by unadopted manifest modules, fix broken links, and record required local overrides in `.template-sync/marker.yml` when template sync support is retained. Select `tailored` only when the maintainer explicitly approves an edit beyond `minimal-preservation`, such as one new local rule or a broader rewrite, for a specific file or file set. Record that choice before editing so agents do not repeatedly prompt when the default applies.
 
 When the `.template-sync` helpers are still present, run the bootstrap command before pruning or finalizing policy-dependent files:
 
@@ -2163,10 +2163,10 @@ The `.github/copilot-instructions.md` file contains repository-wide coding stand
 The template protects `.github/copilot-instructions.md`, `.github/decision-making-process.md`, `.github/decision-making-stakeholders.md`, files under `.github/instructions/`, `.cursor/rules/`, and root agent files such as `.hermes.md`, `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md`. Stack selection usually requires legitimate updates to those files, but make those updates deliberately:
 
 1. Perform non-protected cleanup first, such as deleting unused workflows, templates, source files, and lint configuration.
-2. Record the adoption mode for the protected files that remain. Use `minimal-preservation` by default; choose `tailored` only when the maintainer explicitly approves broader rewriting for named files.
+2. Record the adoption mode for the protected files that remain. Use `minimal-preservation` by default; choose `tailored` only when the maintainer explicitly approves an edit beyond `minimal-preservation`, such as one new local rule or a broader rewrite, for named files.
 3. Record the protected-file edits that remain, including removed tool references, changed validation commands, and language-table updates.
 4. Obtain explicit maintainer authorization for the protected-file cleanup. `minimal-preservation` limits the scope of an authorized edit but does not authorize protected-file changes by itself.
-5. Update `.github/copilot-instructions.md`, any remaining root agent files, and relevant `.github/instructions/*.instructions.md` files so they no longer reference deleted tools or stacks.
+5. Update `.github/copilot-instructions.md`, any remaining root agent files, and relevant `.github/instructions/*.instructions.md` files so they no longer reference deleted tools or stacks. When `.template-sync/marker.yml` will exist after the change, make the applicable marker record updates in the same change as the cleanup and any protected edits or removals. Use the local Template Sync Marker Records subsection when available, or the [upstream subsection](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/copilot-instructions.md#template-sync-marker-records). If the marker after the change has a `last_reviewed_template_commit` that contains the subsection, replace `HEAD` in the link with that commit. Apply this rule to the named edits and removals in the stack and agent setup steps as well.
 6. Bump `Last Updated` and `Version` metadata in protected files that carry those fields.
 7. Use durable adoption language. Avoid temporary implementation notes such as "for this migration" in governance docs that downstream maintainers will keep.
 
@@ -2177,7 +2177,7 @@ in Same-Sync Protected Edits in `TEMPLATE_UPDATE_PROCEDURE.md` for subsequent sy
 
 ### Customizing the Source of Truth Section
 
-Edit `.github/copilot-instructions.md` and update the "Source of Truth" section to point to your project's specification or design documents:
+After obtaining explicit authorization, edit `.github/copilot-instructions.md` to point the "Source of Truth" section to your project's specification or design documents. Follow the marker record rule in [Protected-File Adoption Step](#protected-file-adoption-step) for this edit.
 
 ```markdown
 ## Source of Truth
