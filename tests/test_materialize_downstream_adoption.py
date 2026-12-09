@@ -7067,6 +7067,7 @@ def test_materialized_aggregate_hooks_match_markdown_toolchain(
     [
         ("agent-instructions", "yaml"),
         ("baseline", "agent-instructions", "yaml"),
+        ("baseline", "agent-instructions", "markdown", "yaml"),
         ("agent-instructions",),
     ],
 )
@@ -7076,20 +7077,36 @@ def test_materialized_yaml_policy_does_not_depend_on_baseline_or_markdown(
     """Portable encoding and live URL rules survive actual optional-module pruning."""
     target = materialize_module_fixture(tmp_path, modules, authorize_protected_files=True)
     guide = target / ".github/instructions/yaml.instructions.md"
+    docs_guide = target / ".github/instructions/docs.instructions.md"
     assert guide.is_file() == ("yaml" in modules)
+    assert docs_guide.is_file() == ("markdown" in modules)
     if not guide.is_file():
         return
     text = read_file(guide)
     assert "YAML files **MUST** use UTF-8 without a byte-order mark (BOM)." in text
-    assert "URLs **MUST** use literal `OWNER/REPO`" in text
-    assert "notation **MAY** appear in explicitly labeled schematic prose" in text
+    issue_forms_summary = next(line for line in text.splitlines() if "**[IssueForms]**" in line)
+    assert "schematic post-substitution file URL" in issue_forms_summary
+    assert "follow the documented repository-local convention" in issue_forms_summary
+    assert "use the real host, owner, and repository" in issue_forms_summary
+    assert "OWNER/REPO" not in issue_forms_summary
+    issue_forms_section = text.split("## Issue-form Markdown Links", 1)[1]
+    general_rules, template_profile = issue_forms_section.split(
+        "\n### Live template URL placeholders\n", 1
+    )
+    assert "document a repository-local placeholder convention and use it consistently" in (
+        general_rules
+    )
+    assert general_rules.rstrip().endswith(
+        "applies to repositories that retain this template's documented `OWNER/REPO` convention."
+    )
+    assert "URLs **MUST** use literal `OWNER/REPO`" in template_profile
+    assert "notation **MAY** appear in explicitly labeled schematic prose" in template_profile
     assert "Line-ending, BOM" not in text
     assert (
         "gitattributes.instructions.md" in text
         if "baseline" in modules
         else "gitattributes.instructions.md" not in text
     )
-    assert not (target / ".github/instructions/docs.instructions.md").exists()
 
 
 @pytest.mark.upstream_template_only
