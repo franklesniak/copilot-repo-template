@@ -120,7 +120,7 @@ For repository structure and convention alignment:
 
 For protected files and template-derived governance/collaboration files:
 
-- Treat protected instruction files as requiring explicit path-scoped owner authorization before create/edit/delete/rename/removal. This includes `.github/copilot-instructions.md`, `.github/instructions/*.instructions.md`, `.cursor/rules/*.mdc`, `.hermes.md`, `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md`.
+- Treat protected instruction files as requiring explicit path-scoped owner authorization before create/edit/delete/rename/removal. This includes `.github/copilot-instructions.md`, `.github/decision-making-process.md`, `.github/decision-making-stakeholders.md`, `.github/instructions/*.instructions.md`, `.cursor/rules/*.mdc`, `.hermes.md`, `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md`.
 - Treat the protected-file list above as examples plus the current template procedure/manifest’s authoritative protected set. If the current upstream template defines additional protected instruction, governance, or collaboration files, include them.
 - Do not treat general permission to adopt the template as permission to rewrite protected files.
 - Do not treat `minimal-preservation` as protected-file edit authorization.
