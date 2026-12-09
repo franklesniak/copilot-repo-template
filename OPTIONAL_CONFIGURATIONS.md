@@ -2679,7 +2679,7 @@ The main `.github/copilot-instructions.md` file provides repository-wide instruc
 
 ### Protected Instruction-File Cleanup
 
-The template protects `.github/copilot-instructions.md`, `.github/instructions/**`, `.cursor/rules/**`, and root agent files such as `.hermes.md`, `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md`. During stack selection:
+The template protects `.github/copilot-instructions.md`, `.github/decision-making-process.md`, `.github/decision-making-stakeholders.md`, `.github/instructions/**`, `.cursor/rules/**`, and root agent files such as `.hermes.md`, `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md`. During stack selection:
 
 1. Complete non-protected cleanup first, such as unused workflows, examples, templates, and lint configuration.
 2. Record the adoption mode for the protected files that remain. Use `minimal-preservation` by default; choose `tailored` only when the maintainer explicitly approves broader rewriting for named files.
@@ -3218,18 +3218,14 @@ When this mode is enabled, record the warning debt in `_TODO-repo-init.md` durin
 
 ### Customizing Pester Test Paths
 
-By default, Pester tests are run from the `tests/` directory. To use a different directory, modify the `$config.Run.Path` setting in the "Run Pester tests" step:
-
-```powershell
-$config.Run.Path = "your_tests_directory/"  # Change from default "tests/"
-```
+The `test` job discovers and runs Pester tests under `tests/` by default. To use a different directory, set `PESTER_TEST_ROOT` in the `test` job's `env` block to the repository-relative directory containing your tests.
 
 ### Customizing Test Output Format
 
 The default test output format is `NUnitXml`. To use a different format:
 
 ```powershell
-$config.TestResult.OutputFormat = "JUnitXml"  # Default is "NUnitXml"
+$objConfig.TestResult.OutputFormat = "JUnitXml"  # Default is "NUnitXml"
 ```
 
 Available formats include `NUnitXml`, `JUnitXml`, and `NUnit2.5`.

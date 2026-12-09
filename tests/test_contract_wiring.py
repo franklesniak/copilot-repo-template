@@ -42,6 +42,7 @@ REQUIRED_SECTIONS = {
     "### Continuity and recovery",
     "## Shared Review Governance",
     "### Finding inventory and decisions",
+    "### Owner decisions and authorization requests",
     "### Selected-action writing rule",
     "### Safe PR-head placement",
     "### Protected authority and deferral",
