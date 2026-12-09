@@ -166,7 +166,17 @@ jobs:
 
     strategy:
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # PRs and main retain macOS coverage. Other repositories keep the full matrix.
+        # The push payload names the original ref even when a deletion uses main.
+        os: >-
+          ${{ fromJSON(
+          github.repository_id == '1132324336'
+          && github.event_name == 'push'
+          && startsWith(github.event.ref, 'refs/heads/')
+          && github.event.ref != 'refs/heads/main'
+          && '["ubuntu-latest","windows-latest"]'
+          || '["ubuntu-latest","windows-latest","macos-latest"]'
+          ) }}
         # Python Version Policy:
         # Test actively supported bugfix versions (not security-fix-only).
         # As of November 2026, Python 3.14 and 3.15 qualify.

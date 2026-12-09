@@ -283,7 +283,7 @@ python .template-sync/scripts/materialize_downstream_adoption.py \
   --license-source-path LICENSE.txt
 ```
 
-This preservation path copies the existing source text byte-for-byte to root `LICENSE`, suppresses the template `LICENSE`, records a `template_sync.local_overrides` `SKIP` decision for `LICENSE` when template-sync support is retained, and leaves the source file in place as a residual manual-cleanup path for the operator to review and remove later. Do not use these flags when the downstream repository already has root `LICENSE`; same-path preservation stays on the ordinary `template_sync.local_overrides` `SKIP` path.
+This preservation path copies the existing source text byte for byte to root `LICENSE`, suppresses the template `LICENSE`, and records a `template_sync.local_overrides` `SKIP` decision for `LICENSE` when template-sync support is retained. It leaves the source in place and reports it for [separate manual review](OPTIONAL_CONFIGURATIONS.md#review-a-preserved-alternate-license-before-removal). If the downstream repository already has root `LICENSE`, use the ordinary same-path `template_sync.local_overrides` `SKIP` decision. Do not use the alternate-path flags in that case.
 
 Use the existing review-artifact commands around materialization instead of broad manual source reads: `python .template-sync/scripts/generate_sync_candidates.py --ledger`, `python .template-sync/scripts/generate_sync_candidates.py --ledger-only`, and `python .template-sync/scripts/generate_sync_candidates.py --summary`.
 
@@ -291,7 +291,7 @@ Use the concrete `_TODO-repo-init.md` example in [GETTING_STARTED_NEW_REPO.md](G
 
 When governance, security, community, CODEOWNERS, issue-template, PR-template, or other template-derived file content depends on unknown owner policy, ask the owner a concrete question before finalizing that file. The checklist records the answer or deferral state; it does not replace asking, and generated or adopted files MUST NOT ship unresolved placeholders or misleading policy defaults.
 
-The default adoption mode for protected files and template-derived governance, community, process, workflow, and collaboration files is `minimal-preservation`: keep upstream wording and structure, substitute placeholders, trim sections owned by unadopted manifest modules, fix broken links, and record required local overrides in `.template-sync/marker.yml` when template sync support is retained. Select `tailored` only when the maintainer explicitly wants broader downstream rewriting for a specific file or file set. For protected files, record that choice in `template_sync.protected_file_decisions` with the required authorization fields before editing. For non-protected files, record that choice in `_TODO-repo-init.md`, `.template-sync/marker.yml` local overrides, or another committed adoption note before editing.
+The default adoption mode for protected files and template-derived governance, community, process, workflow, and collaboration files is `minimal-preservation`: keep upstream wording and structure, substitute placeholders, trim sections owned by unadopted manifest modules, fix broken links, and record required local overrides in `.template-sync/marker.yml` when template sync support is retained. Select `tailored` only when the maintainer explicitly approves an edit beyond `minimal-preservation`, such as one new local rule or a broader rewrite, for a specific file or file set. For protected files, record that choice in `template_sync.protected_file_decisions` with the required authorization fields before editing. For non-protected files, record that choice before editing in `_TODO-repo-init.md`, an applicable marker override, or another committed adoption note. When the marker remains after adoption, also make the applicable same-change marker record updates. Use the local Template Sync Marker Records subsection when available, or the [upstream subsection](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/copilot-instructions.md#template-sync-marker-records). If the marker after the change has a `last_reviewed_template_commit` that contains the subsection, replace `HEAD` in the link with that commit.
 
 Separate the checklist into:
 
@@ -374,6 +374,7 @@ These settings may be completed through the GitHub UI even when `gh` is unavaila
 ## Protected-File Adoption Decisions
 
 - [ ] Protected instruction files identified before editing: `.github/copilot-instructions.md`, `.github/instructions/*.instructions.md`, `.cursor/rules/*.mdc`, `.hermes.md`, `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md`.
+- [ ] When `agent-instructions` is retained, `.github/decision-making-process.md` and `.github/decision-making-stakeholders.md` identified as separate protected paths before editing.
 - [ ] Protected-file edits authorized by maintainer: `[none, path-scoped authorization, or deferred]`
 - [ ] Protected-file removals authorized by maintainer: `[none, path-scoped authorization, or deferred]`
 - [ ] Protected-file authorization bundle selected: `[full selected-agent bundle, Copilot + Codex only, Copilot + Claude Code only, defer all protected files, or path-by-path tailored selection]`
@@ -459,7 +460,7 @@ Use this catalog with the [Stack Selection Cleanup Checklist](#stack-selection-c
 | Test roots expected by CI | `tests/`, `tests/PowerShell/`, Terraform test paths, schema example fixtures, or other roots referenced by retained workflows, package metadata, or pre-commit hooks. | Required when retained validation invokes those paths. Deferred when test reorganization is cleanup and every retained command already points at the downstream path. |
 | Template sync marker and schema support | `.template-sync/marker.yml`, `.template-sync/manifest.yml`, instruction contracts, schemas, and validation scripts retained by `template-sync-support`. | Required when future template sync support is retained. Not required when the downstream repository deliberately excludes the module and records that choice. |
 | Workflow and config locations | `.github/workflows/**`, `.pre-commit-config.yaml`, `.yamllint.yml`, `.markdownlint.jsonc`, `package.json` scripts, schema files, and other locations consumed by retained validators. | Required when the tool or platform only reads the conventional path, or when the retained workflow references that path. Recommended when a tool supports an explicit alternate path and the alternate path is already documented. |
-| Instruction-contract files | `.github/copilot-instructions.md`, `.github/instructions/*.instructions.md`, root agent files, and `.cursor/rules/**` retained by the `agent-instructions` module. | Required when retained instruction-contract validation expects the file and no authorized removal or waiver exists. Protected-file authorization is still required before changing protected instruction files. |
+| Instruction-contract files | `.github/copilot-instructions.md`, `.github/decision-making-process.md`, `.github/decision-making-stakeholders.md`, `.github/instructions/*.instructions.md`, root agent files, and `.cursor/rules/**` retained by the `agent-instructions` module. | Required when retained instruction-contract validation expects the file and no authorized removal or waiver exists. Protected-file authorization is still required before changing protected instruction files. |
 | Documentation command references | README, contributing docs, runbooks, issue templates, PR templates, and onboarding docs that name adopted commands or paths. | Required whenever adopted structure changes a user-facing command, workflow name, path, prerequisite, or validation step. |
 
 For any move or rename, record which reason applies:
@@ -746,7 +747,7 @@ Template adoption is complete. Baseline validation is in place, so this issue co
 
 ### Stack Selection Cleanup Checklist
 
-Use this checklist when adopting only part of the template's language/tooling stack. Remove files as a set so CI, pre-commit hooks, Dependabot, and agent instructions do not keep pointing at deleted tools.
+Use this checklist when adopting only part of the template's language/tooling stack. Remove files as a set so CI, pre-commit hooks, Dependabot, and agent instructions do not keep pointing at deleted tools. For any named cleanup that affects a protected file or a local policy, follow the [Protected-File Adoption Step](#protected-file-adoption-step) for authorization and applicable same-change record updates.
 
 #### Python Project/Source Stack
 
@@ -1118,10 +1119,10 @@ The template includes an MIT License file with the template author's name as the
 
 **Steps:**
 
-1. **If you want to use the MIT License:**
-   - Copy `LICENSE` from the template to your repository root
-   - Replace `Frank Lesniak` with your name or organization name (the copyright holder)
-   - Optionally update the copyright year to the current year or your project's start year
+1. **If the owner chooses the template's MIT terms for a repository without an existing license:**
+   - Copy the template's `LICENSE` to the repository root when the owner authorizes its adoption.
+   - Replace `Frank Lesniak` with the verified and authorized copyright holder.
+   - Apply any authorized copyright year change.
 
 2. **If you already have a LICENSE file:**
    - Keep your existing license text unless the repository owner explicitly requests a license-text edit
@@ -1131,10 +1132,11 @@ The template includes an MIT License file with the template author's name as the
    - Confirm with the repository owner that this is the license text to preserve
    - Run the first-adoption materializer with `--preserve-existing-license --license-source-path LICENSE.txt` or the owner-approved source path
    - Review the generated root `LICENSE` and the residual source path reported by the materializer
-   - Remove the original source file only after manual owner review; the materializer does not delete it
+   - Apply the [three separate removal checks](OPTIONAL_CONFIGURATIONS.md#review-a-preserved-alternate-license-before-removal) before any optional manual removal
 
 4. **If you want a different license type:**
-   - See the [License Customization](OPTIONAL_CONFIGURATIONS.md#license-customization) section in `OPTIONAL_CONFIGURATIONS.md` for guidance on Apache 2.0, proprietary licenses, and updating all license references across your project
+   - See [License Customization](OPTIONAL_CONFIGURATIONS.md#license-customization) for the existing software-license workflow
+   - For owner-supplied content terms, complete the [content license and attribution review](OPTIONAL_CONFIGURATIONS.md#review-content-license-and-attribution-changes) before changing affected text, attribution, or metadata
 
 ### Code of Conduct
 
@@ -1352,21 +1354,21 @@ GitHub Copilot Instructions guide AI-assisted development by providing project-s
 
 ### Protected-File Adoption Step
 
-The template treats `.github/copilot-instructions.md`, `.github/instructions/**`, `.cursor/rules/**`, root agent instruction files such as `.hermes.md`, `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md`, and the retained `.template-sync/instruction-contracts.yml` catalog as protected governance files. When adopting into an existing repository:
+The template treats `.github/copilot-instructions.md`, `.github/decision-making-process.md`, `.github/decision-making-stakeholders.md`, `.github/instructions/**`, `.cursor/rules/**`, root agent instruction files such as `.hermes.md`, `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md`, and the retained `.template-sync/instruction-contracts.yml` catalog as protected governance files. When adopting into an existing repository:
 
 1. Perform non-protected cleanup first, including unused workflows, source examples, tests, templates, and lint configuration.
-2. Record the adoption mode for the protected files that remain. Use `minimal-preservation` by default; choose `tailored` only when the maintainer explicitly approves broader rewriting for named files.
+2. Record the adoption mode for the protected files that remain. Use `minimal-preservation` by default; choose `tailored` only when the maintainer explicitly approves an edit beyond `minimal-preservation`, such as one new local rule or a broader rewrite, for named files.
 3. Record the protected-file changes still needed after stack selection.
 4. Obtain explicit maintainer authorization for those protected-file edits or removals. `minimal-preservation` limits the scope of an authorized edit but does not authorize protected-file changes by itself.
-5. Before editing or removing a protected file, add a matching `template_sync.protected_file_decisions` marker record. `TAKE` and `MERGE` records need `adoption_mode`, `authorization_basis`, and `authorized_scope`; `tailored` records also need `tailored_authorization_basis`; `REMOVE-LOCAL` records need explicit removal authorization, `authorized_scope`, and a substantive `reason`.
-6. For `REMOVE-LOCAL`, make `authorization_basis` name the removed file and mention removal, deletion, or equivalent wording. Reviewers should verify that wording before approving; maintainers who want an automated brittle check can run `python .template-sync/scripts/validate_marker.py --require-marker --strict-remove-local-phrasing`.
-7. If a retained protected instruction file intentionally omits a required anchor from `.template-sync/instruction-contracts.yml`, record a matching `template_sync.instruction_contract_waivers` entry with `path`, `anchor`, `reason`, and `authorization_basis`. A waiver is visible validation state, not protected-file edit or removal authorization.
+5. When `.template-sync/marker.yml` will exist after the change, make the applicable marker record updates in the same change as the cleanup and any protected edits or removals. Use the local Template Sync Marker Records subsection when available, or the [upstream subsection](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/copilot-instructions.md#template-sync-marker-records). If the marker after the change has a `last_reviewed_template_commit` that contains the subsection, replace `HEAD` in the link with that commit. Before editing or removing a protected file in a change that retains the marker, apply the applicable `template_sync.protected_file_decisions` rule. `TAKE` and `MERGE` records need `adoption_mode`, `authorization_basis`, and `authorized_scope`; `tailored` records also need `tailored_authorization_basis`; `REMOVE-LOCAL` records need explicit removal authorization, `authorized_scope`, and a substantive `reason`.
+6. For a `REMOVE-LOCAL` record, make `authorization_basis` name the removed file and mention removal, deletion, or equivalent wording. Reviewers should verify that wording before approving; maintainers who want an automated brittle check can run `python .template-sync/scripts/validate_marker.py --require-marker --strict-remove-local-phrasing`.
+7. If the change retains the marker and an authorized edit omits a required anchor from `.template-sync/instruction-contracts.yml`, record the matching `template_sync.instruction_contract_waivers` entry in the same change with `path`, `anchor`, `reason`, and `authorization_basis`. A waiver is visible validation state, not protected-file edit or removal authorization.
 8. Update `.github/copilot-instructions.md`, remaining root agent files, and relevant `.github/instructions/*.instructions.md` files so they match the stacks and tools actually retained.
 9. Remove references to deleted tools, workflows, hooks, and validation commands.
 10. Bump `Last Updated` and `Version` metadata where those fields exist.
 11. Avoid ephemeral implementation-stage language in durable governance docs.
 
-Use this copy-ready checklist for step 4 before creating marker records. Maintainer wording MAY use globs for readability, but implementation MUST expand every glob to concrete protected paths before editing, removing, skipping, deferring, or sending files through protected review. Do not write a glob such as `.github/instructions/*.instructions.md` into `template_sync.protected_file_decisions[].path`; expand it to the concrete instruction files for retained modules. For example, include `.github/instructions/docs.instructions.md` only when the Markdown module is retained, `.github/instructions/yaml.instructions.md` only when the YAML module is retained, and so on. The bundle scope is the retained-module instruction files, not every optional language instruction file in the template.
+Use this copy-ready checklist for step 4. Its marker directions apply when the marker will exist after the change. The protected-file authorization applies in either case. Maintainer wording MAY use globs for readability, but implementation MUST expand every glob to concrete protected paths before editing, removing, skipping, deferring, or sending files through protected review. Do not write a glob such as `.github/instructions/*.instructions.md` into `template_sync.protected_file_decisions[].path`; expand it to the concrete instruction files for retained modules. For example, include `.github/instructions/docs.instructions.md` only when the Markdown module is retained, `.github/instructions/yaml.instructions.md` only when the YAML module is retained, and so on. The bundle scope is the retained-module instruction files, not every optional language instruction file in the template.
 
 `minimal-preservation` is the default protected-file adoption mode, but it still requires explicit maintainer authorization before any protected path is edited. Under `minimal-preservation`, the authorized edit scope is limited to placeholder substitution, removal of unadopted-module sections, link fixes, and recorded local overrides required by the downstream repository. It does not authorize broad rewriting, new policy, or structural redesign.
 
@@ -1377,6 +1379,13 @@ I authorize minimal-preservation TAKE of .template-sync/instruction-contracts.ym
 ```
 
 Record that decision under `template_sync.protected_file_decisions` with the exact catalog path, `decision: TAKE`, `adoption_mode: minimal-preservation`, the maintainer's wording as `authorization_basis`, and the stated scope as `authorized_scope`. A substantive catalog `MERGE` needs its own explicitly bounded authorization. Candidate-local validation does not prove that authorization. Excluding `template-sync-support` does not require a catalog decision or retain the catalog.
+
+When you retain `agent-instructions`, record separate exact-path decisions for
+`.github/decision-making-process.md` and `.github/decision-making-stakeholders.md`.
+Authorize the reviewed process copy and either the default roster or a specific
+tailored roster. The agent bundles below cover their listed paths. If you retain
+template sync support, follow the roster selection in Same-Sync Protected Edits
+in `TEMPLATE_UPDATE_PROCEDURE.md` for subsequent syncs.
 
 1. **Full selected-agent bundle (`minimal-preservation`)**
 
@@ -1396,7 +1405,7 @@ Record that decision under `template_sync.protected_file_decisions` with the exa
    I authorize minimal-preservation TAKE or MERGE edits for this Copilot + Codex protected instruction-file bundle: .github/copilot-instructions.md; the concrete .github/instructions/*.instructions.md files for retained modules; and AGENTS.md. Authorized scope: substitute repository placeholders, remove unadopted-module sections, fix links affected by retained stack selection, preserve required Codex platform protocol, and record required local overrides; no broad rewriting is authorized.
    ```
 
-   Record one concrete `template_sync.protected_file_decisions` entry per retained path with the same `TAKE` or `MERGE` fields described above. Excluding `.cursor/rules/repository-instructions.mdc`, `.hermes.md`, `CLAUDE.md`, or `GEMINI.md` from this smaller bundle does not authorize deletion. Removal requires a separate `REMOVE-LOCAL` record with removal-specific maintainer wording, `authorized_scope`, and `reason`; deferral or protected review requires a separate `DEFER` or `PROTECTED-REVIEW` record with `reason`; a deliberate no-action decision requires a separate `SKIP` record with `reason`.
+   Record one concrete `template_sync.protected_file_decisions` entry per retained path with the same `TAKE` or `MERGE` fields described above. Excluding `.cursor/rules/repository-instructions.mdc`, `.hermes.md`, `CLAUDE.md`, or `GEMINI.md` from this smaller bundle does not authorize deletion. Removal needs separate, explicit authorization. When the change retains the marker, apply the protected-file removal rule, including removal-specific wording, `authorized_scope`, and `reason` for any applicable `REMOVE-LOCAL` record; deferral or protected review requires a separate `DEFER` or `PROTECTED-REVIEW` record with `reason`; a deliberate no-action decision requires a separate `SKIP` record with `reason`.
 
 3. **Copilot + Claude Code only (`minimal-preservation`)**
 
@@ -1406,7 +1415,7 @@ Record that decision under `template_sync.protected_file_decisions` with the exa
    I authorize minimal-preservation TAKE or MERGE edits for this Copilot + Claude Code protected instruction-file bundle: .github/copilot-instructions.md; the concrete .github/instructions/*.instructions.md files for retained modules; and CLAUDE.md. Authorized scope: substitute repository placeholders, remove unadopted-module sections, fix links affected by retained stack selection, preserve required Claude Code platform protocol, and record required local overrides; no broad rewriting is authorized.
    ```
 
-   Record one concrete `template_sync.protected_file_decisions` entry per retained path with the same `TAKE` or `MERGE` fields described above. Excluding `.cursor/rules/repository-instructions.mdc`, `.hermes.md`, `AGENTS.md`, or `GEMINI.md` from this smaller bundle does not authorize deletion. Removal requires a separate `REMOVE-LOCAL` record with removal-specific maintainer wording, `authorized_scope`, and `reason`; deferral or protected review requires a separate `DEFER` or `PROTECTED-REVIEW` record with `reason`; a deliberate no-action decision requires a separate `SKIP` record with `reason`.
+   Record one concrete `template_sync.protected_file_decisions` entry per retained path with the same `TAKE` or `MERGE` fields described above. Excluding `.cursor/rules/repository-instructions.mdc`, `.hermes.md`, `AGENTS.md`, or `GEMINI.md` from this smaller bundle does not authorize deletion. Removal needs separate, explicit authorization. When the change retains the marker, apply the protected-file removal rule, including removal-specific wording, `authorized_scope`, and `reason` for any applicable `REMOVE-LOCAL` record; deferral or protected review requires a separate `DEFER` or `PROTECTED-REVIEW` record with `reason`; a deliberate no-action decision requires a separate `SKIP` record with `reason`.
 
 4. **Defer all protected files**
 
