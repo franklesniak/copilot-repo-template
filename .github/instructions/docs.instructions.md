@@ -7,7 +7,7 @@ description: "Documentation standards:  contract-first, traceable, drift-resista
 
 # Documentation Writing Style
 
-**Version:** 1.8.20261210.0
+**Version:** 1.8.20261210.1
 
 ## Metadata
 
@@ -192,7 +192,19 @@ This file preserves the AI review prompt used while preparing ADR-0003. The pres
 
   **Compliant (evaluation state named):** "When an editor saves a change, the change MUST NOT leave the document invalid after the save. The condition is evaluated against the saved result, so an invalid pre-save document does not prohibit a save that makes it valid."
 - **Cross-instruction-file normative-level alignment.** When a document restates a normative requirement that is also defined in an applicable file under `.github/instructions/*`, the document's requirement level (`MUST`, `SHOULD`, `MAY`, and their negations) MUST match the level used in the instruction file when the scope and context are the same, unless the document explicitly justifies a stricter or weaker level in prose immediately adjacent to the restatement. If the scope or context differs from the instruction file, the document SHOULD note that scope/context difference at the restatement. Implicit divergence (silently using a different level when the scope and context are the same as in the instruction file, with no adjacent justification) MUST NOT occur.
+- **Restating canonical repository rules.** This rule applies when a document restates or interprets a normative requirement in `.github/copilot-instructions.md`. Root agent entry points and Cursor project rules routinely do so. Under [Agent Instruction Files](../copilot-instructions.md#agent-instruction-files), the restatement MUST cite the authoritative rule and preserve its requirement level (`MUST`, `SHOULD`, `MAY`, and their negations), scope, and conditions. When wording appears to narrow, broaden, or condition the requirement or change its level, the document MUST cite the supporting canonical wording immediately adjacent to the restatement. An explanation of how a canonical rule applies in a specific situation MUST identify its canonical section or wording and state explicitly that it interprets the rule and creates no exception. A thin entry point MUST NOT create an exception to a canonical rule. An actual exception belongs in `.github/copilot-instructions.md` and requires explicit maintainer authorization.
 - **Intra-document normative-level consistency.** Within a single document, the normative requirement level for the same keyword, field, rule, and scope MUST be consistent across sections. If two sections appear to attach different levels to the same item, reconcile the wording or explicitly explain why the scopes differ.
+
+These examples illustrate the canonical restatement rule.
+
+```text
+Non-compliant (canonical citation omitted):
+  When the baseline pre-commit toolchain is retained and the GitHub Copilot coding agent is creating automated PRs, it MUST NOT push code that will fail pre-commit CI. The decision before each push turns on whether the code proposed for that push would fail pre-commit CI. This interpretation creates no exception to the prohibition.
+
+Compliant (canonical citation included):
+  When the baseline pre-commit toolchain is retained and the GitHub Copilot coding agent is creating automated PRs, it MUST NOT push code that will fail pre-commit CI. The decision before each push turns on whether the code proposed for that push would fail pre-commit CI. This interpretation creates no exception to the prohibition.
+  Canonical basis: .github/copilot-instructions.md, Pre-commit Discipline (CRITICAL), subsection "For GitHub Copilot Coding Agent (Automated PRs)": "NEVER push code that will fail pre-commit CI".
+```
 
 ### Status and Tense Consistency
 
