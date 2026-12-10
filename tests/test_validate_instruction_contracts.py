@@ -9708,6 +9708,35 @@ def test_active_import_container_span_mutants_are_detected(tmp_path: Path, mutat
         assert not _section_entries(result.stdout, "Active Claude imports")
 
 
+def test_policy_anchor_reader_keeps_its_list_paragraph_boundaries(
+    anchor_validator: Any, tmp_path: Path
+) -> None:
+    """A reference ends policy prose before the list fence and the following heading."""
+    text = "- Intro\n[a]: b\nwords <!-- hidden\n  ```\n-->\n## Required\n"
+    assert anchor_validator.required_anchor_inputs(text) == (
+        "- Intro\n[a]: b\nwords <!-- hidden\n\n\n",
+        "\n\n\n\n\n",
+    )
+    _write_common_contract_repo(
+        tmp_path, _contracts(required_headings=["## Required"], required_phrases=["Required"])
+    )
+    _write_text(tmp_path, "CLAUDE.md", text)
+    result = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "missing required heading: ## Required" in result.stdout
+    assert "missing required phrase: Required" in result.stdout
+    core = anchor_validator
+    for row, active in (("[a]: b", True), ("<span>", False), ("  <DIV>", True)):
+        assert not core.claude_paragraph_text(row, paragraph_active=active)
+        assert core.claude_import_paragraph_text(row, paragraph_active=active)
+    assert core.claude_explicit_container("> -     note") == ((("quote", 1), ("list", 5)), 7, False)
+    assert core.claude_import_explicit_container("> -     note") == (
+        (("quote", 1), ("list", 2)),
+        4,
+        False,
+    )
+
+
 def test_active_import_container_normalization_is_bounded_and_fail_visible() -> None:
     """A pathological alternating prefix cannot hide its import or rescan its tail."""
     program = r"""
@@ -9761,7 +9790,7 @@ for row in range(1, 4_001):
     assert content == f"Read @README on row {row}."
     assert normalized == " " * (4 * depth) + content
 
-    steps, end, overflow = validator.claude_explicit_container(quote)
+    steps, end, overflow = validator.claude_import_explicit_container(quote)
     assert (steps, end, overflow) == ((("quote", depth),), 2 * depth, False)
 
     result = validator.claude_continuation_content_offset(continuation, active_steps, 0)
@@ -10954,6 +10983,83 @@ def test_claude_raw_item_closing_code_delimiter(anchor_validator: Any, suffix: s
         tuple((item.line, item.target) for item in core.active_claude_imports("CLAUDE.md", text))
         == loaded
     )
+
+
+@pytest.mark.parametrize(
+    ("text", "legacy", "port"),
+    [
+        (
+            "<details>\n<summary>Usage</summary>\nRun `npm i @types/node` first.\n</details>\n",
+            (),
+            (),
+        ),
+        ("<div>\nRun `open\n@hidden.md here` @outside.md\n</div>\n", ((3, "outside.md"),), ()),
+        ("<div>\nRun `one <!-- ok --> @hidden.md literal` first.\n</div>\n", (), ()),
+        (
+            "<div>\nRun `open <!-- ok -->\n @hidden.md closes` @outside.md\n</div>\n",
+            ((3, "outside.md"),),
+            (),
+        ),
+        ("<div>\nUnmatched `code @seen.md now\n\nclose`\n", ((2, "seen.md"),), ()),
+        ("<div>\nRun `open\n<!-- @hidden.md\n--> `see @tail.md now`\n\n", ((4, "tail.md"),), ()),
+        (
+            (
+                "<div>\nRun `read @masked.md here`; see @src/_compat.py and prose_. "
+                "<!-- done --> `read @tail.md next`\n</div>\n"
+            ),
+            ((2, "src/_compat.py"), (2, "tail.md")),
+            (),
+        ),
+        ("See @src/_compat.py and avoid type_.", ((1, "src/_compat.py"),), ((1, "src/"),)),
+        ("See @_internal/notes.md and type_.", ((1, "_internal/notes.md"),), ()),
+        ("See @src/*compat.py and avoid type*.", ((1, "src/*compat.py"),), ((1, "src/"),)),
+        ("See _read @docs/foo_.md now", ((1, "docs/foo_.md"),), ((1, "docs/foo"),)),
+        ("See _read @docs/foo_/bar.md now", ((1, "docs/foo_/bar.md"),), ((1, "docs/foo"),)),
+        (
+            "See @src/_compat.py and @doc/x_.",
+            ((1, "src/_compat.py"), (1, "doc/x_.")),
+            ((1, "src/"), (1, "doc/x")),
+        ),
+        ("Read *see @file.md* now", ((1, "file.md"),), ((1, "file.md"),)),
+        ("Read **@file.md**.", ((1, "file.md"),), ((1, "file.md"),)),
+        ("See _@docs/foo_.", ((1, "docs/foo"),), ((1, "docs/foo"),)),
+        (
+            "See _read @docs/foo_@other.md now",
+            ((1, "docs/foo_@other.md"),),
+            ((1, "docs/foo"), (1, "other.md")),
+        ),
+    ],
+)
+def test_claude_legacy_code_and_filename_boundaries(
+    anchor_validator: Any,
+    text: str,
+    legacy: tuple[tuple[int, str], ...],
+    port: tuple[tuple[int, str], ...],
+) -> None:
+    """Keep code spans, literal comment tails, and filename punctuation on their own reader paths."""
+    core = anchor_validator
+    assert (
+        tuple((i.line, i.target) for i in core.legacy_claude_imports("CLAUDE.md", text)) == legacy
+    )
+    assert core.claude_port_imports(text) == port
+    assert (
+        tuple((i.line, i.target) for i in core.active_claude_imports("CLAUDE.md", text)) == legacy
+    )
+
+
+@pytest.mark.parametrize(
+    "suffix", ["+copy.md", "~backup.md", "%20copy.md", "..hidden", r"\#literal.md", "#frag"]
+)
+def test_claude_target_keeps_interior_marker_before_punctuation(
+    anchor_validator: Any, suffix: str
+) -> None:
+    """Preserve the full visible legacy token after a closer that pairs with prose."""
+    text = f"See _read @docs/foo_{suffix} now"
+    expected = [(1, "docs/foo_" + suffix)]
+    core = anchor_validator
+    assert [(i.line, i.target) for i in core.legacy_claude_imports("CLAUDE.md", text)] == expected
+    assert core.claude_port_imports(text) == ((1, "docs/foo"),)
+    assert [(i.line, i.target) for i in core.active_claude_imports("CLAUDE.md", text)] == expected
 
 
 def test_active_import_emphasis_mask_is_independently_causal(tmp_path: Path) -> None:

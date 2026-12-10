@@ -295,6 +295,7 @@ class ClaudeImportLine:
     literal: bool = False
     fence_is_paragraph_text: bool = False
     raw_list_text: bool = False
+    html_code_end: int | None = None
 
 
 @dataclass(frozen=True)
@@ -2347,8 +2348,16 @@ def required_anchor_inputs(text: str, *, fold_phrase_wrapping: bool = False) -> 
     return "\n".join(headings), "\n".join(phrases)
 
 
-def claude_list_item(source: str, start: int, *, allow_tab: bool) -> tuple[int, int] | None:
+def claude_list_item(
+    source: str, start: int, *, allow_tab: bool, import_scan: bool = True
+) -> tuple[int, int] | None:
     """Return the physical content offset and the list's continuation indentation."""
+    if not import_scan:
+        match = LIST_MARKER_RE.match(source[start:])
+        if match is None:
+            return None
+        width = match.start("rest")
+        return start + width, width
     match = CLAUDE_LIST_ITEM_PREFIX.match(source, start)
     if match is not None:
         end = match.end()
@@ -2438,6 +2447,7 @@ def claude_html_import_line(
 ) -> tuple[ClaudeImportLine, bool]:
     """Keep raw HTML block text and blank comments without shifting source offsets."""
     parts = [" " * offset]
+    code_end = len(line)
     cursor = offset
     while cursor < len(line):
         if in_comment:
@@ -2451,9 +2461,12 @@ def claude_html_import_line(
             parts.append(line[cursor:opening])
             end = claude_comment_end(line, opening + 4, after_opener=True)
         in_comment = end is None
+        if end is not None:
+            # The text after a closed block comment retains its literal legacy reading.
+            code_end = min(code_end, opening)
         cursor = len(line) if end is None else end
         parts.append(" " * (cursor - opening))
-    return ClaudeImportLine(source=line, visible="".join(parts), literal=True), in_comment
+    return ClaudeImportLine(source=line, visible="".join(parts), html_code_end=code_end), in_comment
 
 
 def claude_fence_closes(content: str, fence: MarkdownFence) -> bool:
@@ -2522,7 +2535,9 @@ def claude_lazy_quote_offset(line: str, owner: tuple[ClaudeContainerStep, ...]) 
     if offset is None:
         return None
     content = line[offset:]
-    if content.startswith("<!--") or not claude_paragraph_text(content, paragraph_active=True):
+    if content.startswith("<!--") or not claude_import_paragraph_text(
+        content, paragraph_active=True
+    ):
         return None
     return offset
 
@@ -2663,9 +2678,11 @@ def claude_import_lines(text: str) -> list[ClaudeImportLine]:
                 continue
             active_fence = None
         normalized, content = claude_container_content(line)
-        steps, explicit_offset, overflow = claude_explicit_container(line)
+        steps, explicit_offset, overflow = claude_import_explicit_container(line)
         if paragraph_owner is None and "\t" in line:
-            steps, explicit_offset, overflow = claude_explicit_container(line, allow_tab=True)
+            steps, explicit_offset, overflow = claude_import_explicit_container(
+                line, allow_tab=True
+            )
             normalized, content = claude_container_content(line, allow_tab=True)
         continuation = (
             claude_continuation_content_offset(line, paragraph_owner, explicit_offset)
@@ -2803,7 +2820,7 @@ def claude_import_lines(text: str) -> list[ClaudeImportLine]:
             and continuation is not None
             and paragraph_owner
             and paragraph_owner[-1][0] == "list"
-            and claude_paragraph_text(content, paragraph_active=True)
+            and claude_import_paragraph_text(content, paragraph_active=True)
         ):
             # The unindented prose still belongs to the preceding item.
             # A later numbered marker therefore starts an item at the list boundary.
@@ -2812,7 +2829,7 @@ def claude_import_lines(text: str) -> list[ClaudeImportLine]:
         paragraph_owner = (
             owner
             if fence_is_paragraph_text
-            or claude_paragraph_text(content, paragraph_active=continuing_paragraph)
+            or claude_import_paragraph_text(content, paragraph_active=continuing_paragraph)
             else None
         )
         lines.append(
@@ -2827,20 +2844,35 @@ def claude_import_lines(text: str) -> list[ClaudeImportLine]:
 
 
 def claude_paragraph_text(content: str, *, paragraph_active: bool = False) -> bool:
+    """Apply the established list, reference, and HTML rules for policy prose."""
+    return _claude_paragraph_text(content, paragraph_active=paragraph_active, import_scan=False)
+
+
+def claude_import_paragraph_text(content: str, *, paragraph_active: bool = False) -> bool:
+    """Apply the import reader's list, reference, and HTML paragraph boundaries."""
+    return _claude_paragraph_text(content, paragraph_active=paragraph_active, import_scan=True)
+
+
+def _claude_paragraph_text(content: str, *, paragraph_active: bool, import_scan: bool) -> bool:
     """Return whether content can continue an active Markdown paragraph."""
     if not content.strip(" \t"):
         return False
     starts_list = starts_policy_list(content)
-    if paragraph_active and starts_list:
+    if import_scan and paragraph_active and starts_list:
         starts_list = CLAUDE_LIST_ITEM_PREFIX.match(content) is not None
+    html_end = claude_html_block_end if import_scan else policy_html_block_end
     if (
         is_policy_heading(content)
         or is_policy_thematic_break(content)
         or starts_list
         or parse_markdown_fence_open(content, MARKDOWN_FENCE_CONTEXT) is not None
-        or claude_html_block_end(content, paragraph_can_continue=paragraph_active) is not None
+        or html_end(content, paragraph_can_continue=paragraph_active) is not None
+        or (not import_scan and POLICY_HTML_AMBIGUOUS_START.match(content) is not None)
         or re.fullmatch(r" {0,3}(?:=+|-+)[ \t]*", content) is not None
-        or (not paragraph_active and re.match(r"^ {0,3}\[[^\]]+\]:", content) is not None)
+        or (
+            (not import_scan or not paragraph_active)
+            and re.match(r"^ {0,3}\[[^\]]+\]:", content) is not None
+        )
     ):
         return False
     return paragraph_active or CLAUDE_INDENTED_CODE.match(content) is None
@@ -2857,8 +2889,20 @@ class ClaudeContinuation:
     ordered_marker_is_text: bool = False
 
 
-def claude_explicit_container(
+def claude_explicit_container(source: str) -> tuple[tuple[ClaudeContainerStep, ...], int, bool]:
+    """Read a policy container using its established list-marker grammar."""
+    return _claude_explicit_container(source, allow_tab=False, import_scan=False)
+
+
+def claude_import_explicit_container(
     source: str, *, allow_tab: bool = False
+) -> tuple[tuple[ClaudeContainerStep, ...], int, bool]:
+    """Read import containers with the loader's opening-line indentation."""
+    return _claude_explicit_container(source, allow_tab=allow_tab, import_scan=True)
+
+
+def _claude_explicit_container(
+    source: str, *, allow_tab: bool, import_scan: bool
 ) -> tuple[tuple[ClaudeContainerStep, ...], int, bool]:
     """Return the ordered visible container path, content offset, and overflow."""
     steps: list[ClaudeContainerStep] = []
@@ -2869,14 +2913,14 @@ def claude_explicit_container(
             steps.append(("quote", quote_depth))
             offset += quote_offset
             continue
-        item = claude_list_item(source, offset, allow_tab=allow_tab)
+        item = claude_list_item(source, offset, allow_tab=allow_tab, import_scan=import_scan)
         if item is not None and not is_policy_thematic_break(source, offset):
             offset, list_indent = item
             steps.append(("list", list_indent))
             continue
         break
     quote_depth, _quote_offset = consume_blockquote_prefix(source, start=offset)
-    item = claude_list_item(source, offset, allow_tab=allow_tab)
+    item = claude_list_item(source, offset, allow_tab=allow_tab, import_scan=import_scan)
     overflow = len(steps) == MAXIMUM_CLAUDE_CONTAINER_STEPS and (
         quote_depth > 0 or (item is not None and not is_policy_thematic_break(source, offset))
     )
@@ -2939,17 +2983,28 @@ def classify_claude_paragraphs(lines: list[ClaudeImportLine]) -> list[ClaudeImpo
     next_paragraph_id = 0
     active_paragraph_id: int | None = None
     active_steps: tuple[ClaudeContainerStep, ...] = ()
+    previous_html = False
     for line in lines:
         source = line.source
-        if line.literal or not source.strip(" \t"):
+        raw_html = line.html_code_end is not None
+        if raw_html != previous_html:
+            active_paragraph_id = None
+            active_steps = ()
+        previous_html = raw_html
+        if line.literal or not (line.visible if raw_html else source).strip(" \t"):
             classified.append(line)
             active_paragraph_id = None
             active_steps = ()
             continue
 
-        explicit_steps, explicit_prefix_end, overflow = claude_explicit_container(
-            source, allow_tab=active_paragraph_id is None
-        )
+        if raw_html:
+            explicit_steps, explicit_prefix_end, overflow = claude_explicit_container(source)
+            paragraph_text = claude_paragraph_text
+        else:
+            explicit_steps, explicit_prefix_end, overflow = claude_import_explicit_container(
+                source, allow_tab=active_paragraph_id is None
+            )
+            paragraph_text = claude_import_paragraph_text
         continuation = None
         if active_paragraph_id is not None and not overflow:
             continuation = claude_continuation_content_offset(
@@ -2961,7 +3016,7 @@ def classify_claude_paragraphs(lines: list[ClaudeImportLine]) -> list[ClaudeImpo
         can_continue = not overflow and (
             (same_container and line.fence_is_paragraph_text)
             or (continuation is not None and continuation.ordered_marker_is_text)
-            or claude_paragraph_text(content, paragraph_active=same_container)
+            or paragraph_text(content, paragraph_active=same_container)
         )
         if same_container and can_continue:
             paragraph_id = active_paragraph_id
@@ -2977,7 +3032,9 @@ def classify_claude_paragraphs(lines: list[ClaudeImportLine]) -> list[ClaudeImpo
             replace(
                 line,
                 paragraph_id=paragraph_id,
-                raw_list_text=can_continue and (line.raw_list_text or inherited_list),
+                raw_list_text=not raw_html
+                and can_continue
+                and (line.raw_list_text or inherited_list),
             )
         )
 
@@ -3008,7 +3065,9 @@ def claude_inline_html_end(
     last_row = bisect_right(offsets, end - 1) - 1
     paragraph = lines[first_row].paragraph_id
     if first_row == last_row or (
-        paragraph is not None and paragraph == lines[last_row].paragraph_id
+        paragraph is not None
+        and lines[first_row].html_code_end is None
+        and paragraph == lines[last_row].paragraph_id
     ):
         return end
     return None
@@ -3031,10 +3090,11 @@ def mask_matched_claude_code_spans(
         for run in reversed(list(re.finditer(r"`+", line.visible))):
             width = run.end() - run.start()
             key = (line.paragraph_id, width)
-            if key in next_runs:
+            can_open = line.html_code_end is None or run.start() < line.html_code_end
+            if can_open and key in next_runs:
                 span_ends[(row, run.start())] = next_runs[key]
             escaped_key = (line.paragraph_id, width - 1)
-            if width > 1 and escaped_key in next_runs:
+            if can_open and width > 1 and escaped_key in next_runs:
                 span_ends[(row, run.start() + 1)] = next_runs[escaped_key]
             next_runs[key] = (row, run.end())
     offsets: list[int] = []
@@ -3105,6 +3165,7 @@ class ClaudeEmphasisOpener:
     start: int
     end: int
     bucket: tuple[str, bool, int]
+    in_target: bool
 
 
 class ClaudeEmphasisScope:
@@ -3136,6 +3197,14 @@ class ClaudeEmphasisScope:
         marker = source[start]
         before = source[start - 1] if start > self.start else " "
         after = source[end] if end < self.end else " "
+        # A source-boundary target keeps an interior delimiter when the same
+        # visible token continues, including punctuation and another at sign.
+        continues_filename = (
+            target_start is not None
+            and (target_start == 1 or source[target_start - 2].isspace())
+            and end < self.end
+            and CLAUDE_LEGACY_IMPORT_RUN.fullmatch(visible[end]) is not None
+        )
         before_punctuation = category(before)[0] in "PS"
         after_punctuation = category(after)[0] in "PS"
         before_space = CLAUDE_IMPORT_SPACE.fullmatch(before) is not None
@@ -3171,11 +3240,12 @@ class ClaudeEmphasisScope:
                 width = min(2, opening.end - opening.start, end - start)
                 if pairs is not None:
                     pairs[opening.end - width] = start + width
-                # Preserve delimiter pairs wholly inside a single legacy target.
-                # An enclosing emphasis pair still supplies its outer boundaries.
-                if target_start is None or opening.end - width < target_start:
-                    for offset in range(width):
+                # An opener in a filename keeps its spelling even when prose outside
+                # that filename supplies the closer. Enclosing markup stays visible as a boundary.
+                for offset in range(width):
+                    if not opening.in_target:
                         visible[opening.end - 1 - offset] = " "
+                    if not continues_filename and (not opening.in_target or target_start is None):
                         visible[start + offset] = " "
                 opening.end -= width
                 start += width
@@ -3183,7 +3253,7 @@ class ClaudeEmphasisScope:
                     self.discard_opener()
         if can_open and start < end:
             key = (marker, can_close, residue)
-            opening = ClaudeEmphasisOpener(start, end, key)
+            opening = ClaudeEmphasisOpener(start, end, key, target_start is not None)
             self.openers.append(opening)
             self.buckets.setdefault(key, []).append(opening)
 
@@ -3304,19 +3374,19 @@ def claude_inline_visible_rows(
             opening, end = opaque_spans[opaque_index]
             opaque[opening - start] = end - start
             opaque_index += 1
-        if paragraph is None or "@" not in text:
+        if paragraph is None or paragraph_rows[0][0].html_code_end is not None or "@" not in text:
             yield from visible
             continue
         links = claude_direct_link_spans(text, visible) if "](" in text else {}
         source = "\n".join(row.visible for row, _ in paragraph_rows)
         masked = list(text)
-        if "*" in text or "_" in text:
-            mask_claude_emphasis(source, masked, opaque, links)
         for opening, (label_start, label_end, end) in links.items():
             masked[opening:label_start] = " " * (label_start - opening)
             for index in range(label_end, end):
                 if masked[index] != "\n":
                     masked[index] = " "
+        if "*" in text or "_" in text:
+            mask_claude_emphasis(source, masked, opaque, links)
         yield from "".join(masked).split("\n")
 
 
