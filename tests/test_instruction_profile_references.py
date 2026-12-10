@@ -2687,6 +2687,32 @@ def test_nested_definition_source_columns_preserve_raw_content(
     assert core.markdown_source_content(line, column) == expected
 
 
+@pytest.mark.parametrize(
+    ("line", "column", "expand_remaining_indent", "expected"),
+    [
+        ("é\t[Guide]: <folder\tname>", 3, True, "[Guide]: <folder\tname>"),
+        ("é\t[Guide]: <folder\tname>", 2, True, " [Guide]: <folder\tname>"),
+        ("漢\t[Guide]: <folder\tname>", 2, True, "[Guide]: <folder\tname>"),
+        ("😀\t[Guide]: <folder\tname>", 3, True, "  [Guide]: <folder\tname>"),
+        ("\0\t[Guide]: <folder\tname>", 2, True, "[Guide]: <folder\tname>"),
+        ("\ud800\t[Guide]: <folder\tname>", 2, True, "[Guide]: <folder\tname>"),
+        ("é\t漢\t[Guide]: <folder\tname>", 5, True, "[Guide]: <folder\tname>"),
+        ("é\t \t[Guide]: <folder\tname>", 2, False, "  \t[Guide]: <folder\tname>"),
+    ],
+)
+def test_multibyte_source_offsets_preserve_raw_suffix(
+    line: str, column: int, expand_remaining_indent: bool, expected: str
+) -> None:
+    """A structural offset can end inside a tab without changing the raw payload."""
+    sys.path.insert(0, str(ROOT / ".github/scripts"))
+    import instruction_contract_core as core
+
+    assert (
+        core.markdown_source_content(line, column, expand_remaining_indent=expand_remaining_indent)
+        == expected
+    )
+
+
 @pytest.mark.parametrize("mutation", ["handoff", "raw-offset"])
 def test_nested_definition_container_mutants_have_independent_native_oracles(
     tmp_path: Path, monkeypatch: Any, mutation: str

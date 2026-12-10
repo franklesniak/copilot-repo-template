@@ -356,11 +356,14 @@ def markdown_example_content(line: str) -> str:
     return line[offset:]
 
 
-def example_fence_open(line: str) -> tuple[MarkdownFence, list[tuple[str, int]], int] | None:
+def example_fence_open(
+    line: str, *, row: int = 0, allow_ordered: Callable[[int], bool] | None = None
+) -> tuple[MarkdownFence, list[tuple[str, int]], int] | None:
     """Recognize a fence while retaining ordered quote/list continuation requirements."""
     containers: list[tuple[str, int]] = []
     last_quote = -1
     offset = 0
+    has_ordered_marker = False
     while offset < len(line):
         depth, consumed = consume_blockquote_prefix(line[offset : offset + 5], max_depth=1)
         if depth:
@@ -373,9 +376,15 @@ def example_fence_open(line: str) -> tuple[MarkdownFence, list[tuple[str, int]],
         match = LIST_MARKER_RE.match(line[offset : offset + 18])
         if match is None:
             opened = parse_markdown_fence_open(line[offset:], MARKDOWN_FENCE_CONTEXT)
-            return (opened, containers, last_quote) if opened is not None else None
+            if opened is None or (
+                has_ordered_marker and allow_ordered is not None and not allow_ordered(row)
+            ):
+                return None
+            return opened, containers, last_quote
+        marker = match.group("marker")
+        has_ordered_marker |= marker[0].isdigit()
         padding = len(match.group("spaces"))
-        indent = len(match.group("indent")) + len(match.group("marker")) + padding
+        indent = len(match.group("indent")) + len(marker) + padding
         if padding == 4 and line.startswith(" ", offset + indent):
             return None
         containers.append(("list", indent))
@@ -414,6 +423,16 @@ def opaque_example_lines(lines: list[str]) -> set[int]:
     footnotes = footnote_fence_rows(lines, markdown_document=True)
     active: tuple[MarkdownFence, list[tuple[str, int]], int] | None = None
     is_opaque = False
+    ordinary_openers: set[int] | None = None
+
+    def allow_ordered_opener(row: int) -> bool:
+        nonlocal ordinary_openers
+        if ordinary_openers is None:
+            ordinary_openers = set()
+            # The existing ordinary reader also sees raw leading content.
+            footnote_fence_rows(lines, markdown_document=False, ordinary_openers=ordinary_openers)
+        return row in ordinary_openers
+
     for number, raw_line in enumerate(lines):
         if (footnote := footnotes.get(number)) is not None:
             info = footnote.strip().lower().split(maxsplit=1)
@@ -438,7 +457,7 @@ def opaque_example_lines(lines: list[str]) -> set[int]:
                     active = None
                 continue
             active = None
-        active = example_fence_open(line)
+        active = example_fence_open(line, row=number, allow_ordered=allow_ordered_opener)
         if active is not None:
             info = active[0].info.strip().lower().split(maxsplit=1)
             is_opaque = bool(info) and info[0] not in {"yaml", "yml"}

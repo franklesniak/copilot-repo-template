@@ -645,6 +645,11 @@ def _markdown_tab_width(column: int) -> int:
     return 4 - column % 4
 
 
+def _markdown_byte_width(text: str) -> int:
+    # The renderer feeds NUL as U+FFFD, but the physical source retains NUL.
+    return len(text.replace("\0", "\ufffd").encode("utf-8", errors="surrogatepass"))
+
+
 def expand_markdown_tabs(line: str) -> str:
     """Expand a physical Markdown row using cmark-gfm's UTF-8 tab columns."""
     if "\t" not in line:
@@ -653,9 +658,7 @@ def expand_markdown_tabs(line: str) -> str:
     expanded: list[str] = []
     column = 0
     for field in fields[:-1]:
-        # The renderer feeds NUL as U+FFFD. Account for that width while
-        # preserving the exact physical source in the returned row.
-        column += len(field.replace("\0", "\ufffd").encode("utf-8", errors="surrogatepass"))
+        column += _markdown_byte_width(field)
         padding = _markdown_tab_width(column)
         expanded.extend((field, " " * padding))
         column += padding
@@ -664,15 +667,22 @@ def expand_markdown_tabs(line: str) -> str:
 
 
 def markdown_source_content(line: str, column: int, *, expand_remaining_indent: bool = True) -> str:
-    """Remove an ASCII container margin and preserve the original content."""
+    """Remove an offset into the tab-expanded row while preserving its raw suffix."""
     offset = 0
-    consumed = 0
+    expanded_offset = 0
+    extra_bytes = 0
     while offset < len(line) and (
-        consumed < column or (expand_remaining_indent and line[offset] in " \t")
+        expanded_offset < column or (expand_remaining_indent and line[offset] in " \t")
     ):
-        consumed += _markdown_tab_width(consumed) if line[offset] == "\t" else 1
+        character = line[offset]
+        if character == "\t":
+            expanded_offset += _markdown_tab_width(expanded_offset + extra_bytes)
+        else:
+            expanded_offset += 1
+            if character == "\0" or not character.isascii():
+                extra_bytes += _markdown_byte_width(character) - 1
         offset += 1
-    return " " * max(0, consumed - column) + line[offset:]
+    return " " * max(0, expanded_offset - column) + line[offset:]
 
 
 def consume_blockquote_prefix(
@@ -987,6 +997,44 @@ def continues_lazy_container_paragraph(line: str, offset: int, thematic: tuple[i
     return consumed == offset
 
 
+def _markdown_table_cells(line: str) -> list[str]:
+    content = line.strip(" ")
+    if content in {"", "|"}:
+        return []
+    content = content.removeprefix("|")
+    if content.endswith("|") and not content.endswith("\\|"):
+        content = content[:-1]
+    return re.split(r"(?<!\\)\|", content)
+
+
+def _markdown_table_delimiter_columns(line: str) -> int:
+    """Count a valid delimiter row's cells; a bare dash line is a setext underline."""
+    if line.startswith("    ") or ("|" not in line and ":" not in line):
+        return 0
+    delimiters = _markdown_table_cells(line)
+    if len(delimiters) <= 65535 and all(
+        re.fullmatch(r":?-+:?", cell.strip(" ")) for cell in delimiters
+    ):
+        return len(delimiters)
+    return 0
+
+
+def _continues_markdown_table(line: str, offset: int, thematic: tuple[int, int]) -> bool:
+    """An actual block start ends the current table, even without a blank row."""
+    content = line[offset:]
+    return bool(
+        content.strip(" ") not in {"", "|"}
+        and not content.startswith("    ")
+        and not FENCE_ATX.match(content)
+        and not FENCE_CONTAINER_QUOTE.match(content)
+        and not FENCE_CONTAINER_FOOTNOTE.match(content)
+        and not FENCE_CONTAINER_LIST.match(content)
+        and not is_thematic_suffix_at(line, offset, thematic)
+        and parse_fence_open_from_content(content, allow_arbitrary_indent=False) is None
+        and footnote_fence_html_end(content, paragraph=False) is None
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class FootnoteProse:
     """A visible post-fence row with the note’s physical column and block state."""
@@ -1002,17 +1050,19 @@ def footnote_fence_rows(
     markdown_document: bool,
     outer_opening_containers: dict[int, tuple[FenceContainer, ...]] | None = None,
     post_fence_prose: dict[int, FootnoteProse] | None = None,
+    ordinary_openers: set[int] | None = None,
 ) -> dict[int, str]:
     """Return supplemental fence info by physical row, ignoring document metadata.
 
     Optionally record outside prefixes at fence openings and the structural
     offsets of visible text still owned by a footnote after a fence closes.
+    The ordinary opener consumer uses the same paragraph and container context.
     """
     first_row = leading_policy_frontmatter_end(lines, strip_bom=True) if markdown_document else 0
     body = lines[first_row:]
-    if not any("[^" in line for line in body) or not any(
-        "```" in line or "~~~" in line for line in body
-    ):
+    if ordinary_openers is None and not any("[^" in line for line in body):
+        return {}
+    if not any("```" in line or "~~~" in line for line in body):
         return {}
     rows: dict[int, str] = {}
     containers: list[FenceContainer] = []
@@ -1024,6 +1074,9 @@ def footnote_fence_rows(
     post_fence_depth = 0
     html_end: re.Pattern[str] | None = None
     paragraph = False
+    previous_paragraph_line = ""
+    table_header_tested = False
+    in_table = False
     for row, raw in enumerate(body, first_row):
         content = line_body(raw)
         if markdown_document and row == 0:
@@ -1064,7 +1117,19 @@ def footnote_fence_rows(
             continue
         html_end = None
         thematic = markdown_thematic_suffix(line)
+        if in_table and full and _continues_markdown_table(line, offset, thematic):
+            continue
+        in_table = False
+        if ordinary_openers is not None and full and paragraph and not table_header_tested:
+            columns = _markdown_table_delimiter_columns(content)
+            if columns:
+                table_header_tested = True
+                if columns == len(_markdown_table_cells(previous_paragraph_line)):
+                    in_table = True
+                    paragraph = False
+                    continue
         if not full and paragraph and continues_lazy_container_paragraph(line, offset, thematic):
+            previous_paragraph_line = content
             if post_fence_depth and post_fence_prose is not None:
                 post_fence_prose[row] = FootnoteProse(offset, starts_block=False)
             continue
@@ -1094,6 +1159,8 @@ def footnote_fence_rows(
         active = parse_fence_open_from_content(content, allow_arbitrary_indent=False)
         if active is not None:
             active_footnote = len(strict_positions) > len(quote_positions)
+            if ordinary_openers is not None and not active_footnote:
+                ordinary_openers.add(row)
             if active_footnote:
                 rows[row] = active[2]
                 if outer_opening_containers is not None:
@@ -1119,6 +1186,9 @@ def footnote_fence_rows(
         ):
             starts_block = not paragraph
             paragraph = paragraph or len(content) - len(content.lstrip(" ")) < 4
+            if starts_block:
+                table_header_tested = False
+            previous_paragraph_line = content if paragraph else ""
             if paragraph and post_fence_depth and post_fence_prose is not None:
                 post_fence_prose[row] = FootnoteProse(offset, starts_block=starts_block)
         else:

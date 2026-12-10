@@ -5157,6 +5157,27 @@ def test_implicit_footnote_fence_exit_keeps_literal_and_outside_text_distinct(
         assert rows[4].boundary == "atx"
 
 
+@pytest.mark.parametrize("label", ["u", "é", "漢", "😀", "\0"])
+@pytest.mark.parametrize("marker", ["  ", "- ", "> "])
+@pytest.mark.parametrize("padding", ["\t", "\t\t"])
+def test_post_fence_footnote_link_survives_tabbed_nested_label(
+    monkeypatch: Any, label: str, marker: str, padding: str
+) -> None:
+    """The complete link survives a structural prefix containing the nested label."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    row = f"    {marker}[^{label}]:{padding}[guide](./guide.md)"
+    text = (
+        f"See [^note] and [^{label}].\n\n[^note]: ~~~text\n"
+        f"    [literal](./hidden.md)\n    ~~~\n{row}\n"
+    )
+    assert core.markdown_link_targets_from_text(text) == ((6, "./guide.md"),)
+    for anchor_view in (False, True):
+        note = core.read_policy_source(text, anchor_view=anchor_view)[5]
+        assert note.source == row
+        assert note.line_number == 6 and note.mark == "unsupported"
+
+
 def test_post_fence_footnote_definition_eligibility(monkeypatch: Any) -> None:
     """Footnote paragraphs reject definition lookalikes and allow real definition runs."""
     monkeypatch.syspath_prepend(str(CORE_PATH.parent))
