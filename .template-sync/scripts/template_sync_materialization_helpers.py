@@ -114,6 +114,8 @@ SKIPPED_DISCOVERY_DIRS = frozenset(
 AGENT_INSTRUCTION_EXACT_PATHS = frozenset(
     {
         ".github/copilot-instructions.md",
+        ".github/decision-making-process.md",
+        ".github/decision-making-stakeholders.md",
         ".hermes.md",
         "AGENTS.md",
         "CLAUDE.md",

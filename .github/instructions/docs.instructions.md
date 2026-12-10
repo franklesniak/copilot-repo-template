@@ -7,13 +7,13 @@ description: "Documentation standards:  contract-first, traceable, drift-resista
 
 # Documentation Writing Style
 
-**Version:** 1.7.20261204.0
+**Version:** 1.9.20261210.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-04
+- **Last Updated:** 2026-12-10
 - **Scope:** Defines documentation standards for Markdown (`**/*.md`) and Cursor Markdown rule (`**/*.mdc`) files in this repository, including specs, design docs, runbooks, ADRs, instruction files, and developer documentation. Does not cover code comments or inline documentation in source files.
 - **Related:** [Repository Copilot Instructions](../copilot-instructions.md)
 
@@ -94,6 +94,8 @@ The Tier 1 metadata header block consists of these fields:
 
 `Status`, `Owner`, `Last Updated`, and `Scope` MUST be present in every Tier 1 document. `Related` SHOULD be included when useful related documents, requirement IDs, ADR IDs, or policy references exist. It MAY be omitted when no meaningful related target exists. Authors MUST NOT invent placeholder or low-value links solely to populate the field.
 
+Each field line MUST use the form `- **<Field>:** <value>`: a `-` bullet, the field name and its colon inside `**` strong emphasis, one space, and the value. A plain label, such as `- Status: Active`, does not comply.
+
 Tier 1 documents MUST use a single `Status` metadata field for the document lifecycle; they MUST NOT add a separate narrative status field or section that duplicates that lifecycle. Statuses for individual requirements or tracked work remain distinct from the document lifecycle.
 
 ### Tier 2 — Not Required
@@ -128,13 +130,12 @@ Tier 2 documents MAY adopt YAML front matter later if a real tool consumes it, s
 
 ### Synchronizing `Last Updated` and `Version` on Content Changes
 
-This subsection applies to Tier 1 documents and to any other document that intentionally carries the metadata header block. The fields referenced in this subsection (`Last Updated`, and the optional `Version` line) are defined in the Tier 1 bullet list above; this subsection adds normative synchronization rules for those fields and does not redefine their semantics.
+This subsection applies to Tier 1 documents and to any other document that intentionally carries the metadata header block. The `Last Updated` field is defined in the Tier 1 bullet list above, and the optional `**Version:**` line is the line that the Placement Rules allow between the top-level `#` heading and the block; it is not a field line of the block. This subsection adds normative synchronization rules for that field and that line and does not redefine their semantics.
 
 For this subsection:
 
 - The published baseline is the pre-change version already present on the branch the change lands on: the pull request base branch, normally `main`, or, for a direct commit, the branch being committed to.
 - The finalization point is the last author- or agent-controlled update before the change is merged, added to an automated merge queue, or committed directly to that branch. All three metadata values are evaluated between the published baseline and the finalization point. Internal topic, work-in-progress, and iteration commits are not separate published transitions. If automated merge machinery changes the target branch after the finalization point, the landed value is not a violation of this rule; correct any resulting metadata drift in a follow-up change.
-
 - When the change modifies the rendered content or documentation meaning of a document that carries the metadata header block, `Last Updated` in the final document MUST be the current UTC date in `YYYY-MM-DD` form at the finalization point.
 - If the document also carries a `**Version:** <major>.<minor>.<YYYYMMDD>.<revision>` line, the final embedded `<YYYYMMDD>` segment MUST match the final `Last Updated` value.
 - Revision convention for the `<revision>` segment of `**Version:**`:
@@ -195,7 +196,19 @@ This file preserves the AI review prompt used while preparing ADR-0003. The pres
 
   **Compliant (evaluation state named):** "When an editor saves a change, the change MUST NOT leave the document invalid after the save. The condition is evaluated against the saved result, so an invalid pre-save document does not prohibit a save that makes it valid."
 - **Cross-instruction-file normative-level alignment.** When a document restates a normative requirement that is also defined in an applicable file under `.github/instructions/*`, the document's requirement level (`MUST`, `SHOULD`, `MAY`, and their negations) MUST match the level used in the instruction file when the scope and context are the same, unless the document explicitly justifies a stricter or weaker level in prose immediately adjacent to the restatement. If the scope or context differs from the instruction file, the document SHOULD note that scope/context difference at the restatement. Implicit divergence (silently using a different level when the scope and context are the same as in the instruction file, with no adjacent justification) MUST NOT occur.
+- **Restating canonical repository rules.** This rule applies when a document restates or interprets a normative requirement in `.github/copilot-instructions.md`. Root agent entry points and Cursor project rules routinely do so. Under [Agent Instruction Files](../copilot-instructions.md#agent-instruction-files), the restatement MUST cite the authoritative rule and preserve its requirement level (`MUST`, `SHOULD`, `MAY`, and their negations), scope, and conditions. When wording appears to narrow, broaden, or condition the requirement or change its level, the document MUST cite the supporting canonical wording immediately adjacent to the restatement. An explanation of how a canonical rule applies in a specific situation MUST identify its canonical section or wording and state explicitly that it interprets the rule and creates no exception. A thin entry point MUST NOT create an exception to a canonical rule. An actual exception belongs in `.github/copilot-instructions.md` and requires explicit maintainer authorization.
 - **Intra-document normative-level consistency.** Within a single document, the normative requirement level for the same keyword, field, rule, and scope MUST be consistent across sections. If two sections appear to attach different levels to the same item, reconcile the wording or explicitly explain why the scopes differ.
+
+These examples illustrate the canonical restatement rule.
+
+```text
+Non-compliant (canonical citation omitted):
+  When the baseline pre-commit toolchain is retained and the GitHub Copilot coding agent is creating automated PRs, it MUST NOT push code that will fail pre-commit CI. The decision before each push turns on whether the code proposed for that push would fail pre-commit CI. This interpretation creates no exception to the prohibition.
+
+Compliant (canonical citation included):
+  When the baseline pre-commit toolchain is retained and the GitHub Copilot coding agent is creating automated PRs, it MUST NOT push code that will fail pre-commit CI. The decision before each push turns on whether the code proposed for that push would fail pre-commit CI. This interpretation creates no exception to the prohibition.
+  Canonical basis: .github/copilot-instructions.md, Pre-commit Discipline (CRITICAL), subsection "For GitHub Copilot Coding Agent (Automated PRs)": "NEVER push code that will fail pre-commit CI".
+```
 
 ### Status and Tense Consistency
 
@@ -245,6 +258,7 @@ Per-exemplar applicability excludes rules for aggregate coverage. Those rules co
 
 - Use fenced code blocks with language tags.
 - Avoid trailing whitespace; keep blank lines truly blank.
+- In a list, keep the same spacing between all items. One blank line between two items makes the whole list loose, and each item then renders as a separate paragraph. Add a blank line between items only when every item of the list needs paragraph spacing, and check a list that you extend with a Markdown preview.
 - Prefer relative links within the repo (e.g., `docs/spec/requirements.md`). **Exception:** Markdown links inside `.github/ISSUE_TEMPLATE/*.yml` issue-form `value:` blocks (e.g., `bug_report.yml`), the `url:` values inside `.github/ISSUE_TEMPLATE/config.yml`'s `contact_links` entries, and links inside `.github/pull_request_template.md` MUST use absolute repository URLs — `https://github.com/OWNER/REPO/blob/HEAD/<path>` for repo-internal **file** targets and `https://github.com/OWNER/REPO/<other-path>` for non-file repo-internal targets such as the GitHub Security tab (`/security`), Discussions (`/discussions`), or Issues (`/issues`). See **Issue and PR templates** and **Cross-module links in template-managed repositories** below.
 - Avoid raw URLs in prose; use descriptive link text when possible.
 - Markdown files in this repository SHOULD include `<!-- markdownlint-disable MD013 -->` immediately after any YAML front matter (or at the very top of the file if there is no front matter), and **before any other content**, including badges, links, the H1 heading, and any prose. A single optional blank line MAY appear between the front matter terminator (`---`) and the directive for readability; blank lines are not "content" for this rule.
@@ -465,7 +479,7 @@ Runbooks MUST optimize for "2 a.m. usability."
 - **Immediate Triage:** safe checks first
 - **Diagnostics:** commands/steps with expected output patterns
 - **Mitigations:** reversible actions first; call out risks explicitly
-- **Escalation:** when to stop and who to contact
+- **Escalation:** when to stop and who to contact. For each role that a step assigns work to, define the role, and state its access and how to reach it in repository-observable terms. When the repository cannot name a contact, name a role that can reach one, or add an owned **Open Question:**. This item applies to runbook steps in any document, not only in runbooks.
 - **Postmortem Notes:** what to capture for later analysis
 
 All commands in runbooks MUST be copy/paste safe and MUST NOT destroy data without an explicit warning.
