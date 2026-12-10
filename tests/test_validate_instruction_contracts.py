@@ -5295,6 +5295,53 @@ def test_footnote_fences_respect_table_and_html_boundaries(
     assert tuple(state.is_fenced for state in states[-3:]) == (fenced,) * 3
 
 
+@pytest.mark.parametrize(
+    ("quote", "blank", "body"),
+    [
+        ("", "", "| [guide](./guide.md) | Agents MAY choose the route. |"),
+        ("", "\n", "| [guide](./guide.md) | Agents MAY choose the route. |"),
+        ("> ", "", "| [guide](./guide.md) | Agents MAY choose the route. |"),
+        ("", "", "[guide](./guide.md) Agents MAY choose the route."),
+    ],
+)
+def test_post_fence_footnote_table_keeps_links_and_policy(
+    monkeypatch: Any, quote: str, blank: str, body: str
+) -> None:
+    """A table body inside a footnote is still live after an explicit fence close."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    text = (
+        f"{quote}See [^note].\n{quote}\n"
+        f"{quote}[^note]: ~~~text\n{quote}    Sample code.\n{quote}    ~~~\n"
+        f"{blank}{quote}    | Guide | Note |\n{quote}    | --- | --- |\n{quote}    {body}\n"
+    )
+    line = len(text.splitlines())
+    assert core.markdown_link_targets_from_text(text) == ((line, "./guide.md"),)
+    for anchor_view in (False, True):
+        row = core.read_policy_source(text, anchor_view=anchor_view)[-1]
+        assert (row.line_number, row.mark) == (line, "unsupported")
+
+
+def test_post_fence_footnote_table_cell_keeps_inline_context(monkeypatch: Any) -> None:
+    """A reference-looking row stays a table cell until a blank ends the table."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    support = importlib.import_module("instruction_contract_support")
+    text = (
+        "See [^note].\n\n[^note]: ~~~text\n    Sample code.\n    ~~~\n"
+        "    | Guide |\n    | --- |\n    [table]: ./cell.md\n\n"
+        "    [later]: ./guide.md\n\n    [table] and [later].\n"
+    )
+    prose: dict[int, Any] = {}
+    support.footnote_fence_rows(text.splitlines(), markdown_document=True, post_fence_prose=prose)
+    assert [(i, prose[i].column, prose[i].starts_block) for i in (6, 7, 9)] == [
+        (6, 4, False),
+        (7, 4, False),
+        (9, 4, True),
+    ]
+    assert core.markdown_link_targets_from_text(text) == ((10, "./guide.md"),)
+
+
 def test_post_fence_footnote_definition_eligibility(monkeypatch: Any) -> None:
     """Footnote paragraphs reject definition lookalikes and allow real definition runs."""
     monkeypatch.syspath_prepend(str(CORE_PATH.parent))
@@ -7681,8 +7728,11 @@ def test_security_oracle_detects_removed_scanner_guard(tmp_path: Path, kind: str
             "emit(row)",
         ),
         "paragraph": (
-            'emit(row, "[unsupported indented policy] " + line, mark="unsupported")',
-            "emit(row)",
+            (
+                "if paragraph_can_continue:\n"
+                '                    emit(row, "[unsupported indented policy] " + line, mark="unsupported")'
+            ),
+            "if paragraph_can_continue:\n                    emit(row)",
         ),
         "comment": ('line.find("-->", column + 2)', 'line.find("-->", column + 4)'),
         "inline-comment": ("end == -1 and not block_comment", "False"),
@@ -7731,8 +7781,38 @@ def test_security_oracle_detects_removed_scanner_guard(tmp_path: Path, kind: str
         capture_output=True,
         text=True,
     )
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert baseline.returncode != result.returncode, "The rejection oracle must kill this mutant."
+    if kind == "ordered":
+        # Shared evidence still protects the section. Check the local branch's distinct row.
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "section:## Review decisions:paragraphs:" in result.stdout
+        probe = (
+            "import json, runpy, sys\n"
+            "read = runpy.run_path(sys.argv[1])['read_policy_source']\n"
+            "text = 'Paragraph.\\n2. ~~~text\\n   Ordinary notes.\\n   ~~~\\n'\n"
+            "row = read(text, anchor_view=True)[1]\n"
+            "fenced = read(text.replace('Paragraph.\\n', 'Paragraph.\\n\\n'), anchor_view=True)\n"
+            "print(json.dumps([row.value, row.mark, fenced[3].value]))\n"
+        )
+        for path, local_mark in ((CORE_PATH, True), (mutant, False)):
+            trace = subprocess.run(
+                [sys.executable, "-B", "-c", probe, str(path)],
+                cwd=path.parent,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            value, mark, literal = json.loads(trace.stdout)
+            assert (
+                bool(value and value.startswith("[unsupported ordered continuation]")) is local_mark
+            )
+            assert literal is None
+            if local_mark:
+                assert mark == "unsupported"
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (
+            baseline.returncode != result.returncode
+        ), "The rejection oracle must kill this mutant."
 
 
 @pytest.mark.parametrize("prefix", ["", "- "])

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import subprocess
 import sys
@@ -1280,8 +1281,15 @@ def test_indented_code_context_removal_and_blanket_skip_mutants(tmp_path: Path) 
     reference_fixture(tmp_path, "markdown-relative-link")
     path = tmp_path / ".github/scripts/instruction_contract_core.py"
     source = path.read_text(encoding="utf-8")
-    start = source.index("def markdown_indented_code_lines(")
-    stop = source.index("\ndef markdown_reference_definition_ends(", start)
+    function = next(
+        node
+        for node in ast.parse(source).body
+        if isinstance(node, ast.FunctionDef) and node.name == "markdown_indented_code_lines"
+    )
+    lines = source.splitlines(keepends=True)
+    body_start = function.body[0].lineno - 1
+    body_end = function.end_lineno
+    assert body_end is not None
     for body, expected_exit, replacement in (
         ("    [x](docs/azure-devops-support.md)\n", 0, "return set()"),
         (
@@ -1301,16 +1309,13 @@ def test_indented_code_context_removal_and_blanket_skip_mutants(tmp_path: Path) 
         path.write_text(source, encoding="utf-8", newline="\n")
         positive = run(tmp_path)
         assert positive.returncode == expected_exit, positive.stdout + positive.stderr
-        mutant = (
-            source[:start]
-            + "def markdown_indented_code_lines(text, definition_ends=None, *, include_indented=True, active_definitions=None, content_columns=None):\n    "
-            + replacement
-            + "\n\n"
-            + source[stop:]
-        )
+        mutant = "".join([*lines[:body_start], f"    {replacement}\n", *lines[body_end:]])
         path.write_text(mutant, encoding="utf-8", newline="\n")
         negative = run(tmp_path)
+        assert "Traceback" not in negative.stderr
         assert negative.returncode == 1 - expected_exit, negative.stdout + negative.stderr
+        if negative.returncode:
+            assert "Stale protected-guide references" in negative.stdout
         with pytest.raises(AssertionError):
             assert negative.returncode == expected_exit
 
@@ -2743,7 +2748,7 @@ def test_nested_definition_container_mutants_have_independent_native_oracles(
         )
         replacement = guard.replace("if content_columns is not None:", "if False:")
     else:
-        guard = '    return " " * max(0, consumed - column) + line[offset:]\n'
+        guard = '    return " " * max(0, expanded_offset - column) + line[offset:]\n'
         replacement = "    return line[column:]\n"
     assert source.count(guard) == 1
     path.write_text(source.replace(guard, replacement), encoding="utf-8", newline="\n")

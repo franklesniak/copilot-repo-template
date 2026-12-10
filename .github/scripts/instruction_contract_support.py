@@ -1133,6 +1133,8 @@ def footnote_fence_rows(
         html_end = None
         thematic = markdown_thematic_suffix(line)
         if in_table and full and _continues_markdown_table(line, offset, thematic):
+            if post_fence_depth and post_fence_prose is not None:
+                post_fence_prose[row] = FootnoteProse(offset, starts_block=False)
             continue
         in_table = False
         if full and paragraph and not table_header_tested:
@@ -1142,6 +1144,8 @@ def footnote_fence_rows(
                 if columns == len(_markdown_table_cells(previous_paragraph_line)):
                     in_table = True
                     paragraph = False
+                    if post_fence_depth and post_fence_prose is not None:
+                        post_fence_prose[row] = FootnoteProse(offset, starts_block=False)
                     continue
         if not full and paragraph and continues_lazy_container_paragraph(line, offset, thematic):
             previous_paragraph_line = content
