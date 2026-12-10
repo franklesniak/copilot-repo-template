@@ -55,9 +55,9 @@ def reference_fixture(root: Path, kind: str) -> tuple[dict[str, Any], str]:
 
 
 def append_reference(root: Path, prose: str) -> None:
-    """Add fixture prose without changing the required anchor controls."""
+    """Append a separate paragraph so the reference cannot change phrase eligibility."""
     path = root / "AGENTS.md"
-    write(root, "AGENTS.md", path.read_text(encoding="utf-8") + f"See {prose}.\n")
+    write(root, "AGENTS.md", path.read_text(encoding="utf-8") + f"\nSee {prose}.\n")
 
 
 def require_reference_failure(root: Path) -> None:
@@ -327,7 +327,7 @@ def test_multiline_link_parser_mutations_have_independent_native_oracles(tmp_pat
         write(
             tmp_path,
             "AGENTS.md",
-            "Agents MUST validate.\nAgents MUST preserve authority.\n" + fragment,
+            "Agents MUST validate.\nAgents MUST preserve authority.\n\n" + fragment,
         )
         path.write_text(source, encoding="utf-8", newline="\n")
         positive = run(tmp_path)
@@ -595,7 +595,7 @@ def test_deployed_code_span_link_has_native_outcome_without_sync(
     assert result.returncode == expected_exit, result.stdout + result.stderr
     assert ("Stale protected-guide references" in result.stdout) is (expected_exit == 1)
     if expected_exit == 1:
-        assert "AGENTS.md:3:" in result.stdout
+        assert "AGENTS.md:4:" in result.stdout
 
 
 def test_code_span_link_exception_and_retained_module_remain_scoped(tmp_path: Path) -> None:
@@ -630,7 +630,7 @@ def test_code_span_skip_removal_has_independent_native_oracles(
         write(
             tmp_path,
             "AGENTS.md",
-            "Agents MUST validate.\nAgents MUST preserve authority.\n" + body,
+            "Agents MUST validate.\nAgents MUST preserve authority.\n\n" + body,
         )
         path.write_text(source, encoding="utf-8", newline="\n")
         normal = run(tmp_path)
@@ -766,7 +766,9 @@ def test_escaped_bang_native_mutants_have_independent_oracles(tmp_path: Path) ->
     for guard, replacement, body, expected_exit, mutant_exit in cases:
         assert source.count(guard) == 1
         write(
-            tmp_path, "AGENTS.md", "Agents MUST validate.\nAgents MUST preserve authority.\n" + body
+            tmp_path,
+            "AGENTS.md",
+            "Agents MUST validate.\nAgents MUST preserve authority.\n\n" + body,
         )
         path.write_text(source, encoding="utf-8", newline="\n")
         normal = run(tmp_path)
