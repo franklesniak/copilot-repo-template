@@ -18,7 +18,7 @@ from html import unescape
 from html.entities import html5
 from itertools import pairwise
 from pathlib import Path
-from typing import Any, NoReturn, cast
+from typing import Any, Literal, NoReturn, cast
 from urllib.parse import SplitResult, unquote, urlsplit
 
 import instruction_contract_support as support
@@ -132,6 +132,7 @@ class RequiredSection:
     next_heading: str | None = None
     requires_modules: tuple[str, ...] = ()
     required_block_order: tuple[str, ...] = ()
+    required_table_columns: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -344,7 +345,9 @@ def _required_string_list(
     return tuple(string_values)
 
 
-def parse_required_sections(raw_contract: dict[str, object]) -> tuple[RequiredSection, ...]:
+def parse_required_sections(
+    raw_contract: dict[str, object],
+) -> tuple[RequiredSection, ...]:
     """Reject ambiguous normalized paragraphs and table shapes in section contracts."""
     sections: list[RequiredSection] = []
     headings: set[str] = set()
@@ -406,6 +409,13 @@ def parse_required_sections(raw_contract: dict[str, object]) -> tuple[RequiredSe
             tables.append(RequiredTable(headers, rows))
         if len(set(tables)) != len(tables):
             raise InstructionContractValidationError(f"Duplicate contract table: {heading}")
+        columns = _required_string_list(raw, "required_table_columns")
+        if "required_table_columns" in raw and (
+            not columns
+            or len(set(columns)) != len(columns)
+            or any(POLICY_CELL_PATTERN.fullmatch(column) is None for column in columns)
+        ):
+            raise InstructionContractValidationError(f"Invalid required table columns: {heading}")
         block_order = _required_string_list(raw, "required_block_order")
         if "required_block_order" in raw and (
             any(kind not in {"paragraph", "table"} for kind in block_order)
@@ -423,6 +433,7 @@ def parse_required_sections(raw_contract: dict[str, object]) -> tuple[RequiredSe
                 next_heading,
                 requires_modules,
                 block_order,
+                columns,
             )
         )
     successors = {section.heading: section.next_heading for section in sections}
@@ -511,7 +522,9 @@ def parse_contracts(
     return tuple(contracts)
 
 
-def validate_protected_guide_obligation_keys(contracts_document: dict[str, Any]) -> None:
+def validate_protected_guide_obligation_keys(
+    contracts_document: dict[str, Any],
+) -> None:
     """Keep the type-less marker waiver identity unique across obligation families."""
     family_keys: list[set[tuple[str, str]]] = []
     for kind in ("section", "reference"):
@@ -944,7 +957,8 @@ def policy_code_span_ends(lines: list[str]) -> dict[tuple[int, int], tuple[int, 
         if (
             not line.strip(" \t")
             or re.match(
-                r"^(?: {4}| *\t| {0,3}(?:>|#{1,6}(?:[ \t]|$)|<!--|[-+*] |[0-9]+[.)] ))", line
+                r"^(?: {4}| *\t| {0,3}(?:>|#{1,6}(?:[ \t]|$)|<!--|[-+*] |[0-9]+[.)] ))",
+                line,
             )
             or parse_markdown_fence_open(line, MARKDOWN_FENCE_CONTEXT) is not None
             or policy_html_block_end(line, paragraph_can_continue=True) is not None
@@ -976,54 +990,842 @@ def policy_html_block_end(line: str, *, paragraph_can_continue: bool) -> re.Patt
     return None
 
 
-def operative_markdown_lines(text: str) -> list[str]:
-    """Read the deliberately narrow live policy subset, preserving block boundaries.
+@dataclass(frozen=True, slots=True)
+class PolicySourceRow:
+    """One physical source row with a separate live value and reader mark."""
 
-    Section contracts accept top-level ATX headings, paragraphs/list items, and
-    pipe tables. Fences, block quotes, indented code, and raw HTML blocks cannot
-    supply an obligation. Existing loose heading/phrase contracts keep their
-    compatibility behavior. This is a static policy guard, not an agent runner.
+    line_number: int
+    source: str
+    value: str | None
+    mark: Literal["unsupported", "ambiguous_html"] | None = None
+    boundary: Literal["atx", "frontmatter"] | None = None
+
+
+def leading_policy_frontmatter_end(lines: list[str]) -> int:
+    """Return the exclusive bound of a complete leading YAML header."""
+    if lines and lines[0] == "---":
+        return next(
+            (index + 1 for index in range(1, len(lines)) if lines[index] == "---"),
+            0,
+        )
+    return 0
+
+
+def policy_table_interrupts_inline(
+    line: str, previous: str, *, allow_single_column: bool = False
+) -> bool:
+    """Recognize a table separator paired with an apparent source header."""
+    if line.startswith(("    ", "\t")) or not previous.strip(" \t"):
+        return False
+    if not allow_single_column and ("|" not in line or "|" not in previous):
+        return False
+
+    def cells(row: str) -> list[str]:
+        content = row.strip(" \t").removeprefix("|")
+        if content.endswith("|") and not content.endswith("\\|"):
+            content = content[:-1]
+        return re.split(r"(?<!\\)\|", content)
+
+    delimiters = cells(line)
+    return len(delimiters) == len(cells(previous)) and all(
+        re.fullmatch(r":?-+:?", cell.strip(" \t")) is not None for cell in delimiters
+    )
+
+
+def policy_inline_block_boundary(line: str, previous: str) -> bool:
+    """Recognize source rows that interrupt a plain paragraph's inline markup."""
+    return (
+        not line.strip(" \t")
+        or is_policy_heading(line)
+        or starts_policy_list(line)
+        or is_policy_thematic_break(line)
+        or re.match(r"^ {0,3}(?:>|<!--|=+[ \t]*$|\[\^[^\] \t]+\]:)", line) is not None
+        or parse_markdown_fence_open(line, MARKDOWN_FENCE_CONTEXT) is not None
+        or policy_html_block_end(line, paragraph_can_continue=True) is not None
+        or POLICY_HTML_AMBIGUOUS_START.match(line) is not None
+        or policy_table_interrupts_inline(line, previous)
+    )
+
+
+def policy_inline_comment_closers(lines: list[str]) -> tuple[list[bool], list[bool]]:
+    """Index valid wrapped bodies, including the conservative list-item view."""
+    within_paragraph = [False] * len(lines)
+    across_list_item = [False] * len(lines)
+    paragraph_closes = False
+    list_comment_closes = False
+    for row in range(len(lines) - 1, -1, -1):
+        line = lines[row]
+        within_paragraph[row] = paragraph_closes
+        across_list_item[row] = list_comment_closes
+        dash = line.find("--")
+        if dash >= 0:
+            # An intervening double dash, including a dash directly before the
+            # closing delimiter, invalidates a wrapped body's shared grammar.
+            list_comment_closes = line.startswith("-->", dash)
+            paragraph_closes = list_comment_closes
+        if policy_inline_block_boundary(line, lines[row - 1] if row else ""):
+            paragraph_closes = False
+    return within_paragraph, across_list_item
+
+
+def policy_list_interrupts_paragraph(line: str, margin: int) -> bool:
+    """Only nonempty bullets and ordered items starting at one interrupt prose."""
+    ordered = re.match(r"^ {0,3}([0-9]{1,9})[.)]", line)
+    return bool(line[margin:].strip(" ")) and (ordered is None or int(ordered[1]) == 1)
+
+
+def policy_plain_item_text(leaf: str, *, active: bool, previous: str = "") -> bool:
+    """Recognize direct item prose eligible to establish a later sibling."""
+    return (
+        not leaf.lstrip(" ").startswith(("<", "|"))
+        and not policy_table_interrupts_inline(leaf, previous, allow_single_column=True)
+        and not consume_blockquote_prefix(leaf)[0]
+        and claude_paragraph_text(leaf, paragraph_active=active)
+    )
+
+
+def policy_continued_sibling_margin(line: str, previous: str, margin: int | None) -> int | None:
+    """Keep an item's proof across direct or lazy continuation of its paragraph."""
+    if margin is None:
+        return None
+    expanded = line.expandtabs(4)
+    indent = " " * margin
+    if not expanded.startswith(indent):
+        # Only rows inside the item can open a table in its paragraph.
+        return margin if policy_plain_item_text(expanded, active=True) else None
+    previous = previous.expandtabs(4)
+    if previous.startswith(indent) or policy_list_content_indent(previous) == margin:
+        previous = previous[margin:]
+    return (
+        margin
+        if policy_plain_item_text(expanded[margin:], active=True, previous=previous)
+        else None
+    )
+
+
+def policy_flat_list_paragraph(line: str, margin: int | None, active: bool) -> bool:
+    """Recognize a direct paragraph whose enclosing item is already known."""
+    expanded = line.expandtabs(4)
+    inside = margin is not None and expanded.startswith(" " * margin)
+    item_margin = policy_list_content_indent(expanded)
+    if item_margin is not None and not inside:
+        leaf = expanded[item_margin:]
+        active = False
+    elif margin is not None and active:
+        leaf = expanded[margin:] if inside else expanded
+    else:
+        return False
+    return not consume_blockquote_prefix(leaf)[0] and claude_paragraph_text(
+        leaf, paragraph_active=active
+    )
+
+
+def policy_list_opaque_end(leaf: str) -> re.Pattern[str] | MarkdownFence | None:
+    """Recognize a possible opaque block inside the established outer margin."""
+    html_end = (
+        re.compile(r"-->")
+        if re.match(r"^ {0,3}<!--", leaf)
+        else policy_html_block_end(leaf, paragraph_can_continue=False)
+    )
+    if html_end is not None:
+        return html_end if html_end.search(leaf) is None else None
+    fence = parse_markdown_fence_open(leaf, MARKDOWN_FENCE_CONTEXT)
+    if fence is not None and not fence.quote_depth and fence.list_content_indent is None:
+        return fence
+    return None
+
+
+def policy_list_opaque_closes(leaf: str, end: re.Pattern[str] | MarkdownFence | None) -> bool:
+    """Test an opaque delimiter at the same physical margin as its opener."""
+    if isinstance(end, MarkdownFence):
+        return parse_fence_close_from_content(
+            leaf,
+            fence_character=end.character,
+            minimum_length=end.length,
+            allow_arbitrary_indent=end.allow_arbitrary_indent,
+        )
+    return end is not None and end.search(leaf) is not None
+
+
+def policy_quoted_opaque_row(
+    leaf: str,
+    pending: tuple[tuple[ClaudeContainerStep, ...], re.Pattern[str] | MarkdownFence] | None,
+    paragraph: bool,
+) -> tuple[tuple[tuple[ClaudeContainerStep, ...], re.Pattern[str] | MarkdownFence] | None, bool]:
+    """Keep literal rows from proving a lazy paragraph inside an existing quote."""
+    if pending is not None:
+        steps, end = pending
+        content = leaf
+        for kind, amount in steps:
+            if kind == "quote":
+                depth, offset = consume_blockquote_prefix(content, max_depth=amount)
+                if depth != amount:
+                    break
+                content = content[offset:]
+            elif content.startswith(" " * amount) or not content.strip(" "):
+                content = content[amount:]
+            else:
+                break
+        else:
+            return (None if policy_list_opaque_closes(content, end) else pending), True
+    if not consume_blockquote_prefix(leaf)[0]:
+        return None, False
+    steps, offset, overflow = claude_explicit_container(leaf)
+    if overflow:
+        return None, False
+    content = leaf[offset:]
+    fence = parse_markdown_fence_open(content, MARKDOWN_FENCE_CONTEXT)
+    html_end = (
+        re.compile(r"-->")
+        if re.match(r"^ {0,3}<!--", content)
+        else policy_html_block_end(content, paragraph_can_continue=paragraph)
+    )
+    opener_end = fence or (
+        html_end if html_end is not None and html_end.search(content) is None else None
+    )
+    return ((steps, opener_end), True) if opener_end is not None else (None, False)
+
+
+def policy_root_block_interrupts_list(line: str) -> bool:
+    """Recognize a shallow block that cannot continue the old item's prose."""
+    item_margin = policy_list_content_indent(line)
+    if item_margin is not None:
+        return policy_list_interrupts_paragraph(line, item_margin)
+    return (
+        is_policy_heading(line)
+        or is_policy_thematic_break(line)
+        or consume_blockquote_prefix(line)[0] > 0
+        or parse_markdown_fence_open(line, MARKDOWN_FENCE_CONTEXT) is not None
+        or policy_html_block_end(line, paragraph_can_continue=True) is not None
+    )
+
+
+def policy_list_comment_margin(
+    line: str, previous: str, margin: int | None, paragraph: bool
+) -> tuple[int | None, int | None, bool]:
+    """Return the physical list margin, leaf offset, and continued container.
+
+    An absent offset means the line belongs to the old item lazily and has
+    no explicit leaf prefix to classify.
     """
-    lines = markdown_lines(text)
+    if not line.strip(" "):
+        # The marker-only row already supplied the item's initial blank.
+        # Another blank before any contents ends the empty item.
+        if (
+            margin is not None
+            and not previous[margin:].strip(" ")
+            and policy_list_content_indent(previous) == margin
+        ):
+            return None, 0, False
+        return margin, 0, True
+    if margin is not None and line.startswith(" " * margin):
+        return margin, margin, True
+    item_margin = policy_list_content_indent(line)
+    if item_margin is not None and (
+        margin is not None or not paragraph or policy_list_interrupts_paragraph(line, item_margin)
+    ):
+        return item_margin, item_margin, False
+    if (
+        margin is not None
+        and paragraph
+        and not (
+            is_policy_heading(line)
+            or is_policy_thematic_break(line)
+            or consume_blockquote_prefix(line)[0]
+            or parse_markdown_fence_open(line, MARKDOWN_FENCE_CONTEXT) is not None
+            or policy_html_block_end(line, paragraph_can_continue=False) is not None
+        )
+    ):
+        return margin, None, True
+    return None, 0, margin is None
+
+
+def policy_list_comment_leaf(
+    line: str,
+    previous: str,
+    margins: tuple[int, ...],
+    paragraph: bool,
+    quote_margin: int | None,
+) -> tuple[tuple[int, ...], int | None, bool]:
+    """Locate a physical leaf without relaxing the wrapped comment masking."""
+    active: list[int] = []
+    offset = 0
+    same_path = True
+    for depth in range(MAXIMUM_CLAUDE_CONTAINER_STEPS):
+        prior = margins[depth] if same_path and depth < len(margins) else None
+        leaf = line[offset:]
+        # A marker outside an omitted quote belongs to the surrounding
+        # container even when its start could not interrupt direct prose.
+        direct_paragraph = (
+            same_path and paragraph and not (quote_margin == offset and starts_policy_list(leaf))
+        )
+        margin, relative, same = policy_list_comment_margin(
+            leaf, previous[offset:], prior, direct_paragraph
+        )
+        same_path = same_path and same
+        if margin is None:
+            return tuple(active), offset, same_path
+        active.append(margin)
+        if relative is None:
+            return (*active, *margins[depth + 1 :]), None, same_path
+        offset += margin
+    return tuple(active), offset, False
+
+
+def policy_list_comment_definition_end(
+    lines: list[str],
+    row: int,
+    margin: int,
+    spans: dict[int, tuple[int, dict[int, int]]],
+) -> int:
+    """Reuse reference grammar within the current physical leaf margin."""
+    through, ends = spans.get(margin, (-1, {}))
+    if row > through:
+        span: list[tuple[int, str]] = []
+        # A continuation can be indented more than its definition's first
+        # row. Cache each span at its owning margin so it is read only once.
+        for index in range(row, len(lines)):
+            expanded = lines[index].expandtabs(4)
+            indent = len(expanded) - len(expanded.lstrip(" "))
+            if not expanded.strip(" "):
+                break
+            # Reference labels and destinations may also continue lazily,
+            # without all of the owning item's physical indentation.
+            span.append((index, expanded[min(indent, margin) :]))
+        ends = markdown_reference_definition_ends([span]) if span else {}
+        through = span[-1][0] if span else row
+        spans[margin] = through, ends
+    return ends.get(row, row - 1)
+
+
+def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySourceRow]:
+    """Classify policy block and inline state without inferring marks from prose.
+
+    Section checks retain their diagnostic and paragraph-normalization input.
+    Required anchors use physical margins and live text around closed comments.
+    """
+    lines = markdown_lines(text.removeprefix("\ufeff") if anchor_view else text)
+    frontmatter_end = leading_policy_frontmatter_end(lines)
     span_ends = policy_code_span_ends(lines)
+    inline_closers, list_comment_closers = (
+        policy_inline_comment_closers(lines) if anchor_view else ([], [])
+    )
     backtick_run = re.compile(r"`+")
-    result: list[str] = []
+    result: list[PolicySourceRow] = []
+
+    def emit(
+        row: int,
+        value: str | None = None,
+        *,
+        mark: Literal["unsupported", "ambiguous_html"] | None = None,
+        boundary: Literal["atx", "frontmatter"] | None = None,
+    ) -> None:
+        result.append(PolicySourceRow(row + 1, lines[row], value, mark, boundary))
+
     quoted_paragraph_can_continue = False
     quoted_paragraph_depth = 0
     unsupported_quote = False
     paragraph_can_continue = False
     list_content_indent: int | None = None
-    in_comment = False
+    comment_kind: Literal["block", "inline", "list-inline"] | None = None
     active_fence: MarkdownFence | None = None
     active_html_end: re.Pattern[str] | None = None
+    fence_outer_margin = html_outer_margin = 0
+    nested_comment_leaf = False
+    comment_list_margins: tuple[int, ...] = ()
+    tracked_list_comment = False
+    uncertain_comment_block = False
+    flat_list_paragraph = False
+    confirmed_list_margin: int | None = None
+    confirmed_quote_paragraph = False
+    quoted_opaque: (
+        tuple[tuple[ClaudeContainerStep, ...], re.Pattern[str] | MarkdownFence] | None
+    ) = None
+    confirmed_empty_item = False
+    sibling_paragraph_margin: int | None = None
+    restart_after_item_blank = False
+    after_owned_fence = False
+    previous_sibling_blank = False
+    after_item_heading = False
+    after_physical_plain = False
+    flat_outer = False
+    certain_shadow = False
+    sibling_shadow = False
+    previous_sibling_fence_close = False
+    preceding_literal_close = False
+    list_opaque_end: re.Pattern[str] | MarkdownFence | None = None
+    comment_quote_margin: int | None = None
+    comment_quote_depth = 0
+    comment_quote_contains_item = False
+    comment_reference_only = False
+    comment_definition_end = -1
+    comment_definition_spans: dict[int, tuple[int, dict[int, int]]] = {}
     code_end: tuple[int, int] | None = None
     for row, line in enumerate(lines):
-        continued_comment = in_comment
+        if row < frontmatter_end:
+            emit(row, boundary="frontmatter")
+            continue
+        after_literal, preceding_literal_close = preceding_literal_close, False
+        after_fence, after_owned_fence = after_owned_fence, False
+        after_sibling_fence, previous_sibling_fence_close = previous_sibling_fence_close, False
+        after_heading, after_item_heading = after_item_heading, False
+        after_plain, after_physical_plain = after_physical_plain, False
+        list_opaque_on_row = list_opaque_end is not None
+        certain_on_row = False
+        # A lazy prose row can outdent a list item without ending its
+        # paragraph. Keep that proof for the next sibling marker only.
+        prior_sibling_margin = sibling_paragraph_margin
+        after_sibling_blank = previous_sibling_blank
+        previous_sibling_blank = (
+            prior_sibling_margin is not None
+            and prior_sibling_margin == confirmed_list_margin
+            and not line.strip(" \t")
+        )
+        sibling_paragraph_margin = policy_continued_sibling_margin(
+            line, lines[row - 1] if row else "", prior_sibling_margin
+        )
+        prior_list_margin = confirmed_list_margin
+        if confirmed_list_margin is not None:
+            expanded = line.expandtabs(4)
+            blank = not expanded.strip(" ")
+            inside = expanded.startswith(" " * confirmed_list_margin)
+            from_direct_block = confirmed_empty_item or after_sibling_fence or after_sibling_blank
+            if (
+                sibling_paragraph_margin is None
+                and inside
+                and flat_outer
+                and (
+                    from_direct_block
+                    or restart_after_item_blank
+                    and row > 0
+                    and not lines[row - 1].strip(" \t")
+                )
+                and list_opaque_end is None
+                and quoted_opaque is None
+                and active_fence is None
+                and active_html_end is None
+                and comment_kind is None
+                and code_end is None
+            ):
+                plain_leaf = expanded[confirmed_list_margin:]
+                if not plain_leaf.startswith(" ") and policy_plain_item_text(
+                    plain_leaf, active=False
+                ):
+                    sibling_paragraph_margin = confirmed_list_margin
+            lazy_quote = (
+                not inside
+                and flat_outer
+                and confirmed_quote_paragraph
+                and code_end is None
+                and active_fence is None
+                and active_html_end is None
+                and comment_kind is None
+                and not consume_blockquote_prefix(expanded)[0]
+                and claude_paragraph_text(expanded, paragraph_active=True)
+            )
+            if not inside and (blank and confirmed_empty_item or not blank and not lazy_quote):
+                # The marker itself supplies the first blank of an empty item.
+                # A blank that reaches its content margin can still belong
+                # to the item. A definite dedent drops ownership.
+                if certain_shadow or after_literal:
+                    list_content_indent = None
+                    paragraph_can_continue = False
+                confirmed_list_margin = None
+                quoted_opaque = None
+                confirmed_empty_item = False
+                list_opaque_end = None
+                certain_shadow = False
+                sibling_shadow = False
+            elif not blank:
+                confirmed_empty_item = False
+            prior_quote_paragraph = confirmed_quote_paragraph
+            if not lazy_quote:
+                confirmed_quote_paragraph = False
+            carried_quoted_opaque = quoted_opaque is not None
+            quoted_literal = False
+            if confirmed_list_margin is not None and carried_quoted_opaque:
+                quoted_opaque, quoted_literal = policy_quoted_opaque_row(
+                    expanded[confirmed_list_margin:],
+                    quoted_opaque,
+                    prior_quote_paragraph,
+                )
+            if (
+                confirmed_list_margin is not None
+                and not lazy_quote
+                and code_end is None
+                and active_fence is None
+                and active_html_end is None
+            ):
+                outer_leaf = expanded[confirmed_list_margin:]
+                _, seen_offset = consume_blockquote_prefix(outer_leaf)
+                # A child item can retain a lazy paragraph on rows at the
+                # outer margin. Those rows cannot prove a direct outer leaf.
+                if inside and starts_policy_list(outer_leaf[seen_offset:]):
+                    flat_outer = False
+                # Indented opaque blocks can own an apparent inline opener and
+                # fence even when the ordinary reader marks their rows unsupported.
+                if list_opaque_end is None and comment_kind is None:
+                    list_opaque_end = policy_list_opaque_end(outer_leaf)
+                    # Keep separate proof for direct prose after this fence.
+                    # A preceding blank, empty item or close qualifies only
+                    # for a physically direct opening without a carried quote.
+                    sibling_shadow = (
+                        flat_outer
+                        and isinstance(list_opaque_end, MarkdownFence)
+                        and (
+                            prior_sibling_margin == confirmed_list_margin
+                            or from_direct_block
+                            and inside
+                            and not outer_leaf.startswith(" ")
+                            and not carried_quoted_opaque
+                        )
+                    )
+                    certain_shadow = bool(
+                        (
+                            after_fence
+                            or flat_outer
+                            and after_heading
+                            or flat_outer
+                            and (after_plain or prior_quote_paragraph)
+                            and len(expanded) - len(expanded.lstrip(" ")) >= 4
+                        )
+                        and isinstance(list_opaque_end, MarkdownFence)
+                    )
+                elif policy_list_opaque_closes(outer_leaf, list_opaque_end):
+                    preceding_literal_close = certain_shadow
+                    previous_sibling_fence_close, sibling_shadow = sibling_shadow, False
+                    after_owned_fence, certain_shadow = certain_shadow, False
+                    list_opaque_end = None
+                elif certain_shadow:
+                    certain_on_row = True
+                after_item_heading = (
+                    not list_opaque_on_row
+                    and list_opaque_end is None
+                    and comment_kind is None
+                    and is_policy_heading(outer_leaf)
+                )
+                after_physical_plain = (
+                    not list_opaque_on_row
+                    and not outer_leaf.startswith(" ")
+                    and list_opaque_end is None
+                    and comment_kind is None
+                    and not consume_blockquote_prefix(outer_leaf)[0]
+                    and claude_paragraph_text(outer_leaf)
+                )
+                if not carried_quoted_opaque:
+                    quoted_opaque, quoted_literal = policy_quoted_opaque_row(
+                        outer_leaf, None, prior_quote_paragraph
+                    )
+                quote_depth, quote_offset = consume_blockquote_prefix(outer_leaf)
+                confirmed_quote_paragraph = (
+                    bool(quote_depth)
+                    and not quoted_literal
+                    and comment_kind is None
+                    and not list_opaque_on_row
+                    and list_opaque_end is None
+                    and claude_paragraph_text(outer_leaf[quote_offset:])
+                )
+        continued_comment = comment_kind is not None
+        if active_html_end is not None and html_outer_margin:
+            expanded = line.expandtabs(4)
+            if expanded.strip(" ") and not expanded.startswith(" " * html_outer_margin):
+                active_html_end = None
         if active_html_end is not None:
+            if comment_kind == "list-inline" and "-->" in line:
+                comment_kind = None
             if active_html_end is POLICY_HTML_LITERAL_END and POLICY_HTML_TEXTAREA_END.search(line):
-                result.append(POLICY_HTML_AMBIGUITY_PREFIX + line)
+                emit(row, POLICY_HTML_AMBIGUITY_PREFIX + line, mark="ambiguous_html")
             if active_html_end.search(line):
                 active_html_end = None
-            result.append("")
+            emit(row)
             continue
+        left_proven_list_fence = False
         if active_fence is not None:
-            content = active_fence_content(line, active_fence)
+            owned_marker_fence = (
+                anchor_view
+                and not active_fence.quote_depth
+                and active_fence.list_content_indent is not None
+                and active_fence.list_content_indent == prior_list_margin
+            )
+            fence_line = line.expandtabs(4) if fence_outer_margin or owned_marker_fence else line
+            contained = (
+                not fence_outer_margin
+                or fence_line.startswith(" " * fence_outer_margin)
+                or not fence_line.strip(" ")
+            )
+            content = (
+                active_fence_content(fence_line[fence_outer_margin:], active_fence)
+                if contained
+                else None
+            )
             if content is not None:
+                if comment_kind == "list-inline" and "-->" in line:
+                    comment_kind = None
                 if parse_fence_close_from_content(
                     content,
                     fence_character=active_fence.character,
                     minimum_length=active_fence.length,
                     allow_arbitrary_indent=active_fence.allow_arbitrary_indent,
                 ):
+                    after_owned_fence = bool(
+                        confirmed_list_margin is not None
+                        and (
+                            fence_outer_margin == confirmed_list_margin
+                            or not active_fence.quote_depth
+                            and active_fence.list_content_indent == confirmed_list_margin
+                        )
+                    )
+                    # The general fence may come from a masked list comment.
+                    # A genuine marker-line close separately proves its item.
+                    previous_sibling_fence_close = (
+                        confirmed_list_margin is not None
+                        and active_fence.list_content_indent == confirmed_list_margin
+                        and not active_fence.quote_depth
+                        and flat_outer
+                        and comment_kind is None
+                    )
                     active_fence = None
-                result.append("")
+                emit(row)
                 continue
             active_fence = None
-        if not in_comment and code_end is None:
+            left_proven_list_fence = bool(fence_outer_margin and not tracked_list_comment)
+            if left_proven_list_fence:
+                # This bare fallback fence was owned by the outer item. Its
+                # dedent leaves that item even while comment masking continues.
+                list_content_indent = None
+                paragraph_can_continue = False
+                uncertain_comment_block = False
+        if anchor_view:
+            flat_list_paragraph = (
+                comment_kind is None
+                and code_end is None
+                and policy_flat_list_paragraph(line, list_content_indent, flat_list_paragraph)
+            )
+        if (
+            comment_kind == "list-inline"
+            and not tracked_list_comment
+            and (
+                left_proven_list_fence
+                or (
+                    row > 0
+                    and line.strip(" \t")
+                    and not line.lstrip(" ").startswith("\t")
+                    and len(line) - len(line.lstrip(" ")) < 2
+                    and (
+                        not lines[row - 1].strip(" \t")
+                        or not uncertain_comment_block
+                        and policy_root_block_interrupts_list(line)
+                    )
+                )
+            )
+        ):
+            # A proven fence owning the outer item must end on a real
+            # dedent. With unknown ancestry, at fewer than two columns a
+            # definite block or real blank still ends the old item.
+            tracked_list_comment = True
+            comment_list_margins = ()
+            nested_comment_leaf = False
+            comment_quote_margin = None
+            comment_reference_only = False
+            comment_definition_end = -1
+            paragraph_can_continue = False
+        if comment_kind == "list-inline" and tracked_list_comment:
+            expanded = line.expandtabs(4)
+            raw_html_ambiguity = POLICY_HTML_AMBIGUOUS_START.match(line)
+            if raw_html_ambiguity:
+                emit(row, POLICY_HTML_AMBIGUITY_PREFIX + line, mark="ambiguous_html")
+            previous = lines[row - 1].expandtabs(4) if row else ""
+            old_outer = comment_list_margins[0] if comment_list_margins else None
+            comment_list_margins, offset, in_old_container = policy_list_comment_leaf(
+                expanded,
+                previous,
+                comment_list_margins,
+                paragraph_can_continue,
+                comment_quote_margin,
+            )
+            list_content_indent = comment_list_margins[0] if comment_list_margins else None
+            if list_content_indent != old_outer:
+                nested_comment_leaf = False
+            continuing = in_old_container and paragraph_can_continue
+            if offset is not None:
+                comment_leaf = expanded[offset:]
+                if not raw_html_ambiguity and POLICY_HTML_AMBIGUOUS_START.match(comment_leaf):
+                    emit(row, POLICY_HTML_AMBIGUITY_PREFIX + line, mark="ambiguous_html")
+                html_end = policy_html_block_end(
+                    comment_leaf,
+                    paragraph_can_continue=continuing and comment_quote_margin != offset,
+                )
+                if html_end is not None:
+                    if html_end is POLICY_HTML_LITERAL_END and POLICY_HTML_TEXTAREA_END.search(
+                        comment_leaf
+                    ):
+                        emit(
+                            row,
+                            POLICY_HTML_AMBIGUITY_PREFIX + line,
+                            mark="ambiguous_html",
+                        )
+                    active_html_end = None if html_end.search(comment_leaf) else html_end
+                    html_outer_margin = offset
+                    comment_quote_margin = None
+                    comment_reference_only = False
+                    paragraph_can_continue = False
+                    close = line.find("-->")
+                    if close >= 0:
+                        comment_kind = None
+                        if line[close + 3 :].strip(" \t"):
+                            emit(
+                                row,
+                                "[unsupported comment tail] " + line,
+                                mark="unsupported",
+                            )
+                            continue
+                    emit(row)
+                    continue
+                active_fence = parse_markdown_fence_open(comment_leaf, MARKDOWN_FENCE_CONTEXT)
+                if active_fence is not None:
+                    fence_outer_margin = offset
+                    comment_quote_margin = None
+                    comment_reference_only = False
+                    paragraph_can_continue = False
+                    if "-->" in line:
+                        comment_kind = None
+                    emit(row)
+                    continue
+                same_quote_margin = comment_quote_margin == offset
+                quote_depth, quote_offset = consume_blockquote_prefix(comment_leaf)
+                quoted = bool(quote_depth)
+                if quoted:
+                    same_quote_leaf = (
+                        same_quote_margin
+                        and comment_quote_depth == quote_depth
+                        and not comment_quote_contains_item
+                    )
+                    quote_continues = (
+                        quoted_policy_paragraph(comment_leaf, same_quote_leaf) is not False
+                    )
+                    comment_quote_depth = (
+                        max(comment_quote_depth, quote_depth) if same_quote_margin else quote_depth
+                    )
+                    comment_quote_contains_item = starts_policy_list(
+                        comment_leaf[quote_offset:]
+                    ) or (same_quote_margin and comment_quote_contains_item)
+                else:
+                    quote_continues = (
+                        same_quote_margin
+                        and bool(comment_leaf.strip(" "))
+                        and not (
+                            is_policy_heading(comment_leaf)
+                            or is_policy_thematic_break(comment_leaf)
+                            or starts_policy_list(comment_leaf)
+                        )
+                    )
+                comment_quote_margin = offset if quote_continues else None
+                leaf_item_margin = policy_list_content_indent(comment_leaf)
+                starts_nested_item = leaf_item_margin is not None and (
+                    not continuing
+                    or policy_list_interrupts_paragraph(comment_leaf, leaf_item_margin)
+                )
+                nested_comment_leaf = nested_comment_leaf or (offset > 0 and starts_nested_item)
+                block = (
+                    is_policy_heading(comment_leaf)
+                    or is_policy_thematic_break(comment_leaf)
+                    or (not offset and quoted)
+                    or (
+                        starts_nested_item
+                        and leaf_item_margin is not None
+                        and not comment_leaf[leaf_item_margin:].strip(" ")
+                    )
+                    or (
+                        not nested_comment_leaf
+                        and (
+                            continuing
+                            and not comment_reference_only
+                            and re.fullmatch(r" {0,3}(?:=+|-+)[ \t]*", comment_leaf)
+                            or not continuing
+                            and comment_leaf.startswith("    ")
+                        )
+                    )
+                )
+                # A plain-looking omitted quote prefix can continue the
+                # quote's paragraph, without opening a paragraph at root.
+                paragraph_can_continue = (
+                    offset > 0 and quote_continues
+                    if quoted or quote_continues
+                    else bool(comment_leaf.strip(" ") and not block)
+                )
+                # A definition-only prefix is removed before a setext
+                # underline can form a heading from ordinary paragraph text.
+                reference_start = (not continuing or comment_reference_only) and re.match(
+                    r"^ {0,3}\[", comment_leaf
+                ) is not None
+                if reference_start:
+                    comment_definition_end = policy_list_comment_definition_end(
+                        lines, row, offset, comment_definition_spans
+                    )
+                # An uncertain quoted continuation may be part of a definition
+                # outside the qualified margin. Do not infer a setext paragraph.
+                comment_reference_only = row <= comment_definition_end or (
+                    comment_reference_only and comment_leaf.lstrip(" ").startswith(('"', "'", "("))
+                )
+        elif comment_kind == "list-inline":
+            # Real code or HTML can begin after the source leaves the list
+            # while the anchor view still hides its wrapped comment.
+            previous = lines[row - 1] if row else ""
+            before_previous = lines[row - 2] if row > 1 else ""
+            # A fence or HTML block with unresolved ancestry may still
+            # own a later row even if its absolute-margin scan has ended.
+            uncertain_comment_block = uncertain_comment_block or (
+                policy_html_block_end(line, paragraph_can_continue=False) is not None
+            )
+            if POLICY_HTML_AMBIGUOUS_START.match(line):
+                emit(row, POLICY_HTML_AMBIGUITY_PREFIX + line, mark="ambiguous_html")
+            html_end = policy_html_block_end(
+                line,
+                paragraph_can_continue=not policy_inline_block_boundary(previous, before_previous),
+            )
+            if html_end is not None:
+                if html_end is POLICY_HTML_LITERAL_END and POLICY_HTML_TEXTAREA_END.search(line):
+                    emit(row, POLICY_HTML_AMBIGUITY_PREFIX + line, mark="ambiguous_html")
+                active_html_end = None if html_end.search(line) else html_end
+                html_outer_margin = 0
+                close = line.find("-->")
+                if close >= 0:
+                    comment_kind = None
+                    if line[close + 3 :].strip(" \t"):
+                        emit(
+                            row,
+                            "[unsupported comment tail] " + line,
+                            mark="unsupported",
+                        )
+                        continue
+                emit(row)
+                continue
+            active_fence = parse_markdown_fence_open(line, MARKDOWN_FENCE_CONTEXT)
+            if active_fence is not None:
+                # A bare fence at up to three spaces cannot be two list items
+                # deep or lazily continue a quote. A continuously qualified
+                # outer item is enough to establish which dedent ends it.
+                fence_outer_margin = (
+                    confirmed_list_margin
+                    if confirmed_list_margin is not None
+                    and confirmed_list_margin == list_content_indent
+                    and not active_fence.quote_depth
+                    and active_fence.list_content_indent is None
+                    and not list_opaque_on_row
+                    and list_opaque_end is None
+                    and not uncertain_comment_block
+                    else 0
+                )
+                uncertain_comment_block = not fence_outer_margin
+                if "-->" in line:
+                    comment_kind = None
+                emit(row)
+                continue
+        if comment_kind is None and code_end is None:
             if POLICY_HTML_AMBIGUOUS_START.match(line):
                 # These starts differ between CommonMark 0.31.2 and GFM 0.29.
                 # Keep document-level uncertainty visible even outside a section.
-                result.append(POLICY_HTML_AMBIGUITY_PREFIX + line)
+                emit(row, POLICY_HTML_AMBIGUITY_PREFIX + line, mark="ambiguous_html")
             expanded = line.expandtabs(4)
             indent = len(expanded) - len(expanded.lstrip(" "))
             quote_depth, quote_offset = consume_blockquote_prefix(expanded)
@@ -1039,7 +1841,7 @@ def operative_markdown_lines(text: str) -> list[str]:
                 # block and later live text. Do not guess paragraph laziness.
                 unsupported_quote = True
                 quoted_paragraph_can_continue = False
-                result.append("[unsupported quoted policy] " + line)
+                emit(row, "[unsupported quoted policy] " + line, mark="unsupported")
                 continue
             html_end = policy_html_block_end(
                 line,
@@ -1054,7 +1856,11 @@ def operative_markdown_lines(text: str) -> list[str]:
             ):
                 # A non-1 start cannot interrupt a direct paragraph. Do not
                 # let a stateless fence parser hide this live continuation.
-                result.append("[unsupported ordered continuation] " + line)
+                emit(
+                    row,
+                    "[unsupported ordered continuation] " + line,
+                    mark="unsupported",
+                )
                 continue
             outside_block = (
                 is_policy_heading(line)
@@ -1074,10 +1880,14 @@ def operative_markdown_lines(text: str) -> list[str]:
                     or html_end is not None
                     or parse_markdown_fence_open(line, MARKDOWN_FENCE_CONTEXT) is not None
                 ):
-                    result.append("[unsupported nested policy] " + line)
+                    emit(row, "[unsupported nested policy] " + line, mark="unsupported")
                     continue
                 if indent < list_content_indent and (not paragraph_can_continue or outside_block):
                     list_content_indent = None
+            sibling_outdent = prior_sibling_margin is not None and indent < prior_sibling_margin
+            can_start_shallow_item = (
+                not paragraph_can_continue or prior_list_margin is not None or sibling_outdent
+            )
             if not line.strip(" \t") or outside_block:
                 paragraph_can_continue = False
             if not line.strip(" \t") or is_policy_heading(line):
@@ -1091,7 +1901,7 @@ def operative_markdown_lines(text: str) -> list[str]:
             if unsupported_quote:
                 # Preserve the entire ambiguous region in the failure identity;
                 # none of its lines can masquerade as a required live clause.
-                result.append("[unsupported quoted policy] " + line)
+                emit(row, "[unsupported quoted policy] " + line, mark="unsupported")
                 continue
             if not consume_blockquote_prefix(line)[0]:
                 item_indent = policy_list_content_indent(line)
@@ -1099,18 +1909,65 @@ def operative_markdown_lines(text: str) -> list[str]:
                     list_content_indent is None or indent < list_content_indent
                 ):
                     list_content_indent = item_indent
+                    item_leaf = expanded[item_indent:]
+                    if (
+                        anchor_view
+                        and indent < 2
+                        and (
+                            item_leaf.strip(" ")
+                            or row == frontmatter_end
+                            or not lines[row - 1].strip(" \t")
+                            or prior_list_margin is not None
+                            or sibling_outdent
+                        )
+                        and (
+                            can_start_shallow_item
+                            or policy_list_interrupts_paragraph(expanded, item_indent)
+                        )
+                    ):
+                        confirmed_list_margin = item_indent
+                        sibling_paragraph_margin = (
+                            item_indent if policy_plain_item_text(item_leaf, active=False) else None
+                        )
+                        # Preserve the existing eligibility after a late
+                        # blank. Mid-line punctuation only proves the direct
+                        # paragraph and blanks immediately following it.
+                        restart_after_item_blank = (
+                            sibling_paragraph_margin is not None
+                            and "<" not in item_leaf
+                            and "|" not in item_leaf
+                        ) or not item_leaf.strip(" ")
+                        flat_outer = not (
+                            starts_policy_list(item_leaf[consume_blockquote_prefix(item_leaf)[1] :])
+                        )
+                        confirmed_empty_item = not item_leaf.strip(" ")
+                        list_opaque_end = policy_list_opaque_end(item_leaf)
+                        quoted_opaque, _ = policy_quoted_opaque_row(item_leaf, None, False)
+                        confirmed_quote_paragraph = False
                 if re.match(r"^ {0,3}(?:[-+*]|[0-9]{1,9}[.)]) {5,}[^ ]", expanded):
                     # More than four visual padding columns begin item code.
                     # Preserve its source instead of normalizing it into policy.
                     paragraph_can_continue = False
                     quoted_paragraph_can_continue = False
                     quoted_paragraph_depth = 0
-                    result.append("[unsupported list code] " + line)
+                    emit(row, "[unsupported list code] " + line, mark="unsupported")
                     continue
             active_fence = parse_markdown_fence_open(line, MARKDOWN_FENCE_CONTEXT)
             if active_fence is not None:
+                fence_outer_margin = 0
+                if (
+                    confirmed_list_margin is not None
+                    and active_fence.list_content_indent == confirmed_list_margin
+                    and not active_fence.quote_depth
+                    and isinstance(list_opaque_end, MarkdownFence)
+                    and (list_opaque_end.character, list_opaque_end.length)
+                    == (active_fence.character, active_fence.length)
+                ):
+                    # The normal reader owns this exact marker-line fence.
+                    # Its shadow must not survive a close observed there.
+                    list_opaque_end = None
                 quoted_paragraph_can_continue = False
-                result.append("")
+                emit(row)
                 continue
             if consume_blockquote_prefix(line)[0]:
                 if not quoted_paragraph_can_continue:
@@ -1125,7 +1982,10 @@ def operative_markdown_lines(text: str) -> list[str]:
                     quoted_paragraph_depth = max(quoted_paragraph_depth, quote_depth)
                 else:
                     quoted_paragraph_depth = 0
-                result.append("[unsupported quoted policy] " + line if unsupported_quote else "")
+                if unsupported_quote:
+                    emit(row, "[unsupported quoted policy] " + line, mark="unsupported")
+                else:
+                    emit(row)
                 continue
             if quoted_paragraph_can_continue:
                 if (
@@ -1137,28 +1997,36 @@ def operative_markdown_lines(text: str) -> list[str]:
                 elif re.match(r"^ {0,3}<", line) or "|" in line:
                     unsupported_quote = True
                     quoted_paragraph_can_continue = False
-                    result.append("[unsupported quoted policy] " + line)
+                    emit(row, "[unsupported quoted policy] " + line, mark="unsupported")
                     continue
                 else:
-                    result.append("")
+                    emit(row)
                     continue
             if re.match(r"^(?: {4}| *\t)", line):
-                result.append(
-                    "[unsupported indented policy] " + line if paragraph_can_continue else ""
-                )
+                if paragraph_can_continue:
+                    emit(row, "[unsupported indented policy] " + line, mark="unsupported")
+                else:
+                    emit(row)
                 continue
             if html_end is not None:
                 # A block start wins over inline delimiters on this whole line.
                 if html_end is POLICY_HTML_LITERAL_END and POLICY_HTML_TEXTAREA_END.search(line):
-                    result.append(POLICY_HTML_AMBIGUITY_PREFIX + line)
+                    emit(row, POLICY_HTML_AMBIGUITY_PREFIX + line, mark="ambiguous_html")
                 active_html_end = None if html_end.search(line) else html_end
+                html_outer_margin = 0
                 paragraph_can_continue = False
                 quoted_paragraph_can_continue = False
                 list_content_indent = None
-                result.append("")
+                emit(row)
                 continue
+        # Keep an ATX block break even when its own inline text is unsupported.
+        # A heading-like line in an open comment or code span is still content.
+        boundary: Literal["atx"] | None = (
+            "atx" if comment_kind is None and code_end is None and is_policy_heading(line) else None
+        )
         visible: list[str] = []
-        elided_comment = in_comment
+        elided_comment = comment_kind is not None
+        row_marked = False
         column = 0
         while column < len(line):
             if code_end is not None:
@@ -1168,14 +2036,20 @@ def operative_markdown_lines(text: str) -> list[str]:
                 visible.append(line[column : code_end[1]])
                 column = code_end[1]
                 code_end = None
-            elif in_comment:
+            elif comment_kind is not None:
                 end = line.find("-->", column)
                 if end == -1:
                     break
                 column = end + 3
-                in_comment = False
-                if line[column:].strip(" \t"):
+                block_tail = comment_kind == "block"
+                comment_kind = None
+                if line[column:].strip(" \t") and (
+                    block_tail
+                    or not anchor_view
+                    or policy_inline_block_boundary(line, lines[row - 1] if row else "")
+                ):
                     visible.append("[unsupported comment tail] " + line)
+                    row_marked = True
                     break
             elif line[column] == "\\" and column + 1 < len(line):
                 # Escaped delimiters are literal, including escaped backticks.
@@ -1189,13 +2063,29 @@ def operative_markdown_lines(text: str) -> list[str]:
                 if code_end is None:
                     visible.append(run.group())
                     column += width
+            elif certain_on_row and line.startswith("<!--", column):
+                row_marked = True
+                visible.append("<!--")
+                column += 4
             elif line.startswith("<!--", column):
                 end = line.find("-->", column + 2)
                 block_comment = column <= 3 and not line[:column].strip(" ")
-                if end == -1 and not block_comment:
-                    # Inline comments need a complete delimiter. Wrapped forms
-                    # are outside this subset and must never hide later policy.
+                wrapped_comment = (
+                    end == -1
+                    and anchor_view
+                    and boundary is None
+                    and line.find("--", column + 4) == -1
+                    and (
+                        inline_closers[row]
+                        or (list_content_indent is not None and list_comment_closers[row])
+                    )
+                )
+                if end == -1 and not block_comment and not wrapped_comment:
+                    # Unmatched inline markup stays unsupported without hiding
+                    # later blocks. In the anchor view, the explicit list
+                    # policy also keeps a complete comment hidden across dedent.
                     visible.append("[unsupported inline comment] " + line[column:])
+                    row_marked = True
                     break
                 comment_content = line[column + 4 : end]
                 ambiguous_inline = end < column + 4 or (
@@ -1207,43 +2097,100 @@ def operative_markdown_lines(text: str) -> list[str]:
                     # Use the shared CommonMark/GFM grammar. Renderer-specific
                     # inline forms must not hide a potentially visible clause.
                     visible.append("[unsupported inline comment] " + line[column:])
+                    row_marked = True
                     break
                 if block_comment and end != -1 and line[end + 3 :].strip(" \t"):
                     visible.append("[unsupported comment tail] " + line)
+                    row_marked = True
                     break
                 elided_comment = True
                 if not block_comment and end != -1:
                     # A comment is an inline token boundary, not removable
                     # source text. Keep it before paragraph normalization so
                     # deleting it cannot synthesize links or other markup.
-                    visible.append(line[column : end + 3])
+                    if not anchor_view:
+                        visible.append(line[column : end + 3])
                     column = end + 3
                     continue
-                in_comment = end == -1
-                column = column + 4 if in_comment else end + 3
+                if end == -1:
+                    if block_comment:
+                        comment_kind = "block"
+                    elif anchor_view and list_content_indent is not None:
+                        expanded_opener = line.expandtabs(4)
+                        uncertain_comment_block = False
+                        # Track an explicit item or an established flat paragraph.
+                        # Other inherited rows may omit unknown container prefixes.
+                        explicit_item = (
+                            policy_list_content_indent(expanded_opener) == list_content_indent
+                        )
+                        tracked_list_comment = explicit_item or flat_list_paragraph
+                        comment_kind = (
+                            "list-inline"
+                            if tracked_list_comment or not inline_closers[row]
+                            else "inline"
+                        )
+                        if tracked_list_comment:
+                            assert list_content_indent is not None
+                            steps, _offset, overflows = (
+                                claude_explicit_container(expanded_opener)
+                                if explicit_item
+                                else ((), 0, False)
+                            )
+                            margins: list[int] = []
+                            for kind, margin in steps:
+                                if kind != "list":
+                                    break
+                                margins.append(margin)
+                            comment_list_margins = tuple(margins) or (list_content_indent,)
+                            nested_comment_leaf = overflows or len(steps) > len(margins)
+                            quote_leaf = expanded_opener[sum(margins) :] if explicit_item else ""
+                            comment_quote_depth, quote_offset = consume_blockquote_prefix(
+                                quote_leaf
+                            )
+                            comment_quote_contains_item = starts_policy_list(
+                                quote_leaf[quote_offset:]
+                            )
+                            comment_quote_margin = (
+                                sum(margins)
+                                if comment_quote_depth
+                                and quoted_policy_paragraph(quote_leaf, False) is not False
+                                else None
+                            )
+                            comment_reference_only = False
+                            comment_definition_end = -1
+                    else:
+                        comment_kind = "inline"
+                    column += 4
+                else:
+                    column = end + 3
             else:
                 visible.append(line[column])
                 column += 1
-        observed = "".join(visible).strip(" \t")
-        trailing_spaces = re.search(r" {2,}$", line)
+        live_source = "".join(visible)
+        observed = live_source.strip(" \t")
+        trailing_spaces = len(line) - len(line.rstrip(" "))
         if (
             observed
-            and trailing_spaces is not None
+            and trailing_spaces >= 2
             and code_end is None
-            and not in_comment
+            and comment_kind is None
             and not is_policy_heading(line)
             and not observed.startswith("|")
         ):
             # Keep physical endings until the paragraph parser can distinguish
             # a hard break from harmless block-final padding.
-            observed += trailing_spaces.group()
+            observed += " " * trailing_spaces
         if elided_comment and (
             (is_policy_heading(observed) and not is_policy_heading(line))
             or (starts_policy_list(observed) and not starts_policy_list(line))
             or observed.startswith("|")
         ):
             observed = "[unsupported comment structure] " + line
-        result.append(observed)
+            row_marked = True
+        if row_marked:
+            emit(row, observed, mark="unsupported", boundary=boundary)
+        else:
+            emit(row, live_source if anchor_view else observed, boundary=boundary)
         if observed:
             paragraph_can_continue = not (
                 is_policy_heading(line)
@@ -1252,9 +2199,97 @@ def operative_markdown_lines(text: str) -> list[str]:
                 or re.match(r"^ {0,3}<!--", line)
                 or re.fullmatch(r"(?:[-+*]|[0-9]{1,9}[.)])[ \t]*", observed)
             )
-        elif not continued_comment and not in_comment:
+        elif not continued_comment and comment_kind is None:
             paragraph_can_continue = False
     return result
+
+
+def operative_markdown_lines(text: str) -> list[str]:
+    """Return section rows from the reader shared by headings and structural phrases."""
+    return [row.value or "" for row in read_policy_source(text)]
+
+
+def plain_phrase_heading(value: str) -> str:
+    """Return the literal phrase content of a qualified left-margin ATX row."""
+    if not value.startswith("#") or not is_policy_heading(value):
+        return ""
+    if any(character in value for character in "<[]|"):
+        return ""
+    body = value.lstrip("#").rstrip(" \t")
+    before_hashes = body.rstrip("#")
+    if before_hashes.endswith((" ", "\t")):
+        body = before_hashes
+    return body.strip(" \t")
+
+
+def fill_plain_phrase_run(
+    run: list[PolicySourceRow], output: list[str], *, fold_wrapping: bool
+) -> None:
+    """Supply a whole eligible paragraph run at its original physical rows."""
+    if not run or run[0].source.startswith((" ", "\t")):
+        return
+    accepted: list[str] = []
+    for index, row in enumerate(run):
+        value = row.value
+        if (
+            row.mark is not None
+            or value is None
+            or not value.strip(" \t")
+            or any(character in value for character in "<[]|")
+            or re.match(r"^(?: {4}| *\t)", row.source)
+            or re.match(r"^(?: {4}| *\t| {0,3}>)", value)
+            or parse_markdown_fence_open(value, MARKDOWN_FENCE_CONTEXT) is not None
+        ):
+            return
+        if is_policy_thematic_break(value) or (
+            index and re.fullmatch(r" {0,3}(?:=+|-+)[ \t]*", value)
+        ):
+            # Delimiter rows contain syntax, even when they end a live setext heading.
+            accepted.append("")
+        elif starts_policy_list(value):
+            return
+        else:
+            accepted.append(value)
+    if fold_wrapping:
+        start = 0
+        for index, value in enumerate([*accepted, ""]):
+            if not value:
+                if start < index:
+                    output[run[start].line_number - 1] = normalize_policy_paragraph(
+                        "\n".join(accepted[start:index])
+                    )
+                start = index + 1
+        return
+    for row, value in zip(run, accepted, strict=True):
+        output[row.line_number - 1] = value
+
+
+def required_anchor_inputs(text: str, *, fold_phrase_wrapping: bool = False) -> tuple[str, str]:
+    """Build distinct heading and structural phrase views from trusted live rows."""
+    rows = read_policy_source(text, anchor_view=True)
+    if not rows or any(row.mark == "ambiguous_html" for row in rows):
+        return "", ""
+    headings = [""] * rows[-1].line_number
+    phrases = [""] * rows[-1].line_number
+    run: list[PolicySourceRow] = []
+    for row in rows:
+        index = row.line_number - 1
+        # Removing an inline comment can leave only its indentation.
+        eligible = row.mark is None and bool(row.value and row.value.strip(" \t"))
+        if eligible:
+            headings[index] = row.source
+        if row.boundary is not None or not row.source.strip(" \t"):
+            fill_plain_phrase_run(run, phrases, fold_wrapping=fold_phrase_wrapping)
+            run.clear()
+            if row.boundary == "atx" and eligible and row.value is not None:
+                phrase = plain_phrase_heading(row.value)
+                phrases[index] = (
+                    normalize_policy_paragraph(phrase) if fold_phrase_wrapping else phrase
+                )
+        else:
+            run.append(row)
+    fill_plain_phrase_run(run, phrases, fold_wrapping=fold_phrase_wrapping)
+    return "\n".join(headings), "\n".join(phrases)
 
 
 def claude_container_content(line: str) -> tuple[str, str]:
@@ -1582,7 +2617,10 @@ def os_error_diagnostic(error: OSError) -> str:
 
 
 def run_bounded_git(
-    repo_root: Path, arguments: list[str], *, allowed_returncodes: tuple[int, ...] = (0,)
+    repo_root: Path,
+    arguments: list[str],
+    *,
+    allowed_returncodes: tuple[int, ...] = (0,),
 ) -> bytes:
     """Run one shell-free Git query with bounded captured output."""
     try:
@@ -1706,7 +2744,9 @@ def git_inventory_safe_prefix(repo_root: Path) -> list[str]:
     # Git <=2.35.1 treats even 'false' as a hook pathname, not a Boolean.
     # NUL termination distinguishes a configured empty value from an absent key.
     configured = run_bounded_git(
-        repo_root, ["config", "-z", "--get-all", "core.fsmonitor"], allowed_returncodes=(0, 1)
+        repo_root,
+        ["config", "-z", "--get-all", "core.fsmonitor"],
+        allowed_returncodes=(0, 1),
     )
     if configured:
         raise InstructionContractValidationError(
@@ -1934,7 +2974,7 @@ def expected_policy_blocks(section: RequiredSection) -> list[PolicyBlock]:
 def serialized_policy_blocks(blocks: list[PolicyBlock]) -> list[object]:
     """Keep typed source inventories serializable in content-bound waiver identities."""
     return [
-        [kind, value.headers, value.rows] if isinstance(value, RequiredTable) else [kind, value]
+        ([kind, value.headers, value.rows] if isinstance(value, RequiredTable) else [kind, value])
         for kind, value in blocks
     ]
 
@@ -1976,6 +3016,167 @@ def applicable_section_boundary(
     return replace(section, next_heading=successor)
 
 
+def roster_table_cells(line: str) -> tuple[str, ...]:
+    """Split a source row at unescaped pipes and discard optional outer pipes."""
+    source = line.strip(" \t")
+    pipes = [match.start() for match in re.finditer(r"\\[\\|]|\|", source) if match[0] == "|"]
+    if not pipes:
+        return (source,)
+    first = 0
+    cells: list[str] = []
+    for end in pipes:
+        cells.append(source[first:end].strip(" \t"))
+        first = end + 1
+    cells.append(source[first:].strip(" \t"))
+    if pipes[0] == 0:
+        del cells[0]
+    if pipes[-1] == len(source) - 1:
+        cells.pop()
+    return tuple(cell.replace(r"\|", "|") for cell in cells)
+
+
+def roster_block_boundary(line: str) -> bool:
+    """Detect operative block starts that end a table row run."""
+    return (
+        not line
+        or line.startswith(">")
+        or is_policy_heading(line)
+        or starts_policy_list(line)
+        or is_policy_thematic_break(line)
+    )
+
+
+ROSTER_TABLE_ALIGNMENT_CELL = re.compile(r":?-+:?")
+
+
+def validate_roster_tables(
+    lines: list[str], columns: tuple[str, ...], table_spans: list[range]
+) -> None:
+    """Validate live row shape without pinning local prose, labels, or row order."""
+    required = set(columns)
+    ids: set[str] = set()
+    row = 0
+    while row < len(lines):
+        start = row
+        header = lines[row]
+        if roster_block_boundary(header):
+            row += 1
+            continue
+        header_cells = roster_table_cells(header)
+        looks_like_header = header.lstrip(" \t").startswith("|") or (
+            len(header_cells) > 1 and not required.isdisjoint(header_cells)
+        )
+        if row + 1 == len(lines) or roster_block_boundary(lines[row + 1]):
+            if looks_like_header:
+                raise InstructionContractValidationError("Roster table has no separator.")
+            row += 1
+            continue
+
+        separator = lines[row + 1]
+        separator_cells = roster_table_cells(separator)
+        alignment = tuple(
+            ROSTER_TABLE_ALIGNMENT_CELL.fullmatch(cell) is not None for cell in separator_cells
+        )
+        looks_like_table = looks_like_header or (
+            ("|" in header or "|" in separator or ":" in separator) and any(alignment)
+        )
+        if not looks_like_table:
+            row += 1
+            continue
+        if not separator_cells or not all(alignment) or len(header_cells) != len(separator_cells):
+            raise InstructionContractValidationError("Malformed roster table separator.")
+        if any(header_cells.count(column) != 1 for column in columns):
+            raise InstructionContractValidationError("Missing or duplicate required roster header.")
+
+        required_indices = [offset for offset, name in enumerate(header_cells) if name in required]
+        id_index = header_cells.index("ID") if "ID" in required else None
+        row += 2
+        first_data_row = row
+        while row < len(lines) and not roster_block_boundary(lines[row]):
+            cells = roster_table_cells(lines[row])
+            if len(cells) != len(header_cells):
+                raise InstructionContractValidationError("Ragged roster table row.")
+            if any(not cells[offset].strip() for offset in required_indices):
+                raise InstructionContractValidationError("Empty required roster cell.")
+            if id_index is not None:
+                identifier = cells[id_index].strip()
+                if identifier in ids:
+                    raise InstructionContractValidationError("Duplicate stakeholder ID.")
+                ids.add(identifier)
+            row += 1
+        if row == first_data_row:
+            raise InstructionContractValidationError("Roster table has no data rows.")
+        table_spans.append(range(start, row))
+    if not table_spans:
+        raise InstructionContractValidationError("Roster section has no live tables.")
+
+
+def roster_section_failures(
+    lines: list[str],
+    section: RequiredSection,
+    index: PolicyLineIndex,
+    table_spans: list[range],
+) -> list[str]:
+    """Check a table-shape section and collect verified spans relative to its body."""
+    prefix = f"section:{section.heading}"
+    starts = index.positions.get(section.heading, [])
+    if len(starts) != 1:
+        return [prefix]
+    start = starts[0] + 1
+    level = len(section.heading.split(maxsplit=1)[0])
+    end = len(lines)
+    in_table = False
+    for position in range(start, len(lines)):
+        line = lines[position]
+        heading = re.match(r"^ {0,3}(#{1,6})(?:[ \t]|$)", line)
+        if heading and len(heading[1]) <= level:
+            end = position
+            break
+        if (
+            not in_table
+            and position > start
+            and re.fullmatch(r" {0,3}(?:=+|-+)[ \t]*", line)
+            and not roster_block_boundary(lines[position - 1])
+            and (line.lstrip(" ").startswith("=") or level >= 2)
+        ):
+            end = position - 1
+            break
+        if roster_block_boundary(line):
+            in_table = False
+        elif not in_table and position + 1 < len(lines):
+            # A table's rows cannot be promoted to Setext headings.
+            header = roster_table_cells(line)
+            separator_line = lines[position + 1]
+            separator = roster_table_cells(separator_line)
+            in_table = (
+                len(header) == len(separator)
+                and (len(header) > 1 or "|" in separator_line or ":" in separator_line)
+                and all(ROSTER_TABLE_ALIGNMENT_CELL.fullmatch(cell) for cell in separator)
+            )
+
+    next_heading = lines[end] if end < len(lines) else None
+    expected = section.next_heading
+    failures: list[str] = []
+    successors = index.positions.get(expected, []) if expected is not None else []
+    unique = expected is None or len(successors) == 1
+    if next_heading != expected or not unique:
+        declared_end = (
+            successors[0] if len(successors) == 1 and successors[0] >= end else len(lines)
+        )
+        identity = policy_inventory_digest(
+            expected, [next_heading, unique, lines[start:declared_end]]
+        )
+        failures.append(f"{prefix}:boundary:{identity}")
+
+    body = lines[start:end]
+    try:
+        validate_roster_tables(body, section.required_table_columns, table_spans)
+    except InstructionContractValidationError as error:
+        identity = policy_inventory_digest(section.required_table_columns, [str(error), body])
+        failures.append(f"{prefix}:table-columns:{identity}")
+    return failures
+
+
 def section_failures(
     text: str,
     sections: tuple[RequiredSection, ...],
@@ -1996,13 +3197,15 @@ def section_failures(
         prefix = f"section:{section.heading}"
         expected_blocks = expected_policy_blocks(section)
         if ambiguous_html:
-            expected_section = (
+            expected_section: tuple[object, ...] = (
                 section.heading,
                 section.next_heading,
                 section.required_paragraphs,
                 [(table.headers, table.rows) for table in section.required_tables],
                 section.required_block_order,
             )
+            if section.required_table_columns:
+                expected_section = (*expected_section, section.required_table_columns)
             identity = policy_inventory_digest(
                 expected_section, [ambiguous_html, document_identity]
             )
@@ -2010,13 +3213,27 @@ def section_failures(
         boundary = applicable_section_boundary(
             section, sections_by_heading, live_lines, included_modules, successor_cache
         )
-        boundary_failure = section_boundary_failure(lines, boundary, line_index)
-        if boundary_failure is not None:
-            failures.append(boundary_failure)
+        roster_tables: list[range] = []
+        if section.required_table_columns:
+            failures.extend(roster_section_failures(lines, boundary, line_index, roster_tables))
+            if not section.required_paragraphs and not section.required_tables:
+                continue
+        else:
+            boundary_failure = section_boundary_failure(lines, boundary, line_index)
+            if boundary_failure is not None:
+                failures.append(boundary_failure)
         body = section_body(lines, section.heading, line_index)
         if body is None:
             failures.append(prefix)
             body = []
+        if not section.required_tables:
+            # Shape-only tables can separate direct paragraphs without becoming
+            # an unexpected exact table. Child tables stay outside this body.
+            for table in roster_tables:
+                if table.start >= len(body):
+                    break
+                end = min(table.stop, len(body))
+                body[table.start : end] = [""] * (end - table.start)
         hard_breaks: list[str] = []
         paragraphs, _ = parse_policy_body(
             ["" if line.startswith("|") else line for line in body],
@@ -2201,7 +3418,11 @@ def markdown_link_html_block_end(content: str, *, paragraph_active: bool) -> re.
         return re.compile(r"-->")
     if POLICY_HTML_LITERAL_START.match(content):
         return POLICY_HTML_LITERAL_END
-    for opening, closing in ((r"<\?", r"\?>"), (r"<![A-Za-z]", ">"), (r"<!\[CDATA\[", r"\]\]>")):
+    for opening, closing in (
+        (r"<\?", r"\?>"),
+        (r"<![A-Za-z]", ">"),
+        (r"<!\[CDATA\[", r"\]\]>"),
+    ):
         if re.match(r"^ {0,3}" + opening, content):
             return re.compile(closing)
     if POLICY_HTML_BLOCK_START.match(content):
@@ -2433,7 +3654,9 @@ def markdown_indented_code_lines(
     return code_lines
 
 
-def markdown_reference_definition_ends(spans: list[list[tuple[int, str]]]) -> dict[int, int]:
+def markdown_reference_definition_ends(
+    spans: list[list[tuple[int, str]]],
+) -> dict[int, int]:
     """Index complete definition boundaries with the existing component grammar."""
     ends: dict[int, int] = {}
     for span in spans:
@@ -2878,7 +4101,12 @@ def markdown_link_candidates(
                     continue
         if character == "[":
             brackets.append(
-                (index, len(candidates), visible_links, markdown_link_opening_is_image(text, index))
+                (
+                    index,
+                    len(candidates),
+                    visible_links,
+                    markdown_link_opening_is_image(text, index),
+                )
             )
         elif character == "]" and brackets:
             opening, candidate_checkpoint, link_checkpoint, is_image = brackets.pop()
@@ -3138,9 +4366,18 @@ def validate_contracts(
         checked_contracts.append(contract)
         if contract.path.rsplit("/", 1)[-1] == "CLAUDE.md":
             active_imports.extend(active_claude_imports(contract.path, text))
-        scannable_text = strip_fenced_code_blocks(text)
+        heading_text = phrase_text = ""
+        if contract.required_headings or contract.required_phrases:
+            # Existing table-shape contracts allow wrapping within a live phrase paragraph.
+            if any(
+                section.required_table_columns and section_applies(section, included_modules)
+                for section in contract.required_sections
+            ):
+                heading_text, phrase_text = required_anchor_inputs(text, fold_phrase_wrapping=True)
+            else:
+                heading_text, phrase_text = required_anchor_inputs(text)
         for heading in contract.required_headings:
-            if heading_is_present(scannable_text, heading):
+            if heading_is_present(heading_text, heading):
                 continue
             waiver = find_waiver(waivers, contract.path, heading)
             if waiver is not None:
@@ -3154,7 +4391,7 @@ def validate_contracts(
                     )
                 )
         for phrase in contract.required_phrases:
-            if phrase in scannable_text:
+            if phrase in phrase_text:
                 continue
             waiver = find_waiver(waivers, contract.path, phrase)
             if waiver is not None:
@@ -3328,6 +4565,12 @@ def print_report(report: InstructionContractReport) -> None:
             print(
                 f"  - {missing_anchor.path}: missing required "
                 f"{missing_anchor.anchor_type}: {missing_anchor.anchor}"
+            )
+        if any(anchor.anchor_type == "phrase" for anchor in report.missing_anchors):
+            print(
+                "  A required phrase counts only in a plain paragraph or heading line that "
+                "starts at the left margin, is outside lists, block quotes, tables, and code, "
+                "and holds no <, [, ], or | character."
             )
 
     if report.stale_protected_guide_sections:
