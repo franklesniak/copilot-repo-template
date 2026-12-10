@@ -1021,8 +1021,12 @@ def _markdown_table_cells(line: str) -> list[str]:
 
 
 def _markdown_table_delimiter_columns(line: str) -> int:
-    """Count a valid delimiter row's cells; a bare dash line is a setext underline."""
-    if line.startswith("    ") or ("|" not in line and ":" not in line):
+    """Count table delimiter cells after excluding indented code, lists, and setext underlines."""
+    if (
+        line.startswith("    ")
+        or FENCE_CONTAINER_LIST.match(line)
+        or ("|" not in line and ":" not in line)
+    ):
         return 0
     delimiters = _markdown_table_cells(line)
     if len(delimiters) <= 65535 and all(

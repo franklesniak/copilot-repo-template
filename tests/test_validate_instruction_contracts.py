@@ -5342,6 +5342,46 @@ def test_post_fence_footnote_table_cell_keeps_inline_context(monkeypatch: Any) -
     assert core.markdown_link_targets_from_text(text) == ((10, "./guide.md"),)
 
 
+@pytest.mark.parametrize(
+    ("header", "delimiter", "visible"),
+    [
+        ("Plan | Topic", "- | -", True),
+        ("Plan |", "- |", True),
+        ("Plan | Topic", "- | :-", True),
+        ("Plan | Topic", "-     | -", True),
+        ("| Plan | Topic |", "| - | - |", False),
+        ("Plan | Topic", "-|-", False),
+    ],
+)
+@pytest.mark.parametrize("quote", ["", "> "])
+def test_footnote_fence_container_after_table_delimiter_candidate(
+    monkeypatch: Any, header: str, delimiter: str, visible: bool, quote: str
+) -> None:
+    """A delimiter with list syntax gives the following footnote its actual list margin."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    support = importlib.import_module("instruction_contract_support")
+    rows = (
+        header,
+        delimiter,
+        "",
+        "  [^note]: ~~~text",
+        "    [Notes](./notes.md)",
+        "",
+        "See [^note].",
+    )
+    document = "\n".join(f"{quote}{row}".rstrip() for row in rows) + "\n"
+    expected = ((5, "./notes.md"),) if visible else ()
+    assert core.markdown_link_targets_from_text(document) == expected
+    physical = document.splitlines()
+    assert (
+        (5, physical[4])
+        in support.lines_outside_markdown_fences(
+            document, fence_context=support.MARKDOWN_FENCE_CONTEXT, markdown_document=True
+        )
+    ) is visible
+
+
 def test_post_fence_footnote_definition_eligibility(monkeypatch: Any) -> None:
     """Footnote paragraphs reject definition lookalikes and allow real definition runs."""
     monkeypatch.syspath_prepend(str(CORE_PATH.parent))
