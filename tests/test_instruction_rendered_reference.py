@@ -234,7 +234,7 @@ def test_authoring_block_boundaries_match_native_grammar(
         tuple(
             tuple(text.strip() for _row, _offset, text in part)
             for span in spans
-            for part in core.authoring_inline_spans(span)
+            for part in core.authoring_inline_spans(span, boundaries)
         )
         == expected
     )

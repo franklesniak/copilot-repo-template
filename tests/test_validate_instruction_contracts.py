@@ -1820,6 +1820,56 @@ def test_authoring_one_column_table_keeps_cell_scope(
     )
 
 
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ('- text <br\n:-\nclass="note">\n', [(1, 8)]),
+        ('> text <br\n:-\nclass="note">\n', [(1, 8)]),
+        ('- Head\n  :-\n<br\nclass="note">\n', [(3, 1)]),
+        ('> Head\n> :-\n<br\nclass="note">\n', [(3, 1)]),
+        ('- > Head\n  > :-\n  <br\n  class="note">\n', [(3, 3)]),
+        ("- Head `\n  :-\n  x <b>word</b> `\n", [(3, 5), (3, 12)]),
+        ("> Head `\n> :-\n> x <b>word</b> `\n", [(3, 5), (3, 12)]),
+        ("- Earlier prose\nHead `\n  :-\n  x <b>word</b> `\n", [(4, 5), (4, 12)]),
+        ("Head\n:-\n===\nx `\n<b>word</b>\n`\n", [(5, 1), (5, 8)]),
+        ("Head\n===\nx `\n<b>word</b>\n`\n", []),
+        ("Head `\n:-\f\nx <b>word</b> `\n", [(3, 3), (3, 10)]),
+        ("Head `\n\v:-\nx <b>word</b> `\n", [(3, 3), (3, 10)]),
+        ("Head `\n\v|:-|\nx <b>word</b> `\n", []),
+        ("Head `\n|:-|\f\nx <b>word</b> `\n", [(3, 3), (3, 10)]),
+        ("Head `\n:- | :-\n:-\nx <b>word</b> `\n", []),
+        ("Head\n:-\n|\nx `\n<b>word</b>\n`\n", []),
+        ("Head\n:-\n||\nx `\n<b>word</b>\n`\n", [(5, 1), (5, 8)]),
+    ],
+)
+@pytest.mark.parametrize("ending", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_authoring_tables_keep_block_and_cell_ownership(
+    anchor_validator: Any, source: str, expected: list[tuple[int, int]], ending: str
+) -> None:
+    """Recognize table structure while the physical container still owns each row."""
+    findings = anchor_validator.find_raw_html("CLAUDE.md", source.replace("\n", ending))
+    assert [(finding.line, finding.column) for finding in findings] == expected
+    assert all(finding.kind == "raw-html" for finding in findings)
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("[entry]: <b>\n:-\nBody\n", [(1, 10)]),
+        ("[entry]:\n<b>\n:-\nBody\n", [(2, 1)]),
+        ("[entry]: <b>\nHeading\n:-\nBody\n", [(1, 10)]),
+        ("[entry]: <b>\n\nHeading\n:-\nBody\n", []),
+        ("Heading\n:-\n[entry]: <b>\n", [(3, 10)]),
+    ],
+)
+def test_authoring_table_promotion_keeps_reference_shaped_text_literal(
+    anchor_validator: Any, source: str, expected: list[tuple[int, int]]
+) -> None:
+    findings = anchor_validator.find_raw_html("CLAUDE.md", source)
+    assert [(finding.line, finding.column) for finding in findings] == expected
+    assert all(finding.kind == "raw-html" for finding in findings)
+
+
 @pytest.mark.parametrize("delimiter", ["| - | - |", "-- | :--:", "--- | ---"])
 def test_authoring_table_delimiter_keeps_cell_scopes(
     rendered_source_core: Any, delimiter: str
@@ -1842,7 +1892,7 @@ def test_authoring_table_delimiter_keeps_cell_scopes(
     cells = [
         (row, value.strip())
         for span in spans
-        for cell in core.authoring_inline_spans(span)
+        for cell in core.authoring_inline_spans(span, boundaries)
         for row, _offset, value in cell
     ]
     assert cells == [(1, "Plot"), (1, "Count"), (3, "Oak"), (3, "Cedar")]
@@ -7007,8 +7057,17 @@ def test_upstream_mode_with_marker_present_warns_without_failing(
     assert "Instruction-contract validation passed." in result.stdout
 
 
-@pytest.mark.parametrize("raw_html", ["", "\n<br>\n"])
-def test_valid_downstream_waiver_is_reported_loudly(tmp_path: Path, raw_html: str) -> None:
+@pytest.mark.parametrize(
+    ("raw_html", "position"),
+    [
+        ("", None),
+        ("\n<br>\n", "3:1"),
+        ("\nHeading\n:-\n| x <br> |\n", "5:5"),
+    ],
+)
+def test_valid_downstream_waiver_is_reported_loudly(
+    tmp_path: Path, raw_html: str, position: str | None
+) -> None:
     """A valid marker waiver excuses only its recorded contract failure."""
     _write_common_contract_repo(
         tmp_path,
@@ -7033,10 +7092,10 @@ def test_valid_downstream_waiver_is_reported_loudly(tmp_path: Path, raw_html: st
 
     result = _run_validator(tmp_path, "--mode", "downstream", "--require-marker")
 
-    if raw_html:
+    if position is not None:
         assert result.returncode == 1, result.stderr
         assert "Instruction-contract validation failed." in result.stdout
-        assert "CLAUDE.md:3:1: raw-html: <br>" in result.stdout
+        assert f"CLAUDE.md:{position}: raw-html: <br>" in result.stdout
     else:
         assert result.returncode == 0, result.stderr
         assert "Instruction-contract validation passed with waivers." in result.stdout

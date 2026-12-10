@@ -6658,7 +6658,9 @@ def markdown_link_container(
     return "list", end + (padding if content < len(line) and 1 <= padding <= 4 else 1)
 
 
-AuthoringInlineBoundary = Literal["container", "heading", "setext", "thematic"]
+AuthoringInlineBoundary = Literal[
+    "container", "heading", "setext", "thematic", "table-header", "table-delimiter", "table-row"
+]
 
 
 def markdown_indented_code_lines(
@@ -6672,6 +6674,7 @@ def markdown_indented_code_lines(
     allow_ordered: Callable[[int], bool] | None = None,
     authoring_blocks: list[list[tuple[int, int]]] | None = None,
     authoring_boundaries: dict[int, AuthoringInlineBoundary] | None = None,
+    authoring_table_paragraphs: list[range] | None = None,
 ) -> set[int]:
     """Locate literal blocks using container margins and paragraph context.
 
@@ -6693,6 +6696,10 @@ def markdown_indented_code_lines(
         markdown_link_html_block_end if authoring_blocks is None else authoring_html_block_end
     )
     authoring_steps = 0
+    authoring_paragraph_start = 0
+    authoring_paragraph_tail = (0, "")
+    authoring_table = False
+    table_header_tested = False
     physical = markdown_lines(text)
     if allow_ordered is None:
         allow_ordered = markdown_ordered_fence_guard(physical, markdown_document=True)
@@ -6837,14 +6844,49 @@ def markdown_indented_code_lines(
         heading = is_policy_heading(content)
         underline = re.fullmatch(r" {0,3}(?:=+|-+)[ ]*", content) is not None
         setext = paragraph_active and matched == len(containers) and underline
-        separator = is_policy_thematic_break(content) or (
-            underline if authoring_boundaries is None else setext
-        )
+        thematic = is_policy_thematic_break(content)
+        separator = thematic or (underline if authoring_boundaries is None else setext)
         starts_container = markdown_link_container(
             line,
             offset,
             paragraph_active=paragraph_active and matched == len(containers),
         )
+        if authoring_boundaries is not None:
+            full = matched == len(containers)
+            within_leaf = (
+                full
+                and not blank
+                and not heading
+                and not thematic
+                and starts_container is None
+                and opened_fence is None
+                and html_end is None
+                and not starts_footnote
+                and not content.startswith("    ")
+            )
+            # An open table has already won the block choice. Setext-like
+            # lines stay cells until a new block or a container change.
+            if authoring_table and within_leaf:
+                first_nonspace = content.lstrip(" \t")
+                if not first_nonspace.startswith("|") or first_nonspace[1:].strip(" \t\v\f"):
+                    authoring_boundaries[line_number] = "table-row"
+                    continue
+            authoring_table = False
+            if within_leaf and paragraph_active and not table_header_tested and not setext:
+                delimiter_columns = authoring_table_delimiter_columns(content)
+                if delimiter_columns:
+                    table_header_tested = True
+                    header_row, header = authoring_paragraph_tail
+                    if delimiter_columns == len(authoring_table_cells(header)):
+                        if authoring_table_paragraphs is not None:
+                            authoring_table_paragraphs.append(
+                                range(authoring_paragraph_start, header_row)
+                            )
+                        authoring_boundaries[header_row] = "table-header"
+                        authoring_boundaries[line_number] = "table-delimiter"
+                        paragraph_active = False
+                        authoring_table = True
+                        continue
         if (
             paragraph_active
             and not blank
@@ -6857,11 +6899,15 @@ def markdown_indented_code_lines(
         ):
             # Indentation alone cannot interrupt an open paragraph, including
             # lazy continuations that omit a quote or list prefix.
+            if authoring_boundaries is not None:
+                authoring_paragraph_tail = line_number, content
             continue
         del containers[matched:]
         while quote_positions and quote_positions[-1] >= matched:
             quote_positions.pop()
         paragraph_active = False
+        if authoring_boundaries is not None:
+            table_header_tested = False
         if blank or setext:
             if setext and authoring_boundaries is not None:
                 authoring_boundaries[line_number] = "setext"
@@ -6937,6 +6983,9 @@ def markdown_indented_code_lines(
                 and re.fullmatch(r" {0,3}(?:=+|-+)[ ]*", content) is not None
             )
         )
+        if paragraph_active and authoring_boundaries is not None:
+            authoring_paragraph_start = line_number
+            authoring_paragraph_tail = line_number, content
     return code_lines
 
 
@@ -8308,50 +8357,50 @@ def authoring_preview(payload: str) -> str:
 def authoring_table_cells(row: str) -> list[tuple[int, int]]:
     """Locate original table operands, including cells discarded by rendering."""
     cells: list[tuple[int, int]] = []
-    start = 0
-    for delimiter in re.finditer(r"(?<!\\)\|", row):
-        end = delimiter.start()
-        if start or row[:end].strip(" \t"):
+    first = len(row) - len(row.lstrip(" \t"))
+    start = content_start = first
+    for delimiter in re.finditer(r"(?<!\\)\|", row[first:]):
+        end = first + delimiter.start()
+        if end > first:
             cells.append((start, end))
-        start = end + 1
-    if row[start:].strip(" \t"):
+        start = content_start = end + 1
+        while content_start < len(row) and row[content_start] in " \t\v\f":
+            content_start += 1
+    if content_start < len(row):
         cells.append((start, len(row)))
     return cells
 
 
+def authoring_table_delimiter_columns(row: str) -> int:
+    """Count well-formed markers after the block reader checks their owner."""
+    if "|" not in row and ":" not in row:
+        return 0
+    markers = row.lstrip(" \t").rstrip(" \t\v\f").removeprefix("|").removesuffix("|").split("|")
+    if len(markers) > 65535 or any(
+        _AUTHORING_TABLE_DELIMITER.fullmatch(marker.strip(" \t\v\f")) is None for marker in markers
+    ):
+        return 0
+    return len(markers)
+
+
 def authoring_inline_spans(
-    span: list[tuple[int, str]],
+    span: list[tuple[int, str]], boundaries: dict[int, AuthoringInlineBoundary]
 ) -> Iterator[list[tuple[int, int, str]]]:
-    """Split table operands before inline parsing, preserving source offsets."""
-    row_index = 1
-    while row_index < len(span):
-        _separator_line, separator = span[row_index]
-        _header_line, header = span[row_index - 1]
-        if ("|" not in separator and ":" not in separator) or separator.startswith("    "):
-            row_index += 1
-            continue
-        delimiter_cells = authoring_table_cells(separator)
-        if (
-            not delimiter_cells
-            or len(delimiter_cells) != len(authoring_table_cells(header))
-            or not all(
-                _AUTHORING_TABLE_DELIMITER.fullmatch(separator[left:right].strip(" \t"))
-                for left, right in delimiter_cells
-            )
-        ):
-            row_index += 1
-            continue
-        if row_index > 1:
-            yield [(line, 0, text) for line, text in span[: row_index - 1]]
-        for line_index in range(row_index - 1, len(span)):
-            if line_index == row_index:
-                continue
-            line, source = span[line_index]
-            for left, right in authoring_table_cells(source):
-                yield [(line, left, source[left:right])]
-        return
-    if span:
-        yield [(line, 0, text) for line, text in span]
+    """Split verified table cells without joining them to other inline blocks."""
+    current: list[tuple[int, int, str]] = []
+    for line, source in span:
+        boundary = boundaries.get(line)
+        if boundary in {"table-header", "table-delimiter", "table-row"}:
+            if current:
+                yield current
+                current = []
+            if boundary != "table-delimiter":
+                for left, right in authoring_table_cells(source):
+                    yield [(line, left, source[left:right])]
+        else:
+            current.append((line, 0, source))
+    if current:
+        yield current
 
 
 def authoring_inline_findings(
@@ -8412,13 +8461,24 @@ def find_raw_html(path: str, source: str) -> tuple[RawHtmlFinding, ...]:
     try:
         columns: dict[int, int] = {}
         boundaries: dict[int, AuthoringInlineBoundary] = {}
+        table_paragraphs: list[range] = []
         initial_hidden = markdown_indented_code_lines(
             body,
             include_indented=False,
             content_columns=columns,
             authoring_blocks=[],
             authoring_boundaries=boundaries,
+            authoring_table_paragraphs=table_paragraphs,
         )
+        # When native table promotion takes a paragraph, reference-looking
+        # rows in the table and its preceding paragraph stay literal text.
+        initial_hidden.update(
+            row
+            for row, boundary in boundaries.items()
+            if boundary in {"table-header", "table-delimiter", "table-row"}
+        )
+        for paragraph in table_paragraphs:
+            initial_hidden.update(paragraph)
         initial_spans = markdown_live_link_spans(
             body,
             MARKDOWN_FENCE_CONTEXT,
@@ -8456,7 +8516,7 @@ def find_raw_html(path: str, source: str) -> tuple[RawHtmlFinding, ...]:
             authoring_boundaries=boundaries,
         ):
             original_offsets = {row: len(rows[row - 1]) - len(content) for row, content in span}
-            for inline_span in authoring_inline_spans(span):
+            for inline_span in authoring_inline_spans(span, boundaries):
                 for row, column, payload in authoring_inline_findings(
                     inline_span, reference_labels
                 ):
