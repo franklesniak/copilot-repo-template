@@ -1312,7 +1312,7 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
     frontmatter_end = leading_policy_frontmatter_end(lines)
     # The anchor view and the supplemental scan each consume their own BOM.
     physical = markdown_lines(text) if anchor_view and text.startswith("\ufeff") else lines
-    allow_ordered = markdown_ordered_fence_guard(physical)
+    allow_ordered = markdown_ordered_fence_guard(physical, markdown_document=True)
     footnote_outer: dict[int, tuple[support.FenceContainer, ...]] = {}
     footnote_prose: dict[int, support.FootnoteProse] = {}
     footnotes = set(
@@ -3524,7 +3524,7 @@ def markdown_indented_code_lines(
     active_html_end: re.Pattern[str] | None = None
     physical = markdown_lines(text)
     if allow_ordered is None:
-        allow_ordered = markdown_ordered_fence_guard(physical)
+        allow_ordered = markdown_ordered_fence_guard(physical, markdown_document=True)
     outside_openers: dict[int, tuple[support.FenceContainer, ...]] = {}
     footnote_prose: dict[int, support.FootnoteProse] = {}
     footnotes = footnote_fence_rows(
@@ -3754,7 +3754,7 @@ def markdown_link_spans(
         return spans
     content_columns: dict[int, int] = {}
     footnote_blocks: dict[int, bool] = {}
-    allow_ordered = markdown_ordered_fence_guard(markdown_lines(text))
+    allow_ordered = markdown_ordered_fence_guard(markdown_lines(text), markdown_document=True)
     literal_lines = markdown_indented_code_lines(
         text,
         include_indented=False,

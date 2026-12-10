@@ -783,8 +783,8 @@ def extend_fence_containers(
     thematic: tuple[int, int],
     *,
     paragraph: bool,
-) -> tuple[int, int | None]:
-    """Read new prefixes and report the depth of an item that opens empty."""
+) -> tuple[int, int | None, bool]:
+    """Read prefixes, empty item depth and a rejected non-first ordered marker."""
     empty_list: int | None = None
     while offset < len(line):
         if (quote := FENCE_CONTAINER_QUOTE.match(line, offset)) is not None:
@@ -804,8 +804,9 @@ def extend_fence_containers(
             empty = (
                 not line[content:].strip(" ") if content - marker_end == 5 else content == len(line)
             )
-            if paragraph and (empty or (marker[0].isdigit() and int(marker[:-1]) != 1)):
-                break
+            non_first_ordered = marker[0].isdigit() and int(marker[:-1]) != 1
+            if paragraph and (empty or non_first_ordered):
+                return offset, empty_list, non_first_ordered and not empty
             if not 1 <= content - marker_end <= 4 or empty:
                 content = marker_end + 1
             if empty:
@@ -815,7 +816,7 @@ def extend_fence_containers(
         else:
             break
         paragraph = False
-    return offset, empty_list
+    return offset, empty_list, False
 
 
 def markdown_thematic_suffix(line: str) -> tuple[int, int]:
@@ -1005,7 +1006,7 @@ def continues_lazy_container_paragraph(line: str, offset: int, thematic: tuple[i
         return False
     # At the matched ancestor, the open paragraph is a descendant of an unmatched
     # container. This allows a new block that could not interrupt a direct paragraph.
-    consumed, _ = extend_fence_containers(line, offset, [], thematic, paragraph=False)
+    consumed, _, _ = extend_fence_containers(line, offset, [], thematic, paragraph=False)
     return consumed == offset
 
 
@@ -1063,16 +1064,18 @@ def footnote_fence_rows(
     outer_opening_containers: dict[int, tuple[FenceContainer, ...]] | None = None,
     post_fence_prose: dict[int, FootnoteProse] | None = None,
     ordinary_openers: set[int] | None = None,
+    blocked_ordered_rows: set[int] | None = None,
 ) -> dict[int, str]:
     """Return supplemental fence info by physical row, ignoring document metadata.
 
     Optionally record outside prefixes at fence openings and the structural
     offsets of visible text still owned by a footnote after a fence closes.
-    The ordinary opener consumer uses the same paragraph and container context.
+    Ordinary callers may collect witnessed openers or proven paragraph continuations.
     """
     first_row = leading_policy_frontmatter_end(lines, strip_bom=True) if markdown_document else 0
     body = lines[first_row:]
-    if ordinary_openers is None and not any("[^" in line for line in body):
+    collect_ordered_context = ordinary_openers is not None or blocked_ordered_rows is not None
+    if not collect_ordered_context and not any("[^" in line for line in body):
         return {}
     if not any("```" in line or "~~~" in line for line in body):
         return {}
@@ -1132,7 +1135,7 @@ def footnote_fence_rows(
         if in_table and full and _continues_markdown_table(line, offset, thematic):
             continue
         in_table = False
-        if ordinary_openers is not None and full and paragraph and not table_header_tested:
+        if collect_ordered_context and full and paragraph and not table_header_tested:
             columns = _markdown_table_delimiter_columns(content)
             if columns:
                 table_header_tested = True
@@ -1157,9 +1160,11 @@ def footnote_fence_rows(
             paragraph = False
             continue
 
-        offset, empty_list = extend_fence_containers(
+        offset, empty_list, blocked_ordered = extend_fence_containers(
             line, offset, containers, thematic, paragraph=paragraph and full
         )
+        if blocked_ordered and blocked_ordered_rows is not None:
+            blocked_ordered_rows.add(row)
         for index in range(matched, len(containers)):
             kind = containers[index][0]
             if kind == "quote":
@@ -1208,17 +1213,45 @@ def footnote_fence_rows(
     return rows
 
 
-def markdown_ordered_fence_guard(lines: Sequence[str]) -> Callable[[int], bool]:
-    """Qualify ordered fence openings from physical rows, with one lazy document scan."""
-    openers: set[int] | None = None
+def markdown_ordered_fence_guard(
+    lines: Sequence[str],
+    *,
+    markdown_document: bool = False,
+    require_opening_evidence: bool = False,
+) -> Callable[[int], bool]:
+    """Use lazy physical-row evidence to qualify syntactically valid ordered openers."""
+    evidence: set[int] | None = None
 
     def allows(row: int) -> bool:
-        nonlocal openers
-        if openers is None:
-            openers = set()
-            # Ordinary callers already examine raw leading content.
-            footnote_fence_rows(lines, markdown_document=False, ordinary_openers=openers)
-        return row in openers
+        nonlocal evidence
+        if evidence is None:
+            evidence = set()
+            if require_opening_evidence:
+                # Workflow opacity must see a real opener in the raw source.
+                footnote_fence_rows(lines, markdown_document=False, ordinary_openers=evidence)
+            else:
+                # Ordinary readers reject only a proven continuation. Parse metadata
+                # separately so its HTML-like scalars cannot affect body decisions.
+                source = lines
+                if source and source[0].startswith("\ufeff"):
+                    source = (source[0].removeprefix("\ufeff"), *source[1:])
+                header = leading_policy_frontmatter_end(source) if markdown_document else 0
+                if header:
+                    footnote_fence_rows(
+                        source[:header], markdown_document=False, blocked_ordered_rows=evidence
+                    )
+                    body_rows: set[int] = set()
+                    footnote_fence_rows(
+                        source[header:], markdown_document=False, blocked_ordered_rows=body_rows
+                    )
+                    evidence.update(row + header for row in body_rows)
+                else:
+                    footnote_fence_rows(
+                        source, markdown_document=False, blocked_ordered_rows=evidence
+                    )
+        if require_opening_evidence:
+            return row in evidence
+        return row not in evidence
 
     return allows
 
@@ -1239,7 +1272,11 @@ def markdown_line_states(
     active_fence: MarkdownFence | None = None
     physical = tuple(lines)
     is_markdown = fence_context == MARKDOWN_FENCE_CONTEXT
-    allow_ordered = markdown_ordered_fence_guard(physical) if is_markdown else None
+    allow_ordered = (
+        markdown_ordered_fence_guard(physical, markdown_document=markdown_document)
+        if is_markdown
+        else None
+    )
     footnotes = (
         footnote_fence_rows(physical, markdown_document=markdown_document) if is_markdown else {}
     )

@@ -424,7 +424,7 @@ def opaque_example_lines(lines: list[str]) -> set[int]:
     footnotes = footnote_fence_rows(lines, markdown_document=True)
     active: tuple[MarkdownFence, list[tuple[str, int]], int] | None = None
     is_opaque = False
-    allow_ordered_opener = markdown_ordered_fence_guard(lines)
+    allow_ordered_opener = markdown_ordered_fence_guard(lines, require_opening_evidence=True)
 
     for number, raw_line in enumerate(lines):
         if (footnote := footnotes.get(number)) is not None:

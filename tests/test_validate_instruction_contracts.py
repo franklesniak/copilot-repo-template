@@ -4969,10 +4969,10 @@ def test_empty_markdown_list_boundary(
     monkeypatch.syspath_prepend(str(CORE_PATH.parent))
     support = importlib.import_module("instruction_contract_support")
     containers: list[tuple[str, int]] = []
-    _, empty_list = support.extend_fence_containers(
+    _, empty_list, blocked_ordered = support.extend_fence_containers(
         opener, 0, containers, support.markdown_thematic_suffix(opener), paragraph=False
     )
-    assert empty_list == empty_depth
+    assert empty_list == empty_depth and not blocked_ordered
     quotes = [index for index, (kind, _) in enumerate(containers) if kind == "quote"]
     matched, _ = support.match_fence_containers(
         blank, containers, quotes, quotes, empty_list=empty_list
@@ -5227,6 +5227,49 @@ def test_post_fence_footnote_link_survives_tabbed_nested_label(
         assert note.line_number == 6 and note.mark == "unsupported"
 
 
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "<!--\n1. ~~~text\n   Literal.\n   ~~~\n-->\n\n",
+        "<details>\n1. ~~~text\n   Literal.\n   ~~~\n</details>\n\n",
+        "---\ndescription: |\n  <pre>\n---\n\n1. ~~~text\n   Literal.\n   ~~~\n\n",
+        "---\ndescription: |\n  <!--\n---\n\n1. ~~~text\n   Literal.\n   ~~~\n\n",
+        "\ufeff# Title\n2. ~~~text\n   Literal.\n   ~~~\n\n",
+    ],
+)
+def test_ordinary_ordered_fence_keeps_later_source_visible(monkeypatch: Any, prefix: str) -> None:
+    """Missing evidence must not turn a closer into a fence that masks later source."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    support = importlib.import_module("instruction_contract_support")
+    outside = "An outside [link](./guide.md)."
+    source = prefix + outside + "\n"
+    row = len(prefix.splitlines()) + 1
+    assert (row, outside) in support.lines_outside_markdown_fences(
+        source, fence_context=support.MARKDOWN_FENCE_CONTEXT, markdown_document=True
+    )
+    assert outside in core.strip_fenced_code_blocks(source)
+    if prefix.startswith("---"):
+        for anchor_view in (False, True):
+            assert all(
+                part.mark is None
+                for part in core.read_policy_source(source, anchor_view=anchor_view)
+            )
+    else:
+        assert core.markdown_link_targets_from_text(source) == ((row, "./guide.md"),)
+
+
+def test_ordinary_ordered_proof_resets_after_leading_metadata(monkeypatch: Any) -> None:
+    """One metadata scalar cannot conceal the evidence in a separate body paragraph."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    support = importlib.import_module("instruction_contract_support")
+    header = ("---", "description: |", "  <pre>", "---", "")
+    lines = (*header, "Body paragraph.", "2.\t~~~text", "    Ordinary source.")
+    guard = support.markdown_ordered_fence_guard(lines, markdown_document=True)
+    assert not guard(6)
+    assert support.markdown_ordered_fence_guard(lines)(6)
+
+
 def test_post_fence_footnote_definition_eligibility(monkeypatch: Any) -> None:
     """Footnote paragraphs reject definition lookalikes and allow real definition runs."""
     monkeypatch.syspath_prepend(str(CORE_PATH.parent))
@@ -5280,10 +5323,10 @@ def test_populated_markdown_list_can_continue_across_blank_row(monkeypatch: Any)
     support = importlib.import_module("instruction_contract_support")
     line = "10. Orchard."
     containers: list[tuple[str, int]] = []
-    _, empty_list = support.extend_fence_containers(
+    _, empty_list, blocked_ordered = support.extend_fence_containers(
         line, 0, containers, support.markdown_thematic_suffix(line), paragraph=False
     )
-    assert empty_list is None
+    assert empty_list is None and not blocked_ordered
     assert support.match_fence_containers("", containers, [], [], empty_list=empty_list) == (1, 0)
 
 

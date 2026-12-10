@@ -601,6 +601,27 @@ def test_ordered_fence_lookalike_does_not_preserve_extra_blank_lines(ending: str
     assert apply_blank_line_hygiene(fenced) == fenced
 
 
+@pytest.mark.parametrize("ending", ["\n", "\r\n"])
+def test_ordinary_ordered_fence_keeps_following_module_marker_live(ending: str) -> None:
+    """An ordered lookalike inside HTML must not leave a fence masking later markers."""
+    prefix = ending.join(("<details>", "1. ~~~text", "   Literal.", "   ~~~", "</details>", "", ""))
+    suffix = ending.join(
+        (
+            "<!-- template-sync: begin python-reference-only -->",
+            "A Python-only reference.",
+            "<!-- template-sync: end python-reference-only -->",
+            "An outside paragraph.",
+            "",
+        )
+    )
+    assert (
+        remove_inline_block_family(
+            prefix + suffix, "python-reference-only", relative_path="fixture.md"
+        )
+        == prefix + "An outside paragraph." + ending
+    )
+
+
 def test_inline_block_removal_uses_yaml_blank_line_limit() -> None:
     """Removing a YAML inline block collapses runs to yamllint's one-blank limit."""
     text = (

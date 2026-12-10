@@ -2086,7 +2086,9 @@ def apply_blank_line_hygiene(
 
     lines = markdown_lines(text, keepends=True)
     allow_ordered = (
-        markdown_ordered_fence_guard(lines) if fence_context == MARKDOWN_FENCE_CONTEXT else None
+        markdown_ordered_fence_guard(lines, markdown_document=True)
+        if fence_context == MARKDOWN_FENCE_CONTEXT
+        else None
     )
     footnotes = (
         footnote_fence_rows(lines, markdown_document=True)
