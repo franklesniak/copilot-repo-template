@@ -1035,26 +1035,29 @@ def footnote_fence_rows(
         empty_list = None
         content = line[offset:]
         full = matched == len(containers)
-        if active is not None and full:
-            character, length, info = active
-            if active_footnote:
-                rows[row] = info
-            if parse_fence_close_from_content(
-                content,
-                fence_character=character,
-                minimum_length=length,
-                allow_arbitrary_indent=False,
-                source_line=line_body(raw),
-            ):
-                active = None
-                if active_footnote and post_fence_prose is not None:
-                    post_fence_depth = next(
-                        index + 1
-                        for index in reversed(strict_positions)
-                        if containers[index][0] == "footnote"
-                    )
-            continue
-        active = None
+        if active is not None:
+            if full:
+                character, length, info = active
+                if active_footnote:
+                    rows[row] = info
+                if not parse_fence_close_from_content(
+                    content,
+                    fence_character=character,
+                    minimum_length=length,
+                    allow_arbitrary_indent=False,
+                    source_line=line_body(raw),
+                ):
+                    continue
+            if active_footnote and post_fence_prose is not None:
+                # A fence can end at a closer or when one of its containers ends.
+                post_fence_depth = next(
+                    index + 1
+                    for index in reversed(strict_positions)
+                    if containers[index][0] == "footnote"
+                )
+            active = None
+            if full:
+                continue
         if html_end is not None and full:
             if html_end.search(content):
                 html_end = None

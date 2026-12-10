@@ -5105,13 +5105,15 @@ def test_footnote_scan_respects_paragraph_owner_for_html_start(
         ("[^é]: ~~~text\n\tcode\n\t~~~\n\t", 6),
         ("[^é]:\n    ~~~text\n    code\n    ~~~\n\n    ", 8),
         ("[^é]: > ~~~text\n    > code\n    > ~~~\n    ", 6),
+        ("[^é]: - ~~~text\n      code\n    ", 5),
+        ("[^é]: > ~~~text\n    > code\n    ", 5),
         ("[^é]: ~~~text\n    code\n    ~~~\n    ## ", 6),
         ("[^é]: ~~~text\n    code\n    ~~~\n    Paragraph.\n", 7),
         ("[^é]: ~~~text\n    code\n    ~~~\n    <pre>[literal](./hidden.md)</pre>\n\n    ", 8),
         ("[^é]: ~~~text\n    code\n    ~~~\n        [literal](./hidden.md)\n\n    ", 8),
     ],
 )
-def test_closed_footnote_fence_keeps_visible_prose(
+def test_ended_footnote_fence_keeps_visible_prose(
     monkeypatch: Any, body: str, expected_line: int
 ) -> None:
     """A closed fence keeps code literal while still exposing its note's prose."""
@@ -5132,6 +5134,27 @@ def test_closed_footnote_fence_keeps_visible_prose(
         assert note.boundary is None
         assert visible in note.value
         assert rows[-1].mark is None
+
+
+@pytest.mark.parametrize("marker,prefix", [("- ", "      "), ("> ", "    > ")])
+def test_implicit_footnote_fence_exit_keeps_literal_and_outside_text_distinct(
+    monkeypatch: Any, marker: str, prefix: str
+) -> None:
+    """Ending the enclosing footnote releases its policy and link reader state."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    source = (
+        f"See [^a].\n\n[^a]: {marker}~~~text\n"
+        f"{prefix}[literal](./hidden.md)\n"
+        "## Outside [the index](./index.md).\n"
+    )
+    assert core.markdown_link_targets_from_text(source) == ((5, "./index.md"),)
+    for anchor_view in (False, True):
+        rows = core.read_policy_source(source, anchor_view=anchor_view)
+        assert rows[3].value is None
+        assert rows[4].line_number == 5
+        assert rows[4].mark is None
+        assert rows[4].boundary == "atx"
 
 
 def test_post_fence_footnote_definition_eligibility(monkeypatch: Any) -> None:
