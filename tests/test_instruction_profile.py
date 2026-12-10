@@ -226,8 +226,9 @@ def test_invalid_applicability_is_native_failure(tmp_path: Path, bad: str) -> No
     "thematic_break",
     [pytest.param("", id="plain"), pytest.param("---\n", id="thematic-break")],
 )
+@pytest.mark.parametrize("phrase_break", [" ", "\n "], ids=["single-line", "soft-wrap"])
 def test_roster_shape_in_standalone_without_sync_support(
-    tmp_path: Path, thematic_break: str
+    tmp_path: Path, thematic_break: str, phrase_break: str
 ) -> None:
     """The installed profile validates grouped local rows using the standalone schema."""
     profile(tmp_path)
@@ -257,7 +258,7 @@ def test_roster_shape_in_standalone_without_sync_support(
     )
     source = (
         "## Scope\n\n"
-        "Read every configured perspective.\n\n"
+        f"Read every configured{phrase_break}perspective.\n\n"
         "## Stakeholders\n\n"
         "### On call\n\n"
         "| ID | Stakeholder | What they need | Local notes |\n"
@@ -281,7 +282,7 @@ def test_roster_shape_in_standalone_without_sync_support(
     assert "section:## Stakeholders:table-columns:" in invalid.stdout
 
     hidden = source.replace(
-        "## Scope\n\nRead every configured perspective.",
+        f"## Scope\n\nRead every configured{phrase_break}perspective.",
         "<!--\n## Scope\n\nRead every configured perspective.\n-->",
     )
     write(tmp_path, roster_path, hidden)
@@ -289,6 +290,16 @@ def test_roster_shape_in_standalone_without_sync_support(
     assert invalid.returncode == 1, invalid.stdout + invalid.stderr
     assert "## Scope" in invalid.stdout
     assert "Read every configured perspective." in invalid.stdout
+
+    if phrase_break != " ":
+        separate_blocks = source.replace(
+            f"Read every configured{phrase_break}perspective.",
+            "Read every configured\n## perspective.",
+        )
+        write(tmp_path, roster_path, separate_blocks)
+        invalid = run(tmp_path)
+        assert invalid.returncode == 1, invalid.stdout + invalid.stderr
+        assert "Read every configured perspective." in invalid.stdout
 
 
 def test_marker_context_requires_missing_marker(tmp_path: Path) -> None:
@@ -1153,7 +1164,7 @@ def test_migration_reference_waiver_scope_and_module_return(
         catalog["protected_guide_reference_obligations"] = [obligation]
         write(root, ".github/instruction-contracts.yml", yaml.safe_dump(catalog))
         old_text = (root / "AGENTS.md").read_text(encoding="utf-8")
-        write(root, "AGENTS.md", old_text + content + "\n")
+        write(root, "AGENTS.md", old_text + "\n" + content + "\n")
     waiver: dict[str, str] = {
         "path": "CLAUDE.md" if selector == "wrong-path" else "AGENTS.md",
         "contract_key": "wrong-key" if selector == "wrong-key" else "azure-reference",
@@ -1511,7 +1522,7 @@ def test_migration_binds_only_selected_content(
                 }
             ]
         write(root, ".github/instruction-contracts.yml", yaml.safe_dump(catalog))
-    write(target, path, "<!-- Local bytes. -->\n" + damaged)
+    write(target, path, "<!-- Local bytes. -->\n\n" + damaged)
     write(stage, path, damaged if candidate_failure else intact)
     marker: dict[str, Any] = {"template_sync": {"included_modules": document["modules"]}}
     fields = marker["template_sync"]
