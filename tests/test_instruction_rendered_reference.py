@@ -1134,6 +1134,33 @@ def test_reference_claude_loaded_footnote_keeps_original_visibility(
     observe_reference("case_verified", render_count=1, found=has_visible_reference)
 
 
+@pytest.mark.parametrize("ending", ["\n", "\r\n"], ids=["lf", "crlf"])
+@pytest.mark.parametrize("blank", ["", " \t"], ids=["empty-row", "whitespace-row"])
+def test_reference_claude_loaded_phrase_accepts_equivalent_rendered_link_label(
+    core: Any, monkeypatch: Any, tmp_path: Path, ending: str, blank: str
+) -> None:
+    """Keep the rendered phrase when both views retain the same Markdown body."""
+    support = core.support
+    runtime = installed_reference_runtime(support, support.load_rendered_phrase_runtime)
+    monkeypatch.setattr(support, "load_rendered_phrase_runtime", lambda: runtime)
+    document = "Keep the [garden notes <https://example.com>](guide.md)." + ending
+    metadata = ending.join(("---", "title: Orchard", "---", blank, ""))
+    contract = core.InstructionContract("CLAUDE.md", (), (), (PHRASE,))
+    warning = "Claude frontmatter was removed from 'CLAUDE.md'."
+    for prefix in ("", metadata):
+        (tmp_path / "CLAUDE.md").write_bytes((prefix + document).encode("utf-8"))
+        report = core.validate_contracts(
+            mode="standalone",
+            repo_root=tmp_path,
+            contracts=(contract,),
+            required_phrase_mode="rendered",
+        )
+        assert not report.missing_anchors
+        assert not report.rendered_phrase_diagnostics
+        assert not report.raw_html_findings
+        assert report.warnings.count(warning) == bool(prefix)
+
+
 def test_reference_claude_loaded_table_ignores_projected_metadata(
     core: Any,
     monkeypatch: Any,

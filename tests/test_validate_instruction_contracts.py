@@ -13992,6 +13992,17 @@ def test_claude_loaded_required_anchor_views(tmp_path: Path, mode: str) -> None:
     harmless = _run_validator(tmp_path, "--mode", mode)
     assert harmless.returncode == 0, harmless.stdout + harmless.stderr
     assert harmless.stdout.splitlines().count(CLAUDE_REMOVAL_WARNING) == 1
+    indented = "  " + CLAUDE_REQUIRED_FIXTURE
+    _write_claude_loaded_scope(tmp_path, indented)
+    ordinary_indent = _run_validator(tmp_path, "--mode", mode)
+    assert ordinary_indent.returncode == 0, ordinary_indent.stdout + ordinary_indent.stderr
+    assert CLAUDE_REMOVAL_WARNING not in ordinary_indent.stdout
+
+    _write_claude_loaded_scope(tmp_path, "---\nkey: value\n---\n" + indented)
+    stripped_indent = _run_validator(tmp_path, "--mode", mode)
+    assert stripped_indent.returncode == 0, stripped_indent.stdout + stripped_indent.stderr
+    assert stripped_indent.stdout.splitlines().count(CLAUDE_REMOVAL_WARNING) == 1
+
     _write_claude_loaded_scope(tmp_path, "---\n@x.md\n---\n" + CLAUDE_REQUIRED_FIXTURE)
     raw_only = _run_validator(tmp_path, "--mode", mode)
     assert raw_only.returncode == 1, raw_only.stdout + raw_only.stderr

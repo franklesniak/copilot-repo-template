@@ -4265,6 +4265,17 @@ def match_claude_rendered_phrases(
     original_bytes = source.encode("utf-8")
     selected, shift, padding = claude_rendered_phrase_sources(source, loaded)
     projected, header_lines = rendered_phrase_source(source)
+    body_start = shift + padding
+    blank_prefix = projected[:body_start].removeprefix(b"\xef\xbb\xbf")
+    # Equivalent complete leading rows preserve the native body context. A
+    # consumed indentation or a boundary in the middle of a row does not.
+    same_projected_body = (
+        header_lines > 0
+        and blank_prefix.endswith(b"\n")
+        and blank_prefix.replace(b"\r\n", b"\n").replace(b" ", b"").replace(b"\t", b"")
+        == selected[:padding]
+        and projected[body_start:] == selected[padding:]
+    )
     original_origins = captured_original if not header_lines else None
     if original_origins is None:
         original_origins = read_policy_source_origins(source, excluded_header_lines=header_lines)
@@ -4304,6 +4315,11 @@ def match_claude_rendered_phrases(
         if any(literal in run for run in shared_runs):
             return True
         if any(literal in run for run in unverified_runs):
+            # The selected candidate already has matching rendered text and
+            # eligible source. An identical projected body gives the same
+            # rendering context to these aligned original source bytes.
+            if same_projected_body:
+                return True
             unverified_literals.add(literal)
         return False
 
@@ -4551,7 +4567,10 @@ def required_anchor_inputs(
                 headings[index] = row.source
             else:
                 original_row = github_rows[row.line_number]
-                if original_row.source == row.source and original_row.boundary == row.boundary:
+                if original_row.boundary == row.boundary and (
+                    original_row.source == row.source
+                    or (row.boundary == "atx" and original_row.source.lstrip(" ") == row.source)
+                ):
                     headings[index] = row.source
                 selected_live[index] = row
         if row.boundary is not None or not row.source.strip(" \t"):
