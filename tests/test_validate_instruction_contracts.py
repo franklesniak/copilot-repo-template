@@ -1342,6 +1342,34 @@ def test_required_phrase_structural_runs(
     assert (f"CLAUDE.md: missing required phrase: {phrase}" in result.stdout) is not accepted
 
 
+@pytest.mark.parametrize("indent", ["", " ", "  ", "   "])
+def test_comment_only_rows_do_not_supply_required_headings(
+    anchor_validator: Any, tmp_path: Path, indent: str
+) -> None:
+    """Reject hidden heading text while preserving live ATX and markerless entries."""
+    hidden_heading = "<!-- concealed heading -->"
+    atx_heading = "## Live title"
+    markerless_heading = "Live heading alias"
+    document = (
+        f"{indent}{hidden_heading}\n\n{indent}{atx_heading}\n\n{indent}{markerless_heading}\n"
+    )
+
+    heading_text, _ = anchor_validator.required_anchor_inputs(document)
+    assert heading_text.split("\n")[0] == ""
+    assert anchor_validator.heading_is_present(heading_text, atx_heading)
+    assert anchor_validator.heading_is_present(heading_text, markerless_heading)
+
+    _write_common_contract_repo(
+        tmp_path, _contracts(required_headings=[hidden_heading, atx_heading, markerless_heading])
+    )
+    _write_text(tmp_path, "CLAUDE.md", document)
+    result = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert f"CLAUDE.md: missing required heading: {hidden_heading}" in result.stdout
+    assert f"CLAUDE.md: missing required heading: {atx_heading}" not in result.stdout
+    assert f"CLAUDE.md: missing required heading: {markerless_heading}" not in result.stdout
+
+
 @pytest.mark.parametrize(
     ("underline", "required_heading"),
     [("=====", "# garden notes"), ("---", "## garden notes")],

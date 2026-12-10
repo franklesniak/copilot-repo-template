@@ -1502,7 +1502,8 @@ def required_anchor_inputs(text: str, *, fold_phrase_wrapping: bool = False) -> 
     run: list[PolicySourceRow] = []
     for row in rows:
         index = row.line_number - 1
-        eligible = row.mark is None and bool(row.value)
+        # Removing an inline comment can leave only its indentation.
+        eligible = row.mark is None and bool(row.value and row.value.strip(" \t"))
         if eligible:
             headings[index] = row.source
         if row.boundary is not None or not row.source.strip(" \t"):
