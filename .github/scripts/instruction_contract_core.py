@@ -1070,6 +1070,16 @@ def policy_list_interrupts_paragraph(line: str, margin: int) -> bool:
     return bool(line[margin:].strip(" ")) and (ordered is None or int(ordered[1]) == 1)
 
 
+def policy_plain_item_text(leaf: str, *, active: bool) -> bool:
+    """Recognize direct item prose eligible to establish a later sibling."""
+    return (
+        "|" not in leaf
+        and "<" not in leaf
+        and not consume_blockquote_prefix(leaf)[0]
+        and claude_paragraph_text(leaf, paragraph_active=active)
+    )
+
+
 def policy_flat_list_paragraph(line: str, margin: int | None, active: bool) -> bool:
     """Recognize a direct paragraph whose enclosing item is already known."""
     expanded = line.expandtabs(4)
@@ -1309,6 +1319,8 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
         tuple[tuple[ClaudeContainerStep, ...], re.Pattern[str] | MarkdownFence] | None
     ) = None
     confirmed_empty_item = False
+    sibling_paragraph_margin: int | None = None
+    restart_after_item_blank = False
     after_owned_fence = False
     after_item_heading = False
     after_physical_plain = False
@@ -1333,11 +1345,45 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
         after_plain, after_physical_plain = after_physical_plain, False
         list_opaque_on_row = list_opaque_end is not None
         certain_on_row = False
+        # A lazy prose row can outdent a list item without ending its
+        # paragraph. Keep that proof for the next sibling marker only.
+        prior_sibling_margin = sibling_paragraph_margin
+        if sibling_paragraph_margin is not None:
+            expanded_sibling_row = line.expandtabs(4)
+            sibling_leaf = (
+                expanded_sibling_row[sibling_paragraph_margin:]
+                if expanded_sibling_row.startswith(" " * sibling_paragraph_margin)
+                else expanded_sibling_row
+            )
+            if not policy_plain_item_text(sibling_leaf, active=True):
+                sibling_paragraph_margin = None
         prior_list_margin = confirmed_list_margin
         if confirmed_list_margin is not None:
             expanded = line.expandtabs(4)
             blank = not expanded.strip(" ")
             inside = expanded.startswith(" " * confirmed_list_margin)
+            if (
+                sibling_paragraph_margin is None
+                and inside
+                and flat_outer
+                and (
+                    confirmed_empty_item
+                    or restart_after_item_blank
+                    and row > 0
+                    and not lines[row - 1].strip(" \t")
+                )
+                and list_opaque_end is None
+                and quoted_opaque is None
+                and active_fence is None
+                and active_html_end is None
+                and comment_kind is None
+                and code_end is None
+            ):
+                plain_leaf = expanded[confirmed_list_margin:]
+                if not plain_leaf.startswith(" ") and policy_plain_item_text(
+                    plain_leaf, active=False
+                ):
+                    sibling_paragraph_margin = confirmed_list_margin
             lazy_quote = (
                 not inside
                 and flat_outer
@@ -1785,7 +1831,10 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                     continue
                 if indent < list_content_indent and (not paragraph_can_continue or outside_block):
                     list_content_indent = None
-            can_start_shallow_item = not paragraph_can_continue or prior_list_margin is not None
+            sibling_outdent = prior_sibling_margin is not None and indent < prior_sibling_margin
+            can_start_shallow_item = (
+                not paragraph_can_continue or prior_list_margin is not None or sibling_outdent
+            )
             if not line.strip(" \t") or outside_block:
                 paragraph_can_continue = False
             if not line.strip(" \t") or is_policy_heading(line):
@@ -1816,6 +1865,7 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                             or row == frontmatter_end
                             or not lines[row - 1].strip(" \t")
                             or prior_list_margin is not None
+                            or sibling_outdent
                         )
                         and (
                             can_start_shallow_item
@@ -1823,6 +1873,12 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                         )
                     ):
                         confirmed_list_margin = item_indent
+                        sibling_paragraph_margin = (
+                            item_indent if policy_plain_item_text(item_leaf, active=False) else None
+                        )
+                        restart_after_item_blank = (
+                            sibling_paragraph_margin is not None or not item_leaf.strip(" ")
+                        )
                         flat_outer = not (
                             starts_policy_list(item_leaf[consume_blockquote_prefix(item_leaf)[1] :])
                         )
@@ -1846,12 +1902,8 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                     and active_fence.list_content_indent == confirmed_list_margin
                     and not active_fence.quote_depth
                     and isinstance(list_opaque_end, MarkdownFence)
-                    and (
-                        list_opaque_end.character,
-                        list_opaque_end.length,
-                        list_opaque_end.info,
-                    )
-                    == (active_fence.character, active_fence.length, active_fence.info)
+                    and (list_opaque_end.character, list_opaque_end.length)
+                    == (active_fence.character, active_fence.length)
                 ):
                     # The normal reader owns this exact marker-line fence.
                     # Its shadow must not survive a close observed there.
