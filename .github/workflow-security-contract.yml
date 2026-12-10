@@ -411,13 +411,19 @@ workflows:
             contents: read
           env:
             PESTER_TEST_ROOT: tests/
+            PESTER_VERSION: '6.2.0'
           runs-on: ${{ matrix.os }}
           strategy:
             matrix:
-              os:
-                - ubuntu-latest
-                - windows-latest
-                - macos-latest
+              os: >-
+                ${{ fromJSON(
+                github.repository_id == '1132324336'
+                && github.event_name == 'push'
+                && startsWith(github.event.ref, 'refs/heads/')
+                && github.event.ref != 'refs/heads/main'
+                && '["ubuntu-latest","windows-latest"]'
+                || '["ubuntu-latest","windows-latest","macos-latest"]'
+                ) }}
         steps:
           - name: Checkout repository
             with:
@@ -430,11 +436,11 @@ workflows:
           - name: Install Pester
             if: steps.find-tests.outputs.found == 'true'
             shell: pwsh
-            run_sha256: 89207db30c3ac05a18ba3e9cfcde976b27a4fee5c91dd0d5f8ca4ca602dbe4ac
+            run_sha256: ea0de33a5f9b04c56091d50635355c8ac55ec7c61191ce9759ee3c7dae1f265a
           - name: Run Pester tests
             if: steps.find-tests.outputs.found == 'true'
             shell: pwsh
-            run_sha256: b1739375a0feccfe1b85a6c1354ce42a35937766f7ef9adae91dcece2e36c2f1
+            run_sha256: 483b6413358fcb4df12267baaab40abf56971e3bc199511dde543cb8c8a46f61
           - name: Skip - No Pester tests
             if: steps.find-tests.outputs.found != 'true'
             run_sha256: 4a372ac175a15d7196eb999e0c8e5179fd52c9eb6b0252eec73db86dcf2e2544
@@ -552,10 +558,15 @@ workflows:
           runs-on: ${{ matrix.os }}
           strategy:
             matrix:
-              os:
-                - ubuntu-latest
-                - windows-latest
-                - macos-latest
+              os: >-
+                ${{ fromJSON(
+                github.repository_id == '1132324336'
+                && github.event_name == 'push'
+                && startsWith(github.event.ref, 'refs/heads/')
+                && github.event.ref != 'refs/heads/main'
+                && '["ubuntu-latest","windows-latest"]'
+                || '["ubuntu-latest","windows-latest","macos-latest"]'
+                ) }}
               python-version:
                 - '3.14'
                 - '3.15'

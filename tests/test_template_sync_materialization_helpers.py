@@ -34,6 +34,7 @@ from template_sync_materialization_helpers import (  # noqa: E402
     TemplateSyncMaterializationError,
     UnclosedInlineBlockError,
     UnmatchedInlineBlockEndError,
+    apply_blank_line_hygiene,
     classify_repository_file,
     ensure_regular_repository_file_target,
     format_marker_yaml,
@@ -383,6 +384,8 @@ def test_protected_file_classification_uses_shared_rules() -> None:
     assert not is_protected_instruction_path("README.md")
     for path in (
         ".github/copilot-instructions.md",
+        ".github/decision-making-process.md",
+        ".github/decision-making-stakeholders.md",
         ".hermes.md",
         "AGENTS.md",
         "CLAUDE.md",
@@ -585,6 +588,38 @@ def test_marker_reader_preserves_raw_document_rows(monkeypatch: Any) -> None:
     monkeypatch.setattr(helpers, "live_inline_marker_for_line", observe)
     helpers.live_inline_marker_lines("".join(lines), relative_path="guide.md")
     assert seen == [(number, line, 6 <= number <= 8) for number, line in enumerate(lines, 1)]
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n"])
+def test_ordered_fence_lookalike_does_not_preserve_extra_blank_lines(ending: str) -> None:
+    """Markdown hygiene keeps extended blanks only inside actual fences."""
+    false_opener = "2.\t~~~trace"
+    lines = ["Opening paragraph.", false_opener, "", "", "", "", "    Following text.", ""]
+    expected = ending.join(["Opening paragraph.", false_opener, "", "", "    Following text.", ""])
+    assert apply_blank_line_hygiene(ending.join(lines)) == expected
+    fenced = ending.join([false_opener, "", "", "", "", "    Literal text.", "    ~~~", ""])
+    assert apply_blank_line_hygiene(fenced) == fenced
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n"])
+def test_ordinary_ordered_fence_keeps_following_module_marker_live(ending: str) -> None:
+    """An ordered lookalike inside HTML must not leave a fence masking later markers."""
+    prefix = ending.join(("<details>", "1. ~~~text", "   Literal.", "   ~~~", "</details>", "", ""))
+    suffix = ending.join(
+        (
+            "<!-- template-sync: begin python-reference-only -->",
+            "A Python-only reference.",
+            "<!-- template-sync: end python-reference-only -->",
+            "An outside paragraph.",
+            "",
+        )
+    )
+    assert (
+        remove_inline_block_family(
+            prefix + suffix, "python-reference-only", relative_path="fixture.md"
+        )
+        == prefix + "An outside paragraph." + ending
+    )
 
 
 def test_inline_block_removal_uses_yaml_blank_line_limit() -> None:
