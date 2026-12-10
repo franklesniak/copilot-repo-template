@@ -5270,6 +5270,31 @@ def test_ordinary_ordered_proof_resets_after_leading_metadata(monkeypatch: Any) 
     assert support.markdown_ordered_fence_guard(lines)(6)
 
 
+@pytest.mark.parametrize(
+    ("prefix", "quote", "fenced"),
+    [
+        (("| Heading |", "| - |", "<span>"), False, False),
+        (("| Heading |", "| - |", "| Body |", "<span>"), True, False),
+        (("| Heading |", "| - |", "", "<span>"), False, False),
+        (("| Heading |", "| - | - |", "<span>"), False, True),
+        (("| Heading |", "| - |", ""), False, True),
+        ((), False, True),
+    ],
+)
+def test_footnote_fences_respect_table_and_html_boundaries(
+    monkeypatch: Any, prefix: tuple[str, ...], quote: bool, fenced: bool
+) -> None:
+    """Recognize the same table boundary when collecting footnote fences or ordered evidence."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    support = importlib.import_module("instruction_contract_support")
+    note = ("[^note]: ~~~text", "    Sample prose.", "    ~~~")
+    document = ("See [^note].", "", *prefix, *note)
+    if quote:
+        document = (*document[:2], *(f"> {line}" for line in document[2:]))
+    states = support.markdown_line_states(document, fence_context=support.MARKDOWN_FENCE_CONTEXT)
+    assert tuple(state.is_fenced for state in states[-3:]) == (fenced,) * 3
+
+
 def test_post_fence_footnote_definition_eligibility(monkeypatch: Any) -> None:
     """Footnote paragraphs reject definition lookalikes and allow real definition runs."""
     monkeypatch.syspath_prepend(str(CORE_PATH.parent))

@@ -1135,7 +1135,7 @@ def footnote_fence_rows(
         if in_table and full and _continues_markdown_table(line, offset, thematic):
             continue
         in_table = False
-        if collect_ordered_context and full and paragraph and not table_header_tested:
+        if full and paragraph and not table_header_tested:
             columns = _markdown_table_delimiter_columns(content)
             if columns:
                 table_header_tested = True
