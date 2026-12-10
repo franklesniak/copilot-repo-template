@@ -13,15 +13,16 @@ import subprocess
 import sys
 import threading
 import time
+from array import array
 from bisect import bisect_left, bisect_right
-from collections.abc import Callable, Collection, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from html import unescape
 from html.entities import html5
 from itertools import groupby, pairwise
 from pathlib import Path
 from string import punctuation
-from typing import Any, Literal, NoReturn, cast
+from typing import Any, Literal, NoReturn, cast, overload
 from unicodedata import category
 from urllib.parse import SplitResult, unquote, urlsplit
 
@@ -77,7 +78,7 @@ CLAUDE_EMPTY_LIST_ITEM = re.compile(r" {0,3}(?P<marker>[-+*]|[0-9]{1,9}[.)])[ \t
 CLAUDE_TAB_LIST_ITEM = re.compile(r" {0,3}(?:[-+*]|[0-9]{1,9}[.)])(?=\t)")
 CLAUDE_INDENTED_CODE = re.compile(r"^(?: {4}| *\t)")
 CLAUDE_AUTOLINK_DOMAIN = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
-CLAUDE_ANGLE_AUTOLINK = re.compile(
+MARKDOWN_ANGLE_AUTOLINK = re.compile(
     r"<(?:[A-Za-z][A-Za-z0-9+.-]{1,31}:[^<>\x00-\x20]*"
     rf"|[A-Za-z0-9.!#$%&'*+/=?^_\x60{{|}}~-]+@{CLAUDE_AUTOLINK_DOMAIN}"
     rf"(?:\.{CLAUDE_AUTOLINK_DOMAIN})*)>"
@@ -104,12 +105,17 @@ POLICY_HTML_LITERAL_START = re.compile(
 POLICY_HTML_LITERAL_END = re.compile(r"</(?:pre|script|style|textarea)>", re.IGNORECASE | re.ASCII)
 
 
-POLICY_HTML_BLOCK_START = re.compile(
+_HTML_BLOCK_START_PREFIX = (
     r"^ {0,3}</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|"
     r"colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|"
     r"frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|"
-    r"noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|"
-    r"thead|title|tr|track|ul)(?=[ \t>]|/>|$)",
+    r"noframes|ol|optgroup|option|p|param|"
+)
+_HTML_BLOCK_START_SUFFIX = (
+    r"|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=[ \t>]|/>|$)"
+)
+POLICY_HTML_BLOCK_START = re.compile(
+    _HTML_BLOCK_START_PREFIX + "search" + _HTML_BLOCK_START_SUFFIX,
     re.IGNORECASE | re.ASCII,
 )
 
@@ -305,6 +311,59 @@ class TrackedClaudeLocalMemory:
     path: str
 
 
+RequiredPhraseMode = Literal["structural", "rendered"]
+INSTRUCTION_PROFILE_PATH = ".github/instruction-profile.yml"
+INSTRUCTION_PROFILE_SCHEMA = "schemas/instruction-profile.schema.json"
+RENDERED_REQUIRED_PHRASE_EXPLANATION = (
+    "A required phrase counts in the structural input or in both live source rows "
+    "and rendered text within one eligible content unit with trusted source positions; "
+    "hidden metadata and excluded rows do not count."
+)
+
+
+def parse_required_phrase_mode(value: object) -> RequiredPhraseMode:
+    """Accept only the exact authoritative repository phrase modes."""
+    if isinstance(value, str) and value in {"structural", "rendered"}:
+        return cast(RequiredPhraseMode, value)
+    raise InstructionContractValidationError(
+        "required_phrase_mode must be exactly 'structural' or 'rendered'."
+    )
+
+
+@dataclass(frozen=True)
+class RenderedPhraseDiagnostic:
+    """A required-render prerequisite or source-evidence failure."""
+
+    path: str | None
+    message: str
+
+
+class RawHtmlInspectionError(InstructionContractValidationError):
+    """An authoring check could not finish within its source and work limits."""
+
+
+@dataclass(frozen=True)
+class RawHtmlFinding:
+    """A non-waivable file-authoring finding at an original source position."""
+
+    path: str
+    line: int
+    column: int
+    kind: Literal["raw-html", "invalid-comment", "inspection-error"]
+    preview: str
+
+    def render(self) -> str:
+        """Render a bounded single-line location, diagnostic and repair."""
+        location = f"{self.path}:{self.line}:{self.column}"
+        if self.kind == "inspection-error":
+            return f"{location}: raw HTML authoring check could not finish: {self.preview}"
+        if self.kind == "invalid-comment":
+            repair = "Repair the HTML comment or show it as a code example."
+        else:
+            repair = "Use Markdown formatting or show the HTML as a code example."
+        return f"{location}: {self.kind}: {self.preview}. {repair}"
+
+
 @dataclass(frozen=True)
 class InstructionContractReport:
     """Instruction contract validation details to print for the operator."""
@@ -323,6 +382,17 @@ class InstructionContractReport:
     tracked_claude_local_memory: tuple[TrackedClaudeLocalMemory, ...] = ()
     tracked_claude_local_memory_inventory_applicable: bool = True
     stale_protected_guide_references: tuple[ProtectedGuideReferenceFinding, ...] = ()
+    required_phrase_mode: RequiredPhraseMode = "structural"
+    rendered_phrase_diagnostics: tuple[RenderedPhraseDiagnostic, ...] = ()
+    raw_html_findings: tuple[RawHtmlFinding, ...] = ()
+
+    def __post_init__(self) -> None:
+        """Reject an invalid or contradictory phrase-report context."""
+        parse_required_phrase_mode(self.required_phrase_mode)
+        if self.required_phrase_mode == "structural" and self.rendered_phrase_diagnostics:
+            raise InstructionContractValidationError(
+                "The structural report cannot contain rendered phrase diagnostics."
+            )
 
     @property
     def has_failures(self) -> bool:
@@ -338,6 +408,8 @@ class InstructionContractReport:
             or self.stale_protected_guide_references
             or self.active_claude_imports
             or self.tracked_claude_local_memory
+            or self.rendered_phrase_diagnostics
+            or self.raw_html_findings
         )
 
 
@@ -352,6 +424,30 @@ def load_schema_validated_yaml(
     )
     schema = support.load_json_mapping(schema_path, repo_root, maximum_bytes=MAXIMUM_INPUT_BYTES)
     support.validate_schema(document, schema, document_path, repo_root)
+    return document
+
+
+def load_instruction_profile(repo_root: Path) -> dict[str, Any]:
+    """Read the sole repository instruction profile from its canonical path."""
+    path = support.resolve_repo_path(repo_root, INSTRUCTION_PROFILE_PATH)
+    document = support.load_yaml_mapping(
+        path, repo_root, maximum_bytes=MAXIMUM_INPUT_BYTES, instruction_profile=True
+    )
+    schema = support.load_json_mapping(
+        support.resolve_repo_path(repo_root, INSTRUCTION_PROFILE_SCHEMA),
+        repo_root,
+        maximum_bytes=MAXIMUM_INPUT_BYTES,
+    )
+    support.validate_schema(document, schema, path, repo_root)
+    parse_required_phrase_mode(document.get("required_phrase_mode", "structural"))
+    if (
+        document["mode"] == "marker"
+        and document["context"] == "upstream-template"
+        and (repo_root / ".template-sync/marker.yml").exists()
+    ):
+        raise InstructionContractValidationError(
+            "Conflicting modes: the upstream-template profile cannot coexist with a downstream marker."
+        )
     return document
 
 
@@ -1045,6 +1141,134 @@ class PolicySourceRow:
     value: str | None
     mark: Literal["unsupported", "ambiguous_html"] | None = None
     boundary: Literal["atx", "frontmatter"] | None = None
+    kept_columns: tuple[tuple[int, int], ...] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PolicySourceOrigin:
+    """Half-open original UTF-8 coordinates and effective records for one physical line.
+
+    The first body starts after an optional BOM. Absent kept spans mean the
+    row has no eligible projection. An empty tuple records a verified empty one.
+    """
+
+    line_number: int
+    line_start: int
+    body_start: int
+    body_end: int
+    line_end: int
+    records: tuple[PolicySourceRow, ...]
+    kept_spans: tuple[tuple[int, int], ...] | None
+
+
+_LIVE_EMPTY_ROW = 0
+_EXCLUDED_EMPTY_ROW = 1
+_FRONTMATTER_EMPTY_ROW = 2
+
+
+class PolicySourceOrigins(Sequence[PolicySourceOrigin]):
+    """Retain every physical row and materialize compact empty rows on access."""
+
+    def __init__(
+        self,
+        line_ends: array[int],
+        empty_kinds: bytearray,
+        detailed: dict[int, PolicySourceOrigin],
+        *,
+        has_ambiguous_html: bool = False,
+    ) -> None:
+        """Keep fixed-width original offsets and detailed records where needed."""
+        self._line_ends = line_ends
+        self._empty_kinds = empty_kinds
+        self._detailed = detailed
+        self.has_ambiguous_html = has_ambiguous_html
+
+    def __len__(self) -> int:
+        return len(self._line_ends)
+
+    @overload
+    def __getitem__(self, index: int) -> PolicySourceOrigin: ...
+
+    @overload
+    def __getitem__(self, index: slice) -> list[PolicySourceOrigin]: ...
+
+    def __getitem__(self, index: int | slice) -> PolicySourceOrigin | list[PolicySourceOrigin]:
+        if isinstance(index, slice):
+            return [self[offset] for offset in range(*index.indices(len(self)))]
+        if index < 0:
+            index += len(self)
+        if not 0 <= index < len(self):
+            raise IndexError(index)
+        number = index + 1
+        detailed = self._detailed.get(number)
+        if detailed is not None:
+            return detailed
+        line_start = self._line_ends[index - 1] if index else 0
+        kind = self._empty_kinds[index]
+        kept: tuple[tuple[int, int], ...] | None = () if kind == _LIVE_EMPTY_ROW else None
+        record = PolicySourceRow(
+            number,
+            "",
+            "" if kind == _LIVE_EMPTY_ROW else None,
+            boundary="frontmatter" if kind == _FRONTMATTER_EMPTY_ROW else None,
+            kept_columns=kept,
+        )
+        return PolicySourceOrigin(
+            number, line_start, line_start, line_start, self._line_ends[index], (record,), kept
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class NativePolicyTableCell:
+    """Columns and input bytes from one child of the pinned native table row."""
+
+    start_column: int
+    end_column: int
+    content: bytes | None
+
+
+@dataclass(frozen=True, slots=True)
+class NativePolicyTextBlock:
+    """Positions and retained inline input from a native paragraph or heading."""
+
+    start_line: int
+    start_column: int
+    end_line: int
+    end_column: int
+    content: bytes | None
+    heading_level: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class RenderedPolicyPrefix:
+    """Verified consumption of a physical prefix and any remaining tab spaces."""
+
+    source_offset: int
+    generated_spaces: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class RenderedPolicySourceSpan:
+    """Map a retained byte interval or transformed source-only bytes to one line."""
+
+    line_number: int
+    retained_start: int
+    retained_end: int
+    source_start: int
+    source_end: int
+    generated_prefix_spaces: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class RenderedPolicyUnitSource:
+    """Verified source evidence for a unit in the same native tree."""
+
+    node_index: int
+    spans: tuple[RenderedPolicySourceSpan, ...]
+    inline_exclusions: tuple[tuple[int, int], ...] = ()
+    footnote_owner: int | None = None
+    live_footnote_references: tuple[int, ...] = ()
+    authored_html_ranges: tuple[tuple[int, int, int], ...] = ()
 
 
 def policy_table_interrupts_inline(
@@ -1334,17 +1558,44 @@ def policy_list_comment_definition_end(
     return ends.get(row, row - 1)
 
 
-def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySourceRow]:
+def read_policy_source(
+    text: str, *, anchor_view: bool = False, capture_origins: bool = False
+) -> list[PolicySourceRow]:
+    """Return policy records in physical order, including repeated marks."""
+    return list(iter_policy_source(text, anchor_view=anchor_view, capture_origins=capture_origins))
+
+
+def iter_policy_source(
+    text: str,
+    *,
+    anchor_view: bool = False,
+    capture_origins: bool = False,
+    rendered_header_lines: int = 0,
+) -> Iterator[PolicySourceRow]:
     """Classify policy block and inline state without inferring marks from prose.
 
     Section checks retain their diagnostic and paragraph-normalization input.
     Required anchors use physical margins and live text around closed comments.
     """
-    lines = markdown_lines(text.removeprefix("\ufeff") if anchor_view else text)
-    frontmatter_end = leading_policy_frontmatter_end(lines)
-    # The anchor view and the supplemental scan each consume their own BOM.
-    physical = markdown_lines(text) if anchor_view and text.startswith("\ufeff") else lines
-    allow_ordered = markdown_ordered_fence_guard(physical, markdown_document=True)
+    if capture_origins and not anchor_view:
+        raise ValueError("Policy source origins require the anchor view.")
+    original_lines = markdown_lines(text.removeprefix("\ufeff") if anchor_view else text)
+    if rendered_header_lines:
+        if not 0 < rendered_header_lines <= len(original_lines):
+            raise InstructionContractValidationError("Invalid rendered metadata row range.")
+        frontmatter_end = rendered_header_lines
+        # The renderer sees inert prefix rows. Use the same view for every
+        # source-state scan while retaining original text for evidence.
+        lines = [""] * frontmatter_end + original_lines[frontmatter_end:]
+        physical = lines
+    else:
+        lines = original_lines
+        frontmatter_end = leading_policy_frontmatter_end(lines)
+        # The anchor view and the supplemental scan each consume their own BOM.
+        physical = markdown_lines(text) if anchor_view and text.startswith("\ufeff") else lines
+    allow_ordered = markdown_ordered_fence_guard(
+        physical, markdown_document=not rendered_header_lines
+    )
     footnote_outer: dict[int, tuple[support.FenceContainer, ...]] = {}
     footnote_prose: dict[int, support.FootnoteProse] = {}
     footnotes = set(
@@ -1355,12 +1606,11 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
             post_fence_prose=footnote_prose,
         )
     )
-    span_ends = policy_code_span_ends(lines, footnotes)
+    span_ends = policy_code_span_ends(lines, footnotes) if "`" in text else {}
     inline_closers, list_comment_closers = (
-        policy_inline_comment_closers(lines) if anchor_view else ([], [])
+        policy_inline_comment_closers(lines) if anchor_view and "<!--" in text else ([], [])
     )
     backtick_run = re.compile(r"`+")
-    result: list[PolicySourceRow] = []
 
     def emit(
         row: int,
@@ -1368,8 +1618,9 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
         *,
         mark: Literal["unsupported", "ambiguous_html"] | None = None,
         boundary: Literal["atx", "frontmatter"] | None = None,
-    ) -> None:
-        result.append(PolicySourceRow(row + 1, lines[row], value, mark, boundary))
+        kept_columns: tuple[tuple[int, int], ...] | None = None,
+    ) -> PolicySourceRow:
+        return PolicySourceRow(row + 1, original_lines[row], value, mark, boundary, kept_columns)
 
     quoted_paragraph_can_continue = False
     quoted_paragraph_depth = 0
@@ -1412,7 +1663,7 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
     code_end: tuple[int, int] | None = None
     for row, line in enumerate(lines):
         if row < frontmatter_end:
-            emit(row, boundary="frontmatter")
+            yield emit(row, boundary="frontmatter")
             continue
         after_literal, preceding_literal_close = preceding_literal_close, False
         after_fence, after_owned_fence = after_owned_fence, False
@@ -1583,10 +1834,10 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
             if comment_kind == "list-inline" and "-->" in line:
                 comment_kind = None
             if active_html_end is POLICY_HTML_LITERAL_END and POLICY_HTML_TEXTAREA_END.search(line):
-                emit(row, POLICY_HTML_AMBIGUITY_PREFIX + line, mark="ambiguous_html")
+                yield emit(row, POLICY_HTML_AMBIGUITY_PREFIX + line, mark="ambiguous_html")
             if active_html_end.search(line):
                 active_html_end = None
-            emit(row)
+            yield emit(row)
             continue
         expanded = expand_markdown_tabs(line)
         left_proven_list_fence = False
@@ -1629,7 +1880,7 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                         and comment_kind is None
                     )
                     active_fence = None
-                emit(row)
+                yield emit(row)
                 continue
             active_fence = None
             left_proven_list_fence = bool(fence_outer_margin and not tracked_list_comment)
@@ -1677,7 +1928,7 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
             expanded = expand_markdown_tabs(line)
             raw_html_ambiguity = POLICY_HTML_AMBIGUOUS_START.match(line)
             if raw_html_ambiguity:
-                emit(row, POLICY_HTML_AMBIGUITY_PREFIX + line, mark="ambiguous_html")
+                yield emit(row, POLICY_HTML_AMBIGUITY_PREFIX + line, mark="ambiguous_html")
             previous = expand_markdown_tabs(lines[row - 1]) if row else ""
             old_outer = comment_list_margins[0] if comment_list_margins else None
             comment_list_margins, offset, in_old_container = policy_list_comment_leaf(
@@ -1694,7 +1945,7 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
             if offset is not None:
                 comment_leaf = expanded[offset:]
                 if not raw_html_ambiguity and POLICY_HTML_AMBIGUOUS_START.match(comment_leaf):
-                    emit(row, POLICY_HTML_AMBIGUITY_PREFIX + line, mark="ambiguous_html")
+                    yield emit(row, POLICY_HTML_AMBIGUITY_PREFIX + line, mark="ambiguous_html")
                 html_end = policy_html_block_end(
                     comment_leaf,
                     paragraph_can_continue=continuing and comment_quote_margin != offset,
@@ -1703,7 +1954,7 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                     if html_end is POLICY_HTML_LITERAL_END and POLICY_HTML_TEXTAREA_END.search(
                         comment_leaf
                     ):
-                        emit(
+                        yield emit(
                             row,
                             POLICY_HTML_AMBIGUITY_PREFIX + line,
                             mark="ambiguous_html",
@@ -1717,13 +1968,13 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                     if close >= 0:
                         comment_kind = None
                         if line[close + 3 :].strip(" \t"):
-                            emit(
+                            yield emit(
                                 row,
                                 "[unsupported comment tail] " + line,
                                 mark="unsupported",
                             )
                             continue
-                    emit(row)
+                    yield emit(row)
                     continue
                 active_fence = parse_markdown_fence_open(comment_leaf, MARKDOWN_FENCE_CONTEXT)
                 if active_fence is not None:
@@ -1733,7 +1984,7 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                     paragraph_can_continue = False
                     if "-->" in line:
                         comment_kind = None
-                    emit(row)
+                    yield emit(row)
                     continue
                 same_quote_margin = comment_quote_margin == offset
                 quote_depth, quote_offset = consume_blockquote_prefix(comment_leaf)
@@ -1822,27 +2073,23 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                 policy_html_block_end(line, paragraph_can_continue=False) is not None
             )
             if POLICY_HTML_AMBIGUOUS_START.match(line):
-                emit(row, POLICY_HTML_AMBIGUITY_PREFIX + line, mark="ambiguous_html")
+                yield emit(row, POLICY_HTML_AMBIGUITY_PREFIX + line, mark="ambiguous_html")
             html_end = policy_html_block_end(
                 line,
                 paragraph_can_continue=not policy_inline_block_boundary(previous, before_previous),
             )
             if html_end is not None:
                 if html_end is POLICY_HTML_LITERAL_END and POLICY_HTML_TEXTAREA_END.search(line):
-                    emit(row, POLICY_HTML_AMBIGUITY_PREFIX + line, mark="ambiguous_html")
+                    yield emit(row, POLICY_HTML_AMBIGUITY_PREFIX + line, mark="ambiguous_html")
                 active_html_end = None if html_end.search(line) else html_end
                 html_outer_margin = 0
                 close = line.find("-->")
                 if close >= 0:
                     comment_kind = None
                     if line[close + 3 :].strip(" \t"):
-                        emit(
-                            row,
-                            "[unsupported comment tail] " + line,
-                            mark="unsupported",
-                        )
+                        yield emit(row, "[unsupported comment tail] " + line, mark="unsupported")
                         continue
-                emit(row)
+                yield emit(row)
                 continue
             active_fence = parse_markdown_fence_open(expanded, MARKDOWN_FENCE_CONTEXT)
             if active_fence is not None:
@@ -1863,22 +2110,27 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                 uncertain_comment_block = not fence_outer_margin
                 if "-->" in line:
                     comment_kind = None
-                emit(row)
+                yield emit(row)
                 continue
         if comment_kind is None and code_end is None:
             if row in footnotes:
                 if (outer := footnote_outer.get(row)) is not None:
                     list_content_indent = outer[0][1] if outer and outer[0][0] == "list" else None
-                emit(row)
+                yield emit(row)
                 paragraph_can_continue = False
                 quoted_paragraph_can_continue = False
                 continue
             if POLICY_HTML_AMBIGUOUS_START.match(line):
                 # These starts differ between CommonMark 0.31.2 and GFM 0.29.
                 # Keep document-level uncertainty visible even outside a section.
-                emit(row, POLICY_HTML_AMBIGUITY_PREFIX + line, mark="ambiguous_html")
+                yield emit(row, POLICY_HTML_AMBIGUITY_PREFIX + line, mark="ambiguous_html")
             if row in footnote_prose:
-                emit(row, "[unsupported indented policy] " + line, mark="unsupported")
+                yield emit(row, "[unsupported indented policy] " + line, mark="unsupported")
+                continue
+            if not line:
+                # Let block ownership consume the blank before skipping inline work.
+                paragraph_can_continue = quoted_paragraph_can_continue = unsupported_quote = False
+                yield emit(row, "", kept_columns=() if capture_origins else None)
                 continue
             indent = len(expanded) - len(expanded.lstrip(" "))
             quote_depth, quote_offset = consume_blockquote_prefix(expanded)
@@ -1894,7 +2146,7 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                 # block and later live text. Do not guess paragraph laziness.
                 unsupported_quote = True
                 quoted_paragraph_can_continue = False
-                emit(row, "[unsupported quoted policy] " + line, mark="unsupported")
+                yield emit(row, "[unsupported quoted policy] " + line, mark="unsupported")
                 continue
             html_end = policy_html_block_end(
                 line,
@@ -1909,11 +2161,7 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
             ):
                 # A non-1 start cannot interrupt a direct paragraph. Do not
                 # let a stateless fence parser hide this live continuation.
-                emit(
-                    row,
-                    "[unsupported ordered continuation] " + line,
-                    mark="unsupported",
-                )
+                yield emit(row, "[unsupported ordered continuation] " + line, mark="unsupported")
                 continue
             outside_block = (
                 is_policy_heading(line)
@@ -1933,7 +2181,7 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                     or html_end is not None
                     or parse_markdown_fence_open(expanded, MARKDOWN_FENCE_CONTEXT) is not None
                 ):
-                    emit(row, "[unsupported nested policy] " + line, mark="unsupported")
+                    yield emit(row, "[unsupported nested policy] " + line, mark="unsupported")
                     continue
                 if indent < list_content_indent and (not paragraph_can_continue or outside_block):
                     list_content_indent = None
@@ -1954,7 +2202,7 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
             if unsupported_quote:
                 # Preserve the entire ambiguous region in the failure identity;
                 # none of its lines can masquerade as a required live clause.
-                emit(row, "[unsupported quoted policy] " + line, mark="unsupported")
+                yield emit(row, "[unsupported quoted policy] " + line, mark="unsupported")
                 continue
             if not consume_blockquote_prefix(line)[0]:
                 item_indent = policy_list_content_indent(line)
@@ -2003,7 +2251,7 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                     paragraph_can_continue = False
                     quoted_paragraph_can_continue = False
                     quoted_paragraph_depth = 0
-                    emit(row, "[unsupported list code] " + line, mark="unsupported")
+                    yield emit(row, "[unsupported list code] " + line, mark="unsupported")
                     continue
             active_fence = parse_markdown_fence_open(
                 expanded, MARKDOWN_FENCE_CONTEXT, row=row, allow_ordered=allow_ordered
@@ -2022,7 +2270,7 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                     # Its shadow must not survive a close observed there.
                     list_opaque_end = None
                 quoted_paragraph_can_continue = False
-                emit(row)
+                yield emit(row)
                 continue
             if consume_blockquote_prefix(line)[0]:
                 if not quoted_paragraph_can_continue:
@@ -2038,9 +2286,9 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                 else:
                     quoted_paragraph_depth = 0
                 if unsupported_quote:
-                    emit(row, "[unsupported quoted policy] " + line, mark="unsupported")
+                    yield emit(row, "[unsupported quoted policy] " + line, mark="unsupported")
                 else:
-                    emit(row)
+                    yield emit(row)
                 continue
             if quoted_paragraph_can_continue:
                 if (
@@ -2052,27 +2300,27 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                 elif re.match(r"^ {0,3}<", line) or "|" in line:
                     unsupported_quote = True
                     quoted_paragraph_can_continue = False
-                    emit(row, "[unsupported quoted policy] " + line, mark="unsupported")
+                    yield emit(row, "[unsupported quoted policy] " + line, mark="unsupported")
                     continue
                 else:
-                    emit(row)
+                    yield emit(row)
                     continue
             if re.match(r"^(?: {4}| *\t)", line):
                 if paragraph_can_continue:
-                    emit(row, "[unsupported indented policy] " + line, mark="unsupported")
+                    yield emit(row, "[unsupported indented policy] " + line, mark="unsupported")
                 else:
-                    emit(row)
+                    yield emit(row)
                 continue
             if html_end is not None:
                 # A block start wins over inline delimiters on this whole line.
                 if html_end is POLICY_HTML_LITERAL_END and POLICY_HTML_TEXTAREA_END.search(line):
-                    emit(row, POLICY_HTML_AMBIGUITY_PREFIX + line, mark="ambiguous_html")
+                    yield emit(row, POLICY_HTML_AMBIGUITY_PREFIX + line, mark="ambiguous_html")
                 active_html_end = None if html_end.search(line) else html_end
                 html_outer_margin = 0
                 paragraph_can_continue = False
                 quoted_paragraph_can_continue = False
                 list_content_indent = None
-                emit(row)
+                yield emit(row)
                 continue
         # Keep an ATX block break even when its own inline text is unsupported.
         # A heading-like line in an open comment or code span is still content.
@@ -2080,6 +2328,8 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
             "atx" if comment_kind is None and code_end is None and is_policy_heading(line) else None
         )
         visible: list[str] = []
+        kept_columns: list[tuple[int, int]] | None = [] if capture_origins else None
+        run_start = 0 if comment_kind is None else None
         elided_comment = comment_kind is not None
         row_marked = False
         column = 0
@@ -2096,6 +2346,7 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                 if end == -1:
                     break
                 column = end + 3
+                run_start = column
                 block_tail = comment_kind == "block"
                 comment_kind = None
                 if line[column:].strip(" \t") and (
@@ -2159,6 +2410,9 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                     row_marked = True
                     break
                 elided_comment = True
+                if kept_columns is not None and run_start is not None and run_start < column:
+                    kept_columns.append((run_start, column))
+                run_start = None if end == -1 else end + 3
                 if not block_comment and end != -1:
                     # A comment is an inline token boundary, not removable
                     # source text. Keep it before paragraph normalization so
@@ -2243,9 +2497,16 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
             observed = "[unsupported comment structure] " + line
             row_marked = True
         if row_marked:
-            emit(row, observed, mark="unsupported", boundary=boundary)
+            yield emit(row, observed, mark="unsupported", boundary=boundary)
         else:
-            emit(row, live_source if anchor_view else observed, boundary=boundary)
+            if kept_columns is not None and run_start is not None and run_start < len(line):
+                kept_columns.append((run_start, len(line)))
+            yield emit(
+                row,
+                live_source if anchor_view else observed,
+                boundary=boundary,
+                kept_columns=None if kept_columns is None else tuple(kept_columns),
+            )
         if observed:
             paragraph_can_continue = not (
                 is_policy_heading(line)
@@ -2256,7 +2517,1131 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
             )
         elif not continued_comment and comment_kind is None:
             paragraph_can_continue = False
-    return result
+
+
+def read_policy_source_origins(text: str, *, excluded_header_lines: int = 0) -> PolicySourceOrigins:
+    """Join the original policy spans and suppress any projected metadata rows."""
+    records = iter_policy_source(
+        text, anchor_view=True, capture_origins=True, rendered_header_lines=excluded_header_lines
+    )
+    next_record = next(records, None)
+    line_ends: array[int] = array("Q")
+    empty_kinds = bytearray()
+    detailed: dict[int, PolicySourceOrigin] = {}
+    has_ambiguous_html = False
+    line_start = 0
+    for number, line in enumerate(support.iter_markdown_lines(text, keepends=True), 1):
+        body = support.line_body(line)
+        source = body.removeprefix("\ufeff") if number == 1 else body
+        body_start = line_start + (3 if len(source) != len(body) else 0)
+        ascii_source = source.isascii()
+        body_end = body_start + (len(source) if ascii_source else len(source.encode("utf-8")))
+        line_end = body_end + len(line) - len(body)
+        row_records: list[PolicySourceRow] = []
+        excluded = number <= excluded_header_lines
+        while next_record is not None and next_record.line_number == number:
+            if not excluded:
+                if next_record.mark == "ambiguous_html":
+                    has_ambiguous_html = True
+                row_records.append(next_record)
+            next_record = next(records, None)
+        if excluded:
+            row_records.append(PolicySourceRow(number, source, None, boundary="frontmatter"))
+        line_ends.append(line_end)
+        empty_kind = None
+        if (
+            not body
+            and len(row_records) == 1
+            and row_records[0].source == ""
+            and row_records[0].mark is None
+        ):
+            record = row_records[0]
+            if record.value == "" and record.kept_columns == () and record.boundary is None:
+                empty_kind = _LIVE_EMPTY_ROW
+            elif (
+                record.value is None
+                and record.kept_columns is None
+                and record.boundary in {None, "frontmatter"}
+            ):
+                empty_kind = (
+                    _FRONTMATTER_EMPTY_ROW
+                    if record.boundary == "frontmatter"
+                    else _EXCLUDED_EMPTY_ROW
+                )
+        empty_kinds.append(_LIVE_EMPTY_ROW if empty_kind is None else empty_kind)
+        if empty_kind is not None:
+            line_start = line_end
+            continue
+        if (not row_records and text != "\ufeff") or any(
+            row.source != source for row in row_records
+        ):
+            raise InstructionContractValidationError(
+                f"Inconsistent policy source at physical line {number}."
+            )
+
+        kept: tuple[tuple[int, int], ...] | None = None
+        if len(row_records) == 1 and (columns := row_records[0].kept_columns) is not None:
+            spans: list[tuple[int, int]] = []
+            pieces: list[str] = []
+            previous_end = 0
+            byte_end = body_start
+            for start, end in columns:
+                if not previous_end <= start < end <= len(source):
+                    raise InstructionContractValidationError(
+                        f"Invalid policy source span at physical line {number}."
+                    )
+                piece = source[start:end]
+                if ascii_source:
+                    byte_start, byte_end = body_start + start, body_start + end
+                else:
+                    byte_start = byte_end + len(source[previous_end:start].encode("utf-8"))
+                    byte_end = byte_start + len(piece.encode("utf-8"))
+                spans.append((byte_start, byte_end))
+                pieces.append(piece)
+                previous_end = end
+            if "".join(pieces) != row_records[0].value:
+                raise InstructionContractValidationError(
+                    f"Inconsistent policy source spans at physical line {number}."
+                )
+            kept = tuple(spans)
+        detailed[number] = PolicySourceOrigin(
+            number, line_start, body_start, body_end, line_end, tuple(row_records), kept
+        )
+        line_start = line_end
+    if next_record is not None:
+        raise InstructionContractValidationError(
+            "Policy source has records outside its physical lines."
+        )
+    return PolicySourceOrigins(
+        line_ends, empty_kinds, detailed, has_ambiguous_html=has_ambiguous_html
+    )
+
+
+def rendered_policy_source_row(
+    raw: bytes, origins: Sequence[PolicySourceOrigin], number: int
+) -> tuple[PolicySourceOrigin, bytes]:
+    """Load the original row after checking its absolute and physical bounds."""
+    if not 1 <= number <= len(origins):
+        raise InstructionContractValidationError("Invalid rendered text block source row.")
+    origin = origins[number - 1]
+    if (
+        origin.line_number != number
+        or not 0
+        <= origin.line_start
+        <= origin.body_start
+        <= origin.body_end
+        <= origin.line_end
+        <= len(raw)
+    ):
+        raise InstructionContractValidationError("Invalid rendered text block source row.")
+    line = raw[origin.body_start : origin.body_end]
+    if any(byte in line for byte in (b"\r", b"\n", b"\0")):
+        raise InstructionContractValidationError("Invalid rendered text block source row.")
+    return origin, line
+
+
+def verify_rendered_text_block_source(
+    raw: bytes,
+    origins: Sequence[PolicySourceOrigin],
+    block: NativePolicyTextBlock,
+    *,
+    owned_prefixes: dict[int, RenderedPolicyPrefix] | None = None,
+    following_sibling_line: int | None = None,
+    setext_underline_line: int | None = None,
+) -> tuple[RenderedPolicySourceSpan, ...]:
+    """Bind native text to original rows using block ends and complete row bytes.
+
+    Owned prefixes are independently verified container consumption.
+    Without a prefix the row starts at its first nonspace.
+    Returned spans leave retained LF bytes for the caller to
+    reconcile against consecutive eligible source rows.
+    A verified following sibling or physical underline bounds Setext's final line.
+    """
+    if (
+        not 1 <= block.start_line <= block.end_line <= len(origins)
+        or block.start_column < 1
+        or block.end_column < 0
+        or not 0 <= block.heading_level <= 6
+        or (
+            following_sibling_line is not None
+            and not block.start_line < following_sibling_line <= len(origins)
+        )
+    ):
+        raise InstructionContractValidationError("Invalid rendered text block coordinates.")
+    prefixes = {} if owned_prefixes is None else owned_prefixes
+
+    def physical_row(number: int) -> tuple[PolicySourceOrigin, bytes, RenderedPolicyPrefix]:
+        origin, line = rendered_policy_source_row(raw, origins, number)
+        prefix = prefixes.get(number)
+        if prefix is None:
+            prefix = RenderedPolicyPrefix(len(line) - len(line.lstrip(b" \t")))
+        offset = prefix.source_offset
+        if not 0 <= offset <= len(line):
+            raise InstructionContractValidationError("Invalid rendered text block source prefix.")
+        if not 0 <= prefix.generated_spaces <= 3 or (
+            prefix.generated_spaces and (offset == 0 or line[offset - 1] != ord("\t"))
+        ):
+            raise InstructionContractValidationError("Invalid rendered text block source tab.")
+        return origin, line, prefix
+
+    first, first_line, first_prefix = physical_row(block.start_line)
+    first_offset = first_prefix.source_offset
+    last, _last_line, _last_prefix = physical_row(block.end_line)
+    if first.body_start + first_offset - first.line_start + 1 != block.start_column:
+        raise InstructionContractValidationError(
+            "Rendered text block start disagrees with its source."
+        )
+
+    if block.heading_level and block.start_line == block.end_line:
+        heading = first_line[first_offset:]
+        opening = re.match(rb"(#{1,6})(?:[ \t]+|$)", heading)
+        if (
+            opening is None
+            or len(opening[1]) != block.heading_level
+            or first_prefix.generated_spaces
+        ):
+            raise InstructionContractValidationError("Invalid rendered ATX heading opening.")
+        # Empty ATX headings skip the trimming path when no content follows
+        # the opening. Otherwise cmark records the trimmed physical width.
+        cleaned = heading
+        if opening.end() < len(heading):
+            cleaned = heading.rstrip(b" \t")
+            without_hashes = cleaned.rstrip(b"#")
+            if without_hashes != cleaned and without_hashes.endswith((b" ", b"\t")):
+                cleaned = without_hashes.rstrip(b" \t")
+        content = cleaned[opening.end() :]
+        end = first.body_start + first_offset + len(cleaned)
+        if content != (block.content or b"") or end - first.line_start != block.end_column:
+            raise InstructionContractValidationError(
+                "Rendered ATX heading disagrees with its source."
+            )
+        if not content:
+            return ()
+        return (
+            RenderedPolicySourceSpan(block.start_line, 0, len(content), end - len(content), end),
+        )
+
+    if (
+        not block.content
+        or not block.content.endswith(b"\n")
+        or last.body_end - last.line_start != block.end_column
+    ):
+        raise InstructionContractValidationError(
+            "Rendered text block end disagrees with its source."
+        )
+    retained_rows = block.content[:-1].split(b"\n")
+
+    def match_rows(last_text_row: int) -> tuple[RenderedPolicySourceSpan, ...] | None:
+        first_text_row = last_text_row - len(retained_rows) + 1
+        if first_text_row < block.start_line or (
+            following_sibling_line is not None and last_text_row >= following_sibling_line
+        ):
+            return None
+        if (
+            first_text_row != block.start_line
+            and first_line[first_offset : first_offset + 1] != b"["
+        ):
+            # The native buffer can lose leading reference definitions.
+            return None
+        spans: list[RenderedPolicySourceSpan] = []
+        retained_start = 0
+        for number, retained in enumerate(retained_rows, first_text_row):
+            origin, line, prefix = physical_row(number)
+            offset = prefix.source_offset
+            padding = prefix.generated_spaces
+            if not retained.startswith(b" " * padding) or line[offset:] != retained[padding:]:
+                return None
+            retained_end = retained_start + len(retained)
+            spans.append(
+                RenderedPolicySourceSpan(
+                    number,
+                    retained_start + padding,
+                    retained_end,
+                    origin.body_start + offset,
+                    origin.body_end,
+                    padding,
+                )
+            )
+            retained_start = retained_end + 1
+        return tuple(spans)
+
+    if not block.heading_level:
+        matched = match_rows(block.end_line)
+        if matched is not None:
+            return matched
+    elif block.heading_level <= 2:
+        marker = b"=" if block.heading_level == 1 else b"-"
+        underlines = [block.end_line - 1]
+        if block.end_line == len(origins):
+            underlines.append(block.end_line)
+        candidates = []
+        for underline in underlines:
+            if (
+                underline <= block.start_line
+                or (setext_underline_line is not None and underline != setext_underline_line)
+                or (following_sibling_line is not None and underline >= following_sibling_line)
+            ):
+                continue
+            _origin, line, prefix = physical_row(underline)
+            delimiter = line[prefix.source_offset :].rstrip(b" \t")
+            if delimiter and not delimiter.strip(marker) and not prefix.generated_spaces:
+                matched = match_rows(underline - 1)
+                if matched is not None:
+                    candidates.append(matched)
+        if len(candidates) == 1:
+            return candidates[0]
+    raise InstructionContractValidationError(
+        "Rendered text block has no unique verified original source."
+    )
+
+
+_RENDERED_ITEM_OPENING = re.compile(rb"(?:[-+*]|[0-9]{1,9}[.)])(?=[ \t]|$)")
+_RENDERED_TASK_OPENING = re.compile(rb"\[[ xX]\](?=[ \t\v\f]|$)")
+_RENDERED_FOOTNOTE_OPENING = re.compile(rb"\[\^([^\]\r\n\x00 \t]+)\]:[ \t]*")
+
+
+def rendered_container_openings(
+    origin: PolicySourceOrigin, line: bytes, owners: Sequence[support.RenderedNativeNode]
+) -> int:
+    """Verify typed owner openings at their recorded original byte columns."""
+    cursor = 0
+    for owner in owners:
+        if owner.start_line != origin.line_number:
+            raise InstructionContractValidationError("Rendered container owner has the wrong row.")
+        offset = origin.line_start + owner.start_column - 1 - origin.body_start
+        if not cursor <= offset <= len(line):
+            raise InstructionContractValidationError("Invalid rendered container owner column.")
+        prefix = line[cursor:offset]
+        if owner.kind == "footnote_definition":
+            first_nonspace = offset - len(prefix.lstrip(b" \t"))
+            opening = _RENDERED_FOOTNOTE_OPENING.match(line, first_nonspace, offset)
+            # Relocation can free an enclosing unreferenced definition.
+            # Its complete original opener remains before this verified one.
+            while opening is not None and opening.end() < offset:
+                opening = _RENDERED_FOOTNOTE_OPENING.match(line, opening.end(), offset)
+            if (
+                opening is None
+                or opening[1] != owner.literal
+                or opening.end() != offset
+                or line[offset : offset + 1]
+                in {
+                    b" ",
+                    b"\t",
+                }
+            ):
+                raise InstructionContractValidationError(
+                    "Rendered footnote opening disagrees with its original source."
+                )
+            cursor = offset
+            continue
+        item = _RENDERED_ITEM_OPENING.match(line, offset)
+        if prefix.strip(b" \t") or item is None or owner.kind not in {"item", "tasklist"}:
+            raise InstructionContractValidationError(
+                "Rendered list opening disagrees with its original source."
+            )
+        cursor = item.end()
+        if owner.kind == "tasklist":
+            tail = line[cursor:]
+            checkbox = _RENDERED_TASK_OPENING.match(
+                line, cursor + len(tail) - len(tail.lstrip(b" \t"))
+            )
+            if checkbox is None:
+                raise InstructionContractValidationError(
+                    "Rendered task opening disagrees with its original source."
+                )
+            cursor = checkbox.end()
+    return cursor
+
+
+def rendered_retained_row_prefix(
+    line: bytes, cursor: int, retained: bytes
+) -> RenderedPolicyPrefix | None:
+    """Prove an exact row suffix, allowing only native partial-tab padding."""
+    physical_start = len(line) - len(retained)
+    candidates = []
+    for spaces in range(4):
+        offset = physical_start + spaces
+        if (
+            cursor <= offset <= len(line)
+            and not line[cursor:offset].strip(b" \t")
+            and (not spaces or (offset > cursor and line[offset - 1] == ord("\t")))
+            and retained.startswith(b" " * spaces)
+            and line[offset:] == retained[spaces:]
+        ):
+            candidates.append(RenderedPolicyPrefix(offset, spaces))
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def rendered_native_container_openings(
+    raw: bytes,
+    origins: Sequence[PolicySourceOrigin],
+    nodes: Sequence[support.RenderedNativeNode],
+    index: int,
+    *,
+    physical_openers: dict[int, list[support.RenderedNativeNode]] | None = None,
+) -> dict[int, list[support.RenderedNativeNode]] | None:
+    """Verify typed ancestor openings, excluding units inside original quotes."""
+    owners = []
+    parent = nodes[index].parent
+    child = index
+    while parent is not None:
+        if not 0 <= parent < child:
+            raise InstructionContractValidationError("Invalid rendered native text ancestry.")
+        ancestor = nodes[parent]
+        if ancestor.kind == "block_quote":
+            return None
+        if ancestor.kind in {"item", "tasklist", "footnote_definition"}:
+            owners.append(ancestor)
+        child, parent = parent, ancestor.parent
+    if nodes[child].kind != "document":
+        raise InstructionContractValidationError("Rendered native text has no document owner.")
+
+    openings: dict[int, list[support.RenderedNativeNode]] = {}
+    for owner in reversed(owners):
+        openings.setdefault(owner.start_line, []).append(owner)
+    for number, row_owners in openings.items():
+        origin, line = rendered_policy_source_row(raw, origins, number)
+        # Referenced definitions are reparented by the native parser.
+        # Rule out a source quote even if its opener precedes this block.
+        footnote = next(
+            (owner for owner in row_owners if owner.kind == "footnote_definition"), None
+        )
+        if footnote is not None:
+            if consume_blockquote_prefix(line.decode("utf-8"))[0]:
+                return None
+            if physical_openers is not None:
+                recovered = []
+                for owner in physical_openers.get(number, ()):
+                    if owner.start_column >= footnote.start_column:
+                        break
+                    if (owner.end_line, owner.end_column) < (
+                        footnote.end_line,
+                        footnote.end_column,
+                    ):
+                        continue
+                    if owner.kind == "block_quote":
+                        offset = origin.line_start + owner.start_column - 1 - origin.body_start
+                        if not 0 <= offset < len(line) or line[offset] != ord(">"):
+                            raise InstructionContractValidationError(
+                                "Invalid original footnote quote."
+                            )
+                        return None
+                    recovered.append(owner)
+                if recovered:
+                    row_owners[:0] = recovered
+        rendered_container_openings(origin, line, row_owners)
+    return openings
+
+
+def verify_rendered_native_text_source(
+    raw: bytes,
+    origins: Sequence[PolicySourceOrigin],
+    nodes: Sequence[support.RenderedNativeNode],
+    index: int,
+    *,
+    physical_openers: dict[int, list[support.RenderedNativeNode]] | None = None,
+) -> tuple[RenderedPolicySourceSpan, ...]:
+    """Reconcile a native paragraph or heading with original container prefixes."""
+    if not 0 <= index < len(nodes) or nodes[index].kind not in {"paragraph", "heading"}:
+        raise InstructionContractValidationError("Invalid rendered native text node.")
+    node = nodes[index]
+    openings = rendered_native_container_openings(
+        raw, origins, nodes, index, physical_openers=physical_openers
+    )
+    if openings is None:
+        return ()
+    if not node.start_line:
+        return verify_rendered_table_predecessor(raw, origins, nodes, index, openings)
+
+    start, line = rendered_policy_source_row(raw, origins, node.start_line)
+    cursor = rendered_container_openings(start, line, openings.get(node.start_line, ()))
+    start_offset = start.line_start + node.start_column - 1 - start.body_start
+    if not cursor <= start_offset <= len(line) or line[cursor:start_offset].strip(b" \t"):
+        raise InstructionContractValidationError(
+            "Rendered native text start disagrees with its container."
+        )
+    start_prefix = RenderedPolicyPrefix(start_offset)
+    block = NativePolicyTextBlock(
+        node.start_line,
+        node.start_column,
+        node.end_line,
+        node.end_column,
+        node.content,
+        node.heading_level,
+    )
+    if node.heading_level and node.start_line == node.end_line:
+        return verify_rendered_text_block_source(
+            raw, origins, block, owned_prefixes={node.start_line: start_prefix}
+        )
+    if not node.content or not node.content.endswith(b"\n"):
+        raise InstructionContractValidationError("Rendered native text has no retained rows.")
+
+    following_line = None
+    if node.next_sibling is not None:
+        if not index < node.next_sibling < len(nodes):
+            raise InstructionContractValidationError("Invalid rendered native text sibling.")
+        sibling = nodes[node.next_sibling]
+        if node.parent != sibling.parent:
+            raise InstructionContractValidationError("Invalid rendered native text sibling owner.")
+        if sibling.kind != "footnote_definition" and sibling.start_line > node.start_line:
+            following_line = sibling.start_line
+
+    # A complete one-row paragraph needs no second container walk. Its
+    # retained text starts with a non-padding byte, so the verified suffix
+    # cannot also be explained by native partial-tab spaces.
+    if (
+        node.kind == "paragraph"
+        and not node.heading_level
+        and node.start_line == node.end_line
+        and node.start_column > 0
+        and node.end_column == start.body_end - start.line_start
+        and (following_line is None or following_line <= len(origins))
+        and len(node.content) > 1
+        and node.content[0] != ord(" ")
+        and line[start_offset:] == node.content[:-1]
+    ):
+        return (
+            RenderedPolicySourceSpan(
+                node.start_line,
+                0,
+                len(node.content) - 1,
+                start.body_start + start_offset,
+                start.body_end,
+            ),
+        )
+
+    retained_rows = node.content[:-1].split(b"\n")
+    underlines: list[int | None] = [None] if not node.heading_level else [node.end_line - 1]
+    if node.heading_level and node.end_line == len(origins):
+        underlines.append(node.end_line)
+    candidates = []
+    for underline in underlines:
+        last = node.end_line if underline is None else underline - 1
+        first = last - len(retained_rows) + 1
+        if first < node.start_line or (following_line is not None and last >= following_line):
+            continue
+        prefixes = {node.start_line: start_prefix}
+        for number, retained in enumerate(retained_rows, first):
+            origin, line = rendered_policy_source_row(raw, origins, number)
+            cursor = rendered_container_openings(origin, line, openings.get(number, ()))
+            prefix = rendered_retained_row_prefix(line, cursor, retained)
+            if prefix is None or (
+                number == node.start_line and prefix.source_offset != start_offset
+            ):
+                break
+            prefixes[number] = prefix
+        else:
+            if underline is not None:
+                if following_line is not None and underline >= following_line:
+                    continue
+                origin, line = rendered_policy_source_row(raw, origins, underline)
+                cursor = rendered_container_openings(origin, line, openings.get(underline, ()))
+                mark = b"=" if node.heading_level == 1 else b"-"
+                delimiter = line[cursor:].strip(b" \t")
+                if not delimiter or delimiter.strip(mark):
+                    continue
+                prefixes[underline] = RenderedPolicyPrefix(line.index(mark, cursor))
+            candidates.append(
+                verify_rendered_text_block_source(
+                    raw,
+                    origins,
+                    block,
+                    owned_prefixes=prefixes,
+                    following_sibling_line=following_line,
+                    setext_underline_line=underline,
+                )
+            )
+    if len(candidates) != 1:
+        raise InstructionContractValidationError(
+            "Rendered native text has no unique verified original source."
+        )
+    return candidates[0]
+
+
+def verify_rendered_table_cells(
+    row: bytes,
+    native_cells: tuple[NativePolicyTableCell, ...],
+    *,
+    native_column_base: int,
+    header: bool = False,
+) -> tuple[tuple[int, int] | None, ...]:
+    """Prove retained cell ranges against the complete native row in ordinal order.
+
+    The caller supplies one physical UTF-8 row after its verified container
+    prefix and first nonspace. The native coordinate base comes from the
+    owning table and can differ from the physical row's byte position.
+    """
+    if native_column_base < 1 or not native_cells or b"\n" in row or b"\r" in row:
+        raise InstructionContractValidationError("Invalid rendered table row evidence.")
+
+    # The pinned table scanner treats every immediately backslash-prefixed
+    # pipe as content, even after another backslash. After a delimiter it
+    # consumes a broader whitespace set than the native cell's text trim.
+    source_cells: list[tuple[int, int, int]] = []
+    span_start = cell_start = 0
+    for delimiter in re.finditer(rb"(?<!\\)\|", row):
+        end = delimiter.start()
+        if end:
+            source_cells.append((span_start, cell_start, end))
+        span_start = cell_start = end + 1
+        while cell_start < len(row) and row[cell_start] in b" \t\v\f":
+            cell_start += 1
+    if cell_start < len(row):
+        source_cells.append((span_start, cell_start, len(row)))
+    if not source_cells or (header and len(source_cells) != len(native_cells)):
+        raise InstructionContractValidationError("Rendered table row has inconsistent cell count.")
+
+    spans: list[tuple[int, int] | None] = []
+    for index, native in enumerate(native_cells):
+        if index >= len(source_cells):
+            if native != NativePolicyTableCell(0, 0, None):
+                raise InstructionContractValidationError(
+                    "Rendered table padding has inconsistent evidence."
+                )
+            spans.append(None)
+            continue
+        start, content_start, end = source_cells[index]
+        expected = NativePolicyTableCell(
+            native_column_base + start,
+            native_column_base + end - 1,
+            row[content_start:end].replace(rb"\|", b"|").strip(b" \t\r\n"),
+        )
+        if native != expected:
+            raise InstructionContractValidationError(
+                f"Rendered table source disagrees with native cell {index + 1}."
+            )
+        spans.append((start, end))
+    return tuple(spans)
+
+
+def rendered_native_children(
+    nodes: Sequence[support.RenderedNativeNode], parent: int
+) -> Iterator[int]:
+    """Traverse only direct children of a native preorder node."""
+    index = parent + 1
+    if index >= len(nodes) or nodes[index].parent != parent:
+        return
+    while True:
+        yield index
+        sibling = nodes[index].next_sibling
+        if sibling is None:
+            return
+        if not index < sibling < len(nodes) or nodes[sibling].parent != parent:
+            raise InstructionContractValidationError("Invalid rendered native sibling evidence.")
+        index = sibling
+
+
+def rendered_table_header_source(
+    raw: bytes,
+    origins: Sequence[PolicySourceOrigin],
+    nodes: Sequence[support.RenderedNativeNode],
+    index: int,
+    openings: dict[int, list[support.RenderedNativeNode]],
+) -> tuple[tuple[RenderedPolicySourceSpan, ...], tuple[int, ...]]:
+    """Verify the table's retained rows, native header and original delimiter."""
+    table = nodes[index]
+    if table.kind != "table" or not table.content or not table.content.endswith(b"\n"):
+        raise InstructionContractValidationError("Invalid rendered native table content.")
+    rows = tuple(rendered_native_children(nodes, index))
+    if not rows or nodes[rows[0]].kind != "table_header":
+        raise InstructionContractValidationError("Rendered native table has no verified header.")
+    header = nodes[rows[0]]
+    if (header.start_line, header.start_column, header.end_line, header.end_column) != (
+        table.start_line,
+        table.start_column,
+        table.start_line,
+        table.start_column + len(table.content) - 2,
+    ):
+        raise InstructionContractValidationError(
+            "Invalid rendered native table header coordinates."
+        )
+
+    retained_start = 0
+    spans = []
+    for number, retained in enumerate(table.content[:-1].split(b"\n"), table.start_line):
+        origin, line = rendered_policy_source_row(raw, origins, number)
+        cursor = rendered_container_openings(origin, line, openings.get(number, ()))
+        prefix = rendered_retained_row_prefix(line, cursor, retained)
+        if prefix is None or (
+            number == table.start_line
+            and origin.body_start + prefix.source_offset - origin.line_start + 1
+            != table.start_column
+        ):
+            raise InstructionContractValidationError(
+                "Rendered native table content disagrees with its original rows."
+            )
+        retained_end = retained_start + len(retained)
+        spans.append(
+            RenderedPolicySourceSpan(
+                number,
+                retained_start + prefix.generated_spaces,
+                retained_end,
+                origin.body_start + prefix.source_offset,
+                origin.body_end,
+                prefix.generated_spaces,
+            )
+        )
+        retained_start = retained_end + 1
+
+    header_span = spans[-1]
+    header_cells = tuple(rendered_native_children(nodes, rows[0]))
+    if header_span.generated_prefix_spaces or not header_cells:
+        raise InstructionContractValidationError("Invalid rendered physical table header.")
+    delimiter_number = header_span.line_number + 1
+    origin, line = rendered_policy_source_row(raw, origins, delimiter_number)
+    cursor = rendered_container_openings(origin, line, openings.get(delimiter_number, ()))
+    delimiter = line[cursor:].lstrip(b" \t").rstrip(b" \t\v\f")
+    delimiter = delimiter.removeprefix(b"|").removesuffix(b"|")
+    markers = delimiter.split(b"|")
+    if (
+        table.end_line != header_span.line_number + len(rows)
+        or len(markers) != len(header_cells)
+        or any(not re.fullmatch(rb"[ \t\v\f]*:?-+:?[ \t\v\f]*", marker) for marker in markers)
+    ):
+        raise InstructionContractValidationError("Rendered native table delimiter disagrees.")
+    header_raw = raw[header_span.source_start : header_span.source_end]
+    rendered_table_row_cells(
+        nodes,
+        header_cells,
+        header_raw,
+        table.start_column + header_span.retained_start,
+        table.start_line,
+        header=True,
+    )
+    end, _line = rendered_policy_source_row(raw, origins, table.end_line)
+    if table.end_column != end.body_end - end.line_start:
+        raise InstructionContractValidationError("Rendered native table end disagrees.")
+    return tuple(spans), rows
+
+
+def rendered_table_row_cells(
+    nodes: Sequence[support.RenderedNativeNode],
+    cells: tuple[int, ...],
+    raw: bytes,
+    base: int,
+    native_line: int,
+    *,
+    header: bool = False,
+) -> tuple[tuple[int, int] | None, ...]:
+    """Prove every retained typed cell and distinguish autocorrected padding."""
+    evidence = []
+    for index in cells:
+        node = nodes[index]
+        if (
+            node.kind != "table_cell"
+            or node.start_line != native_line
+            or node.end_line != native_line
+        ):
+            raise InstructionContractValidationError("Invalid rendered native table cell evidence.")
+        evidence.append(NativePolicyTableCell(node.start_column, node.end_column, node.content))
+    return verify_rendered_table_cells(raw, tuple(evidence), native_column_base=base, header=header)
+
+
+def rendered_table_text_spans(
+    raw: bytes,
+    spans: Sequence[RenderedPolicySourceSpan],
+    left: int,
+    right: int,
+) -> tuple[RenderedPolicySourceSpan, ...]:
+    """Map the pinned table transform while preserving the original source bytes."""
+    projected: list[RenderedPolicySourceSpan] = []
+    removed = 0
+    for span in spans:
+        width = span.source_end - span.source_start
+        start = min(width, max(0, left - span.retained_start))
+        end = min(width, max(0, right - span.retained_start))
+        position = min(max(span.retained_start, left), right) - left - removed
+        virtual_spaces = max(
+            0,
+            min(span.retained_start, right)
+            - max(span.retained_start - span.generated_prefix_spaces, left),
+        )
+
+        def append(
+            first: int, last: int, retained: int, original: RenderedPolicySourceSpan = span
+        ) -> None:
+            nonlocal position, virtual_spaces
+            if first == last:
+                return
+            if len(projected) >= 262_144:
+                raise support.RenderedPhraseEvidenceError("table source spans exceed their limit")
+            projected.append(
+                RenderedPolicySourceSpan(
+                    original.line_number,
+                    position,
+                    position + retained,
+                    original.source_start + first,
+                    original.source_start + last,
+                    virtual_spaces,
+                )
+            )
+            position += retained
+            virtual_spaces = 0
+
+        append(0, start, 0)
+        cursor = start
+        source = raw[span.source_start : span.source_end]
+        for escape in re.finditer(rb"\\\|", source[start:end]):
+            slash = start + escape.start()
+            append(cursor, slash, slash - cursor)
+            # This source byte belongs to the unit even though cmark drops it.
+            append(slash, slash + 1, 0)
+            removed += 1
+            cursor = slash + 1
+        append(cursor, end, end - cursor)
+        append(end, width, 0)
+    return tuple(projected)
+
+
+def verify_rendered_table_predecessor(
+    raw: bytes,
+    origins: Sequence[PolicySourceOrigin],
+    nodes: Sequence[support.RenderedNativeNode],
+    index: int,
+    openings: dict[int, list[support.RenderedNativeNode]],
+) -> tuple[RenderedPolicySourceSpan, ...]:
+    """Bind a synthetic paragraph via the adjacent table retaining its inputs."""
+    node = nodes[index]
+    table_index = node.next_sibling
+    if (
+        node.kind != "paragraph"
+        or (node.start_line, node.start_column, node.end_line, node.end_column) != (0, 0, 0, 0)
+        or table_index is None
+        or not index < table_index < len(nodes)
+        or nodes[table_index].parent != node.parent
+    ):
+        raise InstructionContractValidationError("Invalid rendered table predecessor ownership.")
+    spans, _rows = rendered_table_header_source(raw, origins, nodes, table_index, openings)
+    content = nodes[table_index].content
+    if content is None:
+        raise InstructionContractValidationError(
+            "Rendered table predecessor has no retained input."
+        )
+    prior = content[: spans[-1].retained_start]
+    trimmed = prior.strip(b" \t\r\n")
+    if not trimmed or trimmed.replace(rb"\|", b"|") != node.content:
+        raise InstructionContractValidationError("Rendered table predecessor bytes disagree.")
+    left = len(prior) - len(prior.lstrip(b" \t\r\n"))
+    return rendered_table_text_spans(raw, spans[:-1], left, left + len(trimmed))
+
+
+def verify_rendered_native_table_units(
+    raw: bytes,
+    origins: Sequence[PolicySourceOrigin],
+    nodes: Sequence[support.RenderedNativeNode],
+    index: int,
+    *,
+    physical_openers: dict[int, list[support.RenderedNativeNode]] | None = None,
+) -> tuple[RenderedPolicyUnitSource, ...]:
+    """Map each physically retained cell to a separate native phrase unit."""
+    if not 0 <= index < len(nodes) or nodes[index].kind != "table":
+        raise InstructionContractValidationError("Invalid rendered native table node.")
+    openings = rendered_native_container_openings(
+        raw, origins, nodes, index, physical_openers=physical_openers
+    )
+    if openings is None:
+        return ()
+    table = nodes[index]
+    spans, rows = rendered_table_header_source(raw, origins, nodes, index, openings)
+    header = spans[-1]
+    units = []
+    width = len(tuple(rendered_native_children(nodes, rows[0])))
+    for ordinal, row_index in enumerate(rows):
+        is_header = not ordinal
+        row_node = nodes[row_index]
+        cells = tuple(rendered_native_children(nodes, row_index))
+        number = header.line_number + ordinal + bool(ordinal)
+        if is_header:
+            native_line = table.start_line
+            row_offset = header.source_start
+            row = raw[row_offset : header.source_end]
+        else:
+            native_line = number
+            origin, physical = rendered_policy_source_row(raw, origins, number)
+            cursor = rendered_container_openings(origin, physical, openings.get(number, ()))
+            row = physical[cursor:].lstrip(b" \t")
+            row_offset = origin.body_end - len(row)
+            if (
+                row_node.kind != "table_row"
+                or row_node.start_line != number
+                or row_node.end_line != number
+                or row_node.start_column != table.start_column
+                or row_node.end_column != origin.body_end - origin.line_start
+            ):
+                raise InstructionContractValidationError("Invalid rendered native table row.")
+        if len(cells) != width:
+            raise InstructionContractValidationError("Invalid rendered native table width.")
+        base = table.start_column + (header.retained_start if is_header else 0)
+        ranges = rendered_table_row_cells(nodes, cells, row, base, native_line, header=is_header)
+        for cell, bounds in zip(cells, ranges, strict=True):
+            if bounds is None:
+                continue
+            start, end = bounds
+            source = row[start:end]
+            left_padding = b" \t\v\f" if start else b" \t"
+            left = len(source) - len(source.lstrip(left_padding))
+            right = max(left, len(source.rstrip(b" \t")))
+            span = RenderedPolicySourceSpan(
+                number, 0, len(source), row_offset + start, row_offset + end
+            )
+            cell_spans = rendered_table_text_spans(raw, (span,), left, right)
+            units.append(RenderedPolicyUnitSource(cell, cell_spans))
+    return tuple(units)
+
+
+def eligible_rendered_source_runs(
+    raw: bytes,
+    origins: Sequence[PolicySourceOrigin],
+    unit: RenderedPolicyUnitSource,
+) -> tuple[bytes, ...]:
+    """Project one verified unit into uninterrupted literal original-source runs."""
+    exclusions = unit.inline_exclusions
+    raw_end = len(raw)
+
+    def utf8_boundary(offset: int) -> bool:
+        return offset == raw_end or raw[offset] & 0xC0 != 0x80
+
+    previous_exclusion = 0
+    for start, end in exclusions:
+        if (
+            not previous_exclusion <= start < end <= raw_end
+            or not utf8_boundary(start)
+            or not utf8_boundary(end)
+            or not unit.spans
+            or start < unit.spans[0].source_start
+            or end > unit.spans[-1].source_end
+        ):
+            raise InstructionContractValidationError("Invalid rendered source exclusion interval.")
+        previous_exclusion = end
+
+    def exclusions_from(start: int) -> int:
+        return max(0, bisect_right(exclusions, (start, raw_end + 1)) - 1)
+
+    def bridge_is_unmasked(start: int, end: int) -> bool:
+        index = exclusions_from(start)
+        if index < len(exclusions) and exclusions[index][1] <= start:
+            index += 1
+        return index == len(exclusions) or exclusions[index][0] >= end
+
+    def exclude(start: int, end: int) -> Iterator[tuple[int, int]]:
+        for index in range(exclusions_from(start), len(exclusions)):
+            cut_start, cut_end = exclusions[index]
+            if cut_start >= end:
+                break
+            if cut_end <= start:
+                continue
+            if start < cut_start:
+                yield start, cut_start
+            start = cut_end
+            if start >= end:
+                return
+        if start < end:
+            yield start, end
+
+    def eligible(
+        origin: PolicySourceOrigin, span: RenderedPolicySourceSpan
+    ) -> Iterator[tuple[int, int]]:
+        kept = origin.kept_spans or ()
+        first = max(0, bisect_right(kept, (span.source_start, raw_end + 1)) - 1)
+        for index in range(first, len(kept)):
+            allowed_start, allowed_end = kept[index]
+            if allowed_start >= span.source_end:
+                break
+            start = max(allowed_start, span.source_start)
+            end = min(allowed_end, span.source_end)
+            if start < end:
+                yield from exclude(start, end)
+
+    runs: list[bytes] = []
+    parts: list[bytes] = []
+    previous_span: RenderedPolicySourceSpan | None = None
+    previous_line: PolicySourceOrigin | None = None
+    source_end = 0
+    retained_end = 0
+    piece_end = 0
+    for span in unit.spans:
+        if not 1 <= span.line_number <= len(origins):
+            raise InstructionContractValidationError("Rendered source span has no physical line.")
+        origin = origins[span.line_number - 1]
+        if (
+            origin.line_number != span.line_number
+            or not source_end <= span.source_start <= span.source_end <= raw_end
+            or not retained_end <= span.retained_start <= span.retained_end
+            or not origin.body_start <= span.source_start <= span.source_end <= origin.body_end
+            or not utf8_boundary(span.source_start)
+            or not utf8_boundary(span.source_end)
+            or not 0 <= span.generated_prefix_spaces <= 3
+            or (
+                span.generated_prefix_spaces
+                and (
+                    span.source_start == origin.body_start
+                    or raw[span.source_start - 1] != ord("\t")
+                )
+            )
+            or (
+                origin.kept_spans is not None
+                and (len(origin.records) != 1 or origin.records[0].mark is not None)
+            )
+        ):
+            raise InstructionContractValidationError(
+                "Rendered source spans have inconsistent coordinates."
+            )
+        source_end, retained_end = span.source_end, span.retained_end
+        for start, end in eligible(origin, span):
+            if not utf8_boundary(start) or not utf8_boundary(end):
+                raise InstructionContractValidationError(
+                    "A rendered source run splits a UTF-8 character."
+                )
+            if previous_span is not None and previous_line is not None:
+                joined = previous_line.line_number == origin.line_number and piece_end == start
+                if (
+                    previous_line.line_number + 1 == origin.line_number
+                    and piece_end == previous_span.source_end == previous_line.body_end
+                    and previous_line.line_end == origin.line_start
+                    and raw[piece_end : origin.line_start] in {b"\n", b"\r", b"\r\n"}
+                    and start == span.source_start
+                    and origin.kept_spans
+                    and origin.kept_spans[0][0] == origin.body_start
+                    and origin.kept_spans[0][1] >= start
+                    and span.retained_start
+                    == previous_span.retained_end + 1 + span.generated_prefix_spaces
+                    and bridge_is_unmasked(piece_end, start)
+                ):
+                    # A consumed inline range can also cover the raw line
+                    # ending or prefix, even when neither visible edge moved.
+                    parts.append(b"\n")
+                    joined = True
+                if not joined:
+                    runs.append(b"".join(parts))
+                    parts = []
+            parts.append(raw[start:end])
+            previous_span, previous_line, piece_end = span, origin, end
+    if parts:
+        runs.append(b"".join(parts))
+    return tuple(runs)
+
+
+def rendered_reachable_footnotes(
+    nodes: Sequence[support.RenderedNativeNode],
+    units: Sequence[RenderedPolicyUnitSource],
+    visible_references: set[int],
+) -> set[int | None]:
+    """Follow live reference edges from document units to visible footnote units."""
+    references_by_owner: dict[int | None, list[int]] = {}
+    for unit in units:
+        for reference in unit.live_footnote_references:
+            if reference not in visible_references:
+                continue
+            if not 0 <= reference < len(nodes) or nodes[reference].kind != "footnote_reference":
+                raise InstructionContractValidationError("Invalid rendered footnote reference.")
+            target = nodes[reference].footnote_target
+            if (
+                target is None
+                or not 0 <= target < len(nodes)
+                or nodes[target].kind != "footnote_definition"
+            ):
+                raise InstructionContractValidationError(
+                    "Rendered footnote has no verified target."
+                )
+            references_by_owner.setdefault(unit.footnote_owner, []).append(target)
+    reached: set[int | None] = {None}
+    pending: list[int | None] = [None]
+    while pending:
+        owner = pending.pop()
+        for target in references_by_owner.get(owner, ()):
+            if target not in reached:
+                reached.add(target)
+                pending.append(target)
+    return reached
+
+
+def match_verified_rendered_phrases(
+    tree: support.RenderedNativeTree,
+    origins: Sequence[PolicySourceOrigin],
+    units: tuple[RenderedPolicyUnitSource, ...],
+    phrases: tuple[str, ...],
+    structural_text: str,
+    *,
+    maximum_comparison_bytes: int = 64 * MAXIMUM_INPUT_BYTES,
+) -> frozenset[str]:
+    """Add literal matches with eligible source and rendered text in one unit.
+
+    The caller verifies the runtime before structural evaluation and supplies
+    complete provenance for eligible native units, including inline exclusions.
+    """
+    found: set[str] = set()
+    remaining: dict[str, bytes] = {}
+    comparison_bytes = 0
+    for phrase in dict.fromkeys(phrases):
+        comparison_bytes += 1 + len(structural_text)
+        if comparison_bytes > maximum_comparison_bytes:
+            raise support.RenderedPhraseEvidenceError(
+                "literal phrase matching exceeds its work limit"
+            )
+        if phrase in structural_text:
+            found.add(phrase)
+        else:
+            # An escaped unpaired surrogate in an existing catalog cannot
+            # match the validator's strictly decoded source or rendered text.
+            remaining[phrase] = phrase.encode("utf-8", errors="surrogatepass")
+    if not remaining:
+        return frozenset(found)
+    with_footnotes = any(unit.footnote_owner is not None for unit in units)
+    possible: set[int | None] = {None}
+    if with_footnotes:
+        live_references = {
+            reference for unit in units for reference in unit.live_footnote_references
+        }
+        possible = rendered_reachable_footnotes(tree.nodes, units, live_references)
+    selected = tuple(unit for unit in units if unit.footnote_owner in possible)
+    indices = tuple(unit.node_index for unit in selected)
+    authored_html = {
+        index: unit.node_index
+        for unit in selected
+        for index, _start, _end in unit.authored_html_ranges
+    }
+    visible_references: set[int] = set()
+    hidden_boundaries: dict[int, tuple[bool, bool]] = {}
+    if with_footnotes or authored_html:
+        rendered = support.render_native_unit_text(
+            tree,
+            indices,
+            visible_footnote_references=visible_references,
+            authored_html_units=authored_html,
+            hidden_html_boundaries=hidden_boundaries,
+        )
+    else:
+        rendered = support.render_native_unit_text(tree, indices)
+    reached = (
+        rendered_reachable_footnotes(tree.nodes, selected, visible_references)
+        if with_footnotes
+        else possible
+    )
+    raw = tree.source_bytes
+    for unit in selected:
+        if unit.footnote_owner not in reached:
+            continue
+        if unit.authored_html_ranges:
+            unit = mask_rendered_hidden_source(unit, hidden_boundaries)
+        # Validate every live unit's provenance, even after the last hit.
+        source_runs = eligible_rendered_source_runs(raw, origins, unit)
+        if not source_runs:
+            continue
+        text = rendered[unit.node_index].encode("utf-8")
+        comparison_cost = 1 + len(text) + sum(len(run) for run in source_runs)
+        matched: list[str] = []
+        for phrase, literal in remaining.items():
+            comparison_bytes += comparison_cost
+            if comparison_bytes > maximum_comparison_bytes:
+                raise support.RenderedPhraseEvidenceError(
+                    "literal phrase matching exceeds its work limit"
+                )
+            if literal in text and any(literal in run for run in source_runs):
+                matched.append(phrase)
+        for phrase in matched:
+            found.add(phrase)
+            del remaining[phrase]
+    return frozenset(found)
 
 
 def operative_markdown_lines(text: str) -> list[str]:
@@ -2322,21 +3707,24 @@ def fill_plain_phrase_run(
 
 def required_anchor_inputs(text: str, *, fold_phrase_wrapping: bool = False) -> tuple[str, str]:
     """Build distinct heading and structural phrase views from trusted live rows."""
-    rows = read_policy_source(text, anchor_view=True)
-    if not rows or any(row.mark == "ambiguous_html" for row in rows):
-        return "", ""
-    headings = [""] * rows[-1].line_number
-    phrases = [""] * rows[-1].line_number
+    headings: list[str] = []
+    phrases: list[str] = []
     run: list[PolicySourceRow] = []
-    for row in rows:
+    for row in iter_policy_source(text, anchor_view=True):
+        if row.mark == "ambiguous_html":
+            return "", ""
         index = row.line_number - 1
+        if index == len(headings):
+            headings.append("")
+            phrases.append("")
         # Removing an inline comment can leave only its indentation.
         eligible = row.mark is None and bool(row.value and row.value.strip(" \t"))
         if eligible:
             headings[index] = row.source
         if row.boundary is not None or not row.source.strip(" \t"):
-            fill_plain_phrase_run(run, phrases, fold_wrapping=fold_phrase_wrapping)
-            run.clear()
+            if run:
+                fill_plain_phrase_run(run, phrases, fold_wrapping=fold_phrase_wrapping)
+                run.clear()
             if row.boundary == "atx" and eligible and row.value is not None:
                 phrase = plain_phrase_heading(row.value)
                 phrases[index] = (
@@ -3067,7 +4455,7 @@ def claude_inline_html_end(
     """Recognize a tag or autolink within one physical row or Markdown paragraph."""
     end = html_ends.get(start)
     if end is None:
-        autolink = CLAUDE_ANGLE_AUTOLINK.match(text, start)
+        autolink = MARKDOWN_ANGLE_AUTOLINK.match(text, start)
         return autolink.end() if autolink is not None else None
     first_row = bisect_right(offsets, start) - 1
     last_row = bisect_right(offsets, end - 1) - 1
@@ -5045,7 +6433,9 @@ def section_failures(
 MARKDOWN_LINK_LIST_MARKER = re.compile(r"(?:[-+*]|[0-9]{1,9}[.)])(?= |$)")
 
 
-def markdown_html_token_ends(text: str, *, loader_inline: bool = False) -> dict[int, int]:
+def markdown_html_token_ends(
+    text: str, *, loader_inline: bool = False, pinned_authoring: bool = False
+) -> dict[int, int]:
     """Index raw HTML tokens without reparsing shared malformed tag suffixes.
 
     This lexical index does not remove source. The inline scanner consults it
@@ -5055,11 +6445,21 @@ def markdown_html_token_ends(text: str, *, loader_inline: bool = False) -> dict[
         token: [match.start() for match in re.finditer(re.escape(token), text)]
         for token in ('"', "'", ">", "-->", "?>", "]]>")
     }
+    adjacent_comment_close = re.compile(r"-{2,}+>")
+    if pinned_authoring:
+        # The pinned inline lexer consumes groups of three hyphens before
+        # reserving two for its closer. Index each whole run only once.
+        positions["-->"] = [
+            run.end() - 3
+            for run in re.finditer(r"(?<!-)-{2,}+>", text)
+            if (run.end() - run.start()) % 3 == 0
+        ]
     tails: dict[int, int] = {}
-    spaces = CLAUDE_ECMASCRIPT_SPACE if loader_inline else r" \t\n\f\r"
+    value_spaces = CLAUDE_ECMASCRIPT_SPACE if loader_inline else r" \t\n\f\r"
+    spaces = value_spaces + r"\v" if pinned_authoring else value_spaces
     space = re.compile(rf"[{spaces}]+")
     attribute = re.compile(r"[A-Za-z_:][A-Za-z0-9_.:-]*")
-    unquoted = re.compile(rf"[^{spaces}\"'=<>`]+")
+    unquoted = re.compile(rf"[^{value_spaces}\"'=<>`]+")
 
     def following(token: str, start: int) -> int:
         """Find a terminator using its once-built ordered index."""
@@ -5115,7 +6515,12 @@ def markdown_html_token_ends(text: str, *, loader_inline: bool = False) -> dict[
     tag = re.compile(r"</?[A-Za-z][A-Za-z0-9-]*")
     loader_opening = re.compile(r"<[A-Za-z][\w-]*", re.ASCII)
     loader_closing = re.compile(r"</[A-Za-z][\w:-]*", re.ASCII)
-    declaration = re.compile(rf"<![A-Za-z]+[{spaces}]" if loader_inline else r"<![A-Za-z]")
+    if loader_inline:
+        declaration = re.compile(rf"<![A-Za-z]+[{spaces}]")
+    elif pinned_authoring:
+        declaration = re.compile(rf"<![A-Z]+[{spaces}]+")
+    else:
+        declaration = re.compile(r"<![A-Za-z]")
     for opening in re.finditer("<", text):
         start = opening.start()
         end = -1
@@ -5125,7 +6530,18 @@ def markdown_html_token_ends(text: str, *, loader_inline: bool = False) -> dict[
             elif text.startswith("<!--->", start):
                 end = start + 6
             else:
-                end = following("-->", start + 4)
+                body_start = start + 4
+                adjacent = (
+                    adjacent_comment_close.match(text, body_start) if pinned_authoring else None
+                )
+                if adjacent is None:
+                    end = following("-->", body_start)
+                elif (adjacent.end() - body_start) % 3 == 0:
+                    # An adjacent run includes the opener's hyphens in the
+                    # full-text index, so measure it from the body instead.
+                    end = adjacent.end()
+                else:
+                    end = following("-->", adjacent.end())
         elif text.startswith("<?", start):
             end = following("?>", start + 2)
         elif text.startswith("<![CDATA[", start):
@@ -5180,6 +6596,38 @@ def markdown_link_html_block_end(content: str, *, paragraph_active: bool) -> re.
     return None
 
 
+# The pinned renderer recognizes source as a block tag. The link inspector's
+# grammar retains a different tag inventory for existing callers.
+_AUTHORING_BLOCK_START = re.compile(
+    _HTML_BLOCK_START_PREFIX + "source" + _HTML_BLOCK_START_SUFFIX,
+    re.IGNORECASE | re.ASCII,
+)
+_AUTHORING_DELIMITED_BLOCKS = (
+    (re.compile(r"^ {0,3}<!--"), re.compile(r"-->")),
+    (re.compile(r"^ {0,3}<\?"), re.compile(r"\?>")),
+    (re.compile(r"^ {0,3}<![A-Z]"), re.compile(r">")),
+    (re.compile(r"^ {0,3}<!\[CDATA\["), re.compile(r"\]\]>")),
+)
+_AUTHORING_FOOTNOTE_START = re.compile(r" {0,3}\[\^[^\] \t]+\]:[ ]*")
+
+
+def authoring_html_block_end(content: str, *, paragraph_active: bool) -> re.Pattern[str] | None:
+    """Classify HTML block starts with the pinned cmark-gfm block rules."""
+    if POLICY_HTML_LITERAL_START.match(content):
+        return POLICY_HTML_LITERAL_END
+    for opening, closing in _AUTHORING_DELIMITED_BLOCKS:
+        if opening.match(content):
+            return closing
+    if _AUTHORING_BLOCK_START.match(content):
+        return POLICY_HTML_BLANK_END
+    start = markdown_prefix_end(content, 0)
+    if not paragraph_active and start <= 3 and re.match(r"</?[A-Za-z]", content[start : start + 3]):
+        end = markdown_html_token_ends(content, pinned_authoring=True).get(start)
+        if end is not None and not content[end:].strip(" \t\f"):
+            return POLICY_HTML_BLANK_END
+    return None
+
+
 def markdown_prefix_end(line: str, offset: int) -> int:
     """Count structural spaces without slicing or rescanning the remaining line."""
     while offset < len(line) and line[offset] == " ":
@@ -5210,6 +6658,11 @@ def markdown_link_container(
     return "list", end + (padding if content < len(line) and 1 <= padding <= 4 else 1)
 
 
+AuthoringInlineBoundary = Literal[
+    "container", "heading", "setext", "thematic", "table-header", "table-delimiter", "table-row"
+]
+
+
 def markdown_indented_code_lines(
     text: str,
     definition_ends: dict[int, int] | None = None,
@@ -5219,6 +6672,9 @@ def markdown_indented_code_lines(
     content_columns: dict[int, int] | None = None,
     footnote_block_rows: dict[int, bool] | None = None,
     allow_ordered: Callable[[int], bool] | None = None,
+    authoring_blocks: list[list[tuple[int, int]]] | None = None,
+    authoring_boundaries: dict[int, AuthoringInlineBoundary] | None = None,
+    authoring_table_paragraphs: list[range] | None = None,
 ) -> set[int]:
     """Locate literal blocks using container margins and paragraph context.
 
@@ -5236,16 +6692,28 @@ def markdown_indented_code_lines(
     footnote_definition_end = 0
     active_fence: MarkdownFence | None = None
     active_html_end: re.Pattern[str] | None = None
+    classify_html = (
+        markdown_link_html_block_end if authoring_blocks is None else authoring_html_block_end
+    )
+    authoring_steps = 0
+    authoring_paragraph_start = 0
+    authoring_paragraph_tail = (0, "")
+    authoring_table = False
+    table_header_tested = False
     physical = markdown_lines(text)
     if allow_ordered is None:
         allow_ordered = markdown_ordered_fence_guard(physical, markdown_document=True)
     outside_openers: dict[int, tuple[support.FenceContainer, ...]] = {}
     footnote_prose: dict[int, support.FootnoteProse] = {}
-    footnotes = footnote_fence_rows(
-        physical,
-        markdown_document=True,
-        outer_opening_containers=outside_openers,
-        post_fence_prose=footnote_prose,
+    footnotes = (
+        footnote_fence_rows(
+            physical,
+            markdown_document=True,
+            outer_opening_containers=outside_openers,
+            post_fence_prose=footnote_prose,
+        )
+        if authoring_blocks is None
+        else {}
     )
     for line_number, raw_line in enumerate(physical, 1):
         if line_number <= definition_end:
@@ -5278,7 +6746,7 @@ def markdown_indented_code_lines(
                     active_definitions.add(line_number)
             continue
         line = expand_markdown_tabs(raw_line)
-        if active_fence is not None:
+        if active_fence is not None and authoring_blocks is None:
             fence_content = active_fence_content(line, active_fence)
             if fence_content is not None:
                 code_lines.add(line_number)
@@ -5293,13 +6761,23 @@ def markdown_indented_code_lines(
                 paragraph_active = False
                 continue
             active_fence = None
-        opened_fence = parse_markdown_fence_open(
-            line, MARKDOWN_FENCE_CONTEXT, row=row, allow_ordered=allow_ordered
+        opened_fence = (
+            parse_markdown_fence_open(
+                line, MARKDOWN_FENCE_CONTEXT, row=row, allow_ordered=allow_ordered
+            )
+            if authoring_blocks is None
+            else None
         )
         offset = 0
         matched = 0
         space_end = 0
         for kind, margin in containers:
+            if authoring_blocks is not None:
+                authoring_steps += 1
+                if authoring_steps > 8 * MAXIMUM_INPUT_BYTES:
+                    raise RawHtmlInspectionError(
+                        "Markdown container inspection exceeds its work limit"
+                    )
             if offset >= space_end:
                 space_end = markdown_prefix_end(line, offset)
             start = space_end
@@ -5331,29 +6809,84 @@ def markdown_indented_code_lines(
             # An item starting empty cannot consume another initial blank line.
             matched = min(matched, empty_list)
         empty_list = None
+        if active_fence is not None and authoring_blocks is not None:
+            if matched == len(containers):
+                code_lines.add(line_number)
+                if parse_fence_close_from_content(
+                    content,
+                    fence_character=active_fence.character,
+                    minimum_length=active_fence.length,
+                    allow_arbitrary_indent=False,
+                ):
+                    active_fence = None
+                paragraph_active = False
+                continue
+            active_fence = None
         if active_html_end is not None:
             if matched == len(containers):
                 code_lines.add(line_number)
-                if active_html_end.search(content):
+                ends_here = active_html_end.search(content) is not None
+                if authoring_blocks is not None and not (
+                    active_html_end is POLICY_HTML_BLANK_END and ends_here
+                ):
+                    authoring_blocks[-1].append((line_number, offset))
+                if ends_here:
                     active_html_end = None
                 paragraph_active = False
                 continue
             active_html_end = None
-        html_end = markdown_link_html_block_end(content, paragraph_active=paragraph_active)
+        html_end = classify_html(content, paragraph_active=paragraph_active)
+        if authoring_blocks is not None:
+            opened_fence = parse_markdown_fence_open(content, MARKDOWN_FENCE_CONTEXT)
+        starts_footnote = (
+            authoring_blocks is not None and _AUTHORING_FOOTNOTE_START.match(content) is not None
+        )
         heading = is_policy_heading(content)
-        setext = (
-            paragraph_active
-            and matched == len(containers)
-            and re.fullmatch(r" {0,3}(?:=+|-+)[ ]*", content) is not None
-        )
-        separator = is_policy_thematic_break(content) or (
-            re.fullmatch(r" {0,3}(?:=+|-+)[ ]*", content) is not None
-        )
+        underline = re.fullmatch(r" {0,3}(?:=+|-+)[ ]*", content) is not None
+        setext = paragraph_active and matched == len(containers) and underline
+        thematic = is_policy_thematic_break(content)
+        separator = thematic or (underline if authoring_boundaries is None else setext)
         starts_container = markdown_link_container(
             line,
             offset,
             paragraph_active=paragraph_active and matched == len(containers),
         )
+        if authoring_boundaries is not None:
+            full = matched == len(containers)
+            within_leaf = (
+                full
+                and not blank
+                and not heading
+                and not thematic
+                and starts_container is None
+                and opened_fence is None
+                and html_end is None
+                and not starts_footnote
+                and not content.startswith("    ")
+            )
+            # An open table has already won the block choice. Setext-like
+            # lines stay cells until a new block or a container change.
+            if authoring_table and within_leaf:
+                first_nonspace = content.lstrip(" \t")
+                if not first_nonspace.startswith("|") or first_nonspace[1:].strip(" \t\v\f"):
+                    authoring_boundaries[line_number] = "table-row"
+                    continue
+            authoring_table = False
+            if within_leaf and paragraph_active and not table_header_tested and not setext:
+                delimiter_columns = authoring_table_delimiter_columns(content)
+                if delimiter_columns:
+                    table_header_tested = True
+                    header_row, header = authoring_paragraph_tail
+                    if delimiter_columns == len(authoring_table_cells(header)):
+                        if authoring_table_paragraphs is not None:
+                            authoring_table_paragraphs.append(
+                                range(authoring_paragraph_start, header_row)
+                            )
+                        authoring_boundaries[header_row] = "table-header"
+                        authoring_boundaries[line_number] = "table-delimiter"
+                        paragraph_active = False
+                        authoring_table = True
+                        continue
         if (
             paragraph_active
             and not blank
@@ -5362,29 +6895,47 @@ def markdown_indented_code_lines(
             and starts_container is None
             and opened_fence is None
             and html_end is None
+            and not starts_footnote
         ):
             # Indentation alone cannot interrupt an open paragraph, including
             # lazy continuations that omit a quote or list prefix.
+            if authoring_boundaries is not None:
+                authoring_paragraph_tail = line_number, content
             continue
         del containers[matched:]
         while quote_positions and quote_positions[-1] >= matched:
             quote_positions.pop()
         paragraph_active = False
+        if authoring_boundaries is not None:
+            table_header_tested = False
         if blank or setext:
+            if setext and authoring_boundaries is not None:
+                authoring_boundaries[line_number] = "setext"
             continue
+        opens_container = False
         thematic_start, thematic_end = markdown_thematic_suffix(line)
         while not (
             thematic_start <= offset <= thematic_end
             and markdown_prefix_end(line, offset) - offset <= 3
         ):
+            if authoring_blocks is not None:
+                footnote = _AUTHORING_FOOTNOTE_START.match(line, offset)
+                if footnote is not None:
+                    containers.append(("footnote", 4))
+                    opens_container = True
+                    offset = footnote.end()
+                    continue
             container = markdown_link_container(line, offset)
             if container is None:
                 break
             kind, end = container
             if kind == "quote":
                 quote_positions.append(len(containers))
-            if kind == "list" and markdown_prefix_end(line, end) >= len(line):
-                empty_list = len(containers)
+                opens_container = True
+            if kind == "list":
+                opens_container = True
+                if markdown_prefix_end(line, end) >= len(line):
+                    empty_list = len(containers)
             containers.append((kind, end - offset))
             offset = end
         if content_columns is not None:
@@ -5399,26 +6950,47 @@ def markdown_indented_code_lines(
             if active_definitions is not None:
                 active_definitions.add(line_number)
             continue
-        html_end = markdown_link_html_block_end(content, paragraph_active=False)
+        html_end = classify_html(content, paragraph_active=False)
         if html_end is not None:
             code_lines.add(line_number)
+            if authoring_blocks is not None:
+                authoring_blocks.append([(line_number, offset)])
             if not html_end.search(content):
                 active_html_end = html_end
             continue
-        active_fence = opened_fence
+        active_fence = (
+            opened_fence
+            if authoring_blocks is None
+            else parse_markdown_fence_open(content, MARKDOWN_FENCE_CONTEXT)
+        )
         if active_fence is not None:
             code_lines.add(line_number)
+        heading = is_policy_heading(content)
+        thematic = is_policy_thematic_break(content)
+        if authoring_boundaries is not None:
+            if heading:
+                authoring_boundaries[line_number] = "heading"
+            elif thematic:
+                authoring_boundaries[line_number] = "thematic"
+            elif opens_container:
+                authoring_boundaries[line_number] = "container"
         paragraph_active = bool(content.strip(" ")) and not (
             active_fence is not None
-            or is_policy_heading(content)
-            or is_policy_thematic_break(content)
-            or re.fullmatch(r" {0,3}(?:=+|-+)[ ]*", content) is not None
+            or heading
+            or thematic
+            or (
+                authoring_boundaries is None
+                and re.fullmatch(r" {0,3}(?:=+|-+)[ ]*", content) is not None
+            )
         )
+        if paragraph_active and authoring_boundaries is not None:
+            authoring_paragraph_start = line_number
+            authoring_paragraph_tail = line_number, content
     return code_lines
 
 
 def markdown_reference_definition_ends(
-    spans: list[list[tuple[int, str]]],
+    spans: list[list[tuple[int, str]]], *, verify_labels: bool = False
 ) -> dict[int, int]:
     """Index complete definition boundaries with the existing component grammar."""
     ends: dict[int, int] = {}
@@ -5431,7 +7003,16 @@ def markdown_reference_definition_ends(
             offset += len(line) + 1
         labels, _closes = markdown_delimiter_pairs(text)
         definitions = {
-            opening for opening, closing in labels if text[closing + 1 : closing + 2] == ":"
+            opening
+            for opening, closing in labels
+            if text[closing + 1 : closing + 2] == ":"
+            and (
+                not verify_labels
+                or (
+                    markdown_reference_label(text, opening, closing) is not None
+                    and bool(text[opening + 1 : closing].strip(" \t\r\n\v\f"))
+                )
+            )
         }
         if not definitions:
             continue
@@ -5442,7 +7023,10 @@ def markdown_reference_definition_ends(
         ]
         whitespace.append(len(text))
         for opening, end, _target_start, _target_end in markdown_link_candidates(
-            text, starts, whitespace
+            text,
+            starts,
+            whitespace,
+            verified_definition_openings=definitions if verify_labels else None,
         ):
             if opening in definitions:
                 first = bisect_right(starts, opening) - 1
@@ -5512,6 +7096,7 @@ def markdown_live_link_spans(
     *,
     content_columns: dict[int, int] | None = None,
     footnote_block_rows: dict[int, bool] | None = None,
+    authoring_boundaries: dict[int, AuthoringInlineBoundary] | None = None,
 ) -> list[list[tuple[int, str]]]:
     """Partition live inline text without bridging fences, blank lines or blocks."""
     spans: list[list[tuple[int, str]]] = []
@@ -5532,18 +7117,28 @@ def markdown_live_link_spans(
             line, allow_arbitrary_indent=fence_context != MARKDOWN_FENCE_CONTEXT
         )
         content = line[offset:]
-        list_match = LIST_MARKER_RE.match(content)
-        footnote_block = footnote_block_rows is not None and line_number in footnote_block_rows
-        heading = re.match(r"^ {0,3}#{1,6}(?:[ \t]|$)", content) is not None or (
-            footnote_block_rows is not None and footnote_block_rows.get(line_number, False)
+        list_match = LIST_MARKER_RE.match(content) if authoring_boundaries is None else None
+        boundary = (
+            authoring_boundaries.get(line_number) if authoring_boundaries is not None else None
         )
-        separator = re.fullmatch(r" {0,3}(?:[-*_][ \t]*){3,}| {0,3}=+[ \t]*", content) is not None
+        starts_container = list_match is not None or boundary == "container"
+        footnote_block = footnote_block_rows is not None and line_number in footnote_block_rows
+        heading = (
+            is_policy_heading(content) if authoring_boundaries is None else boundary == "heading"
+        )
+        if footnote_block_rows is not None and footnote_block_rows.get(line_number, False):
+            heading = True
+        separator = (
+            re.fullmatch(r" {0,3}(?:[-*_][ \t]*){3,}| {0,3}=+[ \t]*", content) is not None
+            if authoring_boundaries is None
+            else boundary in {"setext", "thematic"}
+        )
         # A plain unprefixed line can lazily continue a quote/list paragraph.
-        new_container = depth != quote_depth and depth != 0
+        new_container = authoring_boundaries is None and depth != quote_depth and depth != 0
         if current and (
             line_number != previous_line + 1
             or new_container
-            or list_match
+            or starts_container
             or footnote_block
             or heading
             or separator
@@ -5571,10 +7166,16 @@ def markdown_live_link_spans(
     return spans
 
 
-def markdown_delimiter_pairs(text: str) -> tuple[list[tuple[int, int]], dict[int, int]]:
+MAX_RENDERED_DESTINATION_DEPTH = 32
+
+
+def markdown_delimiter_pairs(
+    text: str, *, overdeep_parentheses: set[int] | None = None
+) -> tuple[list[tuple[int, int]], dict[int, int]]:
     """Index bracket candidates and balanced parentheses in one bounded pass."""
     brackets: list[int] = []
     parentheses: list[int] = []
+    depths: list[int] = []
     labels: list[tuple[int, int]] = []
     closes: dict[int, int] = {}
     index = 0
@@ -5589,8 +7190,17 @@ def markdown_delimiter_pairs(text: str) -> tuple[list[tuple[int, int]], dict[int
             labels.append((brackets.pop(), index))
         elif character == "(":
             parentheses.append(index)
+            if overdeep_parentheses is not None:
+                depths.append(1)
         elif character == ")" and parentheses:
-            closes[parentheses.pop()] = index
+            opening = parentheses.pop()
+            closes[opening] = index
+            if overdeep_parentheses is not None:
+                depth = depths.pop()
+                if depth > MAX_RENDERED_DESTINATION_DEPTH:
+                    overdeep_parentheses.add(opening)
+                if depths:
+                    depths[-1] = max(depths[-1], depth + 1)
         index += 1
     return labels, closes
 
@@ -5610,7 +7220,12 @@ def markdown_link_space(text: str, index: int) -> int:
 
 
 def markdown_link_destination(
-    text: str, index: int, closes: dict[int, int], whitespace: list[int]
+    text: str,
+    index: int,
+    closes: dict[int, int],
+    whitespace: list[int],
+    *,
+    overdeep_parentheses: set[int] | None = None,
 ) -> tuple[int, int, int] | None:
     """Read a destination without rescanning nested or unmatched parentheses."""
     if index >= len(text):
@@ -5639,7 +7254,11 @@ def markdown_link_destination(
             break
         if character == "(":
             closing = closes.get(index)
-            if closing is None or closing >= next_space:
+            if (
+                closing is None
+                or closing >= next_space
+                or (overdeep_parentheses is not None and index in overdeep_parentheses)
+            ):
                 return None
             index = closing + 1
         else:
@@ -5665,6 +7284,703 @@ def markdown_link_title_end(text: str, index: int) -> int:
             return -1
         index += 1
     return -1
+
+
+def rendered_inline_destination_end(text: str, start: int) -> int:
+    """Find the consumed end of an angle or bare destination in a native link."""
+    if start == len(text):
+        return -1
+    index = start
+    if text[index] == "<":
+        index += 1
+        while index < len(text):
+            character = text[index]
+            if character == ">":
+                return index + 1
+            if character in "<\n":
+                break
+            # The pinned angle scanner skips the byte after a backslash,
+            # including LF. Its delimiters are all single-byte ASCII.
+            index += 2 if character == "\\" else 1
+        return -1
+
+    depth = 0
+    while index < len(text):
+        character = text[index]
+        if character == "\\" and index + 1 < len(text) and text[index + 1] in ASCII_PUNCTUATION:
+            index += 2
+            continue
+        if character == "(":
+            depth += 1
+            if depth > MAX_RENDERED_DESTINATION_DEPTH:
+                return -1
+        elif character == ")":
+            if depth == 0:
+                return index
+            depth -= 1
+        elif character in " \t\r\n":
+            return index if index != start else -1
+        index += 1
+    return -1
+
+
+def rendered_inline_link_tail_is_complete(tail: str) -> bool:
+    """Require the destination and optional title to consume the entire tail."""
+    space = " \t\v\f\r\n"
+    start = len(tail) - len(tail[1:].lstrip(space))
+    destination_end = rendered_inline_destination_end(tail, start)
+    if destination_end < 0:
+        return False
+    rest = tail[destination_end:].lstrip(space)
+    if rest == ")":
+        return True
+    if len(rest) == len(tail) - destination_end:
+        return False
+    if not rest.endswith(")"):
+        return False
+    title = rest[:-1].rstrip(space)
+    if len(title) < 2 or title[0] not in "\"'(":
+        return False
+    opening = title[0]
+    closing = ")" if opening == "(" else opening
+    if opening == "(" and title[-2] == "\\":
+        # The longer native title takes the final link parenthesis as its own
+        # delimiter, leaving no parenthesis to close the link.
+        return False
+    # The native scanner can consume a backslash by itself or with the
+    # punctuation that follows it. The final delimiter can therefore close
+    # the title even after a backslash. Earlier delimiters need a backslash.
+    return title[-1] == closing and all(
+        title[index] not in (opening, closing) or title[index - 1] == "\\"
+        for index in range(1, len(title) - 1)
+    )
+
+
+def verify_rendered_link_label(
+    source: bytes, label_end: int, *, image: bool = False
+) -> tuple[int, int] | None:
+    """Project the exact native bracket-link interval onto its literal source label.
+
+    The caller supplies the uniquely reconciled opening, closing bracket and
+    consumed tail from the native inline trace. Offsets are UTF-8 byte offsets
+    into that LF-normalized interval. The full image has no DOM text projection.
+    """
+    opening = b"![" if image else b"["
+    label_start = len(opening)
+    if (
+        not source.startswith(opening)
+        or not label_start <= label_end < len(source)
+        or source[label_end] != ord("]")
+        or b"\0" in source
+        or b"\r" in source
+    ):
+        raise InstructionContractValidationError(
+            "Rendered link source has inconsistent bracket evidence."
+        )
+    label = source[label_start:label_end]
+    if (len(label) - len(label.rstrip(b"\\"))) % 2:
+        raise InstructionContractValidationError(
+            "Rendered link source has an escaped closing bracket."
+        )
+    try:
+        tail = source[label_end + 1 :].decode("utf-8")
+        label_text = label.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise InstructionContractValidationError(
+            "Rendered link source has invalid UTF-8 evidence."
+        ) from error
+    if tail.startswith("("):
+        complete = rendered_inline_link_tail_is_complete(tail)
+    elif not tail or (
+        tail.startswith("[")
+        and tail.endswith("]")
+        and len(source) - label_end - 3 <= 999
+        and not tail[1:-1].strip(" \t\n")
+    ):
+        complete = (
+            len(label) <= 999
+            and markdown_reference_label(f"[{label_text}]", 0, len(label_text) + 1) is not None
+        )
+    else:
+        complete = (
+            tail.startswith("[")
+            and tail.endswith("]")
+            and len(source) - label_end - 3 <= 999
+            and markdown_reference_label(tail, 0, len(tail) - 1) is not None
+        )
+    if not complete:
+        raise InstructionContractValidationError(
+            "Rendered link source has an inconsistent consumed tail."
+        )
+    return None if image else (label_start, label_end)
+
+
+def rendered_inline_source_mask(
+    spans: Sequence[RenderedPolicySourceSpan], start: int, end: int
+) -> tuple[int, int]:
+    """Translate verified retained syntax endpoints back to original byte offsets."""
+
+    def original(offset: int) -> int:
+        index = bisect_right(spans, offset, key=lambda span: span.retained_end)
+        if index < len(spans):
+            span = spans[index]
+            if (
+                span.retained_start <= offset < span.retained_end
+                and span.retained_end - span.retained_start == span.source_end - span.source_start
+            ):
+                return span.source_start + offset - span.retained_start
+        raise InstructionContractValidationError("Rendered inline endpoint has no original byte.")
+
+    if not 0 <= start < end:
+        raise InstructionContractValidationError("Invalid rendered inline exclusion.")
+    original_start, original_end = original(start), original(end - 1) + 1
+    if original_end <= original_start:
+        raise InstructionContractValidationError("Rendered inline exclusion has reversed source.")
+    return original_start, original_end
+
+
+def rendered_bracket_inline_masks(
+    source: bytes, start: int, closer: int, end: int, *, image: bool = False
+) -> tuple[tuple[int, int], ...]:
+    """Check the consumed tail after a replayed native bracket closer."""
+    label_start = start + (2 if image else 1)
+    if not 0 <= start < label_start <= closer < end <= len(source) or (
+        end < len(source) and source[end] & 0xC0 == 0x80
+    ):
+        raise InstructionContractValidationError("Invalid rendered bracket range.")
+    tail = source[closer + 1 : end]
+    if tail.startswith(b"("):
+        # The replay has proved the label. Only the disjoint consumed tail
+        # needs a second inspection, even for deeply nested image labels.
+        if not rendered_inline_link_tail_is_complete(tail.decode("utf-8")):
+            raise InstructionContractValidationError("Rendered inline link tail disagrees.")
+    elif tail.startswith(b"[") and tail.endswith(b"]") and tail[1:-1].strip(b" \t\n"):
+        if len(tail) > 1001:
+            raise InstructionContractValidationError(
+                "Rendered reference link label exceeds its limit."
+            )
+        label_tail = tail.decode("utf-8")
+        if markdown_reference_label(label_tail, 0, len(label_tail) - 1) is None:
+            raise InstructionContractValidationError("Rendered reference link tail disagrees.")
+    else:
+        if closer - label_start > 999 or len(tail) > 1001:
+            raise InstructionContractValidationError(
+                "Rendered reference link label exceeds its limit."
+            )
+        verify_rendered_link_label(source[start:end], closer - start, image=image)
+    if image:
+        return ((start, end),)
+    return ((start, label_start), (closer, end))
+
+
+def rendered_inline_block_base(
+    raw: bytes,
+    origins: Sequence[PolicySourceOrigin],
+    node: support.RenderedNativeNode,
+    spans: Sequence[RenderedPolicySourceSpan],
+) -> int:
+    """Recover the native inline block offset from its verified opening."""
+    if node.kind == "heading" and node.start_line == node.end_line:
+        return spans[0].source_start - origins[node.start_line - 1].line_start
+    if node.kind == "table_cell":
+        start = spans[0].source_start
+        first_text = next(
+            (span.source_start for span in spans if span.retained_start < span.retained_end),
+            None,
+        )
+        if first_text is None:
+            raise InstructionContractValidationError("Rendered inline cell has no original text.")
+        prefix = raw[start:first_text]
+        return node.start_column - 1 + len(prefix) - len(prefix.lstrip(b" \t\v\f"))
+    # Synthetic paragraphs have the original parser's zero start column.
+    return node.start_column - 1
+
+
+def rendered_inline_events(
+    nodes: Sequence[support.RenderedNativeNode], unit: int
+) -> Iterator[tuple[int, str, support.RenderedNativeNode, support.RenderedNativeNode | None, bool]]:
+    """Visit significant native tokens in the order their parsing completes."""
+    pending = [
+        (index, False, False) for index in reversed(tuple(rendered_native_children(nodes, unit)))
+    ]
+    while pending:
+        index, closing, image = pending.pop()
+        node = nodes[index]
+        children = tuple(rendered_native_children(nodes, index))
+        if closing:
+            child = nodes[children[0]] if len(children) == 1 else None
+            kind = node.kind
+            if kind == "link" and child is not None and child.kind == "text" and not node.title:
+                coordinates = (node.start_line, node.start_column, node.end_line, node.end_column)
+                child_coordinates = (
+                    child.start_line,
+                    child.start_column,
+                    child.end_line,
+                    child.end_column,
+                )
+                literal = child.literal
+                if (
+                    coordinates == child_coordinates
+                    and literal
+                    and node.url in {literal, b"http://" + literal, b"mailto:" + literal}
+                ):
+                    if coordinates == (0, 0, 0, 0) and b"@" in literal:
+                        # Email is inserted during text postprocessing.
+                        continue
+                    kind = "bare_link"
+            yield index, kind, node, child, image
+            continue
+        if node.kind in {"html_inline", "code", "footnote_reference", "softbreak", "linebreak"}:
+            yield index, node.kind, node, None, image
+        elif node.kind in {"link", "image"}:
+            pending.append((index, True, image))
+        pending.extend(
+            (child, False, image or node.kind == "image") for child in reversed(children)
+        )
+
+
+def rendered_inline_code_runs(source: bytes) -> dict[int, list[int]]:
+    """Index physical closing runs under the pinned native backtick limit."""
+    runs: dict[int, list[int]] = {}
+    for match in re.finditer(rb"\x60+", source):
+        width = match.end() - match.start()
+        if width <= 80:
+            runs.setdefault(width, []).append(match.start())
+    return runs
+
+
+def rendered_opaque_inline_position(
+    source: bytes, start: int, end: int, adjustment: int
+) -> tuple[int, int | None, int]:
+    """Return new logical rows, newest physical line start and native end column."""
+    last_newline = source.rfind(b"\n", start, end)
+    if last_newline < 0:
+        return 0, None, end + adjustment
+    return source.count(b"\n", start, end), last_newline + 1, end - last_newline - 1
+
+
+_RENDERED_ANGLE_URI = re.compile(rb"[A-Za-z][A-Za-z0-9.+-]{1,31}:[^\x00-\x20<>]*")
+_RENDERED_ANGLE_DOMAIN = rb"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+_RENDERED_ANGLE_EMAIL = re.compile(
+    rb"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@"
+    + _RENDERED_ANGLE_DOMAIN
+    + rb"(?:\."
+    + _RENDERED_ANGLE_DOMAIN
+    + rb")*"
+)
+_RENDERED_ANGLE_ENTITY = re.compile(
+    rb"&(?:#([0-9]{1,8}|[xX][0-9a-fA-F]{1,8})|([A-Za-z][A-Za-z0-9]{1,31}));"
+)
+
+
+def rendered_angle_inline_body_agrees(body: bytes, label: bytes | None, url: bytes | None) -> bool:
+    """Agree with the pinned lexical and entity rules for a core autolink."""
+    email = _RENDERED_ANGLE_URI.fullmatch(body) is None
+    if email and _RENDERED_ANGLE_EMAIL.fullmatch(body) is None:
+        return False
+
+    def render_entity(match: re.Match[bytes]) -> bytes:
+        digits, name = match.group(1, 2)
+        if digits is None:
+            value = html5.get(name.decode("ascii") + ";")
+            return value.encode("utf-8") if value is not None else match[0]
+        codepoint = int(digits[1:], 16) if digits[:1] in {b"x", b"X"} else int(digits)
+        if codepoint == 0 or codepoint > 0x10FFFF or 0xD800 <= codepoint <= 0xDFFF:
+            codepoint = 0xFFFD
+        return chr(codepoint).encode("utf-8")
+
+    text = _RENDERED_ANGLE_ENTITY.sub(render_entity, body)
+    return label == text and url == (b"mailto:" + text if email else text)
+
+
+def replay_rendered_inline_masks(
+    source: bytes,
+    nodes: Sequence[support.RenderedNativeNode],
+    unit: int,
+    base: int,
+    *,
+    footnote_ranges: dict[int, tuple[int, int]] | None = None,
+    html_ranges: dict[int, tuple[int, int]] | None = None,
+) -> list[tuple[int, int]]:
+    """Reconcile typed native inline events against the retained byte cursor."""
+    events = rendered_inline_events(nodes, unit)
+    event = next(events, None)
+    if event is None:
+        return []
+    closing_ticks = rendered_inline_code_runs(source) if b"\x60" in source else {}
+    punctuation = ASCII_PUNCTUATION.encode("ascii")
+    # Offsets follow parser-consumed line breaks, which can differ from the
+    # retained LF rows when a link tail or an escape consumes a newline.
+    position = line_start = 0
+    line = nodes[unit].start_line
+    brackets: list[tuple[int, int, bool, bool]] = []
+    footnote_openers = 0
+    no_link_openers = True
+    tail_work = 0
+    masks: list[tuple[int, int]] = []
+    while position < len(source) and event is not None:
+        index, kind, node, child, inside_image = event
+        adjustment = base - line_start
+        column = position + adjustment + 1
+        byte = source[position]
+        if kind == "bare_link" and child is not None and child.literal:
+            literal = child.literal
+            start = node.start_column
+            if literal.startswith(b"www.") and node.url != literal:
+                start -= adjustment
+            if position == start:
+                end = position + len(literal)
+                if (
+                    not source.startswith(literal, position)
+                    or node.start_line != line
+                    or node.end_line != line
+                    or node.end_column != end + adjustment
+                ):
+                    raise InstructionContractValidationError("Rendered bare link disagrees.")
+                event = next(events, None)
+                position = end
+                continue
+
+        if byte == ord("<"):
+            if (
+                kind == "html_inline"
+                and node.literal
+                and node.start_line == line
+                and node.start_column == column
+                and source.startswith(node.literal, position)
+            ):
+                end = position + len(node.literal)
+                rows, latest, end_column = rendered_opaque_inline_position(
+                    source, position, end - 1, adjustment + 1
+                )
+                if node.end_line != line + rows or node.end_column != end_column:
+                    raise InstructionContractValidationError("Rendered inline HTML end disagrees.")
+                masks.append((position, end))
+                if html_ranges is not None and not inside_image:
+                    html_ranges[index] = (position, end)
+                line += rows
+                if latest is not None:
+                    line_start = latest
+                event = next(events, None)
+                position = end
+                continue
+            if (
+                kind == "link"
+                and child is not None
+                and child.kind == "text"
+                and not node.title
+                and node.start_line == line == node.end_line
+                and child.start_line == line == child.end_line
+                and node.start_column == position + 1
+                and child.start_column == node.start_column + adjustment + 1
+                and child.end_column == node.end_column + adjustment - 1
+                and position + 1 < node.end_column <= len(source)
+                and source[node.end_column - 1] == ord(">")
+                and source.find(b"\n", position, node.end_column) == -1
+            ):
+                end = node.end_column
+                if not rendered_angle_inline_body_agrees(
+                    source[position + 1 : end - 1], child.literal, node.url
+                ):
+                    raise InstructionContractValidationError("Rendered angle link disagrees.")
+                masks.extend(((position, position + 1), (end - 1, end)))
+                event = next(events, None)
+                position = end
+                continue
+            if footnote_openers and re.match(
+                rb"</?[A-Za-z]|<[?!]", source[position : position + 3]
+            ):
+                # Footnote rewriting can remove source HTML tokens from the
+                # snapshot. Do not guess their extent or cursor transition.
+                raise InstructionContractValidationError(
+                    "Rendered inline HTML inside a footnote lacks native evidence."
+                )
+
+        if byte == ord("\x60"):
+            opening_end = position + 1
+            while opening_end < len(source) and source[opening_end] == ord("\x60"):
+                opening_end += 1
+            width = opening_end - position
+            closers = closing_ticks.get(width, ())
+            candidate = bisect_left(closers, opening_end)
+            if candidate < len(closers):
+                close = closers[candidate]
+                rows, latest, end_column = rendered_opaque_inline_position(
+                    source, opening_end, close, adjustment
+                )
+                if (
+                    kind == "code"
+                    and node.start_line == line
+                    and node.start_column == column + width
+                ):
+                    text = source[opening_end:close].replace(b"\n", b" ")
+                    if text.startswith(b" ") and text.endswith(b" ") and text.strip(b" "):
+                        text = text[1:-1]
+                    if (
+                        node.literal != text
+                        or node.end_line != line + rows
+                        or node.end_column != end_column
+                    ):
+                        raise InstructionContractValidationError("Rendered inline code disagrees.")
+                    event = next(events, None)
+                elif not footnote_openers:
+                    raise InstructionContractValidationError(
+                        "Rendered inline code has no native event."
+                    )
+                line += rows
+                if latest is not None:
+                    line_start = latest
+                position = close + width
+                continue
+            position = opening_end
+            continue
+
+        following = source[position + 1 : position + 2]
+        escaped_break = byte == ord("\\") and following == b"\n"
+        if byte == ord("\n") or escaped_break:
+            trailing_spaces = position >= 2 and source[position - 2 : position] == b"  "
+            expected = "linebreak" if escaped_break or trailing_spaces else "softbreak"
+            if footnote_openers and kind == expected:
+                raise InstructionContractValidationError(
+                    "Rendered inline break inside a footnote has ambiguous ownership."
+                )
+            if kind == expected:
+                event = next(events, None)
+            elif not footnote_openers:
+                raise InstructionContractValidationError("Rendered inline line break disagrees.")
+            position += 2 if escaped_break else 1
+            if not escaped_break:
+                line += 1
+                line_start = position
+            continue
+        if byte == ord("\\") and following and following[0] in punctuation:
+            position += 2
+            continue
+        image = byte == ord("!") and following == b"[" and not source.startswith(b"![^", position)
+        if byte == ord("[") or image:
+            footnote = not image and following == b"^"
+            footnote_openers += footnote
+            if not image:
+                no_link_openers = False
+            brackets.append((position, column, image, footnote))
+            position += 2 if image else 1
+            continue
+        if byte == ord("]") and brackets:
+            opening, opening_column, image, footnote = brackets.pop()
+            footnote_openers -= footnote
+            matching_owner = kind == ("image" if image else "link") or (
+                footnote and kind == "footnote_reference"
+            )
+            if (
+                matching_owner
+                and (image or not no_link_openers)
+                and node.start_line == line == node.end_line
+                and node.start_column == opening_column
+            ):
+                end = node.end_column - adjustment
+                matched: tuple[tuple[int, int], ...]
+                if kind == "footnote_reference":
+                    if node.footnote_target is None:
+                        raise InstructionContractValidationError(
+                            "Rendered footnote reference disagrees."
+                        )
+                    matched = ((opening, end),) if end == position + 1 else ()
+                else:
+                    tail_work += max(1, end - position)
+                    if not source.startswith(b"(", position + 1):
+                        tail_work += min(position - opening, 1001)
+                    if tail_work > 32 * (len(source) + 1):
+                        raise support.RenderedPhraseEvidenceError(
+                            "inline tail proof exceeds its work limit"
+                        )
+                    try:
+                        matched = rendered_bracket_inline_masks(
+                            source, opening, position, end, image=image
+                        )
+                    except InstructionContractValidationError:
+                        # Two openers on separate retained rows can share
+                        # the saved column. A failed tail consumes neither.
+                        matched = ()
+                if matched:
+                    masks.extend(matched)
+                    if (
+                        kind == "footnote_reference"
+                        and footnote_ranges is not None
+                        and not inside_image
+                    ):
+                        footnote_ranges[index] = (opening, end)
+                    if kind == "link":
+                        no_link_openers = True
+                    event = next(events, None)
+                    position = end
+                    continue
+        position += 1
+    if event is not None:
+        raise InstructionContractValidationError(
+            "Rendered inline replay did not reconcile native events."
+        )
+    return masks
+
+
+def rendered_reference_has_live_source(
+    origins: Sequence[PolicySourceOrigin],
+    spans: Sequence[RenderedPolicySourceSpan],
+    start: int,
+    end: int,
+) -> bool:
+    """Check every original row crossed by a verified footnote reference."""
+    first = bisect_right(spans, start, key=lambda span: span.source_end)
+    if first == len(spans) or not spans[first].source_start <= start < end <= spans[-1].source_end:
+        raise InstructionContractValidationError("Rendered footnote reference has no source range.")
+    number = spans[first].line_number
+    position = start
+    while position < end:
+        if not 1 <= number <= len(origins):
+            raise InstructionContractValidationError(
+                "Rendered footnote reference has no source row."
+            )
+        origin = origins[number - 1]
+        if not origin.body_start <= position < origin.line_end:
+            raise InstructionContractValidationError(
+                "Rendered footnote reference has invalid source rows."
+            )
+        kept = origin.kept_spans
+        if kept is None:
+            return False
+        row_end = min(origin.body_end, end)
+        if position < row_end:
+            index = bisect_right(kept, (position, origin.body_end + 1)) - 1
+            if index < 0 or row_end > kept[index][1]:
+                return False
+        position = origin.line_end
+        number += 1
+    return True
+
+
+def merge_rendered_source_masks(
+    masks: Iterable[tuple[int, int]],
+) -> tuple[tuple[int, int], ...]:
+    """Join intersecting original-source exclusions without bridging a gap."""
+    merged: list[tuple[int, int]] = []
+    for start, end in sorted(masks):
+        if merged and start <= merged[-1][1]:
+            previous_start, previous_end = merged[-1]
+            merged[-1] = previous_start, max(previous_end, end)
+        else:
+            merged.append((start, end))
+    return tuple(merged)
+
+
+def mask_rendered_hidden_source(
+    unit: RenderedPolicyUnitSource,
+    boundaries: dict[int, tuple[bool, bool]],
+) -> RenderedPolicyUnitSource:
+    """Project proven hidden DOM gaps back to the exact original source."""
+    masks = list(unit.inline_exclusions)
+    hidden_start: int | None = None
+    for number, (index, start, end) in enumerate(unit.authored_html_ranges):
+        states = boundaries.get(index)
+        if states is None:
+            raise InstructionContractValidationError(
+                "Rendered authored HTML has no visibility proof."
+            )
+        before, after = states
+        if number == 0 and before:
+            hidden_start = unit.spans[0].source_start
+        if before != (hidden_start is not None):
+            raise InstructionContractValidationError("Rendered hidden source boundaries disagree.")
+        if hidden_start is not None and not after:
+            if hidden_start < start:
+                masks.append((hidden_start, start))
+            hidden_start = None
+        elif not before and after:
+            hidden_start = end
+    if hidden_start is not None and hidden_start < unit.spans[-1].source_end:
+        masks.append((hidden_start, unit.spans[-1].source_end))
+    return replace(unit, inline_exclusions=merge_rendered_source_masks(masks))
+
+
+def verify_rendered_inline_exclusions(
+    raw: bytes,
+    origins: Sequence[PolicySourceOrigin],
+    nodes: Sequence[support.RenderedNativeNode],
+    unit: RenderedPolicyUnitSource,
+) -> RenderedPolicyUnitSource:
+    """Attach original-source masks from the live tree's retained inline input."""
+    owner = nodes[unit.node_index]
+    content = (owner.content or b"").rstrip(b" \t\r\n")
+    if not content or not unit.spans:
+        return unit
+    base = rendered_inline_block_base(raw, origins, owner, unit.spans)
+    footnote_ranges: dict[int, tuple[int, int]] = {}
+    html_ranges: dict[int, tuple[int, int]] = {}
+    masks = replay_rendered_inline_masks(
+        content,
+        nodes,
+        unit.node_index,
+        base,
+        footnote_ranges=footnote_ranges,
+        html_ranges=html_ranges,
+    )
+    live_references = []
+    for reference, (start, end) in footnote_ranges.items():
+        absolute_start, absolute_end = rendered_inline_source_mask(unit.spans, start, end)
+        if rendered_reference_has_live_source(origins, unit.spans, absolute_start, absolute_end):
+            live_references.append(reference)
+    original_masks = (rendered_inline_source_mask(unit.spans, start, end) for start, end in masks)
+    return replace(
+        unit,
+        inline_exclusions=merge_rendered_source_masks(original_masks),
+        live_footnote_references=tuple(live_references),
+        authored_html_ranges=tuple(
+            (index, *rendered_inline_source_mask(unit.spans, start, end))
+            for index, (start, end) in html_ranges.items()
+        ),
+    )
+
+
+def verified_rendered_policy_units(
+    tree: support.RenderedNativeTree, origins: PolicySourceOrigins
+) -> tuple[RenderedPolicyUnitSource, ...]:
+    """Build original-source and inline evidence for units of the live native tree."""
+    if origins.has_ambiguous_html:
+        raise support.RenderedPhraseEvidenceError(
+            "the original source uses an ambiguous HTML block boundary"
+        )
+    raw = tree.source_bytes
+    nodes = tree.nodes
+    physical_openers: dict[int, list[support.RenderedNativeNode]] = {}
+    for node in nodes:
+        if node.kind in {"item", "tasklist", "block_quote"}:
+            physical_openers.setdefault(node.start_line, []).append(node)
+    for row in physical_openers.values():
+        row.sort(key=lambda node: node.start_column)
+    owners: list[int | None] = []
+    units: list[RenderedPolicyUnitSource] = []
+    for index, node in enumerate(nodes):
+        owner = owners[node.parent] if node.parent is not None else None
+        if node.kind == "footnote_definition":
+            owner = index
+        owners.append(owner)
+        if node.kind == "table":
+            candidates = verify_rendered_native_table_units(
+                raw, origins, nodes, index, physical_openers=physical_openers
+            )
+        elif node.kind in {"paragraph", "heading"}:
+            spans = verify_rendered_native_text_source(
+                raw, origins, nodes, index, physical_openers=physical_openers
+            )
+            candidates = (RenderedPolicyUnitSource(index, spans),)
+        else:
+            continue
+        for unit in candidates:
+            if any(origins[span.line_number - 1].kept_spans for span in unit.spans):
+                units.append(
+                    verify_rendered_inline_exclusions(
+                        raw, origins, nodes, replace(unit, footnote_owner=owner)
+                    )
+                )
+    return tuple(units)
 
 
 def markdown_link_opening_is_image(text: str, opening: int) -> bool:
@@ -5708,6 +8024,7 @@ def markdown_link_component(
     line_start: int | None = None,
     *,
     include_empty_inline: bool = False,
+    overdeep_parentheses: set[int] | None = None,
 ) -> tuple[int, int, int] | None:
     """Return consumed end and raw target indices for a complete link component."""
     component = closing + 1
@@ -5725,7 +8042,9 @@ def markdown_link_component(
         return None
     if include_empty_inline and not is_reference and index < len(text) and text[index] == ")":
         return index + 1, index, index
-    destination = markdown_link_destination(text, index, closes, whitespace)
+    destination = markdown_link_destination(
+        text, index, closes, whitespace, overdeep_parentheses=overdeep_parentheses
+    )
     if destination is None:
         return None
     end, target_start, target_end = destination
@@ -5832,6 +8151,8 @@ def markdown_link_candidates(
     definition_starts: set[int] | None = None,
     *,
     include_empty_inline: bool = False,
+    authoring_tokens: list[tuple[int, int]] | None = None,
+    verified_definition_openings: set[int] | None = None,
 ) -> list[tuple[int, int, int, int]]:
     """Scan inline labels while keeping destinations and definitions literal.
 
@@ -5839,14 +8160,18 @@ def markdown_link_candidates(
     bounds. Raw parentheses retain their destination grammar. Code spans only
     control brackets in inline text, never backticks inside accepted components.
     """
-    raw_labels, closes = markdown_delimiter_pairs(text)
+    overdeep_parentheses: set[int] | None = (
+        set() if authoring_tokens is not None or verified_definition_openings is not None else None
+    )
+    raw_labels, closes = markdown_delimiter_pairs(text, overdeep_parentheses=overdeep_parentheses)
     definitions = {
         opening: closing
         for opening, closing in raw_labels
         if text[closing + 1 : closing + 2] == ":"
+        and (verified_definition_openings is None or opening in verified_definition_openings)
     }
     code_ends = markdown_code_span_ends(text)
-    html_ends = markdown_html_token_ends(text)
+    html_ends = markdown_html_token_ends(text, pinned_authoring=authoring_tokens is not None)
     reference_labels = reference_labels or set()
     bracket_closes = dict(raw_labels) if reference_labels else {}
     # Each frame records its candidate and visible-link checkpoints. Successful
@@ -5868,8 +8193,17 @@ def markdown_link_candidates(
                 while index < len(text) and text[index] == "`":
                     index += 1
             continue
+        if character == "<" and authoring_tokens is not None:
+            autolink = MARKDOWN_ANGLE_AUTOLINK.match(text, index)
+            if autolink is not None:
+                # The pinned grammar permits this autolink inside an enclosing link.
+                index = autolink.end()
+                continue
         if character == "<" and index in html_ends:
-            index = html_ends[index]
+            end = html_ends[index]
+            if authoring_tokens is not None:
+                authoring_tokens.append((index, end))
+            index = end
             continue
         opening = index
         closing = definitions.get(index) if character == "[" else None
@@ -5879,7 +8213,13 @@ def markdown_link_candidates(
             # contain real links that definition consumption would hide.
             if definition_starts is None or line_start in definition_starts:
                 component = markdown_link_component(
-                    text, opening, closing, closes, whitespace, line_start
+                    text,
+                    opening,
+                    closing,
+                    closes,
+                    whitespace,
+                    line_start,
+                    overdeep_parentheses=overdeep_parentheses,
                 )
                 if component is not None:
                     end, target_start, target_end = component
@@ -5910,6 +8250,7 @@ def markdown_link_candidates(
                     closes,
                     whitespace,
                     include_empty_inline=include_empty_inline,
+                    overdeep_parentheses=overdeep_parentheses,
                 )
             reference_end = (
                 markdown_reference_use_end(text, opening, index, bracket_closes, reference_labels)
@@ -5932,6 +8273,260 @@ def markdown_link_candidates(
                 continue
         index += 1
     return candidates
+
+
+_AUTHORING_TABLE_DELIMITER = re.compile(r":?-+:?")
+_AUTHORING_COMMENT_SPACE = re.compile(r"[ \t\n\f\r]*")
+
+
+def authoring_frontmatter_boundary(rows: Iterable[str]) -> tuple[int, int]:
+    """Return the row count and text offset of the independently recognized header."""
+    remaining = iter(rows)
+    opener = next(remaining, "")
+    if line_body(opener) != "---":
+        return 0, 0
+    offset = len(opener)
+    alternate = (0, 0)
+    for number, row in enumerate(remaining, 2):
+        offset += len(row)
+        line = line_body(row)
+        if line == "---":
+            return number, offset
+        if line == "..." and alternate == (0, 0):
+            alternate = number, offset
+    return alternate
+
+
+def rendered_phrase_source(source: str) -> tuple[bytes, int]:
+    """Neutralize only the leading metadata while preserving original byte positions."""
+    unmarked = source.removeprefix("\ufeff")
+    row_count, end = authoring_frontmatter_boundary(
+        support.iter_markdown_lines(unmarked, keepends=True)
+    )
+    if not row_count:
+        return source.encode("utf-8"), 0
+    prefix = unmarked[:end].encode("utf-8")
+    blank = re.sub(rb"[^\r\n]+", lambda run: b" " * len(run[0]), prefix)
+    bom = b"\xef\xbb\xbf" if len(unmarked) != len(source) else b""
+    return b"".join((bom, blank, unmarked[end:].encode("utf-8"))), row_count
+
+
+def authoring_html_kind(
+    payload: str, *, inline: bool = False
+) -> Literal["raw-html", "invalid-comment"] | None:
+    """Allow only a complete whitespace-separated payload of valid HTML comments."""
+    offset = _AUTHORING_COMMENT_SPACE.match(payload)
+    assert offset is not None
+    start = offset.end()
+    while start < len(payload):
+        if not payload.startswith("<!--", start):
+            return "raw-html"
+        if inline and payload.endswith("-->", start + 4):
+            # The inline lexer already selected the complete token. An
+            # earlier ineligible closer is part of this token's body.
+            close = len(payload) - 3
+        else:
+            close = payload.find("-->", start + 4)
+        if close < 0:
+            return "invalid-comment"
+        body = payload[start + 4 : close]
+        if (
+            body.startswith((">", "->"))
+            or body.endswith("<!-")
+            or "<!--" in body
+            or "-->" in body
+            or "--!>" in body
+        ):
+            return "invalid-comment"
+        following = _AUTHORING_COMMENT_SPACE.match(payload, close + 3)
+        assert following is not None
+        start = following.end()
+    return None
+
+
+def authoring_preview(payload: str) -> str:
+    """Keep only one physical source row and escape unsafe display characters."""
+    first_row = payload.partition("\n")[0]
+    visible = "".join(
+        character if character.isprintable() else ascii(character)[1:-1]
+        for character in first_row[:60]
+    )
+    return visible if len(first_row) <= 60 and len(visible) <= 60 else visible[:57] + "..."
+
+
+def authoring_table_cells(row: str) -> list[tuple[int, int]]:
+    """Locate original table operands, including cells discarded by rendering."""
+    cells: list[tuple[int, int]] = []
+    first = len(row) - len(row.lstrip(" \t"))
+    start = content_start = first
+    for delimiter in re.finditer(r"(?<!\\)\|", row[first:]):
+        end = first + delimiter.start()
+        if end > first:
+            cells.append((start, end))
+        start = content_start = end + 1
+        while content_start < len(row) and row[content_start] in " \t\v\f":
+            content_start += 1
+    if content_start < len(row):
+        cells.append((start, len(row)))
+    return cells
+
+
+def authoring_table_delimiter_columns(row: str) -> int:
+    """Count well-formed markers after the block reader checks their owner."""
+    if "-" not in row:
+        return 0
+    markers = row.lstrip(" \t").rstrip(" \t\v\f").removeprefix("|").removesuffix("|").split("|")
+    if len(markers) > 65535 or any(
+        _AUTHORING_TABLE_DELIMITER.fullmatch(marker.strip(" \t\v\f")) is None for marker in markers
+    ):
+        return 0
+    return len(markers)
+
+
+def authoring_inline_spans(
+    span: list[tuple[int, str]], boundaries: dict[int, AuthoringInlineBoundary]
+) -> Iterator[list[tuple[int, int, str]]]:
+    """Split verified table cells without joining them to other inline blocks."""
+    current: list[tuple[int, int, str]] = []
+    for line, source in span:
+        boundary = boundaries.get(line)
+        if boundary in {"table-header", "table-delimiter", "table-row"}:
+            if current:
+                yield current
+                current = []
+            if boundary != "table-delimiter":
+                for left, right in authoring_table_cells(source):
+                    yield [(line, left, source[left:right])]
+        else:
+            current.append((line, 0, source))
+    if current:
+        yield current
+
+
+def authoring_inline_findings(
+    span: list[tuple[int, int, str]],
+    reference_labels: set[str],
+) -> Iterator[tuple[int, int, str]]:
+    """Find recognized inline HTML outside literal Markdown syntax and link metadata."""
+    source = "\n".join(text for _, _, text in span)
+    if "<" not in source:
+        return
+    starts: list[int] = []
+    offset = 0
+    for _row, _column, content in span:
+        starts.append(offset)
+        offset += len(content) + 1
+    whitespace = [
+        index
+        for index, character in enumerate(source)
+        if ord(character) <= 32 or ord(character) == 127
+    ]
+    whitespace.append(len(source))
+    tokens: list[tuple[int, int]] = []
+    markdown_link_candidates(
+        source,
+        starts,
+        whitespace,
+        reference_labels,
+        set(),
+        include_empty_inline=True,
+        authoring_tokens=tokens,
+    )
+    for token_start, token_end in tokens:
+        line_index = bisect_right(starts, token_start) - 1
+        row, column, _content = span[line_index]
+        yield row, column + token_start - starts[line_index], source[token_start:token_end]
+
+
+def find_raw_html(path: str, source: str) -> tuple[RawHtmlFinding, ...]:
+    """Check original Markdown authoring independently of rendered phrase matches."""
+    if "<" not in source:
+        return ()
+    all_rows = markdown_lines(source.removeprefix("\ufeff"))
+    first_row, _ = authoring_frontmatter_boundary(all_rows)
+    rows = all_rows[first_row:]
+    body = "\n".join(rows)
+    findings: list[RawHtmlFinding] = []
+
+    def record(row: int, column: int, payload: str, *, inline: bool = False) -> None:
+        kind = authoring_html_kind(payload, inline=inline)
+        if kind is None:
+            return
+        if len(findings) >= 8192:
+            raise RawHtmlInspectionError("too many raw HTML findings")
+        findings.append(
+            RawHtmlFinding(path, first_row + row, column + 1, kind, authoring_preview(payload))
+        )
+
+    try:
+        columns: dict[int, int] = {}
+        boundaries: dict[int, AuthoringInlineBoundary] = {}
+        table_paragraphs: list[range] = []
+        initial_hidden = markdown_indented_code_lines(
+            body,
+            include_indented=False,
+            content_columns=columns,
+            authoring_blocks=[],
+            authoring_boundaries=boundaries,
+            authoring_table_paragraphs=table_paragraphs,
+        )
+        # When native table promotion takes a paragraph, reference-looking
+        # rows in the table and its preceding paragraph stay literal text.
+        initial_hidden.update(
+            row
+            for row, boundary in boundaries.items()
+            if boundary in {"table-header", "table-delimiter", "table-row"}
+        )
+        for paragraph in table_paragraphs:
+            initial_hidden.update(paragraph)
+        initial_spans = markdown_live_link_spans(
+            body,
+            MARKDOWN_FENCE_CONTEXT,
+            initial_hidden,
+            content_columns=columns,
+            authoring_boundaries=boundaries,
+        )
+        definition_ends = markdown_reference_definition_ends(initial_spans, verify_labels=True)
+        columns.clear()
+        boundaries.clear()
+        active_definitions: set[int] = set()
+        blocks: list[list[tuple[int, int]]] = []
+        hidden = markdown_indented_code_lines(
+            body,
+            definition_ends,
+            active_definitions=active_definitions,
+            content_columns=columns,
+            authoring_blocks=blocks,
+            authoring_boundaries=boundaries,
+        )
+        reference_labels = markdown_definition_labels(initial_spans, active_definitions)
+        for opening in active_definitions:
+            hidden.update(range(opening, definition_ends[opening] + 1))
+        for block in blocks:
+            parts = [markdown_source_content(rows[row - 1], margin) for row, margin in block]
+            row = block[0][0]
+            column = len(rows[row - 1]) - len(parts[0].lstrip(" \t"))
+            record(row, column, "\n".join(parts).lstrip(" \t"))
+
+        for span in markdown_live_link_spans(
+            body,
+            MARKDOWN_FENCE_CONTEXT,
+            hidden,
+            content_columns=columns,
+            authoring_boundaries=boundaries,
+        ):
+            original_offsets = {row: len(rows[row - 1]) - len(content) for row, content in span}
+            for inline_span in authoring_inline_spans(span, boundaries):
+                for row, column, payload in authoring_inline_findings(
+                    inline_span, reference_labels
+                ):
+                    original_column = original_offsets[row] + column
+                    if rows[row - 1][original_column : original_column + 1] != "<":
+                        raise RawHtmlInspectionError("an HTML token has no verified source column")
+                    record(row, original_column, payload, inline=True)
+    except RawHtmlInspectionError as error:
+        findings.append(RawHtmlFinding(path, 1, 1, "inspection-error", str(error)))
+    return tuple(sorted(findings, key=lambda finding: (finding.line, finding.column)))
 
 
 def markdown_span_link_targets(
@@ -6114,8 +8709,21 @@ def validate_contracts(
     waivers: tuple[InstructionContractWaiver, ...] = (),
     protected_guide_waivers: tuple[support.ProtectedGuideContractWaiver, ...] = (),
     warnings: tuple[str, ...] = (),
+    required_phrase_mode: RequiredPhraseMode = "structural",
 ) -> InstructionContractReport:
     """Validate selected instruction contracts against the working tree."""
+    phrase_mode = parse_required_phrase_mode(required_phrase_mode)
+    rendered_parser: (
+        tuple[support.RenderedPhraseRuntime, support.RenderedNativeTreeAccess] | None
+    ) = None
+    phrase_diagnostics: list[RenderedPhraseDiagnostic] = []
+    authoring_findings: list[RawHtmlFinding] = []
+    if phrase_mode == "rendered":
+        try:
+            runtime = support.load_rendered_phrase_runtime()
+            rendered_parser = runtime, support.RenderedNativeTreeAccess(runtime)
+        except support.RenderedPhrasePrerequisiteError as error:
+            phrase_diagnostics.append(RenderedPhraseDiagnostic(None, str(error)))
     checked_contracts: list[InstructionContract] = []
     skipped_contracts: list[SkippedContract] = []
     missing_files: list[MissingFile] = []
@@ -6145,9 +8753,8 @@ def validate_contracts(
             )
             continue
 
-        is_claude = contract.path.rsplit("/", 1)[-1] == "CLAUDE.md"
-        text = read_instruction_file(repo_root, contract.path, preserve_newlines=is_claude)
-        if text is None:
+        source = read_instruction_file(repo_root, contract.path, preserve_newlines=True)
+        if source is None:
             authorized_removal = authorized_removal_for(protected_decisions, contract.path)
             if authorized_removal is not None:
                 authorized_removals.append(authorized_removal)
@@ -6156,7 +8763,9 @@ def validate_contracts(
             continue
 
         checked_contracts.append(contract)
-        if is_claude:
+        authoring_findings.extend(find_raw_html(contract.path, source))
+        text = source.replace("\r\n", "\n").replace("\r", "\n")
+        if contract.path.rsplit("/", 1)[-1] == "CLAUDE.md":
 
             def report_import_limit(reason: str, path: str = contract.path) -> None:
                 report_warnings.append(
@@ -6166,11 +8775,10 @@ def validate_contracts(
             active_imports.extend(
                 active_claude_imports(
                     contract.path,
-                    text,
+                    source,
                     on_limit=report_import_limit,
                 )
             )
-            text = text.replace("\r\n", "\n").replace("\r", "\n")
         heading_text = phrase_text = ""
         if contract.required_headings or contract.required_phrases:
             # Existing table-shape contracts allow wrapping within a live phrase paragraph.
@@ -6181,6 +8789,39 @@ def validate_contracts(
                 heading_text, phrase_text = required_anchor_inputs(text, fold_phrase_wrapping=True)
             else:
                 heading_text, phrase_text = required_anchor_inputs(text)
+        missing_rendered_phrases: set[str] = set()
+        if rendered_parser is not None and contract.required_phrases:
+            try:
+                # Check this before opening the native tree. A structural
+                # hit needs only the already-verified prerequisites.
+                phrases = tuple(dict.fromkeys(contract.required_phrases))
+                available = 64 * MAXIMUM_INPUT_BYTES - len(phrases) * (1 + len(phrase_text))
+                if available < 0:
+                    raise support.RenderedPhraseEvidenceError(
+                        "literal phrase matching exceeds its work limit"
+                    )
+                misses = tuple(phrase for phrase in phrases if phrase not in phrase_text)
+                if misses:
+                    projected, header_lines = rendered_phrase_source(source)
+                    origins = read_policy_source_origins(source, excluded_header_lines=header_lines)
+                    runtime, access = rendered_parser
+                    with support.open_rendered_native_tree(runtime, access, projected) as tree:
+                        units = verified_rendered_policy_units(tree, origins)
+                        rendered_matches = match_verified_rendered_phrases(
+                            tree, origins, units, misses, "", maximum_comparison_bytes=available
+                        )
+                    missing_rendered_phrases = set(misses) - rendered_matches
+            except (
+                support.RenderedPhrasePrerequisiteError,
+                support.RenderedPhraseEvidenceError,
+            ) as error:
+                phrase_diagnostics.append(RenderedPhraseDiagnostic(contract.path, str(error)))
+            except InstructionContractValidationError as error:
+                phrase_diagnostics.append(
+                    RenderedPhraseDiagnostic(
+                        contract.path, str(support.RenderedPhraseEvidenceError(str(error)))
+                    )
+                )
         for heading in contract.required_headings:
             if heading_is_present(heading_text, heading):
                 continue
@@ -6196,7 +8837,10 @@ def validate_contracts(
                     )
                 )
         for phrase in contract.required_phrases:
-            if phrase in phrase_text:
+            if phrase_mode == "structural":
+                if phrase in phrase_text:
+                    continue
+            elif phrase not in missing_rendered_phrases:
                 continue
             waiver = find_waiver(waivers, contract.path, phrase)
             if waiver is not None:
@@ -6232,8 +8876,8 @@ def validate_contracts(
             ):
                 continue
 
-            text = read_instruction_file(repo_root, obligation.path)
-            if text is None:
+            obligation_text = read_instruction_file(repo_root, obligation.path)
+            if obligation_text is None:
                 authorized_removal = authorized_removal_for(
                     protected_decisions,
                     obligation.path,
@@ -6247,7 +8891,7 @@ def validate_contracts(
                     missing_file_paths.add(obligation.path)
                 continue
 
-            scannable_text = strip_fenced_code_blocks(text)
+            scannable_text = strip_fenced_code_blocks(obligation_text)
             stale_sections: list[StaleProtectedGuideSection] = []
             for heading in obligation.stale_headings:
                 if heading_is_present(scannable_text, heading):
@@ -6333,6 +8977,9 @@ def validate_contracts(
         active_claude_imports=tuple(active_imports),
         tracked_claude_local_memory=tracked_local_memory,
         tracked_claude_local_memory_inventory_applicable=tracked_inventory_applicable,
+        required_phrase_mode=phrase_mode,
+        rendered_phrase_diagnostics=tuple(phrase_diagnostics),
+        raw_html_findings=tuple(authoring_findings),
     )
 
 
@@ -6372,11 +9019,25 @@ def print_report(report: InstructionContractReport) -> None:
                 f"{missing_anchor.anchor_type}: {missing_anchor.anchor}"
             )
         if any(anchor.anchor_type == "phrase" for anchor in report.missing_anchors):
-            print(
-                "  A required phrase counts only in a plain paragraph or heading line that "
-                "starts at the left margin, is outside lists, block quotes, tables, and code, "
-                "and holds no <, [, ], or | character."
-            )
+            if report.required_phrase_mode == "rendered":
+                print(f"  {RENDERED_REQUIRED_PHRASE_EXPLANATION}")
+            else:
+                print(
+                    "  A required phrase counts only in a plain paragraph or heading line that "
+                    "starts at the left margin, is outside lists, block quotes, tables, and code, "
+                    "and holds no <, [, ], or | character."
+                )
+
+    if report.rendered_phrase_diagnostics:
+        print("\nRendered phrase validation errors:")
+        for diagnostic in report.rendered_phrase_diagnostics:
+            location = f"{diagnostic.path}: " if diagnostic.path is not None else ""
+            print(f"  - {location}{diagnostic.message}")
+
+    if report.raw_html_findings:
+        print("\nRaw HTML authoring errors:")
+        for finding in report.raw_html_findings:
+            print(f"  - {finding.render()}")
 
     if report.stale_protected_guide_sections:
         print("\nStale protected-guide sections requiring owner review:")

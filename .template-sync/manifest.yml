@@ -814,6 +814,9 @@ template_manifest:
     - pattern: 'tests/test_validate_downstream_adoption.py'
       requires_all:
         - template-sync-support
+    - pattern: 'tests/*instruction_rendered_reference*.py'
+      requires_all:
+        - template-sync-support
     - pattern: 'tests/test_validate_instruction_contracts.py'
       requires_all:
         - template-sync-support
