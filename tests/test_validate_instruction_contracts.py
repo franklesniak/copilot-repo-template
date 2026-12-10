@@ -1705,6 +1705,13 @@ def test_conservative_list_comment_preserves_real_block_state(
         ),
         ("- - Item <!-- open\n\n      Text\nClose -->\n\n  ## Required\n", False),
         ("- Item <!-- open\n  Ordinary\nClose -->\n\n  ## Required\n", False),
+        ("- Item\n  more <!-- open\n# Other\nClose -->\n\n  ## Required\n", True),
+        ("- Outer\n  - Child <!-- open\n# Other\nClose -->\n\n  ## Required\n", True),
+        ("1. Item\n   more <!-- open\n- New -->\n\n  ## Required\n", False),
+        ("10. Item\n    more <!-- open\n - New -->\n\n   ## Required\n", False),
+        ("- Item\n  more <!-- open\n> Outside\nClose -->\n\n  ## Required\n", True),
+        ("- Item\n  more <!-- open\nStill inside -->\n\n  ## Required\n", False),
+        ("- Item\n  more <!-- open\n  # Other\n  Close -->\n\n  ## Required\n", False),
         ("- Item <!-- open\n\n  -\nClose -->\n\n  ## Required\n", True),
         ("- Item <!-- open\n   +\nClose -->\n\n  ## Required\n", False),
         ("- Item <!-- open\n   *\nClose -->\n\n  ## Required\n", False),
@@ -1745,6 +1752,27 @@ def test_list_comment_does_not_freeze_physical_list_margin(
         "CLAUDE.md: missing required heading: ## Required" in result.stdout
     ) is not heading_available
     assert "CLAUDE.md: missing required phrase: Required" in result.stdout
+
+
+@pytest.mark.parametrize("closed", [False, True])
+@pytest.mark.parametrize("intro", ["- Item\n", "- Item\n  Plain continuation\n"])
+def test_inherited_list_comment_tracks_dedented_fence(
+    anchor_validator: Any, tmp_path: Path, intro: str, closed: bool
+) -> None:
+    """A dedented fence opens at root and controls both anchors until its own close."""
+    closing_fence = "~~~\n" if closed else ""
+    document = f"{intro}  more <!-- open\n   ~~~\n~~~\n> -->\n{closing_fence}\n## Required\n\ngarden notes\n"
+    heading_source, phrase_source = anchor_validator.required_anchor_inputs(document)
+    assert anchor_validator.heading_is_present(heading_source, "## Required") is closed
+    assert ("garden notes" in phrase_source) is closed
+    _write_common_contract_repo(
+        tmp_path, _contracts(required_headings=["## Required"], required_phrases=["garden notes"])
+    )
+    _write_text(tmp_path, "CLAUDE.md", document)
+    result = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert result.returncode == int(not closed), result.stdout + result.stderr
+    assert ("CLAUDE.md: missing required heading: ## Required" in result.stdout) is not closed
+    assert ("CLAUDE.md: missing required phrase: garden notes" in result.stdout) is not closed
 
 
 @pytest.mark.parametrize(
