@@ -2443,14 +2443,14 @@ def claude_comment_end(line: str, start: int, *, after_opener: bool = False) -> 
 
 
 def claude_html_import_line(
-    line: str, offset: int, in_comment: bool
-) -> tuple[ClaudeImportLine, bool]:
+    line: str, offset: int, open_comment: str | None
+) -> tuple[ClaudeImportLine, str | None]:
     """Keep raw HTML block text and blank comments without shifting source offsets."""
     parts = [" " * offset]
     code_end = len(line)
     cursor = offset
     while cursor < len(line):
-        if in_comment:
+        if open_comment is not None:
             opening = cursor
             end = claude_comment_end(line, cursor)
         else:
@@ -2459,14 +2459,22 @@ def claude_html_import_line(
                 parts.append(line[cursor:])
                 break
             parts.append(line[cursor:opening])
+            # Only a row-initial comment in this container can own a literal tail.
+            indent = opening - offset
+            open_comment = (
+                "block" if indent <= 3 and line.startswith(" " * indent, offset) else "inline"
+            )
             end = claude_comment_end(line, opening + 4, after_opener=True)
-        in_comment = end is None
         if end is not None:
-            # The text after a closed block comment retains its literal legacy reading.
-            code_end = min(code_end, opening)
+            if open_comment == "block":
+                code_end = min(code_end, opening)
+            open_comment = None
         cursor = len(line) if end is None else end
         parts.append(" " * (cursor - opening))
-    return ClaudeImportLine(source=line, visible="".join(parts), html_code_end=code_end), in_comment
+    return (
+        ClaudeImportLine(source=line, visible="".join(parts), html_code_end=code_end),
+        open_comment,
+    )
 
 
 def claude_fence_closes(content: str, fence: MarkdownFence) -> bool:
@@ -2586,7 +2594,7 @@ def claude_import_lines(text: str) -> list[ClaudeImportLine]:
     tabbed_setext_owner: tuple[ClaudeContainerStep, ...] | None = None
     html_owner: tuple[ClaudeContainerStep, ...] = ()
     html_end: re.Pattern[str] | None = None
-    html_comment_open = False
+    html_comment_open: str | None = None
     html_element = ""
     html_continued_item = False
     raw_fence: MarkdownFence | None = None
@@ -2770,7 +2778,7 @@ def claude_import_lines(text: str) -> list[ClaudeImportLine]:
                 html_element = tag[1].lower() if tag else ""
                 html_continued_item = retained_offset is not None
             paragraph_owner = None
-            html_line, html_comment_open = claude_html_import_line(line, content_offset, False)
+            html_line, html_comment_open = claude_html_import_line(line, content_offset, None)
             lines.append(html_line)
             continue
         following = row_number + 1
@@ -3090,11 +3098,10 @@ def mask_matched_claude_code_spans(
         for run in reversed(list(re.finditer(r"`+", line.visible))):
             width = run.end() - run.start()
             key = (line.paragraph_id, width)
-            can_open = line.html_code_end is None or run.start() < line.html_code_end
-            if can_open and key in next_runs:
+            if key in next_runs:
                 span_ends[(row, run.start())] = next_runs[key]
             escaped_key = (line.paragraph_id, width - 1)
-            if can_open and width > 1 and escaped_key in next_runs:
+            if width > 1 and escaped_key in next_runs:
                 span_ends[(row, run.start() + 1)] = next_runs[escaped_key]
             next_runs[key] = (row, run.end())
     offsets: list[int] = []
@@ -3111,6 +3118,7 @@ def mask_matched_claude_code_spans(
     masked = list(flat)
     position = 0
     comment_end: int | None = None
+    covered_comment_row = -1
     while position < len(flat):
         if comment_end is not None and position >= comment_end:
             comment_end = None
@@ -3144,13 +3152,29 @@ def mask_matched_claude_code_spans(
         if span_end is None or (comment_end is not None and span_end > comment_end):
             position = run_end
             continue
+        first_row = bisect_right(offsets, position) - 1
+        last_row = bisect_right(offsets, span_end - 1) - 1
+        cutoff = lines[first_row].html_code_end
+        if (
+            cutoff is not None
+            and position >= offsets[first_row] + cutoff
+            and first_row != covered_comment_row
+        ):
+            position = run_end
+            continue
+        last_cutoff = lines[last_row].html_code_end
+        if last_cutoff is not None and position < offsets[last_row] + last_cutoff < span_end:
+            # This span consumed the apparent comment opener as code. Its row
+            # can still contain an independent code span after the closing run.
+            covered_comment_row = last_row
         if opaque_spans is not None and comment_end is None:
             opaque_spans.append((position, span_end))
-        if raw_list_code_spans is not None and comment_end is None:
-            first_row = bisect_right(offsets, position) - 1
-            last_row = bisect_right(offsets, span_end - 1) - 1
-            if lines[first_row].paragraph_id == lines[last_row].paragraph_id:
-                raw_list_code_spans.append((position, span_end))
+        if (
+            raw_list_code_spans is not None
+            and comment_end is None
+            and lines[first_row].paragraph_id == lines[last_row].paragraph_id
+        ):
+            raw_list_code_spans.append((position, span_end))
         for index in range(position, span_end):
             if masked[index] != "\n":
                 masked[index] = " "
@@ -3192,19 +3216,12 @@ class ClaudeEmphasisScope:
         *,
         loader_boundaries: bool,
         target_start: int | None,
+        ordinary_target: bool,
     ) -> None:
         """Blank only delimiters consumed by matching opener and closer runs."""
         marker = source[start]
         before = source[start - 1] if start > self.start else " "
         after = source[end] if end < self.end else " "
-        # A source-boundary target keeps an interior delimiter when the same
-        # visible token continues, including punctuation and another at sign.
-        continues_filename = (
-            target_start is not None
-            and (target_start == 1 or source[target_start - 2].isspace())
-            and end < self.end
-            and CLAUDE_LEGACY_IMPORT_RUN.fullmatch(visible[end]) is not None
-        )
         before_punctuation = category(before)[0] in "PS"
         after_punctuation = category(after)[0] in "PS"
         before_space = CLAUDE_IMPORT_SPACE.fullmatch(before) is not None
@@ -3245,7 +3262,7 @@ class ClaudeEmphasisScope:
                 for offset in range(width):
                     if not opening.in_target:
                         visible[opening.end - 1 - offset] = " "
-                    if not continues_filename and (not opening.in_target or target_start is None):
+                    if not ordinary_target and (not opening.in_target or target_start is None):
                         visible[start + offset] = " "
                 opening.end -= width
                 start += width
@@ -3271,6 +3288,7 @@ def mask_claude_emphasis(
     scopes = [ClaudeEmphasisScope(0, len(source), len(source))]
     target_start = None
     inline_boundary = 0
+    code_boundary = -1
     position = 0
     while scopes:
         scope = scopes[-1]
@@ -3280,6 +3298,8 @@ def mask_claude_emphasis(
             inline_boundary = position
             continue
         if position in opaque:
+            if source[position] == "`":
+                code_boundary = opaque[position]
             position = opaque[position]
             target_start = None
             inline_boundary = position
@@ -3323,6 +3343,14 @@ def mask_claude_emphasis(
             pairs,
             loader_boundaries=loader_boundaries,
             target_start=target_start,
+            # The inherited reader recognized whitespace and masked code spans.
+            # Other inline boundaries can newly expose a target through emphasis.
+            ordinary_target=target_start is not None
+            and (
+                target_start == 1
+                or source[target_start - 2].isspace()
+                or target_start - 1 == code_boundary
+            ),
         )
         if visible[position] == " ":
             target_start = None

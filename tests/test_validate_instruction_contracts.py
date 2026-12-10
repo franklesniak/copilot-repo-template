@@ -11007,7 +11007,7 @@ def test_claude_raw_item_closing_code_delimiter(anchor_validator: Any, suffix: s
                 "<div>\nRun `read @masked.md here`; see @src/_compat.py and prose_. "
                 "<!-- done --> `read @tail.md next`\n</div>\n"
             ),
-            ((2, "src/_compat.py"), (2, "tail.md")),
+            ((2, "src/_compat.py"),),
             (),
         ),
         ("See @src/_compat.py and avoid type_.", ((1, "src/_compat.py"),), ((1, "src/"),)),
@@ -11020,9 +11020,21 @@ def test_claude_raw_item_closing_code_delimiter(anchor_validator: Any, suffix: s
             ((1, "src/_compat.py"), (1, "doc/x_.")),
             ((1, "src/"), (1, "doc/x")),
         ),
-        ("Read *see @file.md* now", ((1, "file.md"),), ((1, "file.md"),)),
+        ("Read *see @file.md* now", ((1, "file.md*"),), ((1, "file.md"),)),
         ("Read **@file.md**.", ((1, "file.md"),), ((1, "file.md"),)),
         ("See _@docs/foo_.", ((1, "docs/foo"),), ((1, "docs/foo"),)),
+        ("_see @docs/foo_ now\n", ((1, "docs/foo_"),), ((1, "docs/foo"),)),
+        ("*see @docs/foo*", ((1, "docs/foo*"),), ((1, "docs/foo"),)),
+        ("__see @docs/foo__\n\nnext", ((1, "docs/foo__"),), ((1, "docs/foo"),)),
+        ("**see @docs/foo**\t", ((1, "docs/foo**"),), ((1, "docs/foo"),)),
+        ("> _see @docs/foo_", ((1, "docs/foo_"),), ((1, "docs/foo"),)),
+        ("- _see @docs/foo_", ((1, "docs/foo_"),), ((1, "docs/foo_"), (1, "docs/foo"))),
+        ("\ufeff_see @docs/foo_", ((1, "docs/foo_"),), ((1, "docs/foo"),)),
+        ("\ufeff_@manual/field.md_", ((1, "manual/field.md"),), ((1, "manual/field.md"),)),
+        ("_see\n@docs/foo_ now", ((2, "docs/foo_"),), ((2, "docs/foo"),)),
+        ("_see\n\ufeff@docs/foo_ now", ((2, "docs/foo"),), ((2, "docs/foo"),)),
+        ("_see \u0085@docs/foo_ now", ((1, "docs/foo_"),), ()),
+        (r"_see \@docs/foo_", (), ()),
         (
             "See _read @docs/foo_@other.md now",
             ((1, "docs/foo_@other.md"),),
@@ -11042,6 +11054,78 @@ def test_claude_legacy_code_and_filename_boundaries(
         tuple((i.line, i.target) for i in core.legacy_claude_imports("CLAUDE.md", text)) == legacy
     )
     assert core.claude_port_imports(text) == port
+    assert (
+        tuple((i.line, i.target) for i in core.active_claude_imports("CLAUDE.md", text)) == legacy
+    )
+
+
+@pytest.mark.parametrize(
+    ("boundary", "legacy_target"),
+    [
+        (" `code`", "docs/foo_"),
+        (" ``code``", "docs/foo_"),
+        (" <b>", "docs/foo"),
+        (" <!-- x -->", "docs/foo"),
+        (" [z](x.md)", "docs/foo"),
+        (" **word**", "docs/foo"),
+        (r" \*", "docs/foo"),
+        (r" \(", "docs/foo"),
+        ("\ufeff", "docs/foo"),
+    ],
+)
+def test_claude_target_spelling_after_inline_boundary(
+    anchor_validator: Any, boundary: str, legacy_target: str
+) -> None:
+    """Keep the legacy spelling after masked code and expose targets after other inline tokens."""
+    text = f"_see{boundary}@docs/foo_ now @visible.md"
+    expected = ((1, legacy_target), (1, "visible.md"))
+    core = anchor_validator
+    assert (
+        tuple((i.line, i.target) for i in core.legacy_claude_imports("CLAUDE.md", text)) == expected
+    )
+    assert core.claude_port_imports(text) == ((1, "docs/foo"), (1, "visible.md"))
+    assert (
+        tuple((i.line, i.target) for i in core.active_claude_imports("CLAUDE.md", text)) == expected
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "legacy"),
+    [
+        ("Run <!-- note --> `npm i @types/node` first.", ()),
+        ("<div>\nRun <!-- note --> `npm i @types/node` first.\n</div>", ()),
+        ("<details>\nWrap with `<!-- begin -->`, then run `npm i @types/node`.\n</details>", ()),
+        ("<div>\nRun `open\n<!-- note -->`, then `npm i @hidden.md`\n</div>", ()),
+        ("<div>\nRun ``open\n<!-- note -->``, then ``npm i @hidden.md``\n</div>", ()),
+        ("<div>\n    <!-- indented --> `read @hidden.md now`\n</div>", ()),
+        ("<div>\n   <!-- block --> `read @tail.md now`\n</div>", ((2, "tail.md"),)),
+        (
+            "<div>\nRun <!-- open\n --> `read @hidden.md now` @after.md\n</div>",
+            ((3, "after.md"),),
+        ),
+        (
+            "<div>\n  <!-- open\n --> `read @tail.md now` @after.md\n</div>",
+            ((3, "tail.md"), (3, "after.md")),
+        ),
+        (
+            "> - <div>\n>   Inline <!-- open\n>   --> `read @hidden.md now` @after.md\n>   </div>",
+            ((3, "after.md"),),
+        ),
+        (
+            "> - <div>\n>    <!-- open\n>   --> `read @tail.md now` @after.md\n>   </div>",
+            ((3, "tail.md"), (3, "after.md")),
+        ),
+    ],
+)
+def test_claude_raw_html_comment_tail_ownership(
+    anchor_validator: Any, text: str, legacy: tuple[tuple[int, str], ...]
+) -> None:
+    """A block comment owns its literal tail in the container where its opener appeared."""
+    core = anchor_validator
+    assert (
+        tuple((i.line, i.target) for i in core.legacy_claude_imports("CLAUDE.md", text)) == legacy
+    )
+    assert core.claude_port_imports(text) == ()
     assert (
         tuple((i.line, i.target) for i in core.active_claude_imports("CLAUDE.md", text)) == legacy
     )
