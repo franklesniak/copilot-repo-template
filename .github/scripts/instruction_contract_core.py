@@ -66,6 +66,7 @@ CLAUDE_IMPORT_PATTERN = re.compile(
 )
 CLAUDE_IMPORT_SPACE = re.compile(rf"[{CLAUDE_ECMASCRIPT_SPACE}]")
 CLAUDE_IMPORT_RUN = re.compile(rf"[^{CLAUDE_ECMASCRIPT_SPACE}<>]+")
+CLAUDE_LEGACY_IMPORT_RUN = re.compile(r"[^\s\ufeff<>]+")
 CLAUDE_RAW_LIST_IMPORT = re.compile(
     rf"(?:^|[{CLAUDE_ECMASCRIPT_SPACE}])@(?P<target>(?:[^{CLAUDE_ECMASCRIPT_SPACE}\\]|\\ )+)"
 )
@@ -2469,22 +2470,50 @@ def claude_fence_closes(content: str, fence: MarkdownFence) -> bool:
 
 CLAUDE_HTML_TAG_START = re.compile(r"^</?[a-z][a-z0-9-]*(?=[ >]|/>|$)", re.ASCII)
 CLAUDE_META_BLOCK_START = re.compile(r"^ {0,3}</?meta(?=[ >]|/>|$)", re.IGNORECASE | re.ASCII)
+CLAUDE_HTML_GENERIC_START = re.compile(
+    r"^ {0,3}(?:<(?!script|pre|style|textarea)[a-z][\w-]*(?=[ />]|$)"
+    r"|</(?!script|pre|style|textarea)[a-z][\w-]*(?=[ \t>]|$))",
+    re.IGNORECASE | re.ASCII,
+)
+CLAUDE_RAW_TAG_START = re.compile(
+    rf"^ {{0,3}}<(pre|script|style|textarea)(?=[{CLAUDE_ECMASCRIPT_SPACE}>]|$)",
+    re.IGNORECASE | re.ASCII,
+)
+CLAUDE_RAW_TAG_ENDS = {
+    name: re.compile(f"</{name}>", re.IGNORECASE | re.ASCII)
+    for name in ("pre", "script", "style", "textarea")
+}
+CLAUDE_HTML_ELEMENT_NAME = re.compile(r"^ {0,3}</?([a-z][\w-]*)", re.ASCII | re.IGNORECASE)
+CLAUDE_HTML_ELEMENT_CLOSE = re.compile(r"^ {0,3}</([a-z][\w-]*)[ \t]*>", re.ASCII | re.IGNORECASE)
 
 
-def claude_html_block_end(content: str, *, paragraph_can_continue: bool) -> re.Pattern[str] | None:
+def claude_html_block_end(
+    content: str, *, paragraph_can_continue: bool, complete_tag: bool = False
+) -> re.Pattern[str] | None:
     """Apply the loader's case-sensitive HTML interruption before fresh block rules."""
+    raw = CLAUDE_RAW_TAG_START.match(content)
+    if raw is not None:
+        if not paragraph_can_continue or content.startswith("<" + raw[1].lower()):
+            return CLAUDE_RAW_TAG_ENDS[raw[1].lower()]
+        return None
     starts_meta = CLAUDE_META_BLOCK_START.match(content) is not None
     if paragraph_can_continue:
         starts_block_tag = CLAUDE_HTML_TAG_START.match(content) is not None and (
             starts_meta or POLICY_HTML_BLOCK_START.match(content) is not None
         )
-        if not starts_block_tag and not content.startswith(
-            ("<script", "<pre", "<style", "<textarea")
-        ):
+        if not starts_block_tag:
             return None
-    if starts_meta:
+    if starts_meta or (
+        CLAUDE_HTML_GENERIC_START.match(content)
+        and (
+            POLICY_HTML_BLOCK_START.match(content)
+            or (complete_tag and POLICY_HTML_COMPLETE_TAG.fullmatch(content))
+        )
+    ):
         return POLICY_HTML_BLANK_END
-    return policy_html_block_end(content, paragraph_can_continue=False)
+    if content.lstrip(" ").startswith(("<!", "<?")):
+        return policy_html_block_end(content, paragraph_can_continue=True)
+    return None
 
 
 def claude_lazy_quote_offset(line: str, owner: tuple[ClaudeContainerStep, ...]) -> int | None:
@@ -2496,6 +2525,25 @@ def claude_lazy_quote_offset(line: str, owner: tuple[ClaudeContainerStep, ...]) 
     if content.startswith("<!--") or not claude_paragraph_text(content, paragraph_active=True):
         return None
     return offset
+
+
+def claude_html_fence_is_literal(
+    following_line: str,
+    owner: tuple[ClaudeContainerStep, ...],
+    element: str,
+    *,
+    continued_item: bool,
+) -> bool:
+    """Recognize an apparent marker immediately followed by the element or item HTML boundary."""
+    line = line_body(following_line)
+    offset = claude_block_container_offset(line, owner)
+    if offset is None:
+        return False
+    content = line[offset:]
+    if continued_item and not content.strip(" \t"):
+        return True
+    closing = CLAUDE_HTML_ELEMENT_CLOSE.match(content)
+    return closing is not None and closing[1].lower() == element
 
 
 def claude_definition_takes_fence(content: str, next_content: str) -> bool:
@@ -2524,6 +2572,9 @@ def claude_import_lines(text: str) -> list[ClaudeImportLine]:
     html_owner: tuple[ClaudeContainerStep, ...] = ()
     html_end: re.Pattern[str] | None = None
     html_comment_open = False
+    html_element = ""
+    html_continued_item = False
+    raw_fence: MarkdownFence | None = None
     active_fence: MarkdownFence | None = None
     fence_owner: tuple[ClaudeContainerStep, ...] = ()
     physical_lines = markdown_lines(text, keepends=True)
@@ -2560,16 +2611,48 @@ def claude_import_lines(text: str) -> list[ClaudeImportLine]:
         if html_end is not None:
             offset = claude_block_container_offset(line, html_owner)
             if offset is not None:
-                if html_end.search(line[offset:]):
-                    html_end = None
                 if html_owner and html_owner[-1][0] == "quote":
                     quote_owner = html_owner
+                content = line[offset:]
+                if closing := html_end.search(content):
+                    if raw_fence is not None:
+                        offset += closing.end()
+                    html_end = None
+                    raw_fence = None
+                elif html_end in CLAUDE_RAW_TAG_ENDS.values() and not html_comment_open:
+                    # An inherited fence hides its rows only within this raw element.
+                    if raw_fence is not None:
+                        if claude_fence_closes(content, raw_fence):
+                            raw_fence = None
+                        lines.append(ClaudeImportLine(source="", visible=""))
+                        continue
+                    raw_fence = parse_markdown_fence_open(content, MARKDOWN_FENCE_CONTEXT)
+                    if raw_fence is not None:
+                        lines.append(ClaudeImportLine(source="", visible=""))
+                        continue
+                elif html_end is POLICY_HTML_BLANK_END and not html_comment_open:
+                    marker = parse_markdown_fence_open(content, MARKDOWN_FENCE_CONTEXT)
+                    if marker is not None:
+                        following = row_number + 1
+                        if following >= len(physical_lines) or not claude_html_fence_is_literal(
+                            physical_lines[following],
+                            html_owner,
+                            html_element,
+                            continued_item=html_continued_item,
+                        ):
+                            html_end = None
+                            active_fence = marker
+                            fence_owner = html_owner
+                            quote_owner = None
+                            lines.append(ClaudeImportLine(source="", visible=""))
+                            continue
                 html_line, html_comment_open = claude_html_import_line(
                     line, offset, html_comment_open
                 )
                 lines.append(html_line)
                 continue
             html_end = None
+            raw_fence = None
         if active_fence is not None:
             fence_offset = claude_block_container_offset(line, fence_owner)
             if fence_offset is not None:
@@ -2650,13 +2733,25 @@ def claude_import_lines(text: str) -> list[ClaudeImportLine]:
                 continue
             lines.append(claude_literal_import_line(line, content_offset + closing_end))
             continue
-        block_end = claude_html_block_end(
-            content, paragraph_can_continue=continuing_paragraph and not direct_list_text
-        )
+        block_end = None
+        if quote_owner is None or quote_owner == owner:
+            # Continued item text is tab-expanded by the loader. A marker's
+            # first line and ordinary root text retain their original tabs.
+            block_content = (
+                content.replace("\t", "    ") if retained_offset is not None else content
+            )
+            block_end = claude_html_block_end(
+                block_content,
+                paragraph_can_continue=continuing_paragraph and not direct_list_text,
+                complete_tag=retained_offset is not None,
+            )
         if block_end is not None:
             if block_end.search(content) is None:
                 html_owner = owner
                 html_end = block_end
+                tag = CLAUDE_HTML_ELEMENT_NAME.match(content)
+                html_element = tag[1].lower() if tag else ""
+                html_continued_item = retained_offset is not None
             paragraph_owner = None
             html_line, html_comment_open = claude_html_import_line(line, content_offset, False)
             lines.append(html_line)
@@ -2703,6 +2798,17 @@ def claude_import_lines(text: str) -> list[ClaudeImportLine]:
         # A tabbed equals underline only affects the next indented comment.
         if continuing_paragraph and "\t" in content and re.fullmatch(r" {0,3}=+[ \t]+", content):
             tabbed_setext_owner = owner
+        if (
+            not owner
+            and continuation is not None
+            and paragraph_owner
+            and paragraph_owner[-1][0] == "list"
+            and claude_paragraph_text(content, paragraph_active=True)
+        ):
+            # The unindented prose still belongs to the preceding item.
+            # A later numbered marker therefore starts an item at the list boundary.
+            owner = paragraph_owner
+            continuing_paragraph = True
         paragraph_owner = (
             owner
             if fence_is_paragraph_text
@@ -3024,6 +3130,7 @@ class ClaudeEmphasisScope:
         pairs: dict[int, int] | None,
         *,
         loader_boundaries: bool,
+        target_start: int | None,
     ) -> None:
         """Blank only delimiters consumed by matching opener and closer runs."""
         marker = source[start]
@@ -3064,9 +3171,12 @@ class ClaudeEmphasisScope:
                 width = min(2, opening.end - opening.start, end - start)
                 if pairs is not None:
                     pairs[opening.end - width] = start + width
-                for offset in range(width):
-                    visible[opening.end - 1 - offset] = " "
-                    visible[start + offset] = " "
+                # Preserve delimiter pairs wholly inside a single legacy target.
+                # An enclosing emphasis pair still supplies its outer boundaries.
+                if target_start is None or opening.end - width < target_start:
+                    for offset in range(width):
+                        visible[opening.end - 1 - offset] = " "
+                        visible[start + offset] = " "
                 opening.end -= width
                 start += width
                 if opening.start == opening.end:
@@ -3089,31 +3199,64 @@ def mask_claude_emphasis(
 ) -> None:
     """Preserve inline scope and exact offsets while blanking paired delimiters."""
     scopes = [ClaudeEmphasisScope(0, len(source), len(source))]
+    target_start = None
+    inline_boundary = 0
     position = 0
     while scopes:
         scope = scopes[-1]
         if position >= scope.end:
             position = scopes.pop().resume
+            target_start = None
+            inline_boundary = position
             continue
         if position in opaque:
             position = opaque[position]
+            target_start = None
+            inline_boundary = position
             continue
         if position in links:
             start, end, resume = links[position]
             scopes.append(ClaudeEmphasisScope(start, end, resume))
             position = start
+            target_start = None
+            inline_boundary = position
             continue
         char = source[position]
         if char == "\\" and position + 1 < scope.end and source[position + 1] in ASCII_PUNCTUATION:
             position += 2
+            inline_boundary = position
             continue
         if char not in "*_":
+            if not loader_boundaries:
+                if char.isspace() or char in "<>\ufeff":
+                    target_start = None
+                elif (
+                    char == "@"
+                    and target_start is None
+                    and (
+                        position == inline_boundary
+                        or visible[position - 1].isspace()
+                        or source[position - 1] in "*_\ufeff"
+                    )
+                ):
+                    target_start = position + 1
             position += 1
             continue
         end = position + 1
         while end < scope.end and source[end] == char:
             end += 1
-        scope.match_run(source, position, end, visible, pairs, loader_boundaries=loader_boundaries)
+        scope.match_run(
+            source,
+            position,
+            end,
+            visible,
+            pairs,
+            loader_boundaries=loader_boundaries,
+            target_start=target_start,
+        )
+        if visible[position] == " ":
+            target_start = None
+            inline_boundary = end
         position = end
 
 
@@ -3184,16 +3327,26 @@ def claude_legacy_import_targets(visible: str, source: str) -> Iterator[tuple[in
         for escape in CLAUDE_ESCAPED_PUNCTUATION.finditer(visible)
         if visible.startswith("@", escape.end())
     }
-    for run in CLAUDE_IMPORT_RUN.finditer(visible):
+    command_end = 0
+    for run in CLAUDE_LEGACY_IMPORT_RUN.finditer(visible):
         start, end = run.span()
         if visible.startswith(">", end):
             continue
         at = visible.find("@", start, end - 1)
         while at != -1:
             if at in escaped_boundaries or (
-                at == start and (at == 0 or CLAUDE_IMPORT_SPACE.match(visible, at - 1) is not None)
+                at == start
+                and (at == 0 or visible[at - 1].isspace() or visible[at - 1] == "\ufeff")
             ):
                 if CLAUDE_EXACT_COMMAND.match(source, at + 1) is None:
+                    # A Python-only separator is part of a loader command lookalike.
+                    # For ordinary legacy paths it retains its inherited boundary.
+                    if source[at + 1 : end] in {"claude", "codex"}:
+                        if at < command_end:
+                            break
+                        full = CLAUDE_IMPORT_RUN.match(visible, at + 1)
+                        if full is not None:
+                            command_end = end = full.end()
                     yield at, source[at + 1 : end]
                 break
             at = visible.find("@", at + 1, end - 1)
@@ -3212,9 +3365,14 @@ def claude_legacy_list_targets(
             continue
         if CLAUDE_EXACT_COMMAND.match(row.visible, target_start) is not None:
             continue
-        target = match.group("target").partition("#")[0].replace("\\ ", " ")
-        # A closing delimiter retained in the raw target is not a file suffix.
-        if target and not target.endswith("`"):
+        raw = match.group("target").partition("#")[0]
+        target = raw.replace("\\ ", " ")
+        # A closing code delimiter is not part of a legacy filename, even with punctuation after it.
+        if (
+            target
+            and not target.endswith("`")
+            and start + target_start + len(raw) < code_spans[index][1]
+        ):
             yield at, target
 
 
@@ -3430,19 +3588,10 @@ def claude_loader_html_end(text: str, budget: ClaudeMarkdownBudget) -> re.Patter
         return None
     if stripped.startswith("<!--"):
         return CLAUDE_LOADER_COMMENT_CLOSE
-    known = claude_html_block_end(text, paragraph_can_continue=True)
+    known = claude_html_block_end(text, paragraph_can_continue=False)
     if known is not None:
         return known
-    # Fresh blocks also admit declarations and case-insensitive block tag names.
-    if (
-        CLAUDE_META_BLOCK_START.match(text)
-        or POLICY_HTML_BLOCK_START.match(text)
-        or POLICY_HTML_LITERAL_START.match(text)
-        or stripped.startswith(("<?", "<![CDATA["))
-        or re.match(r"<![a-z]", stripped, re.IGNORECASE | re.ASCII)
-    ):
-        return claude_html_block_end(text, paragraph_can_continue=False)
-    if re.match(r"</?[a-z]", stripped, re.IGNORECASE | re.ASCII):
+    if CLAUDE_HTML_GENERIC_START.match(text):
         units = claude_markdown_units(text)
         budget.charge(units * max(1, units.bit_length()))
         terminal = markdown_html_token_ends(text).get(offset)
