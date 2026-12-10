@@ -7,7 +7,7 @@ import json
 import re
 import sys
 from bisect import bisect_left
-from collections.abc import Hashable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Hashable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from heapq import merge
 from operator import itemgetter
@@ -842,7 +842,13 @@ def is_thematic_suffix_at(line: str, offset: int, thematic: tuple[int, int]) -> 
     return thematic[0] <= offset <= thematic[1] and not line.startswith("    ", offset)
 
 
-def parse_markdown_fence_open(line: str, fence_context: str) -> MarkdownFence | None:
+def parse_markdown_fence_open(
+    line: str,
+    fence_context: str,
+    *,
+    row: int = 0,
+    allow_ordered: Callable[[int], bool] | None = None,
+) -> MarkdownFence | None:
     """Return active fence state when ``line`` opens a fenced-code block.
 
     Both contexts recognize blockquote- and list-contained fences; the embedded
@@ -874,6 +880,12 @@ def parse_markdown_fence_open(line: str, fence_context: str) -> MarkdownFence | 
             allow_arbitrary_indent=allow_arbitrary_indent,
         )
         if opened is not None:
+            if (
+                allow_ordered is not None
+                and list_match.group("marker")[0].isdigit()
+                and not allow_ordered(row)
+            ):
+                return None
             character, length, info = opened
             return MarkdownFence(
                 character=character,
@@ -1196,6 +1208,21 @@ def footnote_fence_rows(
     return rows
 
 
+def markdown_ordered_fence_guard(lines: Sequence[str]) -> Callable[[int], bool]:
+    """Qualify ordered fence openings from physical rows, with one lazy document scan."""
+    openers: set[int] | None = None
+
+    def allows(row: int) -> bool:
+        nonlocal openers
+        if openers is None:
+            openers = set()
+            # Ordinary callers already examine raw leading content.
+            footnote_fence_rows(lines, markdown_document=False, ordinary_openers=openers)
+        return row in openers
+
+    return allows
+
+
 def markdown_line_states(
     lines: Iterable[str],
     *,
@@ -1212,6 +1239,7 @@ def markdown_line_states(
     active_fence: MarkdownFence | None = None
     physical = tuple(lines)
     is_markdown = fence_context == MARKDOWN_FENCE_CONTEXT
+    allow_ordered = markdown_ordered_fence_guard(physical) if is_markdown else None
     footnotes = (
         footnote_fence_rows(physical, markdown_document=markdown_document) if is_markdown else {}
     )
@@ -1246,7 +1274,9 @@ def markdown_line_states(
                 continue
             active_fence = None
 
-        active_fence = parse_markdown_fence_open(line, fence_context)
+        active_fence = parse_markdown_fence_open(
+            line, fence_context, row=line_number - 1, allow_ordered=allow_ordered
+        )
         states.append(
             MarkdownLineState(
                 line_number=line_number,

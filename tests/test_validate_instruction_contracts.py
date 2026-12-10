@@ -5157,6 +5157,55 @@ def test_implicit_footnote_fence_exit_keeps_literal_and_outside_text_distinct(
         assert rows[4].boundary == "atx"
 
 
+@pytest.mark.parametrize("padding", [" ", "\t"])
+@pytest.mark.parametrize("ending", ["\n", "\r\n"])
+def test_ordered_fence_lookalike_preserves_visible_source_and_links(
+    monkeypatch: Any, padding: str, ending: str
+) -> None:
+    """An ordered marker starting at two cannot mask a continuing paragraph."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    support = importlib.import_module("instruction_contract_support")
+    row = f"2.{padding}~~~ see [guide](./guide.md)"
+    text = ending.join(("Opening paragraph.", row, "    Later [index](./index.md)", ""))
+    assert core.markdown_link_targets_from_text(text) == ((2, "./guide.md"), (3, "./index.md"))
+    assert (2, row) in support.lines_outside_markdown_fences(
+        text, fence_context=support.MARKDOWN_FENCE_CONTEXT, markdown_document=True
+    )
+    assert row in core.strip_fenced_code_blocks(text)
+
+
+@pytest.mark.parametrize("opening", ["", "---\n"])
+def test_ordered_fences_preserve_literal_content_in_raw_leading_rows(
+    monkeypatch: Any, opening: str
+) -> None:
+    """Ordinary fences can open after a paragraph or within leading source rows."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    support = importlib.import_module("instruction_contract_support")
+    text = f"{opening}2.\t~~~text\n    [literal](./hidden.md)\n    ~~~\n{opening}"
+    text += "[Guide](./guide.md)\n"
+    visible = support.lines_outside_markdown_fences(
+        text, fence_context=support.MARKDOWN_FENCE_CONTEXT, markdown_document=True
+    )
+    assert not any("[literal]" in line for _, line in visible)
+    assert core.markdown_link_targets_from_text(text) == ((6 if opening else 4, "./guide.md"),)
+
+
+@pytest.mark.parametrize("anchor_view", [False, True])
+def test_quoted_ordered_fence_lookalike_keeps_policy_diagnostics(
+    monkeypatch: Any, anchor_view: bool
+) -> None:
+    """A false quoted opener must not admit the later ambiguous continuation."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    source = "> Garden.\n> 2.\t~~~trace\n>     Apples.\nPears.\n"
+    rows = core.read_policy_source(source, anchor_view=anchor_view)
+    assert [row.line_number for row in rows] == [1, 2, 3, 4]
+    assert [row.mark for row in rows] == [None, "unsupported", "unsupported", "unsupported"]
+    assert all(row.value.startswith("[unsupported quoted policy] ") for row in rows[1:])
+
+
 @pytest.mark.parametrize("label", ["u", "é", "漢", "😀", "\0"])
 @pytest.mark.parametrize("marker", ["  ", "- ", "> "])
 @pytest.mark.parametrize("padding", ["\t", "\t\t"])

@@ -34,6 +34,7 @@ from template_sync_materialization_helpers import (  # noqa: E402
     TemplateSyncMaterializationError,
     UnclosedInlineBlockError,
     UnmatchedInlineBlockEndError,
+    apply_blank_line_hygiene,
     classify_repository_file,
     ensure_regular_repository_file_target,
     format_marker_yaml,
@@ -587,6 +588,17 @@ def test_marker_reader_preserves_raw_document_rows(monkeypatch: Any) -> None:
     monkeypatch.setattr(helpers, "live_inline_marker_for_line", observe)
     helpers.live_inline_marker_lines("".join(lines), relative_path="guide.md")
     assert seen == [(number, line, 6 <= number <= 8) for number, line in enumerate(lines, 1)]
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n"])
+def test_ordered_fence_lookalike_does_not_preserve_extra_blank_lines(ending: str) -> None:
+    """Markdown hygiene keeps extended blanks only inside actual fences."""
+    false_opener = "2.\t~~~trace"
+    lines = ["Opening paragraph.", false_opener, "", "", "", "", "    Following text.", ""]
+    expected = ending.join(["Opening paragraph.", false_opener, "", "", "    Following text.", ""])
+    assert apply_blank_line_hygiene(ending.join(lines)) == expected
+    fenced = ending.join([false_opener, "", "", "", "", "    Literal text.", "    ~~~", ""])
+    assert apply_blank_line_hygiene(fenced) == fenced
 
 
 def test_inline_block_removal_uses_yaml_blank_line_limit() -> None:

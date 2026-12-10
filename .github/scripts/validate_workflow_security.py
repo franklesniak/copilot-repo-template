@@ -29,6 +29,7 @@ from instruction_contract_support import (  # noqa: E402
     expand_markdown_tabs,
     footnote_fence_rows,
     line_is_outside_list_item,
+    markdown_ordered_fence_guard,
     markdown_source_content,
     parse_fence_close_from_content,
     parse_markdown_fence_open,
@@ -423,15 +424,7 @@ def opaque_example_lines(lines: list[str]) -> set[int]:
     footnotes = footnote_fence_rows(lines, markdown_document=True)
     active: tuple[MarkdownFence, list[tuple[str, int]], int] | None = None
     is_opaque = False
-    ordinary_openers: set[int] | None = None
-
-    def allow_ordered_opener(row: int) -> bool:
-        nonlocal ordinary_openers
-        if ordinary_openers is None:
-            ordinary_openers = set()
-            # The existing ordinary reader also sees raw leading content.
-            footnote_fence_rows(lines, markdown_document=False, ordinary_openers=ordinary_openers)
-        return row in ordinary_openers
+    allow_ordered_opener = markdown_ordered_fence_guard(lines)
 
     for number, raw_line in enumerate(lines):
         if (footnote := footnotes.get(number)) is not None:

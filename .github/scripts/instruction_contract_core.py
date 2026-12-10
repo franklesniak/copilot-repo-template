@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 from bisect import bisect_left, bisect_right
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, replace
 from html import unescape
 from html.entities import html5
@@ -34,6 +34,7 @@ from instruction_contract_support import (
     leading_policy_frontmatter_end,
     lines_outside_markdown_fences,
     markdown_lines,
+    markdown_ordered_fence_guard,
     markdown_source_content,
     markdown_thematic_suffix,
     normalize_repository_path,
@@ -1311,6 +1312,7 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
     frontmatter_end = leading_policy_frontmatter_end(lines)
     # The anchor view and the supplemental scan each consume their own BOM.
     physical = markdown_lines(text) if anchor_view and text.startswith("\ufeff") else lines
+    allow_ordered = markdown_ordered_fence_guard(physical)
     footnote_outer: dict[int, tuple[support.FenceContainer, ...]] = {}
     footnote_prose: dict[int, support.FootnoteProse] = {}
     footnotes = set(
@@ -1971,7 +1973,9 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                     quoted_paragraph_depth = 0
                     emit(row, "[unsupported list code] " + line, mark="unsupported")
                     continue
-            active_fence = parse_markdown_fence_open(expanded, MARKDOWN_FENCE_CONTEXT)
+            active_fence = parse_markdown_fence_open(
+                expanded, MARKDOWN_FENCE_CONTEXT, row=row, allow_ordered=allow_ordered
+            )
             if active_fence is not None:
                 fence_outer_margin = 0
                 if (
@@ -3500,6 +3504,7 @@ def markdown_indented_code_lines(
     active_definitions: set[int] | None = None,
     content_columns: dict[int, int] | None = None,
     footnote_block_rows: dict[int, bool] | None = None,
+    allow_ordered: Callable[[int], bool] | None = None,
 ) -> set[int]:
     """Locate literal blocks using container margins and paragraph context.
 
@@ -3518,6 +3523,8 @@ def markdown_indented_code_lines(
     active_fence: MarkdownFence | None = None
     active_html_end: re.Pattern[str] | None = None
     physical = markdown_lines(text)
+    if allow_ordered is None:
+        allow_ordered = markdown_ordered_fence_guard(physical)
     outside_openers: dict[int, tuple[support.FenceContainer, ...]] = {}
     footnote_prose: dict[int, support.FootnoteProse] = {}
     footnotes = footnote_fence_rows(
@@ -3572,7 +3579,9 @@ def markdown_indented_code_lines(
                 paragraph_active = False
                 continue
             active_fence = None
-        opened_fence = parse_markdown_fence_open(line, MARKDOWN_FENCE_CONTEXT)
+        opened_fence = parse_markdown_fence_open(
+            line, MARKDOWN_FENCE_CONTEXT, row=row, allow_ordered=allow_ordered
+        )
         offset = 0
         matched = 0
         space_end = 0
@@ -3745,11 +3754,13 @@ def markdown_link_spans(
         return spans
     content_columns: dict[int, int] = {}
     footnote_blocks: dict[int, bool] = {}
+    allow_ordered = markdown_ordered_fence_guard(markdown_lines(text))
     literal_lines = markdown_indented_code_lines(
         text,
         include_indented=False,
         content_columns=content_columns,
         footnote_block_rows=footnote_blocks,
+        allow_ordered=allow_ordered,
     )
     spans = markdown_live_link_spans(
         text,
@@ -3765,6 +3776,7 @@ def markdown_link_spans(
         definition_ends,
         active_definitions=active_definitions,
         content_columns=content_columns,
+        allow_ordered=allow_ordered,
     )
     if reference_labels is not None:
         reference_labels.update(markdown_definition_labels(spans, active_definitions))
