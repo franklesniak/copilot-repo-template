@@ -1764,6 +1764,62 @@ def test_authoring_inline_spans_follow_block_boundaries(
     )
 
 
+@pytest.mark.parametrize(
+    ("source", "live_tag"),
+    [
+        ("See <!-- a -- <b>bold</b> --> here.\n", False),
+        ("See <!-- <b> ---> here.\n", True),
+        ("See <!-- <b> ----> here.\n", True),
+        ("See <!-- <b> -----> here.\n", False),
+        ("See <!-- <b> --> here.\n", False),
+        ("See <!----> then <b> here.\n", True),
+        ("<!-- <b> --->\n", False),
+    ],
+)
+def test_authoring_inline_comments_keep_pinned_closer_ownership(
+    anchor_validator: Any, source: str, live_tag: bool
+) -> None:
+    findings = anchor_validator.find_raw_html("CLAUDE.md", source)
+    assert [(finding.line, finding.column, finding.kind) for finding in findings] == (
+        [(1, source.index("<b>") + 1, "raw-html")] if live_tag else []
+    )
+
+
+@pytest.mark.parametrize("text", ["plain", "<b>bold</b>", "`<b>`"])
+def test_authoring_inline_comments_reject_embedded_physical_closers(
+    anchor_validator: Any, text: str
+) -> None:
+    source = f"See <!-- hold ---> {text} --> here.\n"
+    findings = anchor_validator.find_raw_html("CLAUDE.md", source)
+    assert [(finding.line, finding.column, finding.kind) for finding in findings] == [
+        (1, 5, "invalid-comment")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("header", "delimiter", "live_tags"),
+    [
+        ("Head `", ":-", True),
+        ("Head `", "-:", True),
+        ("Head `", ":-:", True),
+        ("Head `", "| - |", True),
+        ("| Head ` |", ":-", True),
+        ("Head `", "---x", False),
+        ("Head `", ": - :", False),
+        ("Head `", "    :-", False),
+        ("Head `", "---", True),
+    ],
+)
+def test_authoring_one_column_table_keeps_cell_scope(
+    anchor_validator: Any, header: str, delimiter: str, live_tags: bool
+) -> None:
+    source = f"{header}\n{delimiter}\nx <b>bold</b> `\n"
+    findings = anchor_validator.find_raw_html("CLAUDE.md", source)
+    assert [(finding.line, finding.column, finding.kind) for finding in findings] == (
+        [(3, 3, "raw-html"), (3, 10, "raw-html")] if live_tags else []
+    )
+
+
 @pytest.mark.parametrize("delimiter", ["| - | - |", "-- | :--:", "--- | ---"])
 def test_authoring_table_delimiter_keeps_cell_scopes(
     rendered_source_core: Any, delimiter: str

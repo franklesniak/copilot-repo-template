@@ -6445,6 +6445,15 @@ def markdown_html_token_ends(
         token: [match.start() for match in re.finditer(re.escape(token), text)]
         for token in ('"', "'", ">", "-->", "?>", "]]>")
     }
+    adjacent_comment_close = re.compile(r"-{2,}+>")
+    if pinned_authoring:
+        # The pinned inline lexer consumes groups of three hyphens before
+        # reserving two for its closer. Index each whole run only once.
+        positions["-->"] = [
+            run.end() - 3
+            for run in re.finditer(r"(?<!-)-{2,}+>", text)
+            if (run.end() - run.start()) % 3 == 0
+        ]
     tails: dict[int, int] = {}
     value_spaces = CLAUDE_ECMASCRIPT_SPACE if loader_inline else r" \t\n\f\r"
     spaces = value_spaces + r"\v" if pinned_authoring else value_spaces
@@ -6521,7 +6530,18 @@ def markdown_html_token_ends(
             elif text.startswith("<!--->", start):
                 end = start + 6
             else:
-                end = following("-->", start + 4)
+                body_start = start + 4
+                adjacent = (
+                    adjacent_comment_close.match(text, body_start) if pinned_authoring else None
+                )
+                if adjacent is None:
+                    end = following("-->", body_start)
+                elif (adjacent.end() - body_start) % 3 == 0:
+                    # An adjacent run includes the opener's hyphens in the
+                    # full-text index, so measure it from the body instead.
+                    end = adjacent.end()
+                else:
+                    end = following("-->", adjacent.end())
         elif text.startswith("<?", start):
             end = following("?>", start + 2)
         elif text.startswith("<![CDATA[", start):
@@ -8243,7 +8263,7 @@ def rendered_phrase_source(source: str) -> tuple[bytes, int]:
 
 
 def authoring_html_kind(
-    payload: str,
+    payload: str, *, inline: bool = False
 ) -> Literal["raw-html", "invalid-comment"] | None:
     """Allow only a complete whitespace-separated payload of valid HTML comments."""
     offset = _AUTHORING_COMMENT_SPACE.match(payload)
@@ -8252,11 +8272,22 @@ def authoring_html_kind(
     while start < len(payload):
         if not payload.startswith("<!--", start):
             return "raw-html"
-        close = payload.find("-->", start + 4)
+        if inline and payload.endswith("-->", start + 4):
+            # The inline lexer already selected the complete token. An
+            # earlier ineligible closer is part of this token's body.
+            close = len(payload) - 3
+        else:
+            close = payload.find("-->", start + 4)
         if close < 0:
             return "invalid-comment"
         body = payload[start + 4 : close]
-        if body.startswith((">", "->")) or body.endswith("<!-") or "<!--" in body or "--!>" in body:
+        if (
+            body.startswith((">", "->"))
+            or body.endswith("<!-")
+            or "<!--" in body
+            or "-->" in body
+            or "--!>" in body
+        ):
             return "invalid-comment"
         following = _AUTHORING_COMMENT_SPACE.match(payload, close + 3)
         assert following is not None
@@ -8296,7 +8327,7 @@ def authoring_inline_spans(
     while row_index < len(span):
         _separator_line, separator = span[row_index]
         _header_line, header = span[row_index - 1]
-        if "|" not in separator or "|" not in header:
+        if ("|" not in separator and ":" not in separator) or separator.startswith("    "):
             row_index += 1
             continue
         delimiter_cells = authoring_table_cells(separator)
@@ -8368,8 +8399,8 @@ def find_raw_html(path: str, source: str) -> tuple[RawHtmlFinding, ...]:
     body = "\n".join(rows)
     findings: list[RawHtmlFinding] = []
 
-    def record(row: int, column: int, payload: str) -> None:
-        kind = authoring_html_kind(payload)
+    def record(row: int, column: int, payload: str, *, inline: bool = False) -> None:
+        kind = authoring_html_kind(payload, inline=inline)
         if kind is None:
             return
         if len(findings) >= 8192:
@@ -8432,7 +8463,7 @@ def find_raw_html(path: str, source: str) -> tuple[RawHtmlFinding, ...]:
                     original_column = original_offsets[row] + column
                     if rows[row - 1][original_column : original_column + 1] != "<":
                         raise RawHtmlInspectionError("an HTML token has no verified source column")
-                    record(row, original_column, payload)
+                    record(row, original_column, payload, inline=True)
     except RawHtmlInspectionError as error:
         findings.append(RawHtmlFinding(path, 1, 1, "inspection-error", str(error)))
     return tuple(sorted(findings, key=lambda finding: (finding.line, finding.column)))
