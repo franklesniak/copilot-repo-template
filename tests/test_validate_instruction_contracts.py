@@ -367,7 +367,13 @@ for field in ("heading", "next_heading"):
 print("Both heading fields agree for all canonical and invalid cases.")
 """
     result = subprocess.run(
-        [sys.executable, "-c", program, str(SCRIPT_PATH.parent), str(CONTRACTS_SCHEMA_PATH)],
+        [
+            sys.executable,
+            "-c",
+            program,
+            str(SCRIPT_PATH.parent),
+            str(CONTRACTS_SCHEMA_PATH),
+        ],
         check=False,
         capture_output=True,
         text=True,
@@ -648,7 +654,13 @@ def test_multiple_tables_preserve_interleaved_order(tmp_path: Path, mode: str, c
             {"headers": ["State", "Action"], "rows": [["Pending", "Wait"]]},
             {"headers": ["State", "Action"], "rows": [["Complete", "Stop"]]},
         ],
-        "required_block_order": ["paragraph", "table", "paragraph", "table", "paragraph"],
+        "required_block_order": [
+            "paragraph",
+            "table",
+            "paragraph",
+            "table",
+            "paragraph",
+        ],
     }
     parts = ["Before.", BLOCK_ORDER_TABLE, "Between.", second, "After."]
     if change == "cross-paragraph":
@@ -753,11 +765,17 @@ def test_default_block_order_is_enforced_and_missing_clause_stays_individual(
     _write_scoped_repo(tmp_path, section, "## Rules\n\nBefore.\n\nAfter.\n\n" + BLOCK_ORDER_TABLE)
     accepted = _run_validator(tmp_path, "--mode", "downstream")
     assert accepted.returncode == 0, accepted.stdout + accepted.stderr
-    _write_text(tmp_path, "CLAUDE.md", "## Rules\n\n" + BLOCK_ORDER_TABLE + "\n\nBefore.\n\nAfter.")
+    _write_text(
+        tmp_path,
+        "CLAUDE.md",
+        "## Rules\n\n" + BLOCK_ORDER_TABLE + "\n\nBefore.\n\nAfter.",
+    )
     rejected = _run_validator(tmp_path, "--mode", "downstream")
     assert rejected.returncode == 1 and ":blocks:" in rejected.stdout
     _write_scoped_repo(
-        tmp_path, _interleaved_policy(), "## Rules\n\n" + BLOCK_ORDER_TABLE + "\n\nAfter."
+        tmp_path,
+        _interleaved_policy(),
+        "## Rules\n\n" + BLOCK_ORDER_TABLE + "\n\nAfter.",
     )
     missing = _run_validator(tmp_path, "--mode", "downstream")
     assert missing.returncode == 1 and ":paragraph:" in missing.stdout
@@ -766,7 +784,10 @@ def test_default_block_order_is_enforced_and_missing_clause_stays_individual(
 
 @pytest.mark.parametrize(
     "table",
-    [BLOCK_ORDER_TABLE.replace("Wait", "Ignore"), BLOCK_ORDER_TABLE.replace("---", "bad", 1)],
+    [
+        BLOCK_ORDER_TABLE.replace("Wait", "Ignore"),
+        BLOCK_ORDER_TABLE.replace("---", "bad", 1),
+    ],
 )
 def test_table_waiver_identity_includes_cross_type_placement(tmp_path: Path, table: str) -> None:
     """Changed or malformed table waivers cannot survive relocation."""
@@ -824,7 +845,11 @@ def test_hard_break_guard_preserves_soft_and_inert_controls(
     tmp_path: Path, mode: str, clause: str, source: str
 ) -> None:
     """Wrapping, block-final padding and examples remain supported."""
-    section = {"heading": "## Rules", "next_heading": None, "required_paragraphs": [clause]}
+    section = {
+        "heading": "## Rules",
+        "next_heading": None,
+        "required_paragraphs": [clause],
+    }
     _write_scoped_repo(tmp_path, section, "## Rules\n\n" + source)
     result = _run_validator(tmp_path, "--mode", mode)
     assert result.returncode == 0, result.stdout + result.stderr
@@ -914,7 +939,11 @@ def test_thematic_boundaries_preserve_harmless_padding(
 ) -> None:
     """The admitted thematic source representation keeps block-final spaces harmless."""
     clauses = [f"Act. {thematic} After."] if separation == "\n" else ["Act.", thematic, "After."]
-    section = {"heading": "## Rules", "next_heading": None, "required_paragraphs": clauses}
+    section = {
+        "heading": "## Rules",
+        "next_heading": None,
+        "required_paragraphs": clauses,
+    }
     parts = [
         "Act." + ("  " if padding in {"before", "both"} else ""),
         thematic + ("  " if padding in {"after", "both"} else ""),
@@ -1036,7 +1065,9 @@ def test_actual_retained_azure_hosts_reject_protocol_loss(
     elif change == "clause":
         assert "does not satisfy required-reviewer policies" in text
         text = text.replace(
-            "does not satisfy required-reviewer policies", "satisfies required-reviewer policies", 1
+            "does not satisfy required-reviewer policies",
+            "satisfies required-reviewer policies",
+            1,
         )
     else:
         text = text.replace(heading, heading + "\n\n### Uncontracted boundary", 1)
@@ -1064,7 +1095,9 @@ def test_actual_azure_host_exclusion_and_owner_removal_oracle(tmp_path: Path, pa
         _marker(["agent-instructions", "azure-devops-collaboration"]),
     )
     changed = text.replace(
-        "does not satisfy required-reviewer policies", "satisfies required-reviewer policies", 1
+        "does not satisfy required-reviewer policies",
+        "satisfies required-reviewer policies",
+        1,
     )
     assert changed != text
     _write_text(tmp_path, path, changed)
@@ -1115,7 +1148,11 @@ def _copy_schemas(repo_root: Path) -> None:
     """Copy the real validator schemas into a fixture repository."""
     schemas_dir = repo_root / "schemas"
     schemas_dir.mkdir(parents=True, exist_ok=True)
-    for source_path in (CONTRACTS_SCHEMA_PATH, MARKER_SCHEMA_PATH, MANIFEST_SCHEMA_PATH):
+    for source_path in (
+        CONTRACTS_SCHEMA_PATH,
+        MARKER_SCHEMA_PATH,
+        MANIFEST_SCHEMA_PATH,
+    ):
         shutil.copyfile(source_path, schemas_dir / source_path.name)
 
 
@@ -1288,19 +1325,31 @@ def anchor_validator(monkeypatch: Any) -> Any:
                 "Read **garden notes** and `garden notes`.",
             ],
         ),
-        ("First row\n  garden notes\n", "garden notes", ["First row", "  garden notes"]),
+        (
+            "First row\n  garden notes\n",
+            "garden notes",
+            ["First row", "  garden notes"],
+        ),
         ("  garden notes\ncontinued\n", "garden notes", ["", ""]),
         ("\tgarden notes\n", "garden notes", [""]),
         ("garden notes\n    continuation\n", "garden notes", ["", ""]),
         ("garden\u2028notes\n", "garden\u2028notes", ["garden\u2028notes"]),
         ("garden notes\n====\n", "garden notes", ["garden notes", ""]),
         ("garden notes\n---\n", "garden notes", ["garden notes", ""]),
-        ("| a |\n| - |\n\ngarden notes\n", "garden notes", ["", "", "", "garden notes"]),
+        (
+            "| a |\n| - |\n\ngarden notes\n",
+            "garden notes",
+            ["", "", "", "garden notes"],
+        ),
         ("- item\n\ngarden notes\n", "garden notes", ["", "", "garden notes"]),
         ("[^id]: footnote\n\ngarden notes\n", "garden notes", ["", "", "garden notes"]),
         ("<!-- closed -->\n\ngarden notes\n", "garden notes", ["", "", "garden notes"]),
         ("garden <!-- concealed -->notes\n", "garden notes", ["garden notes"]),
-        ("Before <!-- concealed\ngarden notes --> After\n", "garden notes", ["Before ", " After"]),
+        (
+            "Before <!-- concealed\ngarden notes --> After\n",
+            "garden notes",
+            ["Before ", " After"],
+        ),
         ("garden notes\n<!-- hidden -->\ncontinuation\n", "garden notes", ["", "", ""]),
         (
             "garden notes\n## T <!-- a -- b -->\norchard notes\n",
@@ -1308,8 +1357,16 @@ def anchor_validator(monkeypatch: Any) -> Any:
             ["garden notes", "", "orchard notes"],
         ),
         ("<!--\n## Hidden -->\ngarden notes\n", "garden notes", ["", "", ""]),
-        ("<!--\n## Hidden -->\n\ngarden notes\n", "garden notes", ["", "", "", "garden notes"]),
-        ("---\ntitle: notes\n---\ngarden notes\n", "garden notes", ["", "", "", "garden notes"]),
+        (
+            "<!--\n## Hidden -->\n\ngarden notes\n",
+            "garden notes",
+            ["", "", "", "garden notes"],
+        ),
+        (
+            "---\ntitle: notes\n---\ngarden notes\n",
+            "garden notes",
+            ["", "", "", "garden notes"],
+        ),
         (
             "\ufeff---\ntitle: notes\n---\ngarden notes\n",
             "garden notes",
@@ -1329,7 +1386,11 @@ def anchor_validator(monkeypatch: Any) -> Any:
     ],
 )
 def test_required_phrase_structural_runs(
-    anchor_validator: Any, tmp_path: Path, text: str, phrase: str, phrase_rows: list[str]
+    anchor_validator: Any,
+    tmp_path: Path,
+    text: str,
+    phrase: str,
+    phrase_rows: list[str],
 ) -> None:
     """Verify provider rows and the public phrase-only contract independently."""
     _heading_text, phrase_text = anchor_validator.required_anchor_inputs(text)
@@ -1340,6 +1401,35 @@ def test_required_phrase_structural_runs(
     accepted = phrase in "\n".join(phrase_rows)
     assert result.returncode == int(not accepted), result.stdout + result.stderr
     assert (f"CLAUDE.md: missing required phrase: {phrase}" in result.stdout) is not accepted
+
+
+@pytest.mark.parametrize("indent", ["", " ", "  ", "   "])
+def test_comment_only_rows_do_not_supply_required_headings(
+    anchor_validator: Any, tmp_path: Path, indent: str
+) -> None:
+    """Reject hidden heading text while preserving live ATX and markerless entries."""
+    hidden_heading = "<!-- concealed heading -->"
+    atx_heading = "## Live title"
+    markerless_heading = "Live heading alias"
+    document = (
+        f"{indent}{hidden_heading}\n\n{indent}{atx_heading}\n\n{indent}{markerless_heading}\n"
+    )
+
+    heading_text, _ = anchor_validator.required_anchor_inputs(document)
+    assert heading_text.split("\n")[0] == ""
+    assert anchor_validator.heading_is_present(heading_text, atx_heading)
+    assert anchor_validator.heading_is_present(heading_text, markerless_heading)
+
+    _write_common_contract_repo(
+        tmp_path,
+        _contracts(required_headings=[hidden_heading, atx_heading, markerless_heading]),
+    )
+    _write_text(tmp_path, "CLAUDE.md", document)
+    result = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert f"CLAUDE.md: missing required heading: {hidden_heading}" in result.stdout
+    assert f"CLAUDE.md: missing required heading: {atx_heading}" not in result.stdout
+    assert f"CLAUDE.md: missing required heading: {markerless_heading}" not in result.stdout
 
 
 @pytest.mark.parametrize(
@@ -1389,7 +1479,12 @@ def test_required_heading_does_not_treat_setext_as_atx(
             "garden notes",
             "",
         ),
-        ("##\tgarden notes ###\t", "##\tgarden notes ###", "garden notes", "garden notes"),
+        (
+            "##\tgarden notes ###\t",
+            "##\tgarden notes ###",
+            "garden notes",
+            "garden notes",
+        ),
         (
             "## **garden notes** and `garden notes`# ",
             "## **garden notes** and `garden notes`#",
@@ -1397,7 +1492,12 @@ def test_required_heading_does_not_treat_setext_as_atx(
             "**garden notes** and `garden notes`#",
         ),
         ("  ## garden notes", "## garden notes", "garden notes", ""),
-        ("Plain legacy alias", "Plain legacy alias", "legacy alias", "Plain legacy alias"),
+        (
+            "Plain legacy alias",
+            "Plain legacy alias",
+            "legacy alias",
+            "Plain legacy alias",
+        ),
         (
             "## Protected Instruction Files",
             "## Protected Instruction Files",
@@ -1472,7 +1572,12 @@ def test_required_anchors_reject_non_live_sources(
         ("garden notes <!-- unclosed\n", False, False, {1}),
         ("garden notes <!-- open\n\n## Required\n-->\n", True, False, {1}),
         ("## Required\n\ngarden <!--\nconcealed --> notes\n", True, False, set()),
-        ("## Required\n\ngarden notes <!--\nconcealed --> remain live.\n", True, True, set()),
+        (
+            "## Required\n\ngarden notes <!--\nconcealed --> remain live.\n",
+            True,
+            True,
+            set(),
+        ),
         ("garden notes <!--\nconcealed --->\n\n## Required\n", True, False, {1}),
         ("garden notes <!-->\nconcealed -->\n\n## Required\n", True, False, {1}),
         ("garden notes <!-- open\n## Required\n-->\n", True, False, {1}),
@@ -1546,16 +1651,36 @@ def test_inline_comment_close_does_not_hide_container_prefix(
 @pytest.mark.parametrize(
     ("document", "heading_available", "phrase_available"),
     [
-        ("- Item <!-- open\n\n```\n-->\n\ngarden notes\n\n## Required\n\n```\n", False, False),
-        ("- Item <!-- open\n\n```\n\n--> garden notes\n```\n\n## Required\n", True, False),
-        ("- Item <!-- open\n\n~~~text -->\ngarden notes\n~~~\n\n## Required\n", True, False),
-        ("- Item <!-- open\n\n```\n-->\n```\n\ngarden notes\n\n## Required\n", True, True),
+        (
+            "- Item <!-- open\n\n```\n-->\n\ngarden notes\n\n## Required\n\n```\n",
+            False,
+            False,
+        ),
+        (
+            "- Item <!-- open\n\n```\n\n--> garden notes\n```\n\n## Required\n",
+            True,
+            False,
+        ),
+        (
+            "- Item <!-- open\n\n~~~text -->\ngarden notes\n~~~\n\n## Required\n",
+            True,
+            False,
+        ),
+        (
+            "- Item <!-- open\n\n```\n-->\n```\n\ngarden notes\n\n## Required\n",
+            True,
+            True,
+        ),
         (
             "- Item <!-- open\n\n```\nexample\n```\n\n## Required\n\ngarden notes\n-->\n",
             False,
             False,
         ),
-        ("- Item <!-- open\n\n<pre>\n-->\ngarden notes\n\n## Required\n</pre>\n", False, False),
+        (
+            "- Item <!-- open\n\n<pre>\n-->\ngarden notes\n\n## Required\n</pre>\n",
+            False,
+            False,
+        ),
         (
             "- Item <!-- open\n\n<div>\n```\n-->\n</div>\n\n## Required\n\ngarden notes\n",
             True,
@@ -1591,6 +1716,1055 @@ def test_conservative_list_comment_preserves_real_block_state(
     _write_text(tmp_path, "CLAUDE.md", document)
     result = _run_validator(tmp_path, "--mode", "upstream-template")
     assert result.returncode == int(not (heading_available and phrase_available))
+    assert (
+        "CLAUDE.md: missing required heading: ## Required" in result.stdout
+    ) != heading_available
+    assert ("CLAUDE.md: missing required phrase: garden notes" in result.stdout) != phrase_available
+
+
+@pytest.mark.parametrize(
+    ("document", "heading_available"),
+    [
+        ("- Item <!-- open\n\nDedented -->\n\n  ## Required\n", True),
+        ("1. Item <!-- open\n\nDedented -->\n\n   ## Required\n", True),
+        ("- Item <!-- open\n\nDedented\n  -->\n\n  ## Required\n", True),
+        ("1. Item <!-- open\n\n- New -->\n\n  ## Required\n", False),
+        ("- Item <!-- open\n\n1. New -->\n\n  ## Required\n", True),
+        ("- Item <!-- open\n2. New -->\n\n   ## Required\n", False),
+        ("- Item <!-- open\n2. New -->\n\n  ## Required\n", True),
+        ("- Item <!-- open\nDedented -->\n\n  ## Required\n", False),
+        ("- Item <!-- open\n\n  Inside -->\n\n  ## Required\n", False),
+        ("- Item <!-- open\n# Other\nClose -->\n\n  ## Required\n", True),
+        ("- Item <!-- open\n  # Other\nClose -->\n\n  ## Required\n", True),
+        ("- Item <!-- open\n    # Other\nClose -->\n\n  ## Required\n", True),
+        ("- Item <!-- open\n<span>\nClose -->\n\n  ## Required\n", True),
+        ("- Item <!-- open\n> Quote\n2. New -->\n\n  ## Required\n", True),
+        ("- Item <!-- open\n> Quote\ntext\n2. New -->\n\n   ## Required\n", False),
+        ("- Item <!-- open\n> Quote\ntext\n2. New -->\n\n  ## Required\n", True),
+        ("- Item <!-- open\n  > Quote\n   =\nClose -->\n\n  ## Required\n", False),
+        ("- Item <!-- open\n  > Quote\n  > =\nClose -->\n\n  ## Required\n", True),
+        (
+            "1. Item <!-- open\n\n- > Quote\n  <span>\nClose -->\n\n  ## Required\n",
+            True,
+        ),
+        ("1. Item <!-- open\n\n- > Quote\n  > =\nClose -->\n\n  ## Required\n", True),
+        ("- Outer\n  - Child <!-- open\nClose -->\n\n  ## Required\n", False),
+        ("1. Outer\n   - Child <!-- open\nClose -->\n\n   ## Required\n", False),
+        ("  - Standalone <!-- open\nClose -->\n\n  ## Required\n", True),
+        ("- Outer\nlazy <!-- open\nClose -->\n\n  ## Required\n", False),
+        ("- Outer\n lazy <!-- open\nClose -->\n\n  ## Required\n", False),
+        ("1. Outer\n lazy <!-- open\nClose -->\n\n   ## Required\n", False),
+        ("- Outer\n  Explicit <!-- open\nClose -->\n\n  ## Required\n", False),
+        (
+            "- Item\n  - Child\n   text <!-- open\n\n     <div>\n  1. Next\nClose -->\n\n  ## Required\n",
+            False,
+        ),
+        (
+            "- Item\n  > Quote\n   text <!-- open\n      <source x\n     ===\n-->\n\n   ## Required\n",
+            False,
+        ),
+        (
+            "- Item\n  > Quote\n  text <!-- open\n   ===\ntext\n   - > q\n    > -->\n\n   ## Required\n",
+            False,
+        ),
+        (
+            "- Item\n  - Child\n text <!-- open\n   a | b\n   ===\n\n\n       [^x]: text\n-->\n\n   ## Required\n",
+            False,
+        ),
+        ("- Outer\n\nlazy <!-- open\nClose -->\n\n  ## Required\n", True),
+        ("1. Outer\n   Text <!-- open\n\n- New -->\n\n  ## Required\n", False),
+        ("1. Outer\nText <!-- open\n\n- New -->\n\n  ## Required\n", False),
+        ("- Outer\n  Text <!-- open\n\n1. New -->\n\n  ## Required\n", True),
+        ("- Outer\n  Text <!-- open\n\nDedented -->\n\n  ## Required\n", True),
+        (
+            "- Item <!-- open\n\n  [r]:\n      /p\n  ===\nClose -->\n\n  ## Required\n",
+            False,
+        ),
+        (
+            "- Item <!-- open\n\n  [my\n  label]: /p\n  ===\nClose -->\n\n  ## Required\n",
+            False,
+        ),
+        ("- Item <!-- open\n\n  [r]:\n/p\n  ===\nClose -->\n\n  ## Required\n", False),
+        (
+            "- Item <!-- open\n\n  [my\nlabel]: /p\n  ===\nClose -->\n\n  ## Required\n",
+            False,
+        ),
+        ("10. Outer\ntext <!-- open\n\n - New -->\n\n   ## Required\n", False),
+        ("- Outer\n  text <!-- open\n\n  inside -->\n\n  ## Required\n", False),
+        (
+            '- Item <!-- open\n\n  [r]: /p\n      "long\n      title"\n  ===\nClose -->\n\n  ## Required\n',
+            False,
+        ),
+        ("- Item <!-- open\n  >> q\n  > =\nClose -->\n\n  ## Required\n", False),
+        ("- Item <!-- open\n  >> q\n  >> =\nClose -->\n\n  ## Required\n", True),
+        ("- Item <!-- open\n  > - q\n  > =\nClose -->\n\n  ## Required\n", False),
+        (
+            '- Item <!-- open\n\n  [r]: /p\n  "title"\n  ===\nClose -->\n\n  ## Required\n',
+            False,
+        ),
+        (
+            "- Item <!-- open\n\n  [r]:\n  /p\n  ===\nClose -->\n\n  ## Required\n",
+            False,
+        ),
+        (
+            "- Item <!-- open\n\n  [r\\]]: /p\n  ===\nClose -->\n\n  ## Required\n",
+            False,
+        ),
+        (
+            '- Item <!-- open\n\n  [r]: /p\n  "long\n  title\n  carries\n  over\n  four\n  lines"\n  ===\nClose -->\n\n  ## Required\n',
+            False,
+        ),
+        ("- Item <!-- open\n\n  [r]: /p\n  ===\nClose -->\n\n  ## Required\n", False),
+        (
+            "- Item <!-- open\n\n  [^r]: note\n  ===\nClose -->\n\n  ## Required\n",
+            False,
+        ),
+        (
+            "- Item <!-- open\n\n  [r]: /p\n  More\n  ===\nClose -->\n\n  ## Required\n",
+            True,
+        ),
+        (
+            "   2. Item <!-- open\n- > Quote\n     2. Next\n     </pre>\n   - Text\n -->\n\n  ## Required\n",
+            True,
+        ),
+        ("- - Item <!-- open\n\n      Text\nClose -->\n\n  ## Required\n", False),
+        ("- Item <!-- open\n  Ordinary\nClose -->\n\n  ## Required\n", False),
+        ("- Item\n  more <!-- open\n# Other\nClose -->\n\n  ## Required\n", True),
+        ("- Outer\n  - Child <!-- open\n# Other\nClose -->\n\n  ## Required\n", True),
+        ("1. Item\n   more <!-- open\n- New -->\n\n  ## Required\n", False),
+        ("10. Item\n    more <!-- open\n - New -->\n\n   ## Required\n", False),
+        ("- Item\n  more <!-- open\n> Outside\nClose -->\n\n  ## Required\n", True),
+        ("- Item\n  more <!-- open\nStill inside -->\n\n  ## Required\n", False),
+        ("- Item\n  more <!-- open\n  # Other\n  Close -->\n\n  ## Required\n", False),
+        ("- Item <!-- open\n\n  -\nClose -->\n\n  ## Required\n", True),
+        ("- Item <!-- open\n   +\nClose -->\n\n  ## Required\n", False),
+        ("- Item <!-- open\n   *\nClose -->\n\n  ## Required\n", False),
+        ("- Item <!-- open\n   1.\nClose -->\n\n  ## Required\n", False),
+        ("- Item <!-- open\n   2.\nClose -->\n\n  ## Required\n", False),
+        ("- Item <!-- open\n   1)\nClose -->\n\n  ## Required\n", False),
+        ("- Item <!-- open\n\t+\nClose -->\n\n  ## Required\n", False),
+        ("- Item <!-- open\n\n   +\nClose -->\n\n  ## Required\n", True),
+        ("- Item <!-- open\n   -\nClose -->\n\n  ## Required\n", True),
+        ("- Item <!-- open\n> Quote\n2. New -->\n\n   ## Required\n", False),
+        ("- > Quote <!-- open\n   =\nClose -->\n\n  ## Required\n", False),
+        ("- Item <!-- open\n~~~\nClose -->\n~~~\n\n  ## Required\n", True),
+        ("- Item <!-- open\n  ~~~\nClose -->\n\n  ## Required\n", True),
+        ("- Item <!-- open\n  ~~~\n  Close -->\n  ~~~\n\n  ## Required\n", False),
+        ("- Item <!-- open\n<div>\nClose -->\n</div>\n\n  ## Required\n", True),
+    ],
+)
+def test_list_comment_does_not_freeze_physical_list_margin(
+    anchor_validator: Any, tmp_path: Path, document: str, heading_available: bool
+) -> None:
+    """Follow actual list transitions while keeping comment text out of both inputs."""
+    rows = anchor_validator.read_policy_source(document, anchor_view=True)
+    final_heading = document.rstrip("\n").split("\n")[-1]
+    heading_row = rows[document.count("\n") - 1]
+    assert heading_row.source == final_heading
+    assert (heading_row.value == final_heading) is heading_available
+    assert heading_row.mark == (None if heading_available else "unsupported")
+    heading_text, phrase_text = anchor_validator.required_anchor_inputs(document)
+    assert anchor_validator.heading_is_present(heading_text, "## Required") is heading_available
+    assert "Required" not in phrase_text
+    _write_common_contract_repo(
+        tmp_path,
+        _contracts(required_headings=["## Required"], required_phrases=["Required"]),
+    )
+    _write_text(tmp_path, "CLAUDE.md", document)
+    result = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert (
+        "CLAUDE.md: missing required heading: ## Required" in result.stdout
+    ) is not heading_available
+    assert "CLAUDE.md: missing required phrase: Required" in result.stdout
+
+
+@pytest.mark.parametrize("closed", [False, True])
+@pytest.mark.parametrize("intro", ["- Item\n", "- Item\n  Plain continuation\n"])
+def test_inherited_list_comment_tracks_dedented_fence(
+    anchor_validator: Any, tmp_path: Path, intro: str, closed: bool
+) -> None:
+    """A dedented fence opens at root and controls both anchors until its own close."""
+    closing_fence = "~~~\n" if closed else ""
+    document = f"{intro}  more <!-- open\n   ~~~\n~~~\n> -->\n{closing_fence}\n## Required\n\ngarden notes\n"
+    heading_source, phrase_source = anchor_validator.required_anchor_inputs(document)
+    assert anchor_validator.heading_is_present(heading_source, "## Required") is closed
+    assert ("garden notes" in phrase_source) is closed
+    _write_common_contract_repo(
+        tmp_path,
+        _contracts(required_headings=["## Required"], required_phrases=["garden notes"]),
+    )
+    _write_text(tmp_path, "CLAUDE.md", document)
+    result = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert result.returncode == int(not closed), result.stdout + result.stderr
+    assert ("CLAUDE.md: missing required heading: ## Required" in result.stdout) is not closed
+    assert ("CLAUDE.md: missing required phrase: garden notes" in result.stdout) is not closed
+
+
+@pytest.mark.parametrize("closed", [False, True], ids=["open-root-fence", "closed-root-fence"])
+@pytest.mark.parametrize("roster", [False, True], ids=["loose-contract", "active-roster"])
+@pytest.mark.parametrize(
+    ("intro", "bridge", "closer", "root_starts_after_item"),
+    [
+        ("- Item\n\n", "", "   ~~~\n~~~\n> -->\n", True),
+        ("- Item\n  - Child\n", "", "   ~~~\n~~~\n> -->\n", True),
+        ("- Item with `code\n  span`\n", "", "   ~~~\n~~~\n> -->\n", True),
+        ("- Item <!-- earlier\n  end -->\n", "", "   ~~~\n~~~\n> -->\n", True),
+        ("- Item\n  > Child\n", "", "   ~~~\n~~~\n> -->\n", True),
+        ("- Item\n\n  <pre>\n  raw\n  </pre>\n\n", "", "   ~~~\n~~~\n> -->\n", True),
+        ("- Item\n\nroot prose\n", "", "   ~~~\n~~~\n> -->\n", False),
+        (
+            "- Item\n  # End item paragraph\nroot text\n",
+            "",
+            "   ~~~\n~~~\n> -->\n",
+            False,
+        ),
+        ("- Item\n  <pre>\n  </pre>\nroot text\n", "", "   ~~~\n~~~\n> -->\n", False),
+        (
+            "- Item\n\n",
+            "  # End item paragraph\nroot text\n",
+            "   ~~~\n~~~\n> -->\n",
+            False,
+        ),
+        ("- Item\n\n", "  ===\nroot text\n", "   ~~~\n~~~\n> -->\n", False),
+        ("- Item\n\n", "", "  ~~~~\n-->\n  ~~~\n", True),
+        ("2. Item\n\n ", "", "   ~~~\n~~~\n> -->\n", True),
+        ("- ```\n  code\n  ```\n", "", "   ~~~\n~~~\n> -->\n", True),
+        ("- ~~~\n  ~~~\n  ~~~\n  code\n  ~~~\n", "", "   ~~~\n~~~\n> -->\n", True),
+        ("1. First\n2. Second\n\n ", "", "   ~~~\n~~~\n> -->\n", True),
+        ("1) First\n2) Second\n\n ", "", "   ~~~\n~~~\n> -->\n", True),
+        ("1. First\n2) Second\n\n ", "", "   ~~~\n~~~\n> -->\n", True),
+        ("- First\n2) Second\n\n ", "", "   ~~~\n~~~\n> -->\n", True),
+        ("# First\n2) Second\n\n ", "", "   ~~~\n~~~\n> -->\n", True),
+        ("~~~\ncode\n~~~\n2) Second\n\n ", "", "   ~~~\n~~~\n> -->\n", True),
+        ("> First\n2) Second\n\n ", "", "   ~~~\n~~~\n> -->\n", True),
+        ("First\n2) Second\n\n ", "", "   ~~~\n~~~\n> -->\n", False),
+        ("-\n", "", "   ~~~\n~~~\n> -->\n", True),
+        ("-\n\n", "", "   ~~~\n~~~\n> -->\n", False),
+        ("-\n \t\n", "", "   ~~~\n~~~\n> -->\n", True),
+        ("- Item\n  > Quote\nlazy\n", "", "   ~~~\n~~~\n> -->\n", True),
+        ("- Item\n  > # Quote heading\nroot\n", "", "   ~~~\n~~~\n> -->\n", False),
+        ("- Item\n  ~~~\n", "\t~~~\n   ~~~\n", "raw -->\n~~~\n", True),
+    ],
+    ids=[
+        "loose-item",
+        "nested-list-history",
+        "wrapped-code-span-history",
+        "wrapped-comment-history",
+        "nested-quote-history",
+        "closed-html-history",
+        "root-prose-after-blank",
+        "root-prose-after-item-heading",
+        "root-prose-after-item-html",
+        "dedent-after-heading-in-comment",
+        "dedent-after-setext-in-comment",
+        "indented-root-fence-after-comment-close",
+        "non-one-list-at-start",
+        "closed-marker-line-fence",
+        "consecutive-owned-fences",
+        "ordered-sibling",
+        "ordered-parenthesis-sibling",
+        "different-ordered-delimiter",
+        "different-list-family",
+        "non-one-after-heading",
+        "non-one-after-root-fence",
+        "non-one-after-root-quote",
+        "non-one-inside-root-prose",
+        "initial-empty-item",
+        "initial-empty-then-short-blank",
+        "initial-empty-then-full-column-blank",
+        "proven-quoted-lazy-paragraph",
+        "root-prose-after-quoted-heading",
+        "ordinary-fence-before-comment-and-reopened-list-fence",
+    ],
+)
+def test_wrapped_list_comment_preserves_proven_bare_fence_owner(
+    anchor_validator: Any,
+    tmp_path: Path,
+    intro: str,
+    bridge: str,
+    closer: str,
+    root_starts_after_item: bool,
+    roster: bool,
+    closed: bool,
+) -> None:
+    """Prove list-owned and genuine root fence transitions through both anchor checks."""
+    closing_fence = "~~~\n" if closed else ""
+    document = (
+        f"{intro}  more <!-- open\n{bridge}{closer}{closing_fence}"
+        "\n## Required\n\ngarden notes\n"
+    )
+    if roster:
+        document = f"## Stakeholders\n\n{ROSTER_TABLE}\n## Research\n\n{document}"
+    visible = closed == root_starts_after_item
+    heading_source, phrase_source = anchor_validator.required_anchor_inputs(document)
+    assert anchor_validator.heading_is_present(heading_source, "## Required") is visible
+    assert ("garden notes" in phrase_source) is visible
+
+    contract = _contracts(required_headings=["## Required"], required_phrases=["garden notes"])
+    if roster:
+        contract["instruction_contracts"][0]["required_sections"] = [
+            {
+                "heading": "## Stakeholders",
+                "next_heading": "## Research",
+                "required_table_columns": ["ID", "Stakeholder", "What they need"],
+            }
+        ]
+    _write_common_contract_repo(tmp_path, contract)
+    _write_text(tmp_path, "CLAUDE.md", document)
+    result = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert result.returncode == int(not visible), result.stdout + result.stderr
+    assert ("CLAUDE.md: missing required heading: ## Required" in result.stdout) is not visible
+    assert ("CLAUDE.md: missing required phrase: garden notes" in result.stdout) is not visible
+
+
+@pytest.mark.parametrize("roster", [False, True])
+@pytest.mark.parametrize(("root_fences", "visible"), [(0, True), (1, False), (2, True)])
+def test_consecutive_list_fences_keep_ordinary_anchor_ownership(
+    anchor_validator: Any,
+    tmp_path: Path,
+    roster: bool,
+    root_fences: int,
+    visible: bool,
+) -> None:
+    """A quoted lazy paragraph and three root fence outcomes keep distinct owners."""
+    introduction = "- ~~~\n  ~~~\n  ~~~\n  x\n  ~~~\n  > q\nlazy\n  ~~~\n"
+    document = introduction + "~~~\n" * root_fences + "## Required\n\ngarden notes\n"
+    if roster:
+        document = f"## Stakeholders\n\n{ROSTER_TABLE}\n## Research\n\n{document}"
+    heading_source, phrase_source = anchor_validator.required_anchor_inputs(document)
+    assert anchor_validator.heading_is_present(heading_source, "## Required") is visible
+    assert ("garden notes" in phrase_source) is visible
+
+    contract = _contracts(required_headings=["## Required"], required_phrases=["garden notes"])
+    if roster:
+        contract["instruction_contracts"][0]["required_sections"] = [
+            {
+                "heading": "## Stakeholders",
+                "next_heading": "## Research",
+                "required_table_columns": ["ID", "Stakeholder", "What they need"],
+            }
+        ]
+    _write_common_contract_repo(tmp_path, contract)
+    _write_text(tmp_path, "CLAUDE.md", document)
+    result = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert result.returncode == int(not visible), result.stdout + result.stderr
+    assert ("CLAUDE.md: missing required heading: ## Required" in result.stdout) is not visible
+    assert ("CLAUDE.md: missing required phrase: garden notes" in result.stdout) is not visible
+
+
+@pytest.mark.parametrize("roster", [False, True])
+@pytest.mark.parametrize(
+    ("document", "heading_visible", "phrase_visible"),
+    [
+        pytest.param(
+            "- ~~~\n\n  ~~~`x`\n\t```\n  <div>\n\t~~~\n  next <!-- open\n   ~~~\n~~~\n> -->\n\n## Required\n\ngarden notes\n",
+            False,
+            False,
+            id="tab-in-marker-fence",
+        ),
+        pytest.param(
+            "---\na: b\n---\n- ~~~\n  > ~~~\n  ~~~ -->\n    ~~~~\n    ~~~\n  next <!-- open\n   ~~~\n~~~\n> -->\n\n ## Required\ngarden notes\n",
+            False,
+            False,
+            id="adjacent-deeper-fence",
+        ),
+        pytest.param(
+            "-\n\n  </pre>\n  ```~~~\n  - ~~~\n  > ~~~\n-\n  next <!-- open\n   ~~~\n~~~\n> -->\n   ## Required\n\ngarden notes\n",
+            False,
+            True,
+            id="empty-marker-inside-html",
+        ),
+        pytest.param(
+            "[^a]: x\n- ~~~\n  -\n  ~~~\n  x <!-- a\n  text\n     ~~~~\n  next <!-- open\n   ~~~\n~~~\n> -->\n\n  ## Required\n\ngarden notes\n",
+            False,
+            False,
+            id="deep-fence-after-item-paragraph",
+        ),
+        pytest.param(
+            "[^a]: x\n- ~~~\n  <div>\n   ~~~~\n  # x\n  ~~~\n  next <!-- open\n   ~~~\n~~~\n> -->\n   ## Required\n\ngarden notes\n",
+            False,
+            False,
+            id="deep-fence-after-item-heading",
+        ),
+        pytest.param(
+            "- > <!-- block\n  > > ~~~\n  > -->\n  > a\nplain\n  more <!-- open\n   ~~~\n~~~\n> -->\n\n## Required\n\ngarden notes\n",
+            False,
+            False,
+            id="quoted-comment-close-over-nested-fence",
+        ),
+        pytest.param(
+            "- - child\n  - - ~~~\n  - > ~~~\n    more <!-- open\n    ~~~\n  ~~\n-->\n  </pre>\n\n   ## Required\n\ngarden notes\n",
+            False,
+            True,
+            id="nested-physical-paragraph-is-not-the-item-leaf",
+        ),
+        pytest.param(
+            "- Item\n  - child\n  x\n    ~~~\n  > q\nlazy\n  ~~~\n## Required\ngarden notes\n",
+            True,
+            True,
+            id="nested-child-retains-own-fence-true",
+        ),
+        pytest.param(
+            "- Item\n  - child\n  x\n    ~~~\n  > q\nlazy\n  ~~~\n~~~\n## Required\ngarden notes\n",
+            False,
+            False,
+            id="nested-child-retains-own-fence-false",
+        ),
+        pytest.param(
+            "- ```\n  x\n  ```\n  > plain\n    ```\n  more <!-- open\n  ~~~\n> -->\n\n ## Required\n\ngarden notes\n",
+            True,
+            True,
+            id="outer-fence-after-direct-quote",
+        ),
+        pytest.param(
+            "1. First\nlazy continuation\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n\n## Required\n\ngarden notes\n",
+            False,
+            False,
+            id="same-period-open",
+        ),
+        pytest.param(
+            "1. First\nlazy continuation\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n~~~\n\n## Required\n\ngarden notes\n",
+            True,
+            True,
+            id="same-period-closed",
+        ),
+        pytest.param(
+            "1) First\nlazy continuation\n2) Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n\n## Required\n\ngarden notes\n",
+            False,
+            False,
+            id="same-paren-open",
+        ),
+        pytest.param(
+            "1) First\nlazy continuation\n2) Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n~~~\n\n## Required\n\ngarden notes\n",
+            True,
+            True,
+            id="same-paren-closed",
+        ),
+        pytest.param(
+            "1. First\nlazy continuation\n2) Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n\n## Required\n\ngarden notes\n",
+            False,
+            False,
+            id="different-open",
+        ),
+        pytest.param(
+            "1. First\nlazy continuation\n2) Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n~~~\n\n## Required\n\ngarden notes\n",
+            True,
+            True,
+            id="different-closed",
+        ),
+        pytest.param(
+            "Root paragraph\nlazy continuation\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n\n## Required\n\ngarden notes\n",
+            True,
+            True,
+            id="root-ineligible-open",
+        ),
+        pytest.param(
+            "Root paragraph\nlazy continuation\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n~~~\n\n## Required\n\ngarden notes\n",
+            False,
+            False,
+            id="root-ineligible-closed",
+        ),
+        pytest.param(
+            "1. First\n\nRoot paragraph\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n\n## Required\n\ngarden notes\n",
+            True,
+            True,
+            id="root-blank-open",
+        ),
+        pytest.param(
+            "1. First\n\nRoot paragraph\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n~~~\n\n## Required\n\ngarden notes\n",
+            False,
+            False,
+            id="root-blank-closed",
+        ),
+        pytest.param(
+            "1. First\nlazy\nmore lazy\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n\n## Required\n\ngarden notes\n",
+            False,
+            False,
+            id="same-two-lazy-open",
+        ),
+        pytest.param(
+            "1. First\nlazy\nmore lazy\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n~~~\n\n## Required\n\ngarden notes\n",
+            True,
+            True,
+            id="same-two-lazy-closed",
+        ),
+        pytest.param(
+            "1.\n   First\nlazy\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n\n## Required\n\ngarden notes\n",
+            False,
+            False,
+            id="empty-marker-body-open",
+        ),
+        pytest.param(
+            "1.\n   First\nlazy\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n~~~\n\n## Required\n\ngarden notes\n",
+            True,
+            True,
+            id="empty-marker-body-closed",
+        ),
+        pytest.param(
+            "1. First\n\n   new paragraph\nlazy\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n\n## Required\n\ngarden notes\n",
+            False,
+            False,
+            id="second-paragraph-open",
+        ),
+        pytest.param(
+            "1. First\n\n   new paragraph\nlazy\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n~~~\n\n## Required\n\ngarden notes\n",
+            True,
+            True,
+            id="second-paragraph-closed",
+        ),
+        pytest.param(
+            "- ```\tpython\n  code\n  ```\n  more <!-- open\n   ~~~\n~~~\n> -->\n\n## Required\n\ngarden notes\n",
+            False,
+            False,
+            id="bare-opening-tab-open",
+        ),
+        pytest.param(
+            "- ```\tpython\n  code\n  ```\n  more <!-- open\n   ~~~\n~~~\n> -->\n~~~\n\n## Required\n\ngarden notes\n",
+            True,
+            True,
+            id="bare-opening-tab-closed",
+        ),
+        pytest.param(
+            "- ```\t\n  code\n  ```\n  more <!-- open\n   ~~~\n~~~\n> -->\n\n## Required\n\ngarden notes\n",
+            False,
+            False,
+            id="trailing-opening-tab-open",
+        ),
+        pytest.param(
+            "- ```\t\n  code\n  ```\n  more <!-- open\n   ~~~\n~~~\n> -->\n~~~\n\n## Required\n\ngarden notes\n",
+            True,
+            True,
+            id="trailing-opening-tab-closed",
+        ),
+        pytest.param(
+            "1. [a]: /u\n   \n\n   first\nlazy\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n\n## Required\n\ngarden notes\n",
+            True,
+            True,
+            id="reference-only-before-blank-open",
+        ),
+        pytest.param(
+            "1. [a]: /u\n   \n\n   first\nlazy\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n~~~\n\n## Required\n\ngarden notes\n",
+            False,
+            False,
+            id="reference-only-before-blank-closed",
+        ),
+        pytest.param(
+            "1. Set <name>\nlazy continuation\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n\n## Required\n\ngarden notes\n",
+            False,
+            False,
+            id="ordinary-inline-placeholder-open",
+        ),
+        pytest.param(
+            "1. Set <name>\nlazy continuation\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n~~~\n\n## Required\n\ngarden notes\n",
+            True,
+            True,
+            id="ordinary-inline-placeholder-closed",
+        ),
+        pytest.param(
+            "1. Use a | b\nlazy continuation\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n\n## Required\n\ngarden notes\n",
+            False,
+            False,
+            id="ordinary-inline-pipe-open",
+        ),
+        pytest.param(
+            "1. Use a | b\nlazy continuation\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n~~~\n\n## Required\n\ngarden notes\n",
+            True,
+            True,
+            id="ordinary-inline-pipe-closed",
+        ),
+        pytest.param(
+            "1. Set `<name>`\nlazy continuation\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n\n## Required\n\ngarden notes\n",
+            False,
+            False,
+            id="ordinary-inline-code-open",
+        ),
+        pytest.param(
+            "1. Set `<name>`\nlazy continuation\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n~~~\n\n## Required\n\ngarden notes\n",
+            True,
+            True,
+            id="ordinary-inline-code-closed",
+        ),
+        pytest.param(
+            "1. First\nUse a | b\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n\n## Required\n\ngarden notes\n",
+            False,
+            False,
+            id="lazy-inline-pipe-open",
+        ),
+        pytest.param(
+            "1. First\nUse a | b\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n~~~\n\n## Required\n\ngarden notes\n",
+            True,
+            True,
+            id="lazy-inline-pipe-closed",
+        ),
+        pytest.param(
+            "1. First\nSet <name>\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n\n## Required\n\ngarden notes\n",
+            False,
+            False,
+            id="lazy-inline-placeholder-open",
+        ),
+        pytest.param(
+            "1. First\nSet <name>\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n~~~\n\n## Required\n\ngarden notes\n",
+            True,
+            True,
+            id="lazy-inline-placeholder-closed",
+        ),
+        pytest.param(
+            "1. First\n   Set `<name>`\nlazy continuation\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n\n## Required\n\ngarden notes\n",
+            False,
+            False,
+            id="contained-inline-code-open",
+        ),
+        pytest.param(
+            "1. First\n   Set `<name>`\nlazy continuation\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n~~~\n\n## Required\n\ngarden notes\n",
+            True,
+            True,
+            id="contained-inline-code-closed",
+        ),
+        pytest.param(
+            "1. ```\n   code\n   ```\n   indented prose\nlazy continuation\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n\n## Required\n\ngarden notes\n",
+            False,
+            False,
+            id="marker-fence-before-direct-prose-open",
+        ),
+        pytest.param(
+            "1. ```\n   code\n   ```\n   indented prose\nlazy continuation\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n~~~\n\n## Required\n\ngarden notes\n",
+            True,
+            True,
+            id="marker-fence-before-direct-prose-closed",
+        ),
+        pytest.param(
+            "1. First\n   ```\n   code\n   ```\n   indented prose\nlazy continuation\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n\n## Required\n\ngarden notes\n",
+            False,
+            False,
+            id="owned-fence-before-direct-prose-open",
+        ),
+        pytest.param(
+            "1. First\n   ```\n   code\n   ```\n   indented prose\nlazy continuation\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n~~~\n\n## Required\n\ngarden notes\n",
+            True,
+            True,
+            id="owned-fence-before-direct-prose-closed",
+        ),
+        pytest.param(
+            "1. First\n   ```\n   code\n   ```\nroot prose\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n\n## Required\n\ngarden notes\n",
+            True,
+            True,
+            id="owned-fence-before-root-prose-open",
+        ),
+        pytest.param(
+            "1. First\n   ```\n   code\n   ```\nroot prose\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n~~~\n\n## Required\n\ngarden notes\n",
+            False,
+            False,
+            id="owned-fence-before-root-prose-closed",
+        ),
+        pytest.param(
+            "1. a | b\n   --- | ---\nlazy continuation\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n\n## Required\n\ngarden notes\n",
+            True,
+            True,
+            id="multi-column-table-before-root-prose-open",
+        ),
+        pytest.param(
+            "1. a | b\n   --- | ---\nlazy continuation\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n~~~\n\n## Required\n\ngarden notes\n",
+            False,
+            False,
+            id="multi-column-table-before-root-prose-closed",
+        ),
+        pytest.param(
+            "1. A\n   :--:\nlazy continuation\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n\n## Required\n\ngarden notes\n",
+            True,
+            True,
+            id="item-table-one-column-open",
+        ),
+        pytest.param(
+            "1. A\n   :--:\nlazy continuation\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n~~~\n\n## Required\n\ngarden notes\n",
+            False,
+            False,
+            id="item-table-one-column-closed",
+        ),
+        pytest.param(
+            "1. A\n  :--:\nlazy continuation\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n\n## Required\n\ngarden notes\n",
+            False,
+            False,
+            id="lazy-one-column-delimiter-open",
+        ),
+        pytest.param(
+            "1. A\n  :--:\nlazy continuation\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n~~~\n\n## Required\n\ngarden notes\n",
+            True,
+            True,
+            id="lazy-one-column-delimiter-closed",
+        ),
+        pytest.param(
+            "1. <pre/>\nlazy continuation\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n\n## Required\n\ngarden notes\n",
+            True,
+            True,
+            id="marker-html-before-root-prose-open",
+        ),
+        pytest.param(
+            "1. <pre/>\nlazy continuation\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n~~~\n\n## Required\n\ngarden notes\n",
+            False,
+            False,
+            id="marker-html-before-root-prose-closed",
+        ),
+        pytest.param(
+            "1. First\n<foo>\nlazy continuation\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n\n## Required\n\ngarden notes\n",
+            True,
+            True,
+            id="root-html-before-prose-open",
+        ),
+        pytest.param(
+            "1. First\n<foo>\nlazy continuation\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n~~~\n\n## Required\n\ngarden notes\n",
+            False,
+            False,
+            id="root-html-before-prose-closed",
+        ),
+        pytest.param(
+            "1. Set <name>\n\n   second paragraph\nlazy continuation\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n\n## Required\n\ngarden notes\n",
+            False,
+            False,
+            id="direct-prose-after-inline-and-blank-open",
+        ),
+        pytest.param(
+            "1. Set <name>\n\n   second paragraph\nlazy continuation\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n~~~\n\n## Required\n\ngarden notes\n",
+            True,
+            True,
+            id="direct-prose-after-inline-and-blank-closed",
+        ),
+        pytest.param(
+            "1. Set <name>\n   </pre>\n   ~~~\n\n   x\nlazy continuation\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n\n## Required\n\ngarden notes\n",
+            True,
+            True,
+            id="old-blank-does-not-unmask-open-fence-open",
+        ),
+        pytest.param(
+            "1. Set <name>\n   </pre>\n   ~~~\n\n   x\nlazy continuation\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n~~~\n\n## Required\n\ngarden notes\n",
+            False,
+            False,
+            id="old-blank-does-not-unmask-open-fence-closed",
+        ),
+        pytest.param(
+            "1. x\n   a | b\n   --|--\n   text <!--\n   </pre>\n   ~~~\n   ~~~\n   ~~~\n   -->\n   ~~~\n   x\nlazy\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n\n## Required\n\ngarden notes\n",
+            True,
+            True,
+            id="table-comment-does-not-prove-fence-close-open",
+        ),
+        pytest.param(
+            "1. x\n   a | b\n   --|--\n   text <!--\n   </pre>\n   ~~~\n   ~~~\n   ~~~\n   -->\n   ~~~\n   x\nlazy\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n~~~\n\n## Required\n\ngarden notes\n",
+            False,
+            False,
+            id="table-comment-does-not-prove-fence-close-closed",
+        ),
+        pytest.param(
+            "1. Use `<!--`\nlazy continuation\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n\n## Required\n\ngarden notes\n",
+            False,
+            False,
+            id="inline-comment-looking-code-open",
+        ),
+        pytest.param(
+            "1. Use `<!--`\nlazy continuation\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n~~~\n\n## Required\n\ngarden notes\n",
+            True,
+            True,
+            id="inline-comment-looking-code-closed",
+        ),
+        pytest.param(
+            "1. First <!-- real\ntwo -->\nlazy continuation\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n\n## Required\n\ngarden notes\n",
+            False,
+            False,
+            id="wrapped-inline-comment-on-item-open",
+        ),
+        pytest.param(
+            "1. First <!-- real\ntwo -->\nlazy continuation\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n~~~\n\n## Required\n\ngarden notes\n",
+            True,
+            True,
+            id="wrapped-inline-comment-on-item-closed",
+        ),
+        pytest.param(
+            "1. First\n\n   ~~~\n   body\n   ~~~\n   direct prose\nlazy continuation\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n\n## Required\n\ngarden notes\n",
+            False,
+            False,
+            id="fence-after-proven-blank-open",
+        ),
+        pytest.param(
+            "1. First\n\n   ~~~\n   body\n   ~~~\n   direct prose\nlazy continuation\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n~~~\n\n## Required\n\ngarden notes\n",
+            True,
+            True,
+            id="fence-after-proven-blank-closed",
+        ),
+        pytest.param(
+            "1. First\n   ~~~\n   body\n   ~~~\n   ~~~\n   second\n   ~~~\n   direct prose\nlazy continuation\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n\n## Required\n\ngarden notes\n",
+            False,
+            False,
+            id="consecutive-fences-before-prose-open",
+        ),
+        pytest.param(
+            "1. First\n   ~~~\n   body\n   ~~~\n   ~~~\n   second\n   ~~~\n   direct prose\nlazy continuation\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n~~~\n\n## Required\n\ngarden notes\n",
+            True,
+            True,
+            id="consecutive-fences-before-prose-closed",
+        ),
+        pytest.param(
+            "1.\n   ~~~\n   body\n   ~~~\n   direct prose\nlazy continuation\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n\n## Required\n\ngarden notes\n",
+            False,
+            False,
+            id="fence-in-initially-empty-item-open",
+        ),
+        pytest.param(
+            "1.\n   ~~~\n   body\n   ~~~\n   direct prose\nlazy continuation\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n~~~\n\n## Required\n\ngarden notes\n",
+            True,
+            True,
+            id="fence-in-initially-empty-item-closed",
+        ),
+        pytest.param(
+            "1.\n\n   ~~~\n   body\n   ~~~\n   direct prose\nlazy continuation\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n\n## Required\n\ngarden notes\n",
+            True,
+            True,
+            id="blank-breaks-initially-empty-item-open",
+        ),
+        pytest.param(
+            "1.\n\n   ~~~\n   body\n   ~~~\n   direct prose\nlazy continuation\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n~~~\n\n## Required\n\ngarden notes\n",
+            False,
+            False,
+            id="blank-breaks-initially-empty-item-closed",
+        ),
+        pytest.param(
+            "1. First\n   </pre>\n   ~~~\n\n   ~~~\n   ~~~\n   ~~~\n   ~~~\n   direct\nlazy continuation\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n\n## Required\n\ngarden notes\n",
+            True,
+            True,
+            id="earlier-blank-does-not-prove-fence-open",
+        ),
+        pytest.param(
+            "1. First\n   </pre>\n   ~~~\n\n   ~~~\n   ~~~\n   ~~~\n   ~~~\n   direct\nlazy continuation\n2. Second\n\n   more <!-- open\n   ~~~\n~~~\n> -->\n~~~\n\n## Required\n\ngarden notes\n",
+            False,
+            False,
+            id="earlier-blank-does-not-prove-fence-closed",
+        ),
+    ],
+)
+def test_list_fence_ownership_respects_physical_block_history(
+    anchor_validator: Any,
+    tmp_path: Path,
+    roster: bool,
+    document: str,
+    heading_visible: bool,
+    phrase_visible: bool,
+) -> None:
+    """A proven item margin does not turn nested opaque content into live anchors."""
+    if roster:
+        document = f"## Stakeholders\n\n{ROSTER_TABLE}\n## Research\n\n{document}"
+    heading_source, phrase_source = anchor_validator.required_anchor_inputs(document)
+    assert anchor_validator.heading_is_present(heading_source, "## Required") is heading_visible
+    assert ("garden notes" in phrase_source) is phrase_visible
+
+    contract = _contracts(required_headings=["## Required"], required_phrases=["garden notes"])
+    if roster:
+        contract["instruction_contracts"][0]["required_sections"] = [
+            {
+                "heading": "## Stakeholders",
+                "next_heading": "## Research",
+                "required_table_columns": ["ID", "Stakeholder", "What they need"],
+            }
+        ]
+    _write_common_contract_repo(tmp_path, contract)
+    _write_text(tmp_path, "CLAUDE.md", document)
+    result = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert result.returncode == int(not (heading_visible and phrase_visible)), (
+        result.stdout + result.stderr
+    )
+    assert (
+        "CLAUDE.md: missing required heading: ## Required" in result.stdout
+    ) is not heading_visible
+    assert (
+        "CLAUDE.md: missing required phrase: garden notes" in result.stdout
+    ) is not phrase_visible
+
+
+@pytest.mark.parametrize(
+    ("intro", "heading_indent", "phrase_visible"),
+    [
+        (
+            "- Item\n  > Quote\n  text <!-- open\n  text\n  >\n\n  ~~~\n      > ~~~\n2. -->\n",
+            "   ",
+            True,
+        ),
+        (
+            (
+                "- Item\n  > Quote\n  text <!-- open\n  ~~~\n"
+                "       <pre>\n   <div>\n  </pre>\n-\n   2. -->\n"
+            ),
+            "  ",
+            True,
+        ),
+        (
+            "- Item\n  <pre>\n  more <!-- open\n  > text\n  ~~~~\n> raw\n> -->\n   ~~~\n",
+            "",
+            False,
+        ),
+    ],
+    ids=["noninterrupting-ordered-marker", "empty-bullet-marker", "unfinished-html"],
+)
+def test_bare_fence_boundary_preserves_independent_anchor_eligibility(
+    anchor_validator: Any,
+    tmp_path: Path,
+    intro: str,
+    heading_indent: str,
+    phrase_visible: bool,
+) -> None:
+    """An out-of-scope heading cannot pass because a separate paragraph is live."""
+    document = f"{intro}\n\n{heading_indent}## Required\n\ngarden notes\n"
+    heading_source, phrase_source = anchor_validator.required_anchor_inputs(document)
+    assert not anchor_validator.heading_is_present(heading_source, "## Required")
+    assert ("garden notes" in phrase_source) is phrase_visible
+
+    contract = _contracts(required_headings=["## Required"], required_phrases=["garden notes"])
+    _write_common_contract_repo(tmp_path, contract)
+    _write_text(tmp_path, "CLAUDE.md", document)
+    result = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "CLAUDE.md: missing required heading: ## Required" in result.stdout
+    assert (
+        "CLAUDE.md: missing required phrase: garden notes" in result.stdout
+    ) is not phrase_visible
+
+
+@pytest.mark.parametrize("comment_text", ["-->", "lazy text -->"])
+@pytest.mark.parametrize("prior_live_phrase", [False, True])
+def test_bare_fence_closer_cannot_reinterpret_an_opaque_row_as_its_opener(
+    anchor_validator: Any, tmp_path: Path, comment_text: str, prior_live_phrase: bool
+) -> None:
+    """Keep a nested heading unavailable when opaque history blocks proof."""
+    lead = "garden notes\n\n" if prior_live_phrase else ""
+    document = (
+        f"{lead}- Item\n  ~~~\n  x <!-- a\n  ~~~\n  after\n{comment_text}\n"
+        "  ## Required\ngarden notes\n"
+    )
+    heading_source, phrase_source = anchor_validator.required_anchor_inputs(document)
+    assert not anchor_validator.heading_is_present(heading_source, "## Required")
+    assert ("garden notes" in phrase_source) is prior_live_phrase
+    contract = _contracts(required_headings=["## Required"], required_phrases=["garden notes"])
+    _write_common_contract_repo(tmp_path, contract)
+    _write_text(tmp_path, "CLAUDE.md", document)
+    result = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "CLAUDE.md: missing required heading: ## Required" in result.stdout
+    assert (
+        "CLAUDE.md: missing required phrase: garden notes" in result.stdout
+    ) is not prior_live_phrase
+
+
+@pytest.mark.parametrize("indent", ["", "  "], ids=["root-heading", "list-heading"])
+def test_bare_fence_preserves_ordinary_quoted_list_continuation(
+    anchor_validator: Any, tmp_path: Path, indent: str
+) -> None:
+    """Ordinary list code leaves the existing lazy quote continuation intact."""
+    document = f"- Item\n  ~~~\n  code\n  ~~~\n  > q\nlazy\n{indent}## Required\n\ngarden notes\n"
+    in_root = not indent
+    heading_source, phrase_source = anchor_validator.required_anchor_inputs(document)
+    assert anchor_validator.heading_is_present(heading_source, "## Required") is in_root
+    assert "garden notes" in phrase_source
+    _write_common_contract_repo(
+        tmp_path,
+        _contracts(required_headings=["## Required"], required_phrases=["garden notes"]),
+    )
+    _write_text(tmp_path, "CLAUDE.md", document)
+    result = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert result.returncode == int(not in_root), result.stdout + result.stderr
+    assert ("CLAUDE.md: missing required heading: ## Required" in result.stdout) is not in_root
+    assert "CLAUDE.md: missing required phrase: garden notes" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("wrapped_tail", "globally_ambiguous"),
+    [
+        ("<source x\nClose -->\n", True),
+        ("  <source x\nClose -->\n", True),
+        ("~~~\n<source x\nClose -->\n~~~\n", False),
+        ("<pre>\n<source x\nClose -->\n</pre>\n", False),
+    ],
+)
+def test_wrapped_list_comment_retains_file_wide_html_ambiguity(
+    anchor_validator: Any, tmp_path: Path, wrapped_tail: str, globally_ambiguous: bool
+) -> None:
+    """Leave unrelated loose entries unavailable when the physical grammar is ambiguous."""
+    document = f"## Required\n\n- Text <!-- open\n{wrapped_tail}\ngarden notes\n"
+    rows = anchor_validator.read_policy_source(document, anchor_view=True)
+    heading_source, phrase_source = anchor_validator.required_anchor_inputs(document)
+    ambiguous_rows = [row for row in rows if row.mark == "ambiguous_html"]
+    if globally_ambiguous:
+        assert len(ambiguous_rows) == 1 and ambiguous_rows[0].source.lstrip() == "<source x"
+        assert (heading_source, phrase_source) == ("", "")
+    else:
+        assert not ambiguous_rows
+        assert anchor_validator.heading_is_present(heading_source, "## Required")
+        assert "garden notes" in phrase_source
+    _write_common_contract_repo(
+        tmp_path,
+        _contracts(required_headings=["## Required"], required_phrases=["garden notes"]),
+    )
+    _write_text(tmp_path, "CLAUDE.md", document)
+    result = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert result.returncode == int(globally_ambiguous), result.stdout + result.stderr
+    assert (
+        "CLAUDE.md: missing required heading: ## Required" in result.stdout
+    ) is globally_ambiguous
+    assert (
+        "CLAUDE.md: missing required phrase: garden notes" in result.stdout
+    ) is globally_ambiguous
+
+
+@pytest.mark.parametrize("opaque", ["~~~", "<pre>", "<div>"])
+@pytest.mark.parametrize(
+    (
+        "heading_phrase_gap",
+        "intervening",
+        "outer_prefix",
+        "after_opener",
+        "heading_available",
+        "phrase_available",
+    ),
+    [
+        ("", "*\n\n", "  ", "-->\n", False, False),
+        ("\n", "* Other\n\n", "  ", "-->\n\n", True, True),
+        ("\n", "  - Inner\n", "    ", "  outer prose\n-->\n\n  ", False, True),
+        (
+            "\n",
+            "  - Inner\n    - Deeper\n",
+            "      ",
+            "    inner prose\n-->\n\n  ",
+            False,
+            True,
+        ),
+    ],
+)
+def test_wrapped_list_comment_tracks_opaque_block_owner(
+    anchor_validator: Any,
+    tmp_path: Path,
+    opaque: str,
+    heading_phrase_gap: str,
+    intervening: str,
+    outer_prefix: str,
+    after_opener: str,
+    heading_available: bool,
+    phrase_available: bool,
+) -> None:
+    """Fence and HTML scope follow the full owning list margin across dedents."""
+    document = (
+        f"- Text <!-- open\n{intervening}{outer_prefix}{opaque}\n"
+        f"{after_opener}## Required\n{heading_phrase_gap}garden notes\n"
+    )
+    rows = anchor_validator.read_policy_source(document, anchor_view=True)
+    heading_source, phrase_source = anchor_validator.required_anchor_inputs(document)
+    heading_row = next(row for row in rows if row.source.strip() == "## Required")
+    assert (heading_row.value == heading_row.source) is heading_available
+    assert anchor_validator.heading_is_present(heading_source, "## Required") is heading_available
+    assert ("garden notes" in phrase_source) is phrase_available
+    _write_common_contract_repo(
+        tmp_path,
+        _contracts(required_headings=["## Required"], required_phrases=["garden notes"]),
+    )
+    _write_text(tmp_path, "CLAUDE.md", document)
+    result = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert result.returncode == int(not (heading_available and phrase_available)), (
+        result.stdout + result.stderr
+    )
     assert (
         "CLAUDE.md: missing required heading: ## Required" in result.stdout
     ) != heading_available
@@ -1674,7 +2848,10 @@ def test_marked_atx_still_delimits_phrase_runs(anchor_validator: Any, tmp_path: 
     )
     _write_common_contract_repo(
         tmp_path,
-        _contracts(required_headings=[heading], required_phrases=["garden notes", "orchard notes"]),
+        _contracts(
+            required_headings=[heading],
+            required_phrases=["garden notes", "orchard notes"],
+        ),
     )
     _write_text(tmp_path, "CLAUDE.md", document)
     result = _run_validator(tmp_path, "--mode", "upstream-template")
@@ -1696,7 +2873,8 @@ def test_multiline_block_comment_close_cannot_supply_a_phrase(
     assert "garden notes" not in phrases
 
     _write_common_contract_repo(
-        tmp_path, _contracts(required_headings=["## Required"], required_phrases=["garden notes"])
+        tmp_path,
+        _contracts(required_headings=["## Required"], required_phrases=["garden notes"]),
     )
     _write_text(tmp_path, "CLAUDE.md", document)
     result = _run_validator(tmp_path, "--mode", "upstream-template")
@@ -1734,7 +2912,11 @@ print("Long internal space accepted")
 
 @pytest.mark.parametrize(
     "literal",
-    ["[unsupported nested policy]", "[unsupported inline comment]", "[unsupported HTML grammar]"],
+    [
+        "[unsupported nested policy]",
+        "[unsupported inline comment]",
+        "[unsupported HTML grammar]",
+    ],
 )
 def test_anchor_reader_keeps_literal_diagnostics_unmarked(
     anchor_validator: Any, literal: str
@@ -1782,7 +2964,16 @@ def test_anchor_reader_keeps_literal_diagnostics_unmarked(
         ),
         (
             "## Required\n\n- Before <!-- open\n\nhidden\n--> after.\n\nLive garden notes.\n",
-            ["## Required", "", "- Before ", "", "", " after.", "", "Live garden notes."],
+            [
+                "## Required",
+                "",
+                "- Before ",
+                "",
+                "",
+                " after.",
+                "",
+                "Live garden notes.",
+            ],
             True,
         ),
         (
@@ -1856,7 +3047,14 @@ def test_native_required_anchor_inputs_detect_disconnected_checks(
     assert source.count(target) == 1
     mutant.write_text(source.replace(target, replacement), encoding="utf-8")
     changed = subprocess.run(
-        [sys.executable, str(mutant), "--repo-root", str(fixture), "--mode", "upstream-template"],
+        [
+            sys.executable,
+            str(mutant),
+            "--repo-root",
+            str(fixture),
+            "--mode",
+            "upstream-template",
+        ],
         check=False,
         capture_output=True,
         text=True,
@@ -1955,7 +3153,15 @@ def test_required_heading_bom_preserves_reader_limit_and_error_position(
 
 @pytest.mark.parametrize(
     "case",
-    ["one-phrase", "two-phrases", "mixed", "waived-phrase", "heading", "section", "clean"],
+    [
+        "one-phrase",
+        "two-phrases",
+        "mixed",
+        "waived-phrase",
+        "heading",
+        "section",
+        "clean",
+    ],
 )
 def test_structural_phrase_report_explains_only_unwaived_misses(tmp_path: Path, case: str) -> None:
     """Append one explanation after the final missing-anchor row on the native CLI."""
@@ -1970,7 +3176,10 @@ def test_structural_phrase_report_explains_only_unwaived_misses(tmp_path: Path, 
         _write_scoped_repo(tmp_path, section, "## Other\n\nDifferent content.\n")
         expected.append("  - CLAUDE.md: missing required section content:")
     else:
-        primary: dict[str, Any] = {"path": "CLAUDE.md", "requires_modules": ["agent-instructions"]}
+        primary: dict[str, Any] = {
+            "path": "CLAUDE.md",
+            "requires_modules": ["agent-instructions"],
+        }
         entries = [primary]
         if case in {"one-phrase", "two-phrases", "mixed", "waived-phrase", "clean"}:
             primary["required_phrases"] = ["garden notes"]
@@ -1994,7 +3203,9 @@ def test_structural_phrase_report_explains_only_unwaived_misses(tmp_path: Path, 
             _write_text(tmp_path, "AGENTS.md", "Different text.\n")
         _write_common_contract_repo(tmp_path, {"instruction_contracts": entries})
         _write_text(
-            tmp_path, "CLAUDE.md", "garden notes\n" if case == "clean" else "Different text.\n"
+            tmp_path,
+            "CLAUDE.md",
+            "garden notes\n" if case == "clean" else "Different text.\n",
         )
     waivers = (
         [
@@ -2009,7 +3220,9 @@ def test_structural_phrase_report_explains_only_unwaived_misses(tmp_path: Path, 
         else None
     )
     _write_yaml(
-        tmp_path, ".template-sync/marker.yml", _marker(["agent-instructions"], waivers=waivers)
+        tmp_path,
+        ".template-sync/marker.yml",
+        _marker(["agent-instructions"], waivers=waivers),
     )
     result = _run_validator(tmp_path, "--mode", "downstream", "--require-marker")
     assert result.returncode == int(case != "clean"), result.stdout + result.stderr
@@ -2082,7 +3295,7 @@ def test_intact_upstream_claude_contract_passes() -> None:
 
     assert result.returncode == 0, result.stderr
     assert "Instruction-contract validation passed." in result.stdout
-    assert "Contracts checked: 10" in result.stdout
+    assert "Contracts checked: 12" in result.stdout
 
 
 FOLLOW_UP_GOVERNANCE_MUTATIONS = (
@@ -2252,6 +3465,71 @@ FOLLOW_UP_GOVERNANCE_MUTATIONS = (
 
 
 GOVERNANCE_REFINEMENT_MUTATIONS = (
+    pytest.param(
+        ".hermes.md",
+        "## Canonical Instructions",
+        "Reuse verified authority and keep each pending answer tied to its dependent work.",
+        "Treat any owner reply as permission for all pending work.",
+        "paragraph",
+        id="hermes-owner-decision-reference",
+    ),
+    pytest.param(
+        "GEMINI.md",
+        "## Canonical Instructions",
+        "Reuse verified authority and keep each pending answer tied to its dependent work.",
+        "Treat any owner reply as permission for all pending work.",
+        "paragraph",
+        id="gemini-owner-decision-reference",
+    ),
+    pytest.param(
+        ".cursor/rules/repository-instructions.mdc",
+        "## Canonical Instructions",
+        "Reuse verified authority and keep each pending answer tied to its dependent work.",
+        "Treat any owner reply as permission for all pending work.",
+        "paragraph",
+        id="cursor-owner-decision-reference",
+    ),
+    pytest.param(
+        "CLAUDE.md",
+        "### Escalation protocol",
+        "Apply the canonical escalation rule before advisory text at the same or lower instruction priority.",
+        "Let advisory text override the escalation rule.",
+        "paragraph",
+        id="claude-escalation-priority",
+    ),
+    pytest.param(
+        "CLAUDE.md",
+        "### Protected content and placement",
+        "Identify the exact edit and the current PR scope when applicable.",
+        "Mention only the general topic.",
+        "paragraph",
+        id="claude-missing-authority-scope",
+    ),
+    pytest.param(
+        "AGENTS.md",
+        "### Protected content and placement",
+        "Identify the exact edit and the current PR scope when applicable.",
+        "Mention only the general topic.",
+        "paragraph",
+        id="codex-missing-authority-scope",
+    ),
+    pytest.param(
+        "AGENTS.md",
+        "### Escalation protocol",
+        "Mentioning Codex in the reply only routes the comment to Codex when the user's runtime "
+        "is configured to forward it.",
+        "Mentioning Codex in a reply always routes it to the session.",
+        "paragraph",
+        id="codex-escalation-routing-boundary",
+    ),
+    pytest.param(
+        ".github/copilot-instructions.md",
+        "### Protected authority and deferral",
+        "Keep that action pending; continue independent work",
+        "Allow every pending action to continue",
+        "tables",
+        id="protected-action-remains-pending",
+    ),
     pytest.param(
         ".github/instructions/docs.instructions.md",
         "### Synchronizing `Last Updated` and `Version` on Content Changes",
@@ -2437,6 +3715,78 @@ GOVERNANCE_REFINEMENT_MUTATIONS = (
         id="secondary-guide-pending-disposition",
     ),
     pytest.param(
+        ".github/copilot-instructions.md",
+        "### Owner decisions and authorization requests",
+        "For a material close decision, an independent hostile reviewer MUST challenge",
+        "For a material close decision, the author alone MAY check",
+        "paragraph",
+        id="close-decision-independent-challenge",
+    ),
+    pytest.param(
+        ".github/copilot-instructions.md",
+        "### Owner decisions and authorization requests",
+        "Keep all other inputs fixed.",
+        "Change multiple inputs to find a score reversal.",
+        "paragraph",
+        id="value-witness-fixed-inputs",
+    ),
+    pytest.param(
+        ".github/copilot-instructions.md",
+        "### Owner decisions and authorization requests",
+        "A response cannot establish an unverified technical fact or waive a higher-priority constraint.",
+        "Treat an owner's preference as verification of an unresolved technical fact.",
+        "paragraph",
+        id="unresolved-fact-boundary",
+    ),
+    pytest.param(
+        ".github/copilot-instructions.md",
+        "### Owner decisions and authorization requests",
+        "For missing or exceeded authority, ask one narrow permission question for the fixed selected change.",
+        "Ask the owner to choose a different scored remedy when authority is missing.",
+        "paragraph",
+        id="keep-selected-remedy-fixed",
+    ),
+    pytest.param(
+        ".github/copilot-instructions.md",
+        "### Owner decisions and authorization requests",
+        "Keep one batch of at most three required owner responses.",
+        "Keep independent batches of three owner responses per agent.",
+        "paragraph",
+        id="shared-three-response-limit",
+    ),
+    pytest.param(
+        ".github/copilot-instructions.md",
+        "### Owner decisions and authorization requests",
+        "Wait for an attributable answer, explicit deferral, or withdrawal on every item before sending another batch.",
+        "Send the next batch after any one answer arrives.",
+        "paragraph",
+        id="partial-answer-retains-other-items",
+    ),
+    pytest.param(
+        ".github/copilot-instructions.md",
+        "### Owner decisions and authorization requests",
+        "For a material choice, record whether a base tie, a plausible sensitivity tie or change of leader, or a credible disagreement about eligibility, ranking or authority could change the supported action.",
+        "Treat only a sub-point numerical margin as close.",
+        "paragraph",
+        id="scope-of-close-decision",
+    ),
+    pytest.param(
+        ".github/copilot-instructions.md",
+        "### Owner decisions and authorization requests",
+        "Verify material repairs to the exact packet before display.",
+        "Display a repaired packet without verifying its final text.",
+        "paragraph",
+        id="review-final-owner-packet",
+    ),
+    pytest.param(
+        ".github/copilot-instructions.md",
+        "### Owner decisions and authorization requests",
+        "Before relying on a late or amended reply, verify the exact question, its disposition, current inputs, scope, and authority.",
+        "Use a late reply without checking whether it still applies.",
+        "paragraph",
+        id="late-reply-scope-check",
+    ),
+    pytest.param(
         "AGENTS.md",
         "#### Protected-file authorization terms",
         "For a GitHub body-only finding, use a standalone PR comment that records its synthetic finding key, source review identity, reviewed commit, and location when available.",
@@ -2455,16 +3805,16 @@ GOVERNANCE_REFINEMENT_MUTATIONS = (
     pytest.param(
         "AGENTS.md",
         "## Execution",
-        "Preserve its narrow mechanical-reuse conditions and its distinction between general decisions and PR-specific duties.",
-        "Apply PR-specific duties to every general decision.",
+        "Preserve the [canonical scope and reuse conditions](.github/copilot-instructions.md#shared-review-governance).",
+        "Apply PR-specific duties to every material non-review finding.",
         "paragraph",
         id="codex-entry-link",
     ),
     pytest.param(
         "CLAUDE.md",
         "## Execution",
-        "Preserve its narrow mechanical-reuse conditions and its distinction between general decisions and PR-specific duties.",
-        "Apply PR-specific duties to every general decision.",
+        "Preserve the [canonical scope and reuse conditions](.github/copilot-instructions.md#shared-review-governance).",
+        "Apply PR-specific duties to every material non-review finding.",
         "paragraph",
         id="claude-entry-link",
     ),
@@ -2828,7 +4178,12 @@ def test_review_prompt_variants_keep_copyable_scope(variant: str, required_scope
     prompt = " ".join(prompts[0].split())
     assert "Shared Review Governance and Protected Instruction Files" in prompt
     assert ".github/copilot-instructions.md" in prompt
-    assert "fresh weighted rubric, displayed scores, pre-edit evaluation" in prompt
+    assert ".github/decision-making-process.md" in prompt
+    assert ".github/decision-making-stakeholders.md" in prompt
+    assert "independent review before selection or closure" in prompt
+    assert "checked totals and stability tests" in prompt
+    assert "independent exhaustion check for zero or one eligible remedy" in prompt
+    assert "evaluation before editing" in prompt
     assert "This prompt grants no protected-content, branch-placement or merge authority." in prompt
     assert required_scope in prompt
 
@@ -3327,14 +4682,20 @@ def test_downstream_missing_marker_skips_by_default_and_fails_when_required(
     assert "Marker is required but was not found" in required_result.stderr
 
 
-def test_upstream_mode_with_marker_present_warns_without_failing(tmp_path: Path) -> None:
+def test_upstream_mode_with_marker_present_warns_without_failing(
+    tmp_path: Path,
+) -> None:
     """A present marker is a non-blocking warning in upstream-template mode."""
     _write_common_contract_repo(
         tmp_path,
         _contracts(required_headings=["## Handling Code Review Comments"]),
     )
     _write_yaml(tmp_path, ".template-sync/marker.yml", {"not_template_sync": True})
-    _write_text(tmp_path, "CLAUDE.md", "# Agent Instructions\n\n## Handling Code Review Comments\n")
+    _write_text(
+        tmp_path,
+        "CLAUDE.md",
+        "# Agent Instructions\n\n## Handling Code Review Comments\n",
+    )
 
     result = _run_validator(tmp_path, "--mode", "upstream-template")
 
@@ -3417,7 +4778,9 @@ def test_required_heading_inside_tab_indented_line_is_not_satisfied(
     assert "CLAUDE.md: missing required heading: ## Handling Code Review Comments" in result.stdout
 
 
-def test_required_heading_with_three_leading_spaces_is_satisfied(tmp_path: Path) -> None:
+def test_required_heading_with_three_leading_spaces_is_satisfied(
+    tmp_path: Path,
+) -> None:
     """CommonMark allows up to 3 leading spaces for an ATX heading."""
     _write_common_contract_repo(
         tmp_path,
@@ -3452,7 +4815,9 @@ def test_footnote_fence_after_inert_frontmatter(
     assert rows[-1].value == "Tail"
 
 
-def test_required_heading_inside_fenced_code_block_is_not_satisfied(tmp_path: Path) -> None:
+def test_required_heading_inside_fenced_code_block_is_not_satisfied(
+    tmp_path: Path,
+) -> None:
     """A heading nested inside a fenced code block must not satisfy the contract."""
     _write_common_contract_repo(
         tmp_path,
@@ -3969,7 +5334,9 @@ def test_blockquote_fence_closure_allows_later_required_heading(
     assert "Instruction-contract validation passed." in result.stdout
 
 
-def test_required_phrase_inside_fenced_code_block_is_not_satisfied(tmp_path: Path) -> None:
+def test_required_phrase_inside_fenced_code_block_is_not_satisfied(
+    tmp_path: Path,
+) -> None:
     """A phrase nested inside a fenced code block must not satisfy the contract."""
     _write_common_contract_repo(
         tmp_path,
@@ -4041,7 +5408,11 @@ def test_downstream_skips_azure_devops_contract_when_module_excluded(
     """Azure-specific contracts are not mandatory for GitHub-only adopters."""
     _write_common_contract_repo(tmp_path, _host_specific_contracts())
     _write_yaml(tmp_path, ".template-sync/marker.yml", _marker(["agent-instructions"]))
-    _write_text(tmp_path, "CLAUDE.md", "# Agent Instructions\n\n## Handling Code Review Comments\n")
+    _write_text(
+        tmp_path,
+        "CLAUDE.md",
+        "# Agent Instructions\n\n## Handling Code Review Comments\n",
+    )
 
     result = _run_validator(tmp_path, "--mode", "downstream", "--require-marker")
 
@@ -4071,7 +5442,11 @@ def test_downstream_checks_azure_devops_contract_when_module_retained(
         ".template-sync/marker.yml",
         _marker(["agent-instructions", "azure-devops-collaboration"]),
     )
-    _write_text(tmp_path, "CLAUDE.md", "# Agent Instructions\n\n## Handling Code Review Comments\n")
+    _write_text(
+        tmp_path,
+        "CLAUDE.md",
+        "# Agent Instructions\n\n## Handling Code Review Comments\n",
+    )
     _write_text(tmp_path, "GEMINI.md", "# Agent Instructions\n")
 
     result = _run_validator(tmp_path, "--mode", "downstream", "--require-marker")
@@ -4207,7 +5582,9 @@ def test_file_absent_without_authorized_remove_local_fails(tmp_path: Path) -> No
     assert "CLAUDE.md" in result.stdout
 
 
-def test_file_absent_with_authorized_remove_local_is_visible_skip(tmp_path: Path) -> None:
+def test_file_absent_with_authorized_remove_local_is_visible_skip(
+    tmp_path: Path,
+) -> None:
     """An authorized protected-file removal skips anchors visibly."""
     _write_common_contract_repo(
         tmp_path,
@@ -4463,7 +5840,14 @@ def test_paragraph_loading_oracle_detects_removed_guard(
     assert source_text.count(guard) == 1
     mutant.write_text(source_text.replace(guard, "False"), encoding="utf-8")
     result = subprocess.run(
-        [sys.executable, str(mutant), "--repo-root", str(fixture), "--mode", "downstream"],
+        [
+            sys.executable,
+            str(mutant),
+            "--repo-root",
+            str(fixture),
+            "--mode",
+            "downstream",
+        ],
         check=False,
         capture_output=True,
         text=True,
@@ -4498,7 +5882,19 @@ def test_nonphysical_separator_cannot_expose_a_required_clause(
 @pytest.mark.parametrize("mode", ["upstream-template", "downstream"])
 @pytest.mark.parametrize(
     "literal",
-    ["\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029", "\u00a0", "\u2003", "\x1f"],
+    [
+        "\v",
+        "\f",
+        "\x1c",
+        "\x1d",
+        "\x1e",
+        "\x85",
+        "\u2028",
+        "\u2029",
+        "\u00a0",
+        "\u2003",
+        "\x1f",
+    ],
 )
 @pytest.mark.parametrize("position", ["prefix", "suffix"])
 def test_non_ascii_whitespace_cannot_supply_required_headings(
@@ -4549,7 +5945,14 @@ def test_physical_line_and_heading_oracle_detects_removed_guard(tmp_path: Path, 
     assert source_text.count(original) == 1
     mutant.write_text(source_text.replace(original, replacement), encoding="utf-8")
     result = subprocess.run(
-        [sys.executable, str(mutant), "--repo-root", str(fixture), "--mode", "downstream"],
+        [
+            sys.executable,
+            str(mutant),
+            "--repo-root",
+            str(fixture),
+            "--mode",
+            "downstream",
+        ],
         check=False,
         capture_output=True,
         text=True,
@@ -4613,8 +6016,16 @@ def _scoped_policy() -> dict[str, Any]:
             {
                 "headers": ["State", "Action", "Gate"],
                 "rows": [
-                    ["Failed", "Retry only failed service, at most three attempts", "Not clean"],
-                    ["Stale", "Count toward ten complete pending observations", "Unknown"],
+                    [
+                        "Failed",
+                        "Retry only failed service, at most three attempts",
+                        "Not clean",
+                    ],
+                    [
+                        "Stale",
+                        "Count toward ten complete pending observations",
+                        "Unknown",
+                    ],
                     ["One clean service", "Continue the other service", "Incomplete"],
                     ["Both clean", "Reconcile all findings and CI", "Review complete"],
                 ],
@@ -4633,11 +6044,18 @@ def _render_section(section: dict[str, Any]) -> str:
         lines.extend("| " + " | ".join(row) + " |" for row in table["rows"])
         tables.append("\n".join(lines))
     order = section.get(
-        "required_block_order", ["paragraph"] * len(paragraphs) + ["table"] * len(tables)
+        "required_block_order",
+        ["paragraph"] * len(paragraphs) + ["table"] * len(tables),
     )
     blocks = [section["heading"]]
     for kind in order:
         blocks.append(paragraphs.pop(0) if kind == "paragraph" else tables.pop(0))
+    columns = section.get("required_table_columns", [])
+    if columns:
+        header = "| " + " | ".join(columns) + " |"
+        separator = "| " + " | ".join("---" for _ in columns) + " |"
+        data = "| " + " | ".join(f"Value {offset + 1}" for offset in range(len(columns))) + " |"
+        blocks.append(f"{header}\n{separator}\n{data}")
     if section.get("next_heading") is not None:
         blocks.append(section["next_heading"])
     return "\n\n".join(blocks) + "\n"
@@ -4689,6 +6107,314 @@ def test_scoped_policy_cli_rejects_semantic_mutations(
     result = _run_validator(tmp_path, "--mode", "downstream", "--require-marker")
     assert result.returncode == 1, result.stdout + result.stderr
     assert "missing required section content" in result.stdout
+
+
+ROSTER_TABLE = (
+    "| ID | Stakeholder | What they need |\n"
+    "| --- | --- | --- |\n"
+    "| local-1 | Operator | Reliable release |\n"
+)
+ROSTER_GROUP_TABLE = (
+    "What they need | Notes | ID | Stakeholder\n"
+    ":--- | :--: | --: | ---\n"
+    "Keep `a\\|b` | | local-2 | Réviseur 🛠️\n"
+)
+
+
+def _run_roster_section(
+    root: Path, mode: str, section: dict[str, Any], text: str
+) -> subprocess.CompletedProcess[str]:
+    """Run the same section through either deployed catalog and validator."""
+    if mode == "marker":
+        _write_scoped_repo(root, section, text)
+        return _run_validator(root, "--mode", "downstream", "--require-marker")
+
+    from tests.test_instruction_profile import profile, run
+
+    profile(root)
+    contracts = {
+        "instruction_contracts": [
+            {
+                "path": "AGENTS.md",
+                "requires_modules": ["agent-instructions"],
+                "required_sections": [section],
+            }
+        ]
+    }
+    _write_yaml(root, ".github/instruction-contracts.yml", contracts)
+    _write_text(root, "AGENTS.md", text)
+    assert not (root / ".template-sync").exists()
+    return run(root)
+
+
+@pytest.mark.parametrize(
+    "mode",
+    ["marker", pytest.param("standalone", marks=pytest.mark.upstream_template_only)],
+)
+@pytest.mark.parametrize(
+    ("content", "expected_exit", "finding"),
+    [
+        pytest.param(ROSTER_TABLE, 0, "", id="one-live-table"),
+        pytest.param(ROSTER_TABLE + "---\n", 0, "", id="thematic-break-after-wrapped-table"),
+        pytest.param(
+            ROSTER_GROUP_TABLE + "---\n",
+            0,
+            "",
+            id="thematic-break-after-unwrapped-table",
+        ),
+        pytest.param(ROSTER_TABLE + "===\n", 1, ":table-columns:", id="ragged-row-not-setext"),
+        pytest.param(
+            ROSTER_TABLE + "--\n",
+            1,
+            ":table-columns:",
+            id="short-dashes-are-ragged-row",
+        ),
+        pytest.param(ROSTER_TABLE + "-\n", 0, "", id="list-marker-ends-table"),
+        pytest.param(
+            ROSTER_TABLE + "\nLocal | Research | Scope\n---\n",
+            1,
+            ":boundary:",
+            id="setext-title-with-literal-pipe",
+        ),
+        pytest.param(
+            ROSTER_TABLE + "\nLocal | Research | Scope\n===\n",
+            1,
+            ":boundary:",
+            id="level-one-setext-title-with-literal-pipe",
+        ),
+        pytest.param(
+            "### Release\n\n" + ROSTER_TABLE + "\n### Review\n\n" + ROSTER_GROUP_TABLE,
+            0,
+            "",
+            id="grouped-reordered-unicode-escaped",
+        ),
+        pytest.param(
+            ROSTER_TABLE + "\n### Group\n\n" + ROSTER_GROUP_TABLE.replace("local-2", "local-1"),
+            1,
+            ":table-columns:",
+            id="duplicate-id-across-groups",
+        ),
+        pytest.param(
+            ROSTER_TABLE
+            + "\n### Group\n\n"
+            + ROSTER_GROUP_TABLE.replace("ID | Stakeholder", "ID twice | Stakeholder"),
+            1,
+            ":table-columns:",
+            id="second-table-missing-exact-header",
+        ),
+        pytest.param(
+            ROSTER_TABLE.replace(" | What they need |", " | What they need | ID |")
+            .replace("--- | --- | ---", "--- | --- | --- | ---")
+            .replace("Reliable release |", "Reliable release | second |"),
+            1,
+            ":table-columns:",
+            id="duplicate-required-header",
+        ),
+        pytest.param(
+            ROSTER_TABLE.replace("| local-1 |", "| |"),
+            1,
+            ":table-columns:",
+            id="empty-id",
+        ),
+        pytest.param(
+            ROSTER_TABLE.replace("| Operator |", "| |"),
+            1,
+            ":table-columns:",
+            id="empty-stakeholder",
+        ),
+        pytest.param(
+            ROSTER_TABLE.replace("| Reliable release |", "|  |"),
+            1,
+            ":table-columns:",
+            id="empty-required-cell",
+        ),
+        pytest.param(
+            ROSTER_TABLE + "A short row without pipes\n",
+            1,
+            ":table-columns:",
+            id="ragged-unwrapped-data-row",
+        ),
+        pytest.param(
+            ROSTER_TABLE + "\n### Malformed\n\nID | Stakeholder | What they need\n"
+            "No alignment | No alignment | No alignment\nAnother | Persona | Need\n",
+            1,
+            ":table-columns:",
+            id="malformed-second-unwrapped-table",
+        ),
+        pytest.param(
+            ROSTER_TABLE.rsplit("| local-1", 1)[0],
+            1,
+            ":table-columns:",
+            id="missing-data-row",
+        ),
+        pytest.param(
+            "```markdown\n" + ROSTER_TABLE + "```\n",
+            1,
+            ":table-columns:",
+            id="fenced-decoy",
+        ),
+        pytest.param(
+            "Different section\n----------------\n\n" + ROSTER_TABLE,
+            1,
+            ":boundary:",
+            id="earlier-setext-boundary",
+        ),
+    ],
+)
+def test_roster_table_shape_in_both_modes(
+    tmp_path: Path, mode: str, content: str, expected_exit: int, finding: str
+) -> None:
+    """The same roster shape is enforced by both native catalog loaders."""
+    section = {
+        "heading": "## Stakeholders",
+        "next_heading": "## Research",
+        "required_table_columns": ["ID", "Stakeholder", "What they need"],
+    }
+    result = _run_roster_section(
+        tmp_path,
+        mode,
+        section,
+        "## Stakeholders\n\n" + content + "\n## Research\n\n" + ROSTER_TABLE,
+    )
+    assert result.returncode == expected_exit, result.stdout + result.stderr
+    if expected_exit:
+        assert f"section:## Stakeholders{finding}" in result.stdout
+        boundary = "section:## Stakeholders:boundary:" in result.stdout
+        assert boundary == (finding == ":boundary:")
+
+
+@pytest.mark.parametrize(
+    "mode",
+    ["marker", pytest.param("standalone", marks=pytest.mark.upstream_template_only)],
+)
+@pytest.mark.parametrize(
+    ("shape", "failure"),
+    [
+        ("wrapped", ""),
+        ("unwrapped", ""),
+        ("child", ""),
+        ("child-paragraph", ":paragraph:"),
+        ("extra-paragraph", ":paragraphs:"),
+        ("exact", ""),
+        ("changed-exact", ":tables:"),
+        ("malformed-shape", ":table-columns:"),
+        ("singleton", ""),
+        ("singleton-setext", ":boundary:"),
+        ("singleton-with-paragraph", ""),
+        ("singleton-aligned", ""),
+        ("singleton-bare-aligned", ""),
+    ],
+)
+def test_roster_shape_composes_with_exact_section_checks(
+    tmp_path: Path, mode: str, shape: str, failure: str
+) -> None:
+    """Shape tables and direct exact inventories retain their separate coverage."""
+    paragraph = "Read every configured perspective."
+    section: dict[str, Any] = {
+        "heading": "## Stakeholders",
+        "next_heading": "## Research",
+        "required_table_columns": ["ID", "Stakeholder", "What they need"],
+        "required_paragraphs": [paragraph],
+    }
+    table = ROSTER_GROUP_TABLE if shape == "unwrapped" else ROSTER_TABLE
+    if shape in {"exact", "changed-exact"}:
+        section["required_tables"] = [
+            {
+                "headers": ["ID", "Stakeholder", "What they need"],
+                "rows": [["local-1", "Operator", "Reliable release"]],
+            }
+        ]
+        section["required_block_order"] = ["paragraph", "table"]
+        if shape == "changed-exact":
+            table = table.replace("Reliable release", "Auditable release")
+    elif shape.startswith("singleton"):
+        section["required_table_columns"] = ["ID"]
+        table = "| ID |\n| --- |\n| local-1 |\n"
+        if shape != "singleton-with-paragraph":
+            del section["required_paragraphs"]
+            paragraph = ""
+            table += "---\n"
+        if shape == "singleton-setext":
+            table = "Unrelated heading\n---\n\n" + table
+        elif shape == "singleton-aligned":
+            table = table.replace("| --- |", ":---:")
+        elif shape == "singleton-bare-aligned":
+            table = table.replace("| ID |\n| --- |", "ID\n:---")
+    elif shape == "malformed-shape":
+        table = table.replace("| local-1 |", "| |")
+    elif shape == "extra-paragraph":
+        paragraph += "\n\nAn unexpected direct paragraph."
+    elif shape == "child":
+        table = "### Local group\n\n" + table
+    elif shape == "child-paragraph":
+        paragraph = "### Local group\n\n" + paragraph
+    content = f"## Stakeholders\n\n{paragraph}\n\n{table}\n## Research\n"
+    result = _run_roster_section(tmp_path, mode, section, content)
+    assert result.returncode == bool(failure), result.stdout + result.stderr
+    if failure:
+        assert f"section:## Stakeholders{failure}" in result.stdout
+
+
+@pytest.mark.parametrize("successor", ["unique", "missing", "duplicate", "child", "end-of-file"])
+def test_roster_boundary_identity_uses_declared_region(tmp_path: Path, successor: str) -> None:
+    """A shape boundary failure records the complete declared section."""
+    section = {
+        "heading": "## Stakeholders",
+        "next_heading": None if successor == "end-of-file" else "## Research",
+        "required_table_columns": ["ID", "Stakeholder", "What they need"],
+    }
+    content = f"## Stakeholders\n\n{ROSTER_TABLE}\n## Earlier heading\n\nOwner note.\n"
+    if successor in {"unique", "duplicate"}:
+        content += "\n## Research\n\nSeparate topic.\n"
+    if successor == "duplicate":
+        content += "\n## Research\n\nSecond occurrence.\n"
+    elif successor == "child":
+        section["next_heading"] = "### Research"
+        content = f"## Stakeholders\n\n{ROSTER_TABLE}\n### Research\n\nOwner note.\n"
+        content += "\n## Later heading\n"
+
+    def boundary_identity(text: str) -> str:
+        result = _run_roster_section(tmp_path, "marker", section, text)
+        assert result.returncode == 1, result.stdout + result.stderr
+        matches = list(re.finditer(r"section:## Stakeholders:boundary:[0-9a-f]{64}", result.stdout))
+        assert len(matches) == 1, result.stdout + result.stderr
+        return matches[0].group()
+
+    original = boundary_identity(content)
+    assert boundary_identity(content.replace("Owner note.", "Revised note.")) != original
+    if successor == "unique":
+        assert boundary_identity(content.replace("Separate topic.", "Another topic.")) == original
+    elif successor == "duplicate":
+        assert (
+            boundary_identity(content.replace("Second occurrence.", "Changed occurrence."))
+            != original
+        )
+
+
+def test_semantic_loader_rejects_invalid_table_columns() -> None:
+    """Direct semantic loading rejects invalid lists even without schema validation."""
+    program = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import instruction_contract_core as core
+
+for columns in ([], ["ID", "ID"], ["What  they need"]):
+    raw = {"required_sections": [{"heading": "## Stakeholders", "next_heading": None,
+                                 "required_table_columns": columns}]}
+    try:
+        core.parse_required_sections(raw)
+    except core.InstructionContractValidationError as error:
+        assert "Invalid required table columns" in str(error), str(error)
+    else:
+        raise AssertionError(f"Invalid column list accepted: {columns!r}")
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", program, str(CORE_PATH.parent)],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 @pytest.mark.parametrize("decoy", ["fence", "quote", "lazy-quote", "indent", "comment", "sibling"])
@@ -4777,7 +6503,8 @@ def test_every_catalog_invariant_has_downstream_cli_mutation_coverage(
     content = _render_section(section)
     _write_scoped_repo(tmp_path, section, content)
     shutil.copyfile(
-        REPO_ROOT / ".template-sync/manifest.yml", tmp_path / ".template-sync/manifest.yml"
+        REPO_ROOT / ".template-sync/manifest.yml",
+        tmp_path / ".template-sync/manifest.yml",
     )
     _write_yaml(tmp_path, ".template-sync/marker.yml", _marker(modules))
     result = _run_validator(tmp_path, "--mode", "downstream", "--require-marker")
@@ -4791,6 +6518,11 @@ def test_every_catalog_invariant_has_downstream_cli_mutation_coverage(
             mutations.append(
                 content.replace(original, original.replace(row[-1], "Changed gate"), 1)
             )
+    columns = section.get("required_table_columns", [])
+    if columns:
+        header = "| " + " | ".join(columns) + " |"
+        changed_header = "| " + " | ".join(("Unexpected header", *columns[1:])) + " |"
+        mutations.append(content.replace(header, changed_header, 1))
     assert mutations, "Every scoped contract must enforce actual content."
     for index, mutated in enumerate(mutations):
         _write_text(tmp_path, "CLAUDE.md", mutated)
@@ -4926,7 +6658,11 @@ def test_live_commonmark_indentation_is_not_code(tmp_path: Path) -> None:
     [
         ("paragraph", 'failures.append(f"{prefix}:paragraph:{identity}")', "pass"),
         ("table", "tables != list(section.required_tables)", "False"),
-        ("boundary", "actual_next != section.next_heading or not unique_successor", "False"),
+        (
+            "boundary",
+            "actual_next != section.next_heading or not unique_successor",
+            "False",
+        ),
     ],
 )
 def test_security_oracle_detects_disabled_validator_assertion(
@@ -5735,7 +7471,10 @@ def test_security_oracle_detects_removed_scanner_guard(tmp_path: Path, kind: str
             "if line and not is_policy_heading(line):",
             'if line and not line.startswith("#"):',
         ),
-        "reference": ('not was_paragraph and content.lstrip(" ").startswith("[")', "False"),
+        "reference": (
+            'not was_paragraph and content.lstrip(" ").startswith("[")',
+            "False",
+        ),
         "unicode-list": (r"[0-9]{1,9}[.)]", r"\d{1,9}[.)]"),
         "comment-space": (
             "visible.append(line[column : end + 3])",
@@ -5755,7 +7494,14 @@ def test_security_oracle_detects_removed_scanner_guard(tmp_path: Path, kind: str
         source_text = source_text.replace("visible.append(line[column : end + 3])", "pass")
     target.write_text(source_text.replace(original, replacement), encoding="utf-8")
     result = subprocess.run(
-        [sys.executable, str(mutant), "--repo-root", str(fixture), "--mode", "downstream"],
+        [
+            sys.executable,
+            str(mutant),
+            "--repo-root",
+            str(fixture),
+            "--mode",
+            "downstream",
+        ],
         check=False,
         capture_output=True,
         text=True,
@@ -6084,7 +7830,14 @@ else:
 @pytest.mark.parametrize("mode", ["upstream-template", "downstream"])
 @pytest.mark.parametrize(
     "kind",
-    ["heading", "list", "ordered", "table-delimiter", "block-tail", "wrapped-block-tail"],
+    [
+        "heading",
+        "list",
+        "ordered",
+        "table-delimiter",
+        "block-tail",
+        "wrapped-block-tail",
+    ],
 )
 def test_comment_elision_cannot_create_policy_structure(
     tmp_path: Path, mode: str, kind: str
@@ -6313,7 +8066,9 @@ def test_module_section_traversal_follows_multiple_absent_successors(
     result = _run_validator(tmp_path, "--mode", "downstream")
     assert result.returncode == 0, result.stdout + result.stderr
     _write_text(
-        tmp_path, "CLAUDE.md", text.replace("Use the plugin.", "Use the plugin.\n\n## Intruder")
+        tmp_path,
+        "CLAUDE.md",
+        text.replace("Use the plugin.", "Use the plugin.\n\n## Intruder"),
     )
     rejected = _run_validator(tmp_path, "--mode", "downstream")
     assert rejected.returncode == 1, rejected.stdout + rejected.stderr
@@ -6416,7 +8171,14 @@ def test_section_module_security_mutants_are_detected(tmp_path: Path, mutation: 
     assert source_text.count(predicate) == 1
     mutant.write_text(source_text.replace(predicate, replacement), encoding="utf-8")
     result = subprocess.run(
-        [sys.executable, str(mutant), "--repo-root", str(fixture), "--mode", "downstream"],
+        [
+            sys.executable,
+            str(mutant),
+            "--repo-root",
+            str(fixture),
+            "--mode",
+            "downstream",
+        ],
         check=False,
         capture_output=True,
         text=True,
@@ -6425,7 +8187,9 @@ def test_section_module_security_mutants_are_detected(tmp_path: Path, mutation: 
     assert result.returncode != baseline.returncode
 
 
-def test_module_section_boundary_waiver_tracks_effective_successor(tmp_path: Path) -> None:
+def test_module_section_boundary_waiver_tracks_effective_successor(
+    tmp_path: Path,
+) -> None:
     """A waiver for excluded Azure cannot authorize a missing required Azure boundary."""
     text = "## Plugin\n\nUse the plugin.\n\n## Intruder\n\n## Review\n\nReview all findings.\n"
     _module_section_repo(tmp_path, text, ["agent-instructions"])
@@ -6594,7 +8358,11 @@ def test_paragraph_ascii_wrapping_preserves_literal_unicode(
     section: dict[str, Any] = {
         "heading": "## Review decisions",
         "next_heading": None,
-        "required_paragraphs": ["Agents MUST act.", "Agents\u00a0MUST act.", "État 中文."],
+        "required_paragraphs": [
+            "Agents MUST act.",
+            "Agents\u00a0MUST act.",
+            "État 中文.",
+        ],
     }
     text = _render_section(section).replace("Agents MUST", "Agents" + wrapping + "MUST")
     _write_scoped_repo(tmp_path, section, text)
@@ -6686,7 +8454,14 @@ def test_whitespace_matching_oracle_detects_broad_normalization(tmp_path: Path, 
     assert source_text.count(original) == 1
     mutant.write_text(source_text.replace(original, replacement), encoding="utf-8")
     result = subprocess.run(
-        [sys.executable, str(mutant), "--repo-root", str(fixture), "--mode", "downstream"],
+        [
+            sys.executable,
+            str(mutant),
+            "--repo-root",
+            str(fixture),
+            "--mode",
+            "downstream",
+        ],
         check=False,
         capture_output=True,
         text=True,
@@ -6986,7 +8761,14 @@ def test_removed_block_guard_is_detected_by_independent_policy_oracle(
     assert source_text.count(target) == 1
     mutant.write_text(source_text.replace(target, replacement), encoding="utf-8")
     result = subprocess.run(
-        [sys.executable, str(mutant), "--repo-root", str(fixture), "--mode", "downstream"],
+        [
+            sys.executable,
+            str(mutant),
+            "--repo-root",
+            str(fixture),
+            "--mode",
+            "downstream",
+        ],
         check=False,
         capture_output=True,
         text=True,
@@ -7080,7 +8862,9 @@ def test_dialect_failure_binds_source_outside_the_section(tmp_path: Path) -> Non
     assert anchors[0] != anchors[1]
 
 
-def test_removed_dialect_guard_is_detected_by_independent_oracle(tmp_path: Path) -> None:
+def test_removed_dialect_guard_is_detected_by_independent_oracle(
+    tmp_path: Path,
+) -> None:
     """GFM keeps the entire required section inside the unclosed script block."""
     section = _scoped_policy()
     fixture = tmp_path / "fixture"
@@ -7098,7 +8882,14 @@ def test_removed_dialect_guard_is_detected_by_independent_oracle(tmp_path: Path)
     assert source_text.count(target) == 1
     mutant.write_text(source_text.replace(target, "        if False:"), encoding="utf-8")
     result = subprocess.run(
-        [sys.executable, str(mutant), "--repo-root", str(fixture), "--mode", "downstream"],
+        [
+            sys.executable,
+            str(mutant),
+            "--repo-root",
+            str(fixture),
+            "--mode",
+            "downstream",
+        ],
         check=False,
         capture_output=True,
         text=True,
@@ -7109,7 +8900,8 @@ def test_removed_dialect_guard_is_detected_by_independent_oracle(tmp_path: Path)
 
 @pytest.mark.upstream_template_only
 @pytest.mark.parametrize(
-    "mutation", ["encoding-weakened", "encoding-fenced", "live-noncanonical", "schematic-ban"]
+    "mutation",
+    ["encoding-weakened", "encoding-fenced", "live-noncanonical", "schematic-ban"],
 )
 def test_yaml_encoding_and_live_placeholder_contract_rejects_policy_drift(
     tmp_path: Path, mutation: str
@@ -7566,7 +9358,9 @@ def test_active_import_scan_covers_cataloged_nested_claude_file(tmp_path: Path) 
     assert "tools/CLAUDE.md:3: @outside.md" in result.stdout
 
 
-def test_active_import_scan_skips_inapplicable_downstream_contract(tmp_path: Path) -> None:
+def test_active_import_scan_skips_inapplicable_downstream_contract(
+    tmp_path: Path,
+) -> None:
     """Module exclusion remains an explicit skip rather than reading the file."""
     contracts = {
         "instruction_contracts": [
@@ -7707,7 +9501,10 @@ def test_git_fsmonitor_oracle_detects_removed_guard(tmp_path: Path, kind: str) -
     replacements = {
         "modern-override": ('return ["-c", "core.fsmonitor=false"]', "return []"),
         "legacy-rejection": ("if configured:\n", "if False:\n"),
-        "absent-config-exit": ("allowed_returncodes=(0, 1)", "allowed_returncodes=(0,)"),
+        "absent-config-exit": (
+            "allowed_returncodes=(0, 1)",
+            "allowed_returncodes=(0,)",
+        ),
     }
     guard, replacement = replacements[kind]
     assert source.count(guard) == 1
@@ -7776,7 +9573,9 @@ def test_non_git_and_outer_repository_roots_report_inventory_not_applicable(
     assert "Tracked Claude local memory:\n" not in result.stdout
 
 
-def test_present_git_marker_requires_working_git_and_valid_metadata(tmp_path: Path) -> None:
+def test_present_git_marker_requires_working_git_and_valid_metadata(
+    tmp_path: Path,
+) -> None:
     """Missing Git and corrupt exact-root metadata cannot become silent N/A."""
     valid = tmp_path / "valid"
     _write_claude_import_fixture(valid, "# Fixture\n")
