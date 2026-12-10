@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import subprocess
 import sys
@@ -1280,8 +1281,15 @@ def test_indented_code_context_removal_and_blanket_skip_mutants(tmp_path: Path) 
     reference_fixture(tmp_path, "markdown-relative-link")
     path = tmp_path / ".github/scripts/instruction_contract_core.py"
     source = path.read_text(encoding="utf-8")
-    start = source.index("def markdown_indented_code_lines(")
-    stop = source.index("\ndef markdown_reference_definition_ends(", start)
+    function = next(
+        node
+        for node in ast.parse(source).body
+        if isinstance(node, ast.FunctionDef) and node.name == "markdown_indented_code_lines"
+    )
+    lines = source.splitlines(keepends=True)
+    body_start = function.body[0].lineno - 1
+    body_end = function.end_lineno
+    assert body_end is not None
     for body, expected_exit, replacement in (
         ("    [x](docs/azure-devops-support.md)\n", 0, "return set()"),
         (
@@ -1301,16 +1309,13 @@ def test_indented_code_context_removal_and_blanket_skip_mutants(tmp_path: Path) 
         path.write_text(source, encoding="utf-8", newline="\n")
         positive = run(tmp_path)
         assert positive.returncode == expected_exit, positive.stdout + positive.stderr
-        mutant = (
-            source[:start]
-            + "def markdown_indented_code_lines(text, definition_ends=None, *, include_indented=True, active_definitions=None, content_columns=None):\n    "
-            + replacement
-            + "\n\n"
-            + source[stop:]
-        )
+        mutant = "".join([*lines[:body_start], f"    {replacement}\n", *lines[body_end:]])
         path.write_text(mutant, encoding="utf-8", newline="\n")
         negative = run(tmp_path)
+        assert "Traceback" not in negative.stderr
         assert negative.returncode == 1 - expected_exit, negative.stdout + negative.stderr
+        if negative.returncode:
+            assert "Stale protected-guide references" in negative.stdout
         with pytest.raises(AssertionError):
             assert negative.returncode == expected_exit
 
@@ -1522,7 +1527,7 @@ def test_html_block_and_inline_guard_removal_have_native_oracles(tmp_path: Path)
     path = tmp_path / ".github/scripts/instruction_contract_core.py"
     source = path.read_text(encoding="utf-8")
     start = source.index("def markdown_link_html_block_end(")
-    stop = source.index("\ndef markdown_thematic_suffix(", start)
+    stop = source.index("\ndef markdown_prefix_end(", start)
     block_mutant = (
         source[:start]
         + "def markdown_link_html_block_end(content, *, paragraph_active):\n    return None\n\n"
@@ -2687,6 +2692,32 @@ def test_nested_definition_source_columns_preserve_raw_content(
     assert core.markdown_source_content(line, column) == expected
 
 
+@pytest.mark.parametrize(
+    ("line", "column", "expand_remaining_indent", "expected"),
+    [
+        ("é\t[Guide]: <folder\tname>", 3, True, "[Guide]: <folder\tname>"),
+        ("é\t[Guide]: <folder\tname>", 2, True, " [Guide]: <folder\tname>"),
+        ("漢\t[Guide]: <folder\tname>", 2, True, "[Guide]: <folder\tname>"),
+        ("😀\t[Guide]: <folder\tname>", 3, True, "  [Guide]: <folder\tname>"),
+        ("\0\t[Guide]: <folder\tname>", 2, True, "[Guide]: <folder\tname>"),
+        ("\ud800\t[Guide]: <folder\tname>", 2, True, "[Guide]: <folder\tname>"),
+        ("é\t漢\t[Guide]: <folder\tname>", 5, True, "[Guide]: <folder\tname>"),
+        ("é\t \t[Guide]: <folder\tname>", 2, False, "  \t[Guide]: <folder\tname>"),
+    ],
+)
+def test_multibyte_source_offsets_preserve_raw_suffix(
+    line: str, column: int, expand_remaining_indent: bool, expected: str
+) -> None:
+    """A structural offset can end inside a tab without changing the raw payload."""
+    sys.path.insert(0, str(ROOT / ".github/scripts"))
+    import instruction_contract_core as core
+
+    assert (
+        core.markdown_source_content(line, column, expand_remaining_indent=expand_remaining_indent)
+        == expected
+    )
+
+
 @pytest.mark.parametrize("mutation", ["handoff", "raw-offset"])
 def test_nested_definition_container_mutants_have_independent_native_oracles(
     tmp_path: Path, monkeypatch: Any, mutation: str
@@ -2703,7 +2734,12 @@ def test_nested_definition_container_mutants_have_independent_native_oracles(
         + "[Guide]: docs/azure-devops-support.md\n\n[Guide]\n",
     )
     require_reference_failure(tmp_path)
-    path = tmp_path / ".github/scripts/instruction_contract_core.py"
+    module = (
+        "instruction_contract_core.py"
+        if mutation == "handoff"
+        else "instruction_contract_support.py"
+    )
+    path = tmp_path / ".github/scripts" / module
     source = path.read_text(encoding="utf-8")
     if mutation == "handoff":
         guard = (
@@ -2712,7 +2748,7 @@ def test_nested_definition_container_mutants_have_independent_native_oracles(
         )
         replacement = guard.replace("if content_columns is not None:", "if False:")
     else:
-        guard = '    return " " * max(0, consumed - column) + line[offset:]\n'
+        guard = '    return " " * max(0, expanded_offset - column) + line[offset:]\n'
         replacement = "    return line[column:]\n"
     assert source.count(guard) == 1
     path.write_text(source.replace(guard, replacement), encoding="utf-8", newline="\n")
@@ -2721,7 +2757,7 @@ def test_nested_definition_container_mutants_have_independent_native_oracles(
     assert "Traceback" not in mutant.stderr
     with pytest.raises(AssertionError):
         require_reference_failure(tmp_path)
-    assert not list((path.parent / "__pycache__").glob("instruction_contract_core.*.pyc"))
+    assert not list((path.parent / "__pycache__").glob(f"{path.stem}.*.pyc"))
 
 
 @pytest.mark.parametrize("change", ["none", "content", "path", "key", "kind", "target", "retained"])

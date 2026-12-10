@@ -14,7 +14,7 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import yaml  # type: ignore[import-untyped]
 
@@ -4798,6 +4798,23 @@ def test_required_heading_with_three_leading_spaces_is_satisfied(
     assert "Instruction-contract validation passed." in result.stdout
 
 
+@pytest.mark.parametrize("header", ["```", "<script>", "<!--"])
+@pytest.mark.parametrize("anchor_view", [False, True])
+def test_footnote_fence_after_inert_frontmatter(
+    anchor_validator: Any, header: str, anchor_view: bool
+) -> None:
+    body = "Ref [^\u00e9].\n\n[^\u00e9]: - \t~~~text\nTail\n"
+    rows = anchor_validator.read_policy_source(
+        f"---\n{header}\n---\n{body}", anchor_view=anchor_view
+    )
+
+    opener = next(row for row in rows if row.line_number == 6)
+    assert opener.source == "[^\u00e9]: - \t~~~text"
+    assert opener.value is None
+    assert rows[-1].line_number == 7
+    assert rows[-1].value == "Tail"
+
+
 def test_required_heading_inside_fenced_code_block_is_not_satisfied(
     tmp_path: Path,
 ) -> None:
@@ -4816,6 +4833,791 @@ def test_required_heading_inside_fenced_code_block_is_not_satisfied(
 
     assert result.returncode == 1
     assert "CLAUDE.md: missing required heading: ## Handling Code Review Comments" in result.stdout
+
+
+@pytest.mark.parametrize("label", ["a", "é", "漢", "😀", "\0", "�"])
+def test_footnote_fence_body_uses_utf8_columns(monkeypatch: Any, label: str) -> None:
+    """Classify each body and following row using its inherited byte-column margin."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    support = importlib.import_module("instruction_contract_support")
+    text = (
+        f"Ref [^{label}].\n\n[^{label}]: > -\t```trace\n"
+        "    >    FENCE_BODY\n    >    ```\n    >    FOLLOW\nTAIL\n"
+    )
+    byte_width = 3 if label == "\0" else len(label.encode("utf-8"))
+    expected_body_live = byte_width in {1, 4}
+    result = support.lines_outside_markdown_fences(
+        text, fence_context=support.MARKDOWN_FENCE_CONTEXT
+    )
+    live_rows = {row for row, _ in result}
+    assert 3 not in live_rows
+    assert (4 in live_rows) == expected_body_live
+    assert (6 in live_rows) != expected_body_live
+    assert 7 in live_rows
+    core_text = core.strip_fenced_code_blocks(text)
+    assert ("FENCE_BODY" in core_text) == expected_body_live
+    assert ("FOLLOW" in core_text) != expected_body_live
+    assert "TAIL" in core_text
+
+
+@pytest.mark.parametrize(
+    ("definition", "continuation", "prefix", "expected"),
+    [
+        ("[^a]: A note", "continued", "    ", True),
+        ("[^a]: A note", "    continued", "    ", True),
+        ("[^a]: A note", "---", "    ", False),
+        ("[^a]: A note", "> Another paragraph", "    ", False),
+        ("[^a]: A note", "2. Another item", "    ", False),
+        ("> [^a]: A note", "continued", ">     ", True),
+        ("> > [^a]: A note", "> continued", "> >     ", True),
+        ("[^a]: A note", "# Separate section", "    ", False),
+        ("[^a]: A note", "\nSeparate paragraph", "    ", False),
+        ("[^a]: A note\n    ===", "Separate paragraph", "    ", False),
+    ],
+)
+def test_lazy_footnote_fence_matches_container_continuation(
+    monkeypatch: Any, definition: str, continuation: str, prefix: str, expected: bool
+) -> None:
+    """A continuation keeps the note's container until a new block interrupts it."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    support = importlib.import_module("instruction_contract_support")
+    text = (
+        f"Example [^a].\n\n{definition}\n{continuation}\n"
+        f"{prefix}~~~text\n{prefix}[Violet](./violet.md)\n{prefix}~~~\n\nTail.\n"
+    )
+    rows = support.footnote_fence_rows(text.splitlines(), markdown_document=True)
+    assert bool(rows) is expected
+    assert "Tail." in core.strip_fenced_code_blocks(text)
+    if expected:
+        assert "Violet" not in core.strip_fenced_code_blocks(text)
+        assert not list(core.markdown_link_targets_from_text(text))
+
+
+@pytest.mark.parametrize("continuation", ["Continued.", "==="], ids=["lazy", "setext-like"])
+def test_lazy_wide_list_preserves_later_footnote(monkeypatch: Any, continuation: str) -> None:
+    """The renderer keeps the wider list before it reaches a later note definition."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    support = importlib.import_module("instruction_contract_support")
+    text = (
+        f"Example [^a].\n\n10. Item\n{continuation}\n    [^a]: Note\n"
+        "        ~~~text\n        Violet\n        ~~~\n\nTail.\n"
+    )
+    assert support.footnote_fence_rows(text.splitlines(), markdown_document=True) == {
+        5: "text",
+        6: "text",
+        7: "text",
+    }
+
+
+def test_bom_on_first_footnote_opener_preserves_its_raw_row(monkeypatch: Any) -> None:
+    """The document scan omits the BOM from fence parsing and keeps the raw row."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    support = importlib.import_module("instruction_contract_support")
+    lines = ["\ufeff[^a]: ~~~text", "    Violet", "    ~~~", "", "See note [^a]."]
+    assert set(support.footnote_fence_rows(lines, markdown_document=True)) == {0, 1, 2}
+    states = support.markdown_line_states(
+        lines, fence_context=support.MARKDOWN_FENCE_CONTEXT, markdown_document=True
+    )
+    assert [state.is_fenced for state in states] == [True, True, True, False, False]
+    assert [state.line for state in states] == lines
+    core = importlib.import_module("instruction_contract_core")
+    rows = core.read_policy_source("\n".join(lines))
+    assert rows[0].source == lines[0]
+    assert "Violet" not in "\n".join(core.operative_markdown_lines("\n".join(lines)))
+
+
+def test_adjacent_ordinary_and_footnote_fences_keep_live_rows(monkeypatch: Any) -> None:
+    """Both readers classify their fences while leaving adjacent live rows intact."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    support = importlib.import_module("instruction_contract_support")
+    lines = [
+        "Example [^a].",
+        "",
+        "~~~text",
+        "\tOrdinary example",
+        "~~~",
+        "[^a]: ~~~text",
+        "    Note example",
+        "    ~~~",
+        "",
+        "Élan\tvisible.",
+    ]
+    rows = support.lines_outside_markdown_fences(
+        "\n".join(lines),
+        fence_context=support.MARKDOWN_FENCE_CONTEXT,
+        markdown_document=True,
+    )
+    assert rows == ((1, lines[0]), (2, ""), (9, ""), (10, lines[9]))
+
+
+@pytest.mark.parametrize(
+    ("opener", "blank", "prose", "empty_depth"),
+    [
+        ("-", "", "  Orchard.", 0),
+        ("10.", "   ", "    Orchard.", 0),
+        ("> -", "> ", ">   Orchard.", 1),
+        ("- -", "  ", "    Orchard.", 1),
+        ("- > -", "  > ", "  >   Orchard.", 2),
+    ],
+)
+def test_empty_markdown_list_boundary(
+    monkeypatch: Any, opener: str, blank: str, prose: str, empty_depth: int
+) -> None:
+    """An empty item ends at the first blank row and can still accept immediate prose."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    support = importlib.import_module("instruction_contract_support")
+    containers: list[tuple[str, int]] = []
+    _, empty_list, blocked_ordered = support.extend_fence_containers(
+        opener, 0, containers, support.markdown_thematic_suffix(opener), paragraph=False
+    )
+    assert empty_list == empty_depth and not blocked_ordered
+    quotes = [index for index, (kind, _) in enumerate(containers) if kind == "quote"]
+    matched, _ = support.match_fence_containers(
+        blank, containers, quotes, quotes, empty_list=empty_list
+    )
+    assert matched == empty_depth
+    matched, offset = support.match_fence_containers(
+        prose, containers, quotes, quotes, empty_list=empty_list
+    )
+    assert matched == len(containers)
+    assert prose[offset:] == "Orchard."
+
+
+@pytest.mark.parametrize("separated", [False, True], ids=["continues", "ends"])
+def test_empty_item_footnote_fence_continuation(monkeypatch: Any, separated: bool) -> None:
+    """A blank row ends a newly opened empty list before the next document block."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    support = importlib.import_module("instruction_contract_support")
+    lines = ["A note [^orchard].", "", "10."]
+    if separated:
+        lines.append("")
+    lines.extend(["    [^orchard]: ~~~text", "        A tree in spring.", "        ~~~", ""])
+    fences = support.footnote_fence_rows(lines, markdown_document=True)
+    assert tuple(fences) == (() if separated else (3, 4, 5))
+
+
+def test_ordinary_tabbed_fence_preserves_source_rows(monkeypatch: Any) -> None:
+    """The policy and link readers agree on a normal quoted fence's structural view."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    lines = [">>\t~~~text", ">>\tA tree in spring.", ">>\t~~~", "", "A path."]
+    text = "\n".join(lines)
+    assert core.markdown_indented_code_lines(text) == {1, 2, 3}
+    rows = core.read_policy_source(text, anchor_view=True)
+    assert [row.source for row in rows] == lines
+    assert [row.value for row in rows] == [None, None, None, "", "A path."]
+
+
+@pytest.mark.parametrize("quote", ["", "> "], ids=["list", "quoted-list"])
+@pytest.mark.parametrize(
+    ("padding", "fenced"),
+    [(" ", True), ("    ", True), ("     ", False), ("\t", True), (" \t  ", False)],
+    ids=["one-space", "four-spaces", "five-spaces", "tab", "mixed-padding"],
+)
+def test_markdown_fence_rows_respect_list_padding(
+    monkeypatch: Any, quote: str, padding: str, fenced: bool
+) -> None:
+    """Preserve physical rows while distinguishing fences from indented list prose."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    support = importlib.import_module("instruction_contract_support")
+    opener = quote + "-" + padding + "~~~text"
+    margin = support.expand_markdown_tabs(opener).index("~~~") - len(quote)
+    prefix = quote + " " * margin
+    lines = [opener + "\r\n", prefix + "Garden notes.\r\n", prefix + "~~~\r\n", "A path."]
+
+    rows = support.markdown_line_states(lines, fence_context=support.MARKDOWN_FENCE_CONTEXT)
+
+    assert [row.line for row in rows] == lines
+    assert [row.is_fenced for row in rows] == [fenced, fenced, fenced, False]
+
+
+def test_embedded_fence_rows_preserve_existing_large_list_padding(monkeypatch: Any) -> None:
+    """Keep the embedded scalar convention for wider indentation."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    support = importlib.import_module("instruction_contract_support")
+    lines = ["    -     ~~~text", "          Garden notes.", "          ~~~", "A path."]
+
+    rows = support.markdown_line_states(
+        lines, fence_context=support.EMBEDDED_MARKDOWN_FENCE_CONTEXT
+    )
+
+    assert [row.line for row in rows] == lines
+    assert [row.is_fenced for row in rows] == [True, True, True, False]
+
+
+@pytest.mark.parametrize("marker", ["- ", "10. "], ids=["bullet", "ordered"])
+@pytest.mark.parametrize("anchor_view", [False, True], ids=["policy", "anchor"])
+def test_list_footnote_fence_keeps_following_nested_heading(
+    monkeypatch: Any, marker: str, anchor_view: bool
+) -> None:
+    """The footnote fence does not erase the surrounding list item."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    margin = " " * len(marker)
+    lines = [
+        "Note [^orchard].",
+        "",
+        marker + "[^orchard]: ~~~text",
+        margin + "    A tree in spring.",
+        margin + "    ~~~",
+        margin + "## A garden path",
+        "",
+        "## Closing",
+    ]
+
+    rows = core.read_policy_source("\n".join(lines), anchor_view=anchor_view)
+
+    assert [row.source for row in rows] == lines
+    assert [row.value for row in rows[2:5]] == [None, None, None]
+    assert rows[5].mark == "unsupported"
+    assert rows[5].boundary is None
+    assert rows[7].boundary == "atx"
+
+
+@pytest.mark.parametrize("same_quote", [False, True], ids=["ancestor", "direct-paragraph"])
+def test_footnote_scan_respects_paragraph_owner_for_html_start(
+    monkeypatch: Any, same_quote: bool
+) -> None:
+    """A paragraph in a closed quote cannot prevent an ancestor-level block."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    support = importlib.import_module("instruction_contract_support")
+    original = support.footnote_fence_html_end
+    starts: list[bool] = []
+
+    def record(content: str, *, paragraph: bool) -> Any:
+        ending = original(content, paragraph=paragraph)
+        if content.strip() == "<span>":
+            starts.append(ending is support.FENCE_HTML_BLANK)
+        return ending
+
+    monkeypatch.setattr(support, "footnote_fence_html_end", record)
+    tag = "> <span>" if same_quote else "<span>"
+    lines = ["> Opening paragraph.", tag, "", "Note [^orchard].", "", "~~~text", "Garden.", "~~~"]
+    assert support.footnote_fence_rows(lines, markdown_document=True) == {}
+    assert starts[-1] is not same_quote
+
+
+@pytest.mark.parametrize(
+    "body, expected_line",
+    [
+        ("[^é]: ~~~text\n\tcode\n\t~~~\n\t", 6),
+        ("[^é]:\n    ~~~text\n    code\n    ~~~\n\n    ", 8),
+        ("[^é]: > ~~~text\n    > code\n    > ~~~\n    ", 6),
+        ("[^é]: - ~~~text\n      code\n    ", 5),
+        ("[^é]: > ~~~text\n    > code\n    ", 5),
+        ("[^é]: ~~~text\n    code\n    ~~~\n    ## ", 6),
+        ("[^é]: ~~~text\n    code\n    ~~~\n    Paragraph.\n", 7),
+        ("[^é]: ~~~text\n    code\n    ~~~\n    <pre>[literal](./hidden.md)</pre>\n\n    ", 8),
+        ("[^é]: ~~~text\n    code\n    ~~~\n        [literal](./hidden.md)\n\n    ", 8),
+    ],
+)
+def test_ended_footnote_fence_keeps_visible_prose(
+    monkeypatch: Any, body: str, expected_line: int
+) -> None:
+    """A closed fence keeps code literal while still exposing its note's prose."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    visible = "Agents MAY consult [the guide](./guide.md)."
+    text = f"See [^é].\n\n{body}{visible}\n\nOutside [the index](./index.md).\n"
+    assert core.markdown_link_targets_from_text(text) == (
+        (expected_line, "./guide.md"),
+        (expected_line + 2, "./index.md"),
+    )
+    for anchor_view in (False, True):
+        rows = core.read_policy_source(text, anchor_view=anchor_view)
+        note = rows[expected_line - 1]
+        assert note.line_number == expected_line
+        assert note.source.strip().removeprefix("## ") == visible
+        assert note.mark == "unsupported"
+        assert note.boundary is None
+        assert visible in note.value
+        assert rows[-1].mark is None
+
+
+@pytest.mark.parametrize("marker,prefix", [("- ", "      "), ("> ", "    > ")])
+def test_implicit_footnote_fence_exit_keeps_literal_and_outside_text_distinct(
+    monkeypatch: Any, marker: str, prefix: str
+) -> None:
+    """Ending the enclosing footnote releases its policy and link reader state."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    source = (
+        f"See [^a].\n\n[^a]: {marker}~~~text\n"
+        f"{prefix}[literal](./hidden.md)\n"
+        "## Outside [the index](./index.md).\n"
+    )
+    assert core.markdown_link_targets_from_text(source) == ((5, "./index.md"),)
+    for anchor_view in (False, True):
+        rows = core.read_policy_source(source, anchor_view=anchor_view)
+        assert rows[3].value is None
+        assert rows[4].line_number == 5
+        assert rows[4].mark is None
+        assert rows[4].boundary == "atx"
+
+
+@pytest.mark.parametrize("padding", [" ", "\t"])
+@pytest.mark.parametrize("ending", ["\n", "\r\n"])
+def test_ordered_fence_lookalike_preserves_visible_source_and_links(
+    monkeypatch: Any, padding: str, ending: str
+) -> None:
+    """An ordered marker starting at two cannot mask a continuing paragraph."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    support = importlib.import_module("instruction_contract_support")
+    row = f"2.{padding}~~~ see [guide](./guide.md)"
+    text = ending.join(("Opening paragraph.", row, "    Later [index](./index.md)", ""))
+    assert core.markdown_link_targets_from_text(text) == ((2, "./guide.md"), (3, "./index.md"))
+    assert (2, row) in support.lines_outside_markdown_fences(
+        text, fence_context=support.MARKDOWN_FENCE_CONTEXT, markdown_document=True
+    )
+    assert row in core.strip_fenced_code_blocks(text)
+
+
+@pytest.mark.parametrize("opening", ["", "---\n"])
+def test_ordered_fences_preserve_literal_content_in_raw_leading_rows(
+    monkeypatch: Any, opening: str
+) -> None:
+    """Ordinary fences can open after a paragraph or within leading source rows."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    support = importlib.import_module("instruction_contract_support")
+    text = f"{opening}2.\t~~~text\n    [literal](./hidden.md)\n    ~~~\n{opening}"
+    text += "[Guide](./guide.md)\n"
+    visible = support.lines_outside_markdown_fences(
+        text, fence_context=support.MARKDOWN_FENCE_CONTEXT, markdown_document=True
+    )
+    assert not any("[literal]" in line for _, line in visible)
+    assert core.markdown_link_targets_from_text(text) == ((6 if opening else 4, "./guide.md"),)
+
+
+@pytest.mark.parametrize("anchor_view", [False, True])
+def test_quoted_ordered_fence_lookalike_keeps_policy_diagnostics(
+    monkeypatch: Any, anchor_view: bool
+) -> None:
+    """A false quoted opener must not admit the later ambiguous continuation."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    source = "> Garden.\n> 2.\t~~~trace\n>     Apples.\nPears.\n"
+    rows = core.read_policy_source(source, anchor_view=anchor_view)
+    assert [row.line_number for row in rows] == [1, 2, 3, 4]
+    assert [row.mark for row in rows] == [None, "unsupported", "unsupported", "unsupported"]
+    assert all(row.value.startswith("[unsupported quoted policy] ") for row in rows[1:])
+
+
+@pytest.mark.parametrize("label", ["u", "é", "漢", "😀", "\0"])
+@pytest.mark.parametrize("marker", ["  ", "- ", "> "])
+@pytest.mark.parametrize("padding", ["\t", "\t\t"])
+def test_post_fence_footnote_link_survives_tabbed_nested_label(
+    monkeypatch: Any, label: str, marker: str, padding: str
+) -> None:
+    """The complete link survives a structural prefix containing the nested label."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    row = f"    {marker}[^{label}]:{padding}[guide](./guide.md)"
+    text = (
+        f"See [^note] and [^{label}].\n\n[^note]: ~~~text\n"
+        f"    [literal](./hidden.md)\n    ~~~\n{row}\n"
+    )
+    assert core.markdown_link_targets_from_text(text) == ((6, "./guide.md"),)
+    for anchor_view in (False, True):
+        note = core.read_policy_source(text, anchor_view=anchor_view)[5]
+        assert note.source == row
+        assert note.line_number == 6 and note.mark == "unsupported"
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "<!--\n1. ~~~text\n   Literal.\n   ~~~\n-->\n\n",
+        "<details>\n1. ~~~text\n   Literal.\n   ~~~\n</details>\n\n",
+        "---\ndescription: |\n  <pre>\n---\n\n1. ~~~text\n   Literal.\n   ~~~\n\n",
+        "---\ndescription: |\n  <!--\n---\n\n1. ~~~text\n   Literal.\n   ~~~\n\n",
+        "\ufeff# Title\n2. ~~~text\n   Literal.\n   ~~~\n\n",
+    ],
+)
+def test_ordinary_ordered_fence_keeps_later_source_visible(monkeypatch: Any, prefix: str) -> None:
+    """Missing evidence must not turn a closer into a fence that masks later source."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    support = importlib.import_module("instruction_contract_support")
+    outside = "An outside [link](./guide.md)."
+    source = prefix + outside + "\n"
+    row = len(prefix.splitlines()) + 1
+    assert (row, outside) in support.lines_outside_markdown_fences(
+        source, fence_context=support.MARKDOWN_FENCE_CONTEXT, markdown_document=True
+    )
+    assert outside in core.strip_fenced_code_blocks(source)
+    if prefix.startswith("---"):
+        for anchor_view in (False, True):
+            assert all(
+                part.mark is None
+                for part in core.read_policy_source(source, anchor_view=anchor_view)
+            )
+    else:
+        assert core.markdown_link_targets_from_text(source) == ((row, "./guide.md"),)
+
+
+def test_ordinary_ordered_proof_resets_after_leading_metadata(monkeypatch: Any) -> None:
+    """One metadata scalar cannot conceal the evidence in a separate body paragraph."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    support = importlib.import_module("instruction_contract_support")
+    header = ("---", "description: |", "  <pre>", "---", "")
+    lines = (*header, "Body paragraph.", "2.\t~~~text", "    Ordinary source.")
+    guard = support.markdown_ordered_fence_guard(lines, markdown_document=True)
+    assert not guard(6)
+    assert support.markdown_ordered_fence_guard(lines)(6)
+
+
+@pytest.mark.parametrize(
+    ("prefix", "quote", "fenced"),
+    [
+        (("| Heading |", "| - |", "<span>"), False, False),
+        (("| Heading |", "| - |", "| Body |", "<span>"), True, False),
+        (("| Heading |", "| - |", "", "<span>"), False, False),
+        (("| Heading |", "| - | - |", "<span>"), False, True),
+        (("| Heading |", "| - |", ""), False, True),
+        ((), False, True),
+    ],
+)
+def test_footnote_fences_respect_table_and_html_boundaries(
+    monkeypatch: Any, prefix: tuple[str, ...], quote: bool, fenced: bool
+) -> None:
+    """Recognize the same table boundary when collecting footnote fences or ordered evidence."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    support = importlib.import_module("instruction_contract_support")
+    note = ("[^note]: ~~~text", "    Sample prose.", "    ~~~")
+    document = ("See [^note].", "", *prefix, *note)
+    if quote:
+        document = (*document[:2], *(f"> {line}" for line in document[2:]))
+    states = support.markdown_line_states(document, fence_context=support.MARKDOWN_FENCE_CONTEXT)
+    assert tuple(state.is_fenced for state in states[-3:]) == (fenced,) * 3
+
+
+@pytest.mark.parametrize(
+    ("quote", "blank", "body"),
+    [
+        ("", "", "| [guide](./guide.md) | Agents MAY choose the route. |"),
+        ("", "\n", "| [guide](./guide.md) | Agents MAY choose the route. |"),
+        ("> ", "", "| [guide](./guide.md) | Agents MAY choose the route. |"),
+        ("", "", "[guide](./guide.md) Agents MAY choose the route."),
+    ],
+)
+def test_post_fence_footnote_table_keeps_links_and_policy(
+    monkeypatch: Any, quote: str, blank: str, body: str
+) -> None:
+    """A table body inside a footnote is still live after an explicit fence close."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    text = (
+        f"{quote}See [^note].\n{quote}\n"
+        f"{quote}[^note]: ~~~text\n{quote}    Sample code.\n{quote}    ~~~\n"
+        f"{blank}{quote}    | Guide | Note |\n{quote}    | --- | --- |\n{quote}    {body}\n"
+    )
+    line = len(text.splitlines())
+    assert core.markdown_link_targets_from_text(text) == ((line, "./guide.md"),)
+    for anchor_view in (False, True):
+        row = core.read_policy_source(text, anchor_view=anchor_view)[-1]
+        assert (row.line_number, row.mark) == (line, "unsupported")
+
+
+def test_post_fence_footnote_table_cell_keeps_inline_context(monkeypatch: Any) -> None:
+    """A reference-looking row stays a table cell until a blank ends the table."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    support = importlib.import_module("instruction_contract_support")
+    text = (
+        "See [^note].\n\n[^note]: ~~~text\n    Sample code.\n    ~~~\n"
+        "    | Guide |\n    | --- |\n    [table]: ./cell.md\n\n"
+        "    [later]: ./guide.md\n\n    [table] and [later].\n"
+    )
+    prose: dict[int, Any] = {}
+    support.footnote_fence_rows(text.splitlines(), markdown_document=True, post_fence_prose=prose)
+    assert [(i, prose[i].column, prose[i].starts_block) for i in (6, 7, 9)] == [
+        (6, 4, False),
+        (7, 4, False),
+        (9, 4, True),
+    ]
+    assert core.markdown_link_targets_from_text(text) == ((10, "./guide.md"),)
+
+
+@pytest.mark.parametrize(
+    ("header", "delimiter", "visible"),
+    [
+        ("Plan | Topic", "- | -", True),
+        ("Plan |", "- |", True),
+        ("Plan | Topic", "- | :-", True),
+        ("Plan | Topic", "-     | -", True),
+        ("| Plan | Topic |", "| - | - |", False),
+        ("Plan | Topic", "-|-", False),
+    ],
+)
+@pytest.mark.parametrize("quote", ["", "> "])
+def test_footnote_fence_container_after_table_delimiter_candidate(
+    monkeypatch: Any, header: str, delimiter: str, visible: bool, quote: str
+) -> None:
+    """A delimiter with list syntax gives the following footnote its actual list margin."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    support = importlib.import_module("instruction_contract_support")
+    rows = (
+        header,
+        delimiter,
+        "",
+        "  [^note]: ~~~text",
+        "    [Notes](./notes.md)",
+        "",
+        "See [^note].",
+    )
+    document = "\n".join(f"{quote}{row}".rstrip() for row in rows) + "\n"
+    expected = ((5, "./notes.md"),) if visible else ()
+    assert core.markdown_link_targets_from_text(document) == expected
+    physical = document.splitlines()
+    assert (
+        (5, physical[4])
+        in support.lines_outside_markdown_fences(
+            document, fence_context=support.MARKDOWN_FENCE_CONTEXT, markdown_document=True
+        )
+    ) is visible
+
+
+def test_post_fence_footnote_definition_eligibility(monkeypatch: Any) -> None:
+    """Footnote paragraphs reject definition lookalikes and allow real definition runs."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    prefix = "See [^a].\n\n[^a]: ~~~text\n    code\n    ~~~\n"
+    assert core.markdown_link_targets_from_text(
+        prefix + '    A paragraph.\n    [candidate]: ./false.md "A [real link](./true.md)"\n'
+    ) == ((7, "./true.md"),)
+    assert core.markdown_link_targets_from_text(
+        prefix + "    [first]: ./first.md\n    [second]: ./second.md\n\n    [first] and [second].\n"
+    ) == ((6, "./first.md"), (7, "./second.md"))
+
+
+def test_post_fence_footnote_link_spans_keep_list_items_separate(monkeypatch: Any) -> None:
+    """Adjacent footnote list items do not share inline link delimiters."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    prefix = "See [^a].\n\n[^a]: ~~~text\n    code\n    ~~~\n"
+    assert (
+        core.markdown_link_targets_from_text(
+            prefix + "    - [first item\n    - second item](./not-a-link.md)\n"
+        )
+        == ()
+    )
+    assert core.markdown_link_targets_from_text(
+        prefix + "    - [a wrapped\n      link](./kept.md)\n    - [another link](./other.md)\n"
+    ) == ((6, "./kept.md"), (8, "./other.md"))
+
+
+def test_policy_anchor_and_footnote_views_receive_one_bom_each(monkeypatch: Any) -> None:
+    """Pass physical rows to the supplemental scan before anchor normalization."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    original = core.footnote_fence_rows
+    observed: list[str] = []
+
+    def record(rows: list[str], **options: Any) -> dict[int, str]:
+        observed.extend(rows)
+        return cast("dict[int, str]", original(rows, **options))
+
+    monkeypatch.setattr(core, "footnote_fence_rows", record)
+    line = "\ufeff\ufeffAn orchard note."
+    rows = core.read_policy_source(line, anchor_view=True)
+    assert observed == [line]
+    assert rows[0].source == "\ufeffAn orchard note."
+
+
+def test_populated_markdown_list_can_continue_across_blank_row(monkeypatch: Any) -> None:
+    """An ordinary populated item keeps its margin across a blank row."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    support = importlib.import_module("instruction_contract_support")
+    line = "10. Orchard."
+    containers: list[tuple[str, int]] = []
+    _, empty_list, blocked_ordered = support.extend_fence_containers(
+        line, 0, containers, support.markdown_thematic_suffix(line), paragraph=False
+    )
+    assert empty_list is None and not blocked_ordered
+    assert support.match_fence_containers("", containers, [], [], empty_list=empty_list) == (1, 0)
+
+
+@pytest.mark.parametrize("quote", ["", "> "], ids=["list", "quoted-list"])
+def test_footnote_fence_keeps_outside_prose_column(monkeypatch: Any, quote: str) -> None:
+    """A note fence does not lose the containing list's ordinary prose margin."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    lines = ["10. [^a]: ~~~text", "        Violet", "        ~~~", "    Ordinary paragraph."]
+    text = "\n".join(quote + line for line in lines) + "\n"
+    columns: dict[int, int] = {}
+    assert core.markdown_indented_code_lines(text, content_columns=columns) == {1, 2, 3}
+    assert columns[4] == 4 + len(quote)
+
+
+@pytest.mark.parametrize("punctuation", ["---", "***", "___"])
+def test_overindented_thematic_text_keeps_footnote_paragraph(
+    monkeypatch: Any, punctuation: str
+) -> None:
+    """Indented thematic-looking prose cannot interrupt the current paragraph."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    support = importlib.import_module("instruction_contract_support")
+    lines = [
+        "Example [^a].",
+        "",
+        "[^a]: A note.",
+        f"        {punctuation}",
+        "Continued.",
+        "    ~~~text",
+        "    Violet",
+        "    ~~~",
+        "Tail.",
+    ]
+    assert set(support.footnote_fence_rows(lines, markdown_document=True)) == {5, 6, 7}
+
+
+@pytest.mark.parametrize("blank", ["", " ", "   ", "\t"], ids=["empty", "space", "spaces", "tab"])
+def test_blank_rows_preserve_their_footnote_fence_boundaries(monkeypatch: Any, blank: str) -> None:
+    """The renderer-defined boundary differs for short spaces and empty rows."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    support = importlib.import_module("instruction_contract_support")
+    lines = ["[^a]: ~~~text", "    Before.", blank, "    Violet", "    ~~~", "Tail."]
+    expected = {0, 1} if blank in {" ", "   "} else {0, 1, 2, 3, 4}
+    assert set(support.footnote_fence_rows(lines, markdown_document=True)) == expected
+
+
+@pytest.mark.parametrize("bom", ["", "\ufeff"], ids=["plain", "bom"])
+def test_complete_frontmatter_starts_a_fresh_footnote_scan(monkeypatch: Any, bom: str) -> None:
+    """Metadata stays available as raw source while the body gets fresh fence state."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    support = importlib.import_module("instruction_contract_support")
+    header = bom + "---\r\ndescription: |\r\n  <pre>\r\n"
+    body = "Example [^a].\r\n\r\n[^a]: ~~~text\r\n    Violet\r\n    ~~~\r\nTail.\r\n"
+    text = header + "---\r\n" + body
+    lines = support.markdown_lines(text, keepends=True)
+    assert set(support.footnote_fence_rows(lines, markdown_document=True)) == {6, 7, 8}
+    assert not support.footnote_fence_rows(
+        support.markdown_lines(header + body), markdown_document=True
+    )
+    remaining = dict(
+        support.lines_outside_markdown_fences(
+            text, fence_context=support.MARKDOWN_FENCE_CONTEXT, markdown_document=True
+        )
+    )
+    assert remaining[1] == bom + "---"
+    assert remaining[3] == "  <pre>"
+    assert remaining[10] == "Tail."
+    assert "Violet" not in core.strip_fenced_code_blocks(text)
+
+
+def test_protected_guide_reference_reader_uses_document_fences(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    """The token reader preserves the physical location of ordinary guide text."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    guide = tmp_path / "guide.md"
+    guide.write_text(
+        "---\ndescription: |\n  <pre>\n---\n\n"
+        "[^a]: ~~~text\n    Violet\n    ~~~\n\nAn orchard note.\n",
+        encoding="utf-8",
+    )
+    obligation = core.ProtectedGuideReferenceObligation(
+        key="sample",
+        path="guide.md",
+        reference_kind="literal-token",
+        target_modules=("baseline",),
+        target_path=None,
+        tokens=("Violet", "orchard"),
+    )
+    results = core.protected_guide_reference_findings(repo_root=tmp_path, obligation=obligation)
+    assert [(item.line_number, item.target) for item in results] == [(10, "orchard")]
+
+
+def test_embedded_markdown_retains_physical_tab_origin(monkeypatch: Any) -> None:
+    """Embedded YAML examples use the original raw-row fence semantics."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    support = importlib.import_module("instruction_contract_support")
+    lines = ["  - ~~~text", "   \tordinary sample", "  next paragraph"]
+    states = support.markdown_line_states(
+        lines, fence_context=support.EMBEDDED_MARKDOWN_FENCE_CONTEXT
+    )
+    assert [row.is_fenced for row in states] == [True, False, False]
+    assert [row.line for row in states] == lines
+
+
+def test_restoring_code_point_columns_misses_footnote_fence(monkeypatch: Any) -> None:
+    """A code-point-only tab expansion fails the reached opener boundary."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    support = importlib.import_module("instruction_contract_support")
+    text = "Ref [^é].\n\n[^é]: - \t```trace\nTAIL\n"
+    assert "trace" not in core.strip_fenced_code_blocks(text)
+    monkeypatch.setattr(support, "expand_markdown_tabs", lambda row: row.expandtabs(4))
+    assert "trace" in core.strip_fenced_code_blocks(text)
+
+
+@pytest.mark.parametrize(
+    "definition",
+    [
+        "[^漢]:\n    ```trace\n    HELD\n    ```\nDEDENT",
+        "[^漢]: text\n\n    - ```trace\n      HELD\n      ```\nDEDENT",
+        "> [^漢]:\n>     ```trace\n>     HELD\n>\n>     DEDENT",
+        "- outer\n  - inner\n\n    [^漢]: - \t```trace\n            HELD\n        DEDENT",
+    ],
+)
+def test_footnote_fence_uses_earlier_container_rows(monkeypatch: Any, definition: str) -> None:
+    """The named readers keep actual code hidden until its earlier containers end."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    support = importlib.import_module("instruction_contract_support")
+    text = f"Ref [^漢].\n\n{definition}\nTAIL\n"
+    physical = dict(support.lines_outside_markdown_fences(text, fence_context="markdown"))
+    core_text = core.strip_fenced_code_blocks(text)
+    for preserved in (core_text, "\n".join(physical.values())):
+        assert "trace" not in preserved and "HELD" not in preserved
+        assert "DEDENT" in preserved and "TAIL" in preserved
+    assert "HELD" not in "\n".join(core.operative_markdown_lines(text))
+
+
+@pytest.mark.parametrize("boundary", ["<!--", "<div>", "<textarea>"])
+def test_html_does_not_open_footnote_fences(monkeypatch: Any, boundary: str) -> None:
+    """A footnote-like opener inside raw HTML cannot create a Markdown fence."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    text = f"Ref [^漢].\n\n{boundary}\n[^漢]: ```trace\n    literal\n"
+    assert core.strip_fenced_code_blocks(text) == text.rstrip("\n")
+
+
+@pytest.mark.parametrize(
+    ("text", "path", "line"),
+    [
+        ("Ref [^é].\n\n[^é]: - \t```trace @./open.md\nTAIL\n", "./open.md", 3),
+        (
+            "Ref [^漢].\n\n[^漢]:\n    ```trace\n    @./body.md\n    ```\nTAIL\n",
+            "./body.md",
+            5,
+        ),
+    ],
+)
+def test_gfm_footnote_fences_preserve_claude_imports(
+    monkeypatch: Any, text: str, path: str, line: int
+) -> None:
+    """The GFM fence view and existing Claude import view serve different readers."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    assert path not in core.strip_fenced_code_blocks(text)
+    assert [
+        (finding.line, finding.target) for finding in core.active_claude_imports("CLAUDE.md", text)
+    ] == [(line, path)]
+
+
+def test_thematic_break_does_not_create_a_footnote_container(monkeypatch: Any) -> None:
+    """A thematic row cannot give indented literal markup a parent list."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    text = "Ref [^漢].\n\n- - -\n\n    [^漢]: ```trace\n        literal\nTAIL\n"
+    assert core.strip_fenced_code_blocks(text) == text.rstrip("\n")
 
 
 def test_blockquote_fence_closure_allows_later_required_heading(
@@ -6966,8 +7768,11 @@ def test_security_oracle_detects_removed_scanner_guard(tmp_path: Path, kind: str
             "emit(row)",
         ),
         "paragraph": (
-            'emit(row, "[unsupported indented policy] " + line, mark="unsupported")',
-            "emit(row)",
+            (
+                "if paragraph_can_continue:\n"
+                '                    emit(row, "[unsupported indented policy] " + line, mark="unsupported")'
+            ),
+            "if paragraph_can_continue:\n                    emit(row)",
         ),
         "comment": ('line.find("-->", column + 2)', 'line.find("-->", column + 4)'),
         "inline-comment": ("end == -1 and not block_comment", "False"),
@@ -6997,7 +7802,7 @@ def test_security_oracle_detects_removed_scanner_guard(tmp_path: Path, kind: str
         ),
     }
     original, replacement = changes[kind]
-    assert source_text.count(original) == (2 if kind == "unicode-list" else 1)
+    assert source_text.count(original) == 1
     if kind == "gfm-comment":
         # Literal retention also protects this case. Remove it to isolate the
         # older grammar guard, while the new token oracle tests retention alone.
@@ -7016,8 +7821,38 @@ def test_security_oracle_detects_removed_scanner_guard(tmp_path: Path, kind: str
         capture_output=True,
         text=True,
     )
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert baseline.returncode != result.returncode, "The rejection oracle must kill this mutant."
+    if kind == "ordered":
+        # Shared evidence still protects the section. Check the local branch's distinct row.
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "section:## Review decisions:paragraphs:" in result.stdout
+        probe = (
+            "import json, runpy, sys\n"
+            "read = runpy.run_path(sys.argv[1])['read_policy_source']\n"
+            "text = 'Paragraph.\\n2. ~~~text\\n   Ordinary notes.\\n   ~~~\\n'\n"
+            "row = read(text, anchor_view=True)[1]\n"
+            "fenced = read(text.replace('Paragraph.\\n', 'Paragraph.\\n\\n'), anchor_view=True)\n"
+            "print(json.dumps([row.value, row.mark, fenced[3].value]))\n"
+        )
+        for path, local_mark in ((CORE_PATH, True), (mutant, False)):
+            trace = subprocess.run(
+                [sys.executable, "-B", "-c", probe, str(path)],
+                cwd=path.parent,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            value, mark, literal = json.loads(trace.stdout)
+            assert (
+                bool(value and value.startswith("[unsupported ordered continuation]")) is local_mark
+            )
+            assert literal is None
+            if local_mark:
+                assert mark == "unsupported"
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert (
+            baseline.returncode != result.returncode
+        ), "The rejection oracle must kill this mutant."
 
 
 @pytest.mark.parametrize("prefix", ["", "- "])
