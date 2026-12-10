@@ -2305,12 +2305,27 @@ instruction_contracts:
             is itself optional, explicitly scope the obligation to when that action occurs, for example,
             "When a document cites sources, it MUST cite only inspectable sources." This prevents
             readers from misreading the requirement as mandating the optional action.'
-          - '- **State evaluation point.** When an action can change the state tested by its own condition,
-            the rule MUST identify when and against which state the condition is evaluated. For example:
-            "Before sending a review request, compare the current head with the recorded reviewed
-            head. If they differ, the old clean result does not satisfy the new head''s review gate."
-            A new head is the input, an incomplete review gate is the result, and the identity mismatch
-            explains that result.'
+          - >-
+            - **Name the evaluation state.** When an action can change the state
+            (for example, a check result, build status, or file contents) tested by its own
+            condition, the rule MUST explicitly identify when and against which state the
+            condition is evaluated (for example, the pre-action state or the action's resulting
+            state). For example: "Before sending a review request, compare the current head
+            with the recorded reviewed head. If they differ, the old clean result does not
+            satisfy the new head's review gate." A new head is the input, an incomplete review
+            gate is the result, and the identity mismatch explains that result. Tense or
+            result-oriented wording alone does not satisfy this requirement when more than
+            one reading is plausible. If the prose contrasts candidate evaluation states,
+            it MUST name each one and identify which one governs.
+          - 'Examples:'
+          - >-
+            **Non-compliant (evaluation state ambiguous):** "When an editor saves a change,
+            the change MUST NOT leave the document invalid."
+          - >-
+            **Compliant (evaluation state named):** "When an editor saves a change, the change
+            MUST NOT leave the document invalid after the save. The condition is evaluated
+            against the saved result, so an invalid pre-save document does not prohibit a save
+            that makes it valid."
           - '- **Cross-instruction-file normative-level alignment.** When a document restates a normative
             requirement that is also defined in an applicable file under `.github/instructions/*`,
             the document''s requirement level (`MUST`, `SHOULD`, `MAY`, and their negations) MUST
