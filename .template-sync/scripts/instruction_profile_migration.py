@@ -402,7 +402,12 @@ def covers_stakeholder_contract(
 
 
 def validate_selected_stakeholder_roster(
-    *, staging_root: Path, target_root: Path, marker: dict[str, Any]
+    *,
+    staging_root: Path,
+    target_root: Path,
+    marker: dict[str, Any],
+    required_phrase_mode: core.RequiredPhraseMode = "structural",
+    reports: dict[Path, core.InstructionContractReport] | None = None,
 ) -> None:
     """Reject an explicitly selected missing or invalid roster before target writes."""
     modules = set(marker["included_modules"])
@@ -446,17 +451,43 @@ def validate_selected_stakeholder_roster(
                 f"{effective_path}."
             )
         selected = effective
-    report = core.validate_contracts(
-        mode="migration",
-        repo_root=selected_root.resolve(),
-        contracts=(selected,),
-        included_modules=modules,
-    )
-    findings = sorted(anchor for _, anchor in report_failure_keys(report))
+    if reports is None:
+        report = core.validate_contracts(
+            mode="migration",
+            repo_root=selected_root.resolve(),
+            contracts=(selected,),
+            included_modules=modules,
+            required_phrase_mode=required_phrase_mode,
+        )
+    else:
+        # Standalone migration has already inspected the exact selected bytes
+        # and catalog without applying declarations.
+        report = reports[selected_root.resolve()]
+    for diagnostic in report.rendered_phrase_diagnostics:
+        if diagnostic.path is None:
+            raise TemplateSyncMaterializationError(diagnostic.message)
+        if diagnostic.path == STAKEHOLDER_ROSTER_PATH:
+            raise TemplateSyncMaterializationError(f"{diagnostic.path}: {diagnostic.message}")
+    if required_phrase_mode == "rendered":
+        for finding in report.raw_html_findings:
+            if finding.path == STAKEHOLDER_ROSTER_PATH:
+                raise TemplateSyncMaterializationError(
+                    f"Selected stakeholder roster has a non-exceptable authoring error: "
+                    f"{finding.render()}"
+                )
+    findings = {
+        item.anchor for item in report.missing_anchors if item.path == STAKEHOLDER_ROSTER_PATH
+    }
+    if any(item.path == STAKEHOLDER_ROSTER_PATH for item in report.missing_files):
+        findings.add("file:absent")
+    elif reports is not None and selected not in report.contracts_checked:
+        raise TemplateSyncMaterializationError(
+            f"Selected stakeholder roster contract changed during migration: {STAKEHOLDER_ROSTER_PATH}."
+        )
     if findings:
         raise TemplateSyncMaterializationError(
             f"Protected {decision} requires a valid stakeholder roster at "
-            f"{STAKEHOLDER_ROSTER_PATH}. " + ", ".join(findings)
+            f"{STAKEHOLDER_ROSTER_PATH}. " + ", ".join(sorted(findings))
         )
 
 
@@ -503,13 +534,18 @@ def _render_instruction_profile(
         raise TemplateSyncMaterializationError("Selected enforcement profile candidate is missing.")
     validate_selected_enforcement_inputs(staging_root, target_root, marker)
     validate_skipped_profile_applicability(target_root, marker)
-    validate_selected_stakeholder_roster(
-        staging_root=staging_root, target_root=target_root, marker=marker
-    )
     previous = target_root / PROFILE_PATH
     local = load_existing_profile(target_root) if previous.is_file() else {}
     phrase_mode = core.parse_required_phrase_mode(local.get("required_phrase_mode", "structural"))
-    if "template-sync-support" in modules:
+    marker_mode = "template-sync-support" in modules
+    if marker_mode or phrase_mode == "structural":
+        validate_selected_stakeholder_roster(
+            staging_root=staging_root,
+            target_root=target_root,
+            marker=marker,
+            required_phrase_mode=phrase_mode,
+        )
+    if marker_mode:
         if local.get("mode") == "standalone" and (
             local.get("exceptions") or local.get("source_decisions")
         ):
@@ -589,6 +625,14 @@ def _render_instruction_profile(
                         f"{diagnostic.path}: {diagnostic.message}"
                     )
             reports[content_root] = report
+        if phrase_mode == "rendered":
+            validate_selected_stakeholder_roster(
+                staging_root=staging_root,
+                target_root=target_root,
+                marker=marker,
+                required_phrase_mode=phrase_mode,
+                reports=reports,
+            )
         removed_paths = {
             item["path"]
             for item in marker.get("protected_file_decisions", [])

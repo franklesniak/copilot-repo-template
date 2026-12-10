@@ -2711,6 +2711,114 @@ def test_roster_skip_migrates_from_marker_to_standalone(tmp_path: Path) -> None:
     assert roster.read_bytes() == customized
 
 
+@pytest.mark.parametrize(
+    ("mode", "runtime"),
+    [
+        ("standalone", "missing"),
+        ("marker", "missing"),
+        ("policy-only", "missing"),
+        ("standalone", "nomatch"),
+    ],
+)
+def test_materializer_uses_selected_phrase_mode_for_retained_roster(
+    tmp_path: Path, mode: str, runtime: str
+) -> None:
+    """Prerequisite failures must replace false structural misses before target writes."""
+    roster = ".github/decision-making-stakeholders.md"
+    profile_path = ".github/instruction-profile.yml"
+    installed = {
+        "baseline",
+        "agent-instructions",
+        "agent-codex",
+        "instruction-enforcement",
+        "template-sync-support",
+    }
+    write(tmp_path, "decisions.yml", yaml.safe_dump(enforcement_adoption_decisions(installed)))
+    first = run_enforcement_adoption(tmp_path)
+    assert first.returncode == 0, first.stdout + first.stderr
+    text = (tmp_path / roster).read_text(encoding="utf-8")
+    phrase = (
+        "Consider any other stakeholders that you can think of that are relevant "
+        "to the situation under evaluation."
+    )
+    assert text.count(" " + phrase) == 1
+    replacement = " Other circumstances apply." if runtime == "nomatch" else "\n\n- " + phrase
+    write(tmp_path, roster, text.replace(" " + phrase, replacement, 1))
+    document = yaml.safe_load((tmp_path / profile_path).read_bytes())
+    document["required_phrase_mode"] = "rendered"
+    write(tmp_path, profile_path, yaml.safe_dump(document))
+    retained = set(installed)
+    if mode == "standalone":
+        retained.remove("template-sync-support")
+    elif mode == "policy-only":
+        retained.difference_update({"baseline", "instruction-enforcement"})
+    decisions = enforcement_adoption_decisions(retained, skipped_path=roster)
+    if runtime == "nomatch":
+        decisions["template_sync"]["instruction_contract_waivers"] = [
+            {
+                "path": roster,
+                "anchor": phrase,
+                "reason": "Local declaration fixture",
+                "authorization_basis": "Fixture source evidence",
+            }
+        ]
+    write(tmp_path, "decisions.yml", yaml.safe_dump(decisions))
+    before = snapshot_enforcement_target(tmp_path)
+    script = ROOT / ".template-sync/scripts/materialize_downstream_adoption.py"
+    bootstrap = """
+from contextlib import nullcontext
+import runpy
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(sys.argv[2]).parents[2] / ".github/scripts"))
+import instruction_contract_core as core
+
+def unavailable():
+    raise core.support.RenderedPhrasePrerequisiteError("cmarkgfm", "fixture unavailable")
+
+if sys.argv[1] == "nomatch":
+    core.support.load_rendered_phrase_runtime = object
+    core.support.RenderedNativeTreeAccess = lambda _runtime: object()
+    core.support.open_rendered_native_tree = lambda *_args: nullcontext(object())
+    core.verified_rendered_policy_units = lambda *_args: ()
+    core.match_verified_rendered_phrases = lambda *_args, **_kwargs: set()
+else:
+    core.support.load_rendered_phrase_runtime = unavailable
+sys.argv = sys.argv[2:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-c",
+            bootstrap,
+            runtime,
+            str(script),
+            "--template-root",
+            str(ROOT),
+            "--target-root",
+            str(tmp_path),
+            "--decisions-file",
+            "decisions.yml",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=90,
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    if mode == "policy-only" or runtime == "nomatch":
+        assert "Protected SKIP requires a valid stakeholder roster" in result.stderr
+        assert "Consider any other stakeholders" in result.stderr
+        assert "fixture unavailable" not in result.stderr
+    else:
+        assert "mode 'rendered', prerequisite cmarkgfm: fixture unavailable" in result.stderr
+        assert "Consider any other stakeholders" not in result.stderr
+    assert before == snapshot_enforcement_target(tmp_path)
+
+
 @pytest.mark.parametrize("sync", [False, True])
 def test_preserved_profile_directory_rejects_before_adoption_writes(
     tmp_path: Path, sync: bool
