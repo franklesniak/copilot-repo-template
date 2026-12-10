@@ -8373,7 +8373,7 @@ def authoring_table_cells(row: str) -> list[tuple[int, int]]:
 
 def authoring_table_delimiter_columns(row: str) -> int:
     """Count well-formed markers after the block reader checks their owner."""
-    if "|" not in row and ":" not in row:
+    if "-" not in row:
         return 0
     markers = row.lstrip(" \t").rstrip(" \t\v\f").removeprefix("|").removesuffix("|").split("|")
     if len(markers) > 65535 or any(

@@ -1870,6 +1870,26 @@ def test_authoring_table_promotion_keeps_reference_shaped_text_literal(
     assert all(finding.kind == "raw-html" for finding in findings)
 
 
+@pytest.mark.parametrize("divider", ["--\f", "\f---", "\v--", "-\f"])
+@pytest.mark.parametrize(
+    ("heading_prefix", "owned_prefix"),
+    [("", ""), ("- ", "  "), ("> ", "> "), ("- > ", "  > ")],
+    ids=["root", "list", "quote", "quoted-list-item"],
+)
+def test_authoring_table_dash_delimiter_uses_native_padding(
+    rendered_source_core: Any, divider: str, heading_prefix: str, owned_prefix: str
+) -> None:
+    core = rendered_source_core
+    source = f"{heading_prefix}Heading\n{owned_prefix}{divider}\n{owned_prefix}*Ordinary text*\n"
+    boundaries: dict[int, str] = {}
+    core.markdown_indented_code_lines(source, authoring_blocks=[], authoring_boundaries=boundaries)
+    assert [boundaries.get(line) for line in (1, 2, 3)] == [
+        "table-header",
+        "table-delimiter",
+        "table-row",
+    ]
+
+
 @pytest.mark.parametrize("delimiter", ["| - | - |", "-- | :--:", "--- | ---"])
 def test_authoring_table_delimiter_keeps_cell_scopes(
     rendered_source_core: Any, delimiter: str
