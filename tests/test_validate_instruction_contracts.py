@@ -1291,12 +1291,14 @@ def _write_common_contract_repo(repo_root: Path, contracts: dict[str, Any]) -> N
     _write_yaml(repo_root, ".template-sync/instruction-contracts.yml", contracts)
 
 
-def _run_validator(repo_root: Path, *extra_args: str) -> subprocess.CompletedProcess[str]:
+def _run_validator(
+    repo_root: Path, *extra_args: str, script: Path = SCRIPT_PATH
+) -> subprocess.CompletedProcess[str]:
     """Run the instruction-contract validator against a fixture repository."""
     return subprocess.run(
         [
             sys.executable,
-            str(SCRIPT_PATH),
+            str(script),
             "--repo-root",
             str(repo_root),
             *extra_args,
@@ -9306,11 +9308,17 @@ def _git_add(repo_root: Path, relative_path: str) -> None:
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def _copy_validator_sources(destination: Path) -> Path:
+def _copy_validator_sources(destination: Path, *, legacy_imports_only: bool = False) -> Path:
     """Copy the validator module surface for an independent mutant run."""
     destination.mkdir()
     _copy_mutation_surface(destination)
-    return destination / SCRIPT_PATH.name
+    script = destination / SCRIPT_PATH.name
+    if legacy_imports_only:
+        source = script.read_text(encoding="utf-8")
+        port = "loaded=claude_port_imports_or_fallback(text, on_limit=on_limit)"
+        assert source.count(port) == 1
+        script.write_text(source.replace(port, "loaded=()"), encoding="utf-8")
+    return script
 
 
 def _run_validator_with_environment(
@@ -9398,6 +9406,32 @@ def test_active_claude_import_scanner_literals_and_boundaries(
     entries = _section_entries(result.stdout, "Active Claude imports")
     observed = {entry.rsplit("@", 1)[-1] for entry in entries}
     assert observed == targets
+
+
+@pytest.mark.parametrize(
+    ("prefix", "delimiter", "content", "legacy_matches"),
+    [
+        ("\U0001f642", "*", "!sample", True),
+        ("\U0001f642", "**", "!sample", True),
+        ("\U00010400", "_", "sample", False),
+        ("\U00010400", "__", "sample", False),
+    ],
+)
+def test_claude_loader_emphasis_uses_previous_utf16_unit(
+    monkeypatch: Any, prefix: str, delimiter: str, content: str, legacy_matches: bool
+) -> None:
+    """Keep loader and legacy emphasis boundary rules separate."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    text = f"{prefix}{delimiter}{content}{delimiter}."
+    legacy = list(text)
+    loaded = list(text)
+    pairs: dict[int, int] = {}
+    core.mask_claude_emphasis(text, legacy, {}, {})
+    core.mask_claude_emphasis(text, loaded, {}, {}, pairs, loader_boundaries=True)
+    assert (legacy != list(text)) is legacy_matches
+    assert bool(pairs) is not legacy_matches
+    assert len(legacy) == len(loaded) == len(text)
 
 
 @pytest.mark.parametrize(
@@ -9530,8 +9564,8 @@ def test_active_claude_import_scanner_literals_and_boundaries(
         ),
         pytest.param(
             "1. `open\n   2. @README\n   close`\n",
-            set(),
-            id="ordered-two-under-active-list-remains-literal",
+            {"README"},
+            id="ordered-two-under-active-list-starts-a-child-item",
         ),
         pytest.param(
             "> `open\n2. @README\nclose`\n",
@@ -9570,8 +9604,8 @@ def test_active_claude_import_scanner_literals_and_boundaries(
         ),
         pytest.param(
             "> - `open\n> @README\n> close`\n",
-            set(),
-            id="quote-list-lazy-continuation-remains-literal",
+            {"README"},
+            id="quote-list-exit-leaves-visible-ancestor-text",
         ),
         pytest.param(
             "- > > `open\n  > @README\n  > > close`\n",
@@ -9590,6 +9624,9 @@ def test_active_import_code_spans_respect_markdown_paragraph_containers(
     entries = _section_entries(result.stdout, "Active Claude imports")
     observed = {entry.rsplit("@", 1)[-1] for entry in entries}
     assert observed == targets
+    if body in ("1. `open\n   2. @README\n   close`\n", "> - `open\n> @README\n> close`\n"):
+        assert entries == {"CLAUDE.md:4: @README"}
+        assert result.stdout.splitlines().count("  - CLAUDE.md:4: @README") == 1
 
 
 @pytest.mark.parametrize(
@@ -9618,7 +9655,7 @@ def test_active_import_container_span_mutants_are_detected(tmp_path: Path, mutat
     elif mutation == "ordered-interruption":
         body = "`open\n2. @README\nclose`\n"
         expected_returncode = 1
-        original = "if marker[0].isdigit() and int(marker[:-1]) != 1:"
+        original = 'if marker[0].isdigit() and marker[:-1] != "1":'
         replacement = "if False:"
     elif mutation == "ordered-after-list-exit":
         body = "- `open\n2. @README\nclose`\n"
@@ -9640,10 +9677,16 @@ def test_active_import_container_span_mutants_are_detected(tmp_path: Path, mutat
         )
         replacement = "else:\n            return None"
     _write_claude_import_fixture(tmp_path, "# Fixture\n\n" + body)
-    baseline = _run_validator(tmp_path, "--mode", "upstream-template")
+    mutant = _copy_validator_sources(tmp_path / f"mutant-{mutation}", legacy_imports_only=True)
+    baseline = _run_validator(tmp_path, "--mode", "upstream-template", script=mutant)
     assert baseline.returncode == 1 - expected_returncode, baseline.stdout + baseline.stderr
+    check_readme_retention = mutation in {"paragraph-key", "ordered-after-list-exit"}
+    if check_readme_retention:
+        assert _section_entries(baseline.stdout, "Active Claude imports") == {
+            "CLAUDE.md:4: @README"
+        }
+        assert baseline.stdout.splitlines().count("  - CLAUDE.md:4: @README") == 1
 
-    mutant = _copy_validator_sources(tmp_path / f"mutant-{mutation}")
     source = mutant.read_text(encoding="utf-8")
     assert source.count(original) == 1
     mutant.write_text(source.replace(original, replacement), encoding="utf-8")
@@ -9661,6 +9704,37 @@ def test_active_import_container_span_mutants_are_detected(tmp_path: Path, mutat
         text=True,
     )
     assert result.returncode == expected_returncode, result.stdout + result.stderr
+    if check_readme_retention:
+        assert not _section_entries(result.stdout, "Active Claude imports")
+
+
+def test_policy_anchor_reader_keeps_its_list_paragraph_boundaries(
+    anchor_validator: Any, tmp_path: Path
+) -> None:
+    """A reference ends policy prose before the list fence and the following heading."""
+    text = "- Intro\n[a]: b\nwords <!-- hidden\n  ```\n-->\n## Required\n"
+    assert anchor_validator.required_anchor_inputs(text) == (
+        "- Intro\n[a]: b\nwords <!-- hidden\n\n\n",
+        "\n\n\n\n\n",
+    )
+    _write_common_contract_repo(
+        tmp_path, _contracts(required_headings=["## Required"], required_phrases=["Required"])
+    )
+    _write_text(tmp_path, "CLAUDE.md", text)
+    result = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "missing required heading: ## Required" in result.stdout
+    assert "missing required phrase: Required" in result.stdout
+    core = anchor_validator
+    for row, active in (("[a]: b", True), ("<span>", False), ("  <DIV>", True)):
+        assert not core.claude_paragraph_text(row, paragraph_active=active)
+        assert core.claude_import_paragraph_text(row, paragraph_active=active)
+    assert core.claude_explicit_container("> -     note") == ((("quote", 1), ("list", 5)), 7, False)
+    assert core.claude_import_explicit_container("> -     note") == (
+        (("quote", 1), ("list", 2)),
+        4,
+        False,
+    )
 
 
 def test_active_import_container_normalization_is_bounded_and_fail_visible() -> None:
@@ -9685,6 +9759,72 @@ assert [(item.line, item.target) for item in imports] == [(1, "README")]
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+@pytest.mark.parametrize("check", ["count", "completion"])
+def test_active_import_legacy_container_readers_bound_suffix_copies(check: str) -> None:
+    """Test copied suffix work separately from successful public scan completion."""
+    program = r"""
+import sys
+sys.path.insert(0, sys.argv[1])
+import instruction_contract_core as validator
+
+class TracedLine(str):
+    returned_characters = 0
+
+    def __getitem__(self, index):
+        value = super().__getitem__(index)
+        if isinstance(index, slice):
+            self.returned_characters += len(value)
+        return value
+
+public_lines = []
+count_copies = sys.argv[2] == "count"
+line_type = TracedLine if count_copies else str
+for row in range(1, 4_001):
+    depth = 6 + (row - 1) % 17
+    item = line_type("- > " * depth + f"Read @README on row {row}.")
+    quote = line_type("> " * depth + "  Read @README within the active item.")
+    continuation = line_type("  > " * depth + f"Read @README on row {row}.")
+    active_steps = (("list", 2), ("quote", 1)) * depth
+
+    normalized, content = validator.claude_container_content(item)
+    assert content == f"Read @README on row {row}."
+    assert normalized == " " * (4 * depth) + content
+
+    steps, end, overflow = validator.claude_import_explicit_container(quote)
+    assert (steps, end, overflow) == ((("quote", depth),), 2 * depth, False)
+
+    result = validator.claude_continuation_content_offset(continuation, active_steps, 0)
+    assert result == validator.ClaudeContinuation(content_offset=4 * depth)
+
+    if count_copies:
+        for reader, line in zip(("item", "quote", "continuation"),
+                                (item, quote, continuation), strict=True):
+            assert line.returned_characters <= 4 * len(line), (
+                f"{reader} reader on row {row} returned {line.returned_characters} characters "
+                f"for an input of length {len(line)}"
+            )
+    else:
+        public_lines.append(item)
+
+if not count_copies:
+    text = "\n".join(public_lines) + "\n"
+    actual = validator.active_claude_imports("CLAUDE.md", text)
+    assert [(finding.line, finding.target) for finding in actual] == [
+        (row, "README") for row in range(1, 4_001)
+    ]
+print(f"Legacy import {sys.argv[2]} verified 4000 physical rows")
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", program, str(CORE_PATH.parent), check],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout == f"Legacy import {check} verified 4000 physical rows\n"
+
+
 def test_active_import_scan_covers_cataloged_nested_claude_file(tmp_path: Path) -> None:
     """A retained nested exact-basename Claude contract receives the same scan."""
     contracts = {
@@ -9701,6 +9841,1397 @@ def test_active_import_scan_covers_cataloged_nested_claude_file(tmp_path: Path) 
     result = _run_validator(tmp_path, "--mode", "upstream-template")
     assert result.returncode == 1, result.stdout + result.stderr
     assert "tools/CLAUDE.md:3: @outside.md" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        pytest.param(
+            "# Fixture\n\n<!-->\n\nRead @FIELDMAP.md now.\n",
+            [[5, "FIELDMAP.md"]],
+            id="short-comment",
+        ),
+        pytest.param(
+            "# Fixture\n\n<!--->\n\nRead @notes.md now.\n",
+            [[5, "notes.md"]],
+            id="short-comment-with-hyphen",
+        ),
+        pytest.param(
+            "# Fixture\n\n- <!-- reminder\n\nRead @FIELDMAP.md now.\n",
+            [[5, "FIELDMAP.md"]],
+            id="dedented-after-list-comment",
+        ),
+        pytest.param(
+            "# Fixture\n\n> <!-- reminder\n\nRead @FIELDMAP.md now.\n",
+            [[5, "FIELDMAP.md"]],
+            id="unquoted-after-quote-comment",
+        ),
+        pytest.param(
+            "- > route note\n\n  <!-- reminder\n\n@FIELDMAP.md\n",
+            [[5, "FIELDMAP.md"]],
+            id="outer-list-comment-after-quote",
+        ),
+        pytest.param(
+            "# Fixture\n\n<details>\n```\n</details>\n\nRead @FIELDMAP.md now.\n",
+            [[7, "FIELDMAP.md"]],
+            id="fence-marker-in-details",
+        ),
+        pytest.param(
+            "# Fixture\n\n<pre>\nfield entry\n\n```\n</pre>\n\nRead @FIELDMAP.md now.\n",
+            [[9, "FIELDMAP.md"]],
+            id="fence-marker-in-pre",
+        ),
+        pytest.param(
+            "# Fixture\n\n- Trail note\n  <div>\n  ```\n\n  @route.md\n",
+            [[7, "route.md"]],
+            id="fence-marker-in-list-html",
+        ),
+        pytest.param(
+            "<div>\n<!-- reminder\n\nRead @notes.md now.\n",
+            [[4, "notes.md"]],
+            id="html-block-ends-before-dedented-comment-text",
+        ),
+        pytest.param("<!-- reminder\n\n@behind.md\n", [], id="unclosed-root-comment"),
+        pytest.param("- <!-- reminder\n  @behind.md\n  -->\n", [], id="inside-list-comment"),
+        pytest.param("> <!-- reminder\n> @behind.md\n> -->\n", [], id="inside-quote-comment"),
+        pytest.param(
+            "<div>\n<!-- @behind.md\nstill hidden --> @visible.md\n\n",
+            [[3, "visible.md"]],
+            id="raw-html-comment-and-visible-tail",
+        ),
+        pytest.param(
+            "<details>\n\n```\n@behind.md\n```\n",
+            [],
+            id="real-fence-after-html",
+        ),
+        pytest.param(
+            "Paragraph\n<span>\n\n```\n@behind.md\n```\n",
+            [],
+            id="real-fence-after-inline-tag",
+        ),
+        pytest.param(
+            "# Fixture\n\n<!-- reminder --> Example: `see @FIELDMAP.md now`\n",
+            [[3, "FIELDMAP.md"]],
+            id="literal-one-line-comment-tail",
+        ),
+        pytest.param(
+            "# Fixture\n\n<!--\nreminder\n--> Example: `see @FIELDMAP.md now`\n",
+            [[5, "FIELDMAP.md"]],
+            id="literal-multiline-comment-tail",
+        ),
+    ],
+)
+def test_active_imports_keep_comment_and_html_block_boundaries(
+    text: str, expected: list[list[int | str]]
+) -> None:
+    """Distinguish hidden comments and real fences from literal HTML and visible tails."""
+    assert text.endswith("\n") and "\r" not in text
+    for line, target in expected:
+        assert isinstance(line, int) and "@" + str(target) in text.split("\n")[line - 1]
+    assert _legacy_import_pairs(text, CORE_PATH.parent) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "legacy", "port"),
+    [
+        pytest.param(
+            "- item\n  <scripts>\n  ```\n  @inside.md\n  ```\n  @later.md\n",
+            ((6, "later.md"),),
+            ((6, "later.md"),),
+            id="longer-script-item",
+        ),
+        pytest.param(
+            "<preview>\n```\n\n```\n@later.md\n",
+            ((5, "later.md"),),
+            ((5, "later.md"),),
+            id="longer-pre-root",
+        ),
+        pytest.param(
+            "<widget>\n```\n\n```\n@later.md\n",
+            ((5, "later.md"),),
+            (),
+            id="ordinary-complete-tag-root",
+        ),
+        pytest.param(
+            "- <widget>\n  ```\n\n  ```\n  @later.md\n",
+            ((5, "later.md"),),
+            (),
+            id="ordinary-complete-tag-item-start",
+        ),
+        pytest.param(
+            "> <widget>\n> ```\n>\n> ```\n> @later.md\n",
+            ((5, "later.md"),),
+            (),
+            id="ordinary-complete-tag-quoted",
+        ),
+        pytest.param(
+            "- item\n  <script>\n  ```\n  @inside.md\n  ```\n  </script>\n  @later.md\n",
+            ((7, "later.md"),),
+            ((7, "later.md"),),
+            id="raw-script-item",
+        ),
+        pytest.param(
+            "<script>\n@visible.md\n```\n@inside.md\n</style>\n@still-inside.md\n</script>\n@after.md\n",
+            ((2, "visible.md"), (8, "after.md")),
+            ((8, "after.md"),),
+            id="matching-raw-end",
+        ),
+        pytest.param(
+            "<pre>\n```\n@inside.md </pre> @after.md\n",
+            ((3, "after.md"),),
+            (),
+            id="raw-fence-ends-at-matching-tag",
+        ),
+        pytest.param(
+            "> <span>\n<span>\n```\n@inside.md\n\n```\n@later.md\n",
+            ((7, "later.md"),),
+            ((7, "later.md"),),
+            id="lazy-quote-following-tag",
+        ),
+        pytest.param(
+            "> <span>\n<DIV>\n```\n@inside.md\n\n```\n@later.md\n",
+            ((7, "later.md"),),
+            ((7, "later.md"),),
+            id="lazy-quote-noninterrupting-block-tag",
+        ),
+        pytest.param(
+            "<div\tclass=x>\n```\n\n```\n@later.md\n",
+            ((5, "later.md"),),
+            ((5, "later.md"),),
+            id="tab-attribute-root",
+        ),
+        pytest.param(
+            "- <div\tclass=x>\n  ```\n\n  ```\n  @later.md\n",
+            ((5, "later.md"),),
+            ((5, "later.md"),),
+            id="tab-attribute-item-opening",
+        ),
+        pytest.param(
+            "- item\n  <div\tclass=x>\n  ```\n\n  ```\n  @later.md\n",
+            (),
+            (),
+            id="tab-attribute-item-continuation-closing-fence",
+        ),
+        pytest.param(
+            "- item\n  <div\tclass=x>\n  ```\n\n  @notes.md\n",
+            ((5, "notes.md"),),
+            ((5, "notes.md"),),
+            id="tab-attribute-item-continuation",
+        ),
+    ],
+)
+def test_claude_tag_fence_ownership(
+    anchor_validator: Any,
+    text: str,
+    legacy: tuple[tuple[int, str], ...],
+    port: tuple[tuple[int, str], ...],
+) -> None:
+    """Compare each reader and the combined line union on the original fixture."""
+    for line, target in (*legacy, *port):
+        assert "@" + target in text.split("\n")[line - 1]
+    core = anchor_validator
+    assert (
+        tuple((item.line, item.target) for item in core.legacy_claude_imports("CLAUDE.md", text))
+        == legacy
+    )
+    assert core.claude_port_imports(text) == port
+    assert (
+        tuple((item.line, item.target) for item in core.active_claude_imports("CLAUDE.md", text))
+        == legacy
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "legacy", "port"),
+    [
+        ("<div>\n```\n@before.md\n\n```\n", (), ()),
+        ("<div>\n```\nbody\n\n@middle.md\n```\n", (), ((5, "middle.md"),)),
+        ("<div>\n```\nbody\n\n```\n@after.md\n", ((6, "after.md"),), ()),
+        ("<div>\n```\n@hidden.md\n\n<span>\n```\n@visible.md\n", ((7, "visible.md"),), ()),
+        ("<div>\n```\n@hidden.md\n\n</div>\n```\n@after.md\n", ((7, "after.md"),), ()),
+        ("<div>\n```\n@hidden.md\n</div>\n```\n@after.md\n", ((6, "after.md"),), ()),
+        ("<div>\n```\n@hidden.md\n\n</span>\n```\n@after.md\n", ((7, "after.md"),), ()),
+        ("<div>\n`````info\nalpha\n\n<details>\n```\n@hidden.md\n\n```\n@visible.md\n", (), ()),
+        ("<details>\n```\n@hidden.md\n\n<pre>\n```\n@visible.md\n", ((7, "visible.md"),), ()),
+        (
+            "> <div>\n> ```\n> @hidden.md\n>\n> <span>\n> ```\n> @visible.md\n",
+            ((7, "visible.md"),),
+            (),
+        ),
+        (
+            "- item\n  <div>\n  ```\n  @hidden.md\n\n  <span>\n  ```\n  @visible.md\n",
+            ((8, "visible.md"),),
+            (),
+        ),
+        (
+            "<div>\n```\n@hidden.md\n\n```markdown\n@inside.md\n```\n@visible.md\n",
+            ((8, "visible.md"),),
+            ((8, "visible.md"),),
+        ),
+        ("<div>\n```\n\n@middle.md\n```\n", (), ((4, "middle.md"),)),
+        ("- <div>\n  ```\n  body\n\n  ```\n  @after.md\n", ((6, "after.md"),), ()),
+        ("> <div>\n> ```\n> body\n>\n> ```\n> @after.md\n", ((6, "after.md"),), ()),
+        (
+            "- item\n  <widget>\n  ```\n  body\n\n  ```\n  @after.md\n",
+            ((7, "after.md"),),
+            (),
+        ),
+        (
+            "- item\n  <DIV>\n  ```\n\n  @inside.md\n  ```\n  @later.md\n",
+            ((5, "inside.md"),),
+            ((5, "inside.md"),),
+        ),
+        (
+            "<div>\n````\n@before.md\n```\n\n@middle.md\n````\n@after.md\n",
+            ((8, "after.md"),),
+            ((6, "middle.md"),),
+        ),
+        (
+            "<details>\n```\n</details>\n\n@outside.md\n```\n@inside.md\n```\n",
+            ((5, "outside.md"),),
+            ((5, "outside.md"),),
+        ),
+        (
+            "- <div>\n  ```\n  @body.md\n\n@outside.md\n```\n@inside.md\n```\n",
+            ((5, "outside.md"),),
+            ((5, "outside.md"),),
+        ),
+        (
+            "<div>\n```\n@body.md\n\n@later.md\n",
+            (),
+            ((5, "later.md"),),
+        ),
+        ("<div>\n<!--\n```\n-->\n\n```\n@inside.md\n```\n", (), ()),
+    ],
+)
+def test_claude_blank_ended_html_fence_pairs(
+    anchor_validator: Any,
+    text: str,
+    legacy: tuple[tuple[int, str], ...],
+    port: tuple[tuple[int, str], ...],
+) -> None:
+    """Verify inherited pairs, independent loader additions, and physical source positions."""
+    core = anchor_validator
+    for line, target in (*legacy, *port):
+        assert "@" + target in text.split("\n")[line - 1]
+    assert (
+        tuple((item.line, item.target) for item in core.legacy_claude_imports("CLAUDE.md", text))
+        == legacy
+    )
+    assert core.claude_port_imports(text) == port
+    legacy_lines = {line for line, _ in legacy}
+    expected = sorted((*legacy, *(entry for entry in port if entry[0] not in legacy_lines)))
+    assert [
+        (item.line, item.target) for item in core.active_claude_imports("CLAUDE.md", text)
+    ] == expected
+
+
+def test_claude_html_fence_reads_only_the_following_row(
+    anchor_validator: Any, monkeypatch: Any
+) -> None:
+    """Ignore apparent markers and keep a wide fence active across narrower markers."""
+    core = anchor_validator
+    is_literal = core.claude_html_fence_is_literal
+    inspected: list[str] = []
+
+    def counted(following: str, *args: Any, **kwargs: Any) -> bool:
+        inspected.append(following)
+        return cast(bool, is_literal(following, *args, **kwargs))
+
+    monkeypatch.setattr(core, "claude_html_fence_is_literal", counted)
+    elements = "<div>\n```info\n</div>\n\n" * 100
+    text = elements + "<div>\n`````info\nbody\n" + "```\n@hidden.md\n" * 1000 + "`````\n@after.md\n"
+    hits = core.legacy_claude_imports("CLAUDE.md", text)
+    assert [(item.line, item.target) for item in hits] == [(text.count("\n"), "after.md")]
+    assert inspected == ["</div>\n"] * 100 + ["body\n"]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "# Fixture\n\n```\nsample\n```~\n@route.md\n```\n",
+            [[6, "route.md"]],
+        ),
+        (
+            "# Fixture\n\n~~~\nsample\n~~~`\n@route.md\n~~~\n",
+            [[6, "route.md"]],
+        ),
+        (
+            "# Fixture\n\n```\nsample\n```\t\n@hidden-route.md\n```\n@after-trail.md\n",
+            [[8, "after-trail.md"]],
+        ),
+        ("```\nsample\n```~x\n@hidden-route.md\n```\n", []),
+        ("````\nsample\n```~\n@hidden-route.md\n````\n", []),
+        ("```\nsample\n``` ~\n@hidden-route.md\n```\n", []),
+        ("```\nsample\n```~  \n@route.md\n", [[4, "route.md"]]),
+    ],
+)
+def test_active_import_fence_suffix_rules(text: str, expected: list[list[int | str]]) -> None:
+    """Check delimiter width, legal mixed suffixes and literal trailing whitespace."""
+    assert _legacy_import_pairs(text, CORE_PATH.parent) == expected
+
+
+def test_active_import_fence_suffix_guard_is_independently_causal(tmp_path: Path) -> None:
+    """Restoring the shared fence rule hides the legacy mixed-suffix result."""
+    text = "# Fixture\n\n```\nsample\n```~\n@route.md\n```\n"
+    assert _legacy_import_pairs(text, CORE_PATH.parent) == [[6, "route.md"]]
+    source = CORE_PATH.read_text(encoding="utf-8")
+    guard = "if claude_fence_closes(fence_content, active_fence):"
+    replacement = """if parse_fence_close_from_content(
+                    fence_content,
+                    fence_character=active_fence.character,
+                    minimum_length=active_fence.length,
+                    allow_arbitrary_indent=active_fence.allow_arbitrary_indent,
+                ):"""
+    assert source.count(guard) == 1
+    (tmp_path / CORE_PATH.name).write_text(source.replace(guard, replacement), encoding="utf-8")
+    support = CORE_PATH.parent / "instruction_contract_support.py"
+    shutil.copyfile(support, tmp_path / support.name)
+    assert _legacy_import_pairs(text, tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("-\n  ```\n@FIELDMAP.md\n", [[3, "FIELDMAP.md"]]),
+        ("-\n  ```\n  @hidden.md\n@later.md\n", [[4, "later.md"]]),
+        ("-\n  ```\n  @hidden.md\n  ```\n  @later.md\n", [[5, "later.md"]]),
+        ("> -\n>   ```\n>   @hidden.md\n> @later.md\n", [[4, "later.md"]]),
+        ("# Fixture\n\n*     ```\n     @route.md\n", [[4, "route.md"]]),
+        ("# Fixture\n\n*     ```\n      @hidden.md\n", []),
+        ("# Fixture\n\n*    ```\n     @hidden.md\n", []),
+        (
+            "# Fixture\n\n*     ```\n     @route.md\n      @continuation.md\n",
+            [[4, "route.md"], [5, "continuation.md"]],
+        ),
+    ],
+)
+def test_active_import_list_fence_ownership(text: str, expected: list[list[int | str]]) -> None:
+    """Check item-fence exits and the relative indentation of an overpadded item."""
+    assert _legacy_import_pairs(text, CORE_PATH.parent) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "# Fixture\n\n- Reading example: `read @FIELDMAP.md for context`\n",
+            [[3, "FIELDMAP.md"]],
+        ),
+        (
+            "# Fixture\n\n1. Route note\n   - Reading example: `read @manual/route.md for context`\n",
+            [[4, "manual/route.md"]],
+        ),
+        ("# Fixture\n\n100. `begin\n     @HANDBOOK.md#map`\n", [[4, "HANDBOOK.md"]]),
+        ("> - Reading: `read @FIELDMAP.md for context`\n", [[1, "FIELDMAP.md"]]),
+        ("- > Reading: `read @FIELDMAP.md for context`\n", []),
+        ("-\tReading: `read @FIELDMAP.md for context`\n", [[1, "FIELDMAP.md"]]),
+        ("-\t\tReading: `read @FIELDMAP.md for context`\n", []),
+        ("Introductory note\n-\tReading: `read @FIELDMAP.md for context`\n", []),
+        ("`read @FIELDMAP.md for context`\n", []),
+        ("- Reading: `@FIELDMAP.md`\n", []),
+        ("- Reading: `read @FIELDMAP.md`\n", []),
+        ("- Reading: `read @FIELDMAP.md#map`\n", [[1, "FIELDMAP.md"]]),
+        ("- Reading: `read @a\\ field.md for context`\n", [[1, "a field.md"]]),
+        ("- Reading: `read @claude review @codex review`\n", []),
+        ("- # Heading `read @FIELDMAP.md for context`\n", []),
+        ("- `begin\n@HANDBOOK.md#map`\n", [[2, "HANDBOOK.md"]]),
+        (
+            "- Read @before.md#keep then `see @inside.md#part for context` and @after.md\n",
+            [[1, "before.md#keep"], [1, "inside.md"], [1, "after.md"]],
+        ),
+    ],
+)
+def test_active_import_raw_list_codespans(text: str, expected: list[list[int | str]]) -> None:
+    """Exercise the raw list reading without expanding it to root or quoted prose."""
+    assert _legacy_import_pairs(text, CORE_PATH.parent) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "guard", "replacement", "expected"),
+    [
+        (
+            "-\n  ```\n@FIELDMAP.md\n",
+            "fence_offset = claude_block_container_offset(line, fence_owner)",
+            "fence_offset = 0",
+            [[3, "FIELDMAP.md"]],
+        ),
+        (
+            "# Fixture\n\n*     ```\n     @route.md\n",
+            'if source.startswith(" ", end):',
+            "if False:",
+            [[4, "route.md"]],
+        ),
+        (
+            "- Reading example: `read @FIELDMAP.md for context`\n",
+            "raw_list_code_spans.append((position, span_end))",
+            "pass",
+            [[1, "FIELDMAP.md"]],
+        ),
+    ],
+)
+def test_active_import_list_guards_are_independently_causal(
+    tmp_path: Path,
+    text: str,
+    guard: str,
+    replacement: str,
+    expected: list[list[int | str]],
+) -> None:
+    """Restore each discarded legacy reading on the actually reached caller."""
+    assert _legacy_import_pairs(text, CORE_PATH.parent) == expected
+    source = CORE_PATH.read_text(encoding="utf-8")
+    assert source.count(guard) == 1
+    (tmp_path / CORE_PATH.name).write_text(source.replace(guard, replacement), encoding="utf-8")
+    support = CORE_PATH.parent / "instruction_contract_support.py"
+    shutil.copyfile(support, tmp_path / support.name)
+    assert _legacy_import_pairs(text, tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("- route note\n    >@FIELDMAP.md\n", [[2, "FIELDMAP.md"]]),
+        ("    >@FIELDMAP.md\n", []),
+        ("Introductory note\n2) ``` @FIELDMAP.md\n", [[2, "FIELDMAP.md"]]),
+        ("Introductory note\n01) ``` @FIELDMAP.md\n", [[2, "FIELDMAP.md"]]),
+        ("- Read the note\nMore text\n2) ```\n   @notes.md\n   ```\n", []),
+        ("- Read the note\nMore text\n  2) ```\n     @notes.md\n     ```\n", []),
+        ("Introductory note\n1) ``` @hidden.md\n   @inside.md\n   ```\n", []),
+        ("Introductory note\n\n2) ``` @hidden.md\n   @inside.md\n   ```\n", []),
+        ("> Tip: read the sample\n> ```text @FIELDMAP.md\n", [[2, "FIELDMAP.md"]]),
+        ("> Tip: read the sample\n> ```text @hidden.md\n> @inside.md\n> ```\n", []),
+        (
+            "> Tip: read the sample\n> ```text @route.md\n\nAfter @tail.md\n",
+            [[2, "route.md"], [4, "tail.md"]],
+        ),
+        (
+            "> Tip: read the sample\n> ```text @route.md\nAt @lazy.md\n",
+            [[2, "route.md"], [3, "lazy.md"]],
+        ),
+        ("# Fixture\n\nq `\n-\t`v @route.md `\n", [[4, "route.md"]]),
+        ("# Fixture\n\n- Trail note\n  <span>\n  ```\n\n  @route.md\n", [[7, "route.md"]]),
+        ("Trail note\n<span>\n```\n\n@hidden.md\n", []),
+        ("# Fixture\n\nv```\n```@route.md", [[4, "route.md"]]),
+        ("# Fixture\r\n\r\nv```\r\n```@route.md", [[4, "route.md"]]),
+        ("# Fixture\n\nv```\n```@hidden.md\n", []),
+        ("```@hidden.md", []),
+        ("> v```\n> ```@route.md\n", [[2, "route.md"]]),
+        pytest.param(
+            "Trail note\n===\t\n <!-- reminder\n\n@notes.md\n",
+            [[5, "notes.md"]],
+            id="setext-tab-keeps-legacy-paragraph",
+        ),
+        pytest.param(
+            "Trail note\n=== \n <!-- reminder\n\n@notes.md\n",
+            [],
+            id="setext-space-ends-legacy-paragraph",
+        ),
+        pytest.param(
+            "Trail note\n===\t\n<!-- reminder\n\n@notes.md\n",
+            [],
+            id="setext-tab-preserves-root-comment",
+        ),
+        pytest.param(
+            "Trail `open\n===\t\n@notes.md `close\n",
+            [[3, "notes.md"]],
+            id="setext-tab-preserves-legacy-span-boundary",
+        ),
+        pytest.param(
+            "Trail note\n===\t\n[link]:\n~~~\n@notes.md\n~~~\n",
+            [[5, "notes.md"]],
+            id="setext-tab-preserves-legacy-reference-destination",
+        ),
+        pytest.param(
+            "Trail note\n===\t\n-\t`see @notes.md now`\n",
+            [[3, "notes.md"]],
+            id="setext-tab-preserves-legacy-fresh-list",
+        ),
+        pytest.param(
+            "Trail note\n===\t\n <!-- @hidden.md --> after @visible.md\n",
+            [[3, "visible.md"]],
+            id="setext-tab-preserves-complete-comment",
+        ),
+        pytest.param(
+            "Trail note\n===\t\n <!-- done --> Example: `see @tail.md now`\n",
+            [[3, "tail.md"]],
+            id="setext-tab-preserves-complete-comment-tail",
+        ),
+        pytest.param(
+            "Trail note\n===\t\n <!-- note\n\n @hidden.md\n -->\n@seen.md\n",
+            [[5, "hidden.md"], [7, "seen.md"]],
+            id="setext-tab-ends-comment-at-blank-before-closing-text",
+        ),
+        pytest.param(
+            "Trail note\n===\t\n <!-- @hidden.md\n\n@notes.md\n",
+            [[5, "notes.md"]],
+            id="setext-tab-preserves-opener-masking-before-blank",
+        ),
+        pytest.param(
+            "Trail note\n===\t\n <!-- note\n @hidden.md\n\n@seen.md\n",
+            [],
+            id="setext-tab-preserves-comment-with-content-before-blank",
+        ),
+        pytest.param(
+            "Trail note\n===\t\n <!-- reminder\n\n@notes.md\n\n~~~\n-->\n~~~\n",
+            [[5, "notes.md"]],
+            id="setext-tab-ignores-later-fenced-close-token",
+        ),
+        pytest.param(
+            "> > Trail note\n> > ===\t\n> >  <!-- reminder\n> >\n> > @notes.md\n",
+            [[5, "notes.md"]],
+            id="setext-tab-ends-comment-at-blank-in-same-quote",
+        ),
+        pytest.param(
+            "Trail note\n===\t\n <!-- note\n\n@notes.md\n --> Example: `see @tail.md now`\n",
+            [[5, "notes.md"], [6, "tail.md"]],
+            id="setext-tab-preserves-closing-comment-literal-tail",
+        ),
+        pytest.param(
+            "Trail note\n===\t\n <!-- note\n\n~~~\n --> Example: `see @tail.md now`\n @post.md\n~~~\n",
+            [[6, "tail.md"], [7, "post.md"]],
+            id="setext-tab-preserves-legacy-state-after-comment",
+        ),
+        pytest.param(
+            "Trail note\n===\t\n <!-- note\n\nIntro `see @hidden.md now\ncontinued`\n",
+            [],
+            id="setext-tab-preserves-multiline-code-span",
+        ),
+        pytest.param(
+            "Trail note\n===\t\n <!-- note\n\nIntro <!-- see @hidden.md now\nstill --> after @tail.md\n",
+            [[6, "tail.md"]],
+            id="setext-tab-preserves-inline-comment-boundary",
+        ),
+        pytest.param(
+            "Trail note\n===\t\n <!-- note\n\n    @hidden.md\n",
+            [],
+            id="setext-tab-preserves-indented-code",
+        ),
+        pytest.param(
+            "Trail note\n===\t\n <!-- note\n\n@claude\n",
+            [],
+            id="setext-tab-still-excludes-exact-command-mentions",
+        ),
+        pytest.param(
+            "Trail note\n===\t\n <!-- note\n\n@docs/2026-notes.md\n",
+            [[5, "docs/2026-notes.md"]],
+            id="setext-tab-preserves-plain-relative-path",
+        ),
+        pytest.param(
+            "Trail note\n===\t\n <!-- note\n\n@/\n",
+            [],
+            id="setext-tab-excludes-sole-slash",
+        ),
+        pytest.param(
+            "Trail note\n===\t\n <!-- note\n\n@é.md\n",
+            [],
+            id="setext-tab-excludes-non-ascii-initial-target",
+        ),
+        pytest.param(
+            "Trail note\n===\t\n <!-- note\n\n@_notes_\n",
+            [],
+            id="setext-tab-excludes-emphasis-as-target",
+        ),
+        pytest.param(
+            "Trail note\n===\t\n <!-- note\n\n@_file_.md\n",
+            [],
+            id="setext-tab-excludes-emphasis-before-extension",
+        ),
+    ],
+)
+def test_active_import_block_and_paragraph_ownership(
+    text: str, expected: list[list[int | str]]
+) -> None:
+    """Preserve real lexical continuation and each physical candidate offset."""
+    assert _legacy_import_pairs(text, CORE_PATH.parent) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected", "guard", "replacement"),
+    [
+        (
+            "# Fixture\n\nv```\n```@route.md",
+            [[4, "route.md"]],
+            "fence_is_paragraph_text = not has_ending",
+            "fence_is_paragraph_text = False",
+        ),
+        (
+            "# Fixture\n\n- Trail note\n  <span>\n  ```\n\n  @route.md\n",
+            [[7, "route.md"]],
+            "paragraph_can_continue=continuing_paragraph and not direct_list_text",
+            "paragraph_can_continue=continuing_paragraph",
+        ),
+    ],
+)
+def test_active_import_block_routing_guards_are_independently_causal(
+    tmp_path: Path, text: str, expected: list[list[int | str]], guard: str, replacement: str
+) -> None:
+    """Restoring either old block classification suppresses its distinct control."""
+    assert _legacy_import_pairs(text, CORE_PATH.parent) == expected
+    source = CORE_PATH.read_text(encoding="utf-8")
+    assert source.count(guard) == 1
+    (tmp_path / CORE_PATH.name).write_text(source.replace(guard, replacement), encoding="utf-8")
+    support = CORE_PATH.parent / "instruction_contract_support.py"
+    shutil.copyfile(support, tmp_path / support.name)
+    assert _legacy_import_pairs(text, tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("[route]:\n```\n@FIELDMAP.md\n```\n", [[3, "FIELDMAP.md"]]),
+        ("[route detail]\n```\n@hidden.md\n```\n", []),
+        ("Route note\n[route]:\n```\n@hidden.md\n```\n", []),
+        ("[route]:\n```text\n@hidden.md\n```\n", []),
+        ("# Fixture\n\nv```\n<!DOCTYPE html>```@route.md\n", [[4, "route.md"]]),
+        ("# Fixture\n\nv```\n<!Q>```@route.md\n", [[4, "route.md"]]),
+        ("# Fixture\n\nv```\nw @sidepath.md\n<meta>```", [[4, "sidepath.md"]]),
+        ("# Fixture\n\nv```\nw @sidepath.md\n<META>```", []),
+        ("# Fixture\n\nv```\n<div>```@hidden.md\n", []),
+        ("# Fixture\n\nv```\n[route]: /map```@route.md\n", [[4, "route.md"]]),
+        (
+            "# Fixture\n\nTrail note\n<!DOCTYPE html>\n <!-- reminder\n\n@route.md\n\n-->\n",
+            [[7, "route.md"]],
+        ),
+        ("Trail note\n<!DOCTYPE html>\n<!-- reminder\n\n@hidden.md\n\n-->\n", []),
+        ("Trail note\n<?note?>\n <!-- reminder\n\n@notes.md\n", [[5, "notes.md"]]),
+        ("Trail note\n<![CDATA[map]]>\n <!-- reminder\n\n@notes.md\n", [[5, "notes.md"]]),
+        ("# Fixture\n\n> <span>\n  <!-- reminder\n\n@route.md\n\n-->\n", [[6, "route.md"]]),
+        ("# Fixture\n\n> # Trail\n  <!-- reminder\n\n@route.md\n\n-->\n", [[6, "route.md"]]),
+        ("> <span>\n<!-- reminder\n\n@hidden.md\n\n-->\n", []),
+        ("> <span>\n\n  <!-- reminder\n\n@hidden.md\n\n-->\n", []),
+        ("> ```\n>\n  <!-- reminder\n\n@hidden.md\n\n-->\n", []),
+        ("> <span>\n  <!-- open\n@hidden.md\n\n@outside.md\n\n-->\n", [[5, "outside.md"]]),
+        ("> # Heading\nordinary text\n  <!-- open\n\n@outside.md\n\n-->\n", [[5, "outside.md"]]),
+        ("> # Heading\n  <!-- note -->@tail.md\n", [[2, "tail.md"]]),
+        ("- > # Heading\n    <!-- open\n\n@outside.md\n\n-->\n", [[4, "outside.md"]]),
+        (" > <span>\n  <!-- open\n> @inside.md\n> -->\n@outside.md\n", [[5, "outside.md"]]),
+    ],
+)
+def test_active_import_html_and_reference_block_boundaries(
+    text: str, expected: list[list[int | str]]
+) -> None:
+    """Use reached paragraph boundaries without losing source lines or spelling."""
+    assert _legacy_import_pairs(text, CORE_PATH.parent) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected", "guard", "replacement"),
+    [
+        (
+            "# Fixture\n\nv```\n<!DOCTYPE html>```@route.md\n",
+            [[4, "route.md"]],
+            "if paragraph_can_continue:\n        starts_block_tag =",
+            "if False:\n        starts_block_tag =",
+        ),
+        (
+            "# Fixture\n\n> # Trail\n  <!-- reminder\n\n@route.md\n\n-->\n",
+            [[6, "route.md"]],
+            "comment_owner = quote_owner if comment_in_lazy_quote else owner",
+            "comment_owner = owner",
+        ),
+        (
+            "[route]:\n```\n@FIELDMAP.md\n```\n",
+            [[3, "FIELDMAP.md"]],
+            "if next_offset is not None and claude_definition_takes_fence(",
+            "if False and claude_definition_takes_fence(",
+        ),
+    ],
+)
+def test_active_import_html_and_reference_guards_are_independently_causal(
+    tmp_path: Path, text: str, expected: list[list[int | str]], guard: str, replacement: str
+) -> None:
+    """Each restored old routing decision suppresses its own distinct finding."""
+    assert _legacy_import_pairs(text, CORE_PATH.parent) == expected
+    source = CORE_PATH.read_text(encoding="utf-8")
+    assert source.count(guard) == 1
+    (tmp_path / CORE_PATH.name).write_text(source.replace(guard, replacement), encoding="utf-8")
+    support = CORE_PATH.parent / "instruction_contract_support.py"
+    shutil.copyfile(support, tmp_path / support.name)
+    assert _legacy_import_pairs(text, tmp_path) == []
+
+
+def _legacy_import_pairs(text: str, scripts: Path) -> list[list[int | str]]:
+    """Invoke the scanner and preserve ordered source pairs, including Unicode controls."""
+    program = r"""
+import json
+import sys
+sys.path.insert(0, sys.argv[1])
+from instruction_contract_core import legacy_claude_imports
+
+text = sys.argv[2]
+results = legacy_claude_imports("CLAUDE.md", text)
+print(json.dumps([[result.line, result.target] for result in results]))
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", program, str(scripts), text],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    pairs: list[list[int | str]] = json.loads(result.stdout)
+    return pairs
+
+
+def _combined_import_pairs(text: str, monkeypatch: Any) -> list[list[int | str]]:
+    """Record complete findings from the natural combined path, without fallback."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    warnings: list[str] = []
+    results = core.active_claude_imports("CLAUDE.md", text, on_limit=warnings.append)
+    assert warnings == []
+    return [[result.line, result.target] for result in results]
+
+
+@pytest.mark.parametrize(
+    ("source", "matches"),
+    [
+        ("<https://example.com/field>", True),
+        ("<https://example.com/field\u00a0notes>", False),
+        ("<https://example.com/field\u0085notes>", True),
+        ("<trail^notes@example.com>", False),
+        ("<trail@studio>", False),
+        ("<trail@studio.example>", True),
+    ],
+)
+def test_claude_loader_angle_autolink_uses_marked_boundaries(
+    monkeypatch: Any, source: str, matches: bool
+) -> None:
+    """Keep the selected Marked autolink rules distinct from the legacy reader."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    assert bool(core.CLAUDE_LOADER_ANGLE_AUTOLINK.fullmatch(source)) is matches
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("# Fixture\n\n- trail\nfield note\n\n  <!--\n@route.md\n", ((7, "route.md"),)),
+        ("# Fixture\n\n- \n <!-- reminder\n\nRead @FIELDMAP.md now.", ((6, "FIELDMAP.md"),)),
+        ("# Fixture\n\n-\t>@FIELDMAP.md", ((3, "FIELDMAP.md"),)),
+        ("# Fixture\n\n- trail\n> ```\n> @route.md\n", ((5, "route.md"),)),
+        ("![ @image.md ](view.png)", ()),
+        ("- ![ @image.md ](view.png)", ((1, "image.md"),)),
+        ("Text `read @hidden.md now`", ()),
+        ("```\n@hidden.md\n```\n@visible.md", ((4, "visible.md"),)),
+        ("> ```\n@outside.md\n", ((2, "outside.md"),)),
+        ("> Visit @first.md now\n<DIV>\nVisit @hidden.md next", ((1, "first.md"),)),
+        ("> Visit @first.md now\n<span>\nVisit @hidden.md next", ((1, "first.md"),)),
+        ("> `open\nsee @hidden.md now`\n", ()),
+        ("<div>\n  @hidden.md\n</div>\n", ()),
+        ("<b>@visible.md</b>", ((1, "visible.md"),)),
+        ("<!--\nreminder\n--> @visible.md", ((3, "visible.md"),)),
+        ("<!-- note -->@visible.md <!-- @hidden.md -->", ((1, "visible.md"),)),
+        ("<!-- note -->former<!-- separator -->@joined.md", ()),
+        ("<!--\n@hidden.md\n", ()),
+        ("[read @label.md now](example.md)", ((1, "label.md"),)),
+        ("![read @image.md now][one]\n\n[one]: view.png", ()),
+        ("[read @label.md now][one]\n\n[one]: view.md", ((1, "label.md"),)),
+        ("[trail][orchard path]@next.md\n\n[orchard\npath]: trail.txt\n", ((1, "next.md"),)),
+        ("![read @hidden.md now][orchard path]\n\n[orchard\npath]: trail.txt\n", ()),
+        ('[trail]: guide.md\n  "title @hidden.md here\n  and more"\n', ()),
+        ('[trail]: guide.md\n  "unfinished title @visible.md here\n', ((2, "visible.md"),)),
+        ("[trail][a\u00a0b]@next.md\n\n[a b]: guide.txt\n", ((1, "next.md"),)),
+        ("[trail][a\u0085b]@next.md\n\n[a\u0085b]: guide.txt\n", ((1, "next.md"),)),
+        ("[trail][a\u0085b]@next.md\n\n[a b]: guide.txt\n", ()),
+        ('A <tag\u00a0name="x">@next.md', ((1, "next.md"),)),
+        ("[label @first.md then @second.md ](target.md)", ((1, "first.md"), (1, "second.md"))),
+        ("@first.md now\n@second.md later", ((1, "first.md"), (2, "second.md"))),
+        ("@second.md now\n@first.md later", ((1, "second.md"), (2, "first.md"))),
+        ("**Trail**@route.md then *see @other.md*", ((1, "route.md"), (1, "other.md"))),
+        (
+            "\ufeff---\r\n@hidden.md\r\n---\r\n@first.md\r@second.md\r\n",
+            ((4, "first.md"), (4, "second.md")),
+        ),
+        ("@claude argument @codex review @claude-policy.md", ((1, "claude-policy.md"),)),
+        ("@first.md#part @first.md#chapter\n@first.md", ((1, "first.md"), (2, "first.md"))),
+        ("```\n@same.md\n```\n\n@same.md\n\n@same.md\n", ((5, "same.md"), (7, "same.md"))),
+        (
+            "@a\\ field.md\n\n@unreadable.md`\n\n@route.md#part`",
+            ((1, "a field.md"), (5, "route.md")),
+        ),
+    ],
+)
+def test_claude_port_import_targets(
+    monkeypatch: Any, text: str, expected: tuple[tuple[int, str], ...]
+) -> None:
+    """Catch lexical and physical-coordinate differences independently of the legacy scanner."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    assert core.claude_port_imports(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("limit", "body", "expected"),
+    [
+        (None, "Read @orchard.md now.", ((3, "orchard.md"),)),
+        ("Claude Markdown work limit exceeded.", "Read @orchard.md now.", ((3, "orchard.md"),)),
+        ("Claude Markdown recursion limit exceeded.", "Write to staff@example.com.", ()),
+    ],
+)
+def test_claude_port_limit_warning_preserves_validation_result(
+    anchor_validator: Any,
+    monkeypatch: Any,
+    capsys: Any,
+    tmp_path: Path,
+    limit: str | None,
+    body: str,
+    expected: tuple[tuple[int, str], ...],
+) -> None:
+    """Expose exhausted scans through the report and preserve the import finding set."""
+    core = anchor_validator
+    _initialize_git_repository(tmp_path)
+    _write_text(tmp_path, "CLAUDE.md", f"# Fixture\n\n{body}\n")
+
+    if limit is not None:
+
+        def exhaust(text: str, **kwargs: Any) -> None:
+            raise core.ClaudeMarkdownLimit(limit)
+
+        monkeypatch.setattr(core, "claude_port_imports", exhaust)
+
+    report = core.validate_contracts(
+        mode="upstream-template",
+        repo_root=tmp_path,
+        contracts=(core.InstructionContract("CLAUDE.md", (), ("# Fixture",), ()),),
+    )
+    assert tuple((item.line, item.target) for item in report.active_claude_imports) == expected
+    assert report.has_failures == bool(expected)
+    warning = f"'CLAUDE.md': {limit} Used the conservative Claude import scan."
+    assert report.warnings == ((warning,) if limit else ())
+    core.print_report(report)
+    output = capsys.readouterr().out
+    assert ("WARNING: " in output) == (limit is not None)
+    if limit is not None:
+        assert f"WARNING: {warning}" in output
+
+
+def test_claude_port_depth_limit_and_wrapper_fallback(monkeypatch: Any) -> None:
+    """Check the named error and keep the separately reached conservative source scan."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    assert core.claude_port_imports("> " * 64 + "@visible.md") == ((1, "visible.md"),)
+    source = "> " * 100 + "no candidate\n\n```\n@fallback.md @claude review\n```\n"
+    with pytest.raises(core.ClaudeMarkdownLimit, match="recursion limit"):
+        core.claude_port_imports(source)
+    warnings: list[str] = []
+    assert core.claude_port_imports_or_fallback(source, on_limit=warnings.append) == (
+        (4, "fallback.md"),
+    )
+    assert warnings == ["Claude Markdown recursion limit exceeded."]
+
+
+def test_claude_port_weighted_work_limit_and_in_budget_long_item(monkeypatch: Any) -> None:
+    """Charge jointly scanned label suffixes before calling the inline link parser."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    source = "[part](" * 2_500 + " @weighted.md"
+    with pytest.raises(core.ClaudeMarkdownLimit, match="work limit"):
+        core.claude_port_imports(source)
+    warnings: list[str] = []
+    assert core.claude_port_imports_or_fallback(source, on_limit=warnings.append) == (
+        (1, "weighted.md"),
+    )
+    assert warnings == ["Claude Markdown work limit exceeded."]
+    plain_item = "- " + "x" * 65_536 + " @in-budget.md"
+    assert core.claude_port_imports(plain_item) == ((1, "in-budget.md"),)
+
+
+def test_claude_port_depth_limit_counts_emphasis_and_quote_together(monkeypatch: Any) -> None:
+    """Use a single nesting allowance across block containers and inline tokens."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    assert core.claude_port_imports("*" * 128 + "@deep.md" + "*" * 128) == ((1, "deep.md"),)
+    with pytest.raises(core.ClaudeMarkdownLimit, match="recursion limit"):
+        core.claude_port_imports("*" * 132 + "@deep.md" + "*" * 132)
+    with pytest.raises(core.ClaudeMarkdownLimit, match="recursion limit"):
+        core.claude_port_imports("> " * 64 + "**@deep.md**")
+
+
+def test_claude_import_union_uses_original_lf_coordinates(monkeypatch: Any) -> None:
+    """Keep the legacy fragment spelling on the actual LF-delimited source line."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    text = "First\rRead @next.md#part today.\n"
+    assert core.claude_port_imports(text) == ((1, "next.md"),)
+    assert [
+        (entry.line, entry.target) for entry in core.active_claude_imports("CLAUDE.md", text)
+    ] == [(1, "next.md#part")]
+
+
+@pytest.mark.parametrize("mode", ["upstream-template", "downstream"])
+def test_claude_port_adds_only_previously_unreported_lines(tmp_path: Path, mode: str) -> None:
+    """Reach the combined scanner and keep original spelling on an already reported line."""
+    _write_claude_import_fixture(
+        tmp_path, "# Fixture\n\n@legacy.md#fragment\n\n- trail\n> ```\n> @route.md\n"
+    )
+    _write_yaml(tmp_path, ".template-sync/marker.yml", _marker(["agent-instructions"]))
+    result = _run_validator(tmp_path, "--mode", mode)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "  - CLAUDE.md:3: @legacy.md#fragment\n  - CLAUDE.md:7: @route.md\n" in result.stdout
+    assert _section_entries(result.stdout, "Active Claude imports") == {
+        "CLAUDE.md:3: @legacy.md#fragment",
+        "CLAUDE.md:7: @route.md",
+    }
+
+
+def test_claude_port_preserves_corrected_legacy_image_and_fallback(
+    monkeypatch: Any,
+) -> None:
+    """Keep raw legacy image findings and add a fenced fallback finding on its own row."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    for image, target in (
+        ("![@route.md](view.png)", "route.md"),
+        ("![ @image.md ](view.png)", "image.md"),
+    ):
+        assert core.claude_port_imports(image) == ()
+        assert _combined_import_pairs(image, monkeypatch) == [[1, target]]
+    source = "> " * 100 + "tree\n\n```\n@fallback.md\n```\n\n@legacy.md#fragment\n"
+    assert [
+        (entry.line, entry.target) for entry in core.active_claude_imports("CLAUDE.md", source)
+    ] == [
+        (4, "fallback.md"),
+        (7, "legacy.md#fragment"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("\ufeff@route.md\n\n# Fixture\n", [[1, "route.md"]]),
+        ("\\*@route.md\n\n# Fixture\n", [[1, "route.md"]]),
+        ("\\(@route.md\n\n# Fixture\n", [[1, "route.md"]]),
+        ("\\\\@route.md\n\n# Fixture\n", [[1, "route.md"]]),
+        ("\\@orchard.md\n\n# Fixture\n", []),
+        ("\\\\\\@orchard.md\n\n# Fixture\n", []),
+        ("(@orchard.md)\n\n# Fixture\n", []),
+        ("staff@example.com\n\n# Fixture\n", []),
+        ("@claude start review loop\n\n# Fixture\n", []),
+        ("at-codex review\n\n# Fixture\n", []),
+        ("`@orchard.md`\n\n# Fixture\n", []),
+        ("See @GUIDEA.md now.\n\n# Fixture\n", [[1, "GUIDEA.md"]]),
+        ("<@orchard.md>\n\n# Fixture\n", []),
+        ("<@U24680>\n\n# Fixture\n", []),
+        ("@FIELDMAP.md<br>\n\n# Fixture\n", [[1, "FIELDMAP.md"]]),
+        ("<b>@route.md</b>\n\n# Fixture\n", [[1, "route.md"]]),
+        ("# Fixture\n\neditor@example.com\n", []),
+        ("# Fixture\n\n<editor@example.com>\n", []),
+        ("# Fixture\n\n<@U24680>\n", []),
+        ("# Fixture\n\n<@orchard.md>\n", []),
+        ("# Fixture\n\n(@trail.md)\n", []),
+        ("# Fixture\n\n`@trail.md`\n", []),
+        ("# Fixture\n\n<!-- note `see @orchard.md` -->\n", []),
+        ("# Fixture\n\n<@trail.md>\n", []),
+        ("# Fixture\n\npat@example.com\n", []),
+        ("# Fixture\n\n@claude start review loop\n", []),
+        ("# Fixture\n\n@codex review\n", []),
+        ("# Fixture\n\nSee @GUIDEA.md now.\n", [[3, "GUIDEA.md"]]),
+        ("# Fixture\n\nSee @FIELDMAP.md<!-- reminder -->\n", [[3, "FIELDMAP.md"]]),
+        ("# Fixture\n\nTrail <!-- reminder -->@FIELDMAP.md\n", [[3, "FIELDMAP.md"]]),
+        ("# Fixture\n\n<pat@example.com>@manual/route.md\n", [[3, "manual/route.md"]]),
+        ("# Fixture\n\nTrail <!-- reminder\ncontinues -->@route.md\n", [[4, "route.md"]]),
+        ("# Fixture\n\nTrail <?php sample ?>@route.md\n", [[3, "route.md"]]),
+        ('# Fixture\n\nTrail <a\nhref="map.md">@route.md\n', [[4, "route.md"]]),
+        ('# Fixture\n\nTrail <a\n\nhref="map.md">@route.md\n', []),
+        ("# Fixture\n\nSee @route.md<pat@example.com>\n", [[3, "route.md"]]),
+        ("# Fixture\n\n<7pat@example.com>@route.md\n", [[3, "route.md"]]),
+        ("# Fixture\n\nTrail <!-->@route.md\n", [[3, "route.md"]]),
+        ("# Fixture\n\nTrail <!DOCTYPE html>@route.md\n", [[3, "route.md"]]),
+        ("# Fixture\n\nTrail <![CDATA[map]]>@route.md\n", [[3, "route.md"]]),
+        ("# Fixture\n\nUse `<b>@behind.md</b>` before @visible.md\n", [[3, "visible.md"]]),
+        ("# Fixture\n\nSee @claude\u0085route.md now\n", [[3, "claude\u0085route.md"]]),
+        ("@claude\u00a0start review loop\n@codex review\n", []),
+        ("@claude-policy.md @codex.md\n", [[1, "claude-policy.md"], [1, "codex.md"]]),
+        ("", []),
+    ],
+)
+def test_active_import_native_target_boundaries(
+    text: str, expected: list[list[int | str]], monkeypatch: Any
+) -> None:
+    """Keep source spelling and require an actual boundary before an at sign."""
+    assert _legacy_import_pairs(text, CORE_PATH.parent) == expected
+    assert _combined_import_pairs(text, monkeypatch) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("- [@FIELDMAP.md](FIELDMAP.md)\n\n# Fixture\n", [[1, "FIELDMAP.md"]]),
+        ("[trail](index.md)@route.md\n\n# Fixture\n", [[1, "route.md"]]),
+        ("![@route.md](view.png)\n\n# Fixture\n", [[1, "route.md"]]),
+        (
+            '[@label.md](<dest/path> "read @hidden.md here")@tail.md\n',
+            [[1, "label.md"], [1, "tail.md"]],
+        ),
+        ("@first.md![caption](view.png)@second.md\n", [[1, "first.md"], [1, "second.md"]]),
+        ("[@label.md]()@tail.md\n", [[1, "label.md"], [1, "tail.md"]]),
+        ("[@label.md\n and details](\n  view.png)@tail.md\n", [[1, "label.md"], [3, "tail.md"]]),
+        ("[@literal.md](missing\n", []),
+        ("[@literal.md]\n\n(view.png)@literal.md\n", []),
+        ("Read " + "\x60[@hidden.md](leaf.md)\x60 @live.md\n", [[1, "live.md"]]),
+    ],
+)
+def test_active_import_direct_link_boundaries(
+    text: str, expected: list[list[int | str]], monkeypatch: Any
+) -> None:
+    """Use complete link syntax as source boundaries and scan literal legacy labels."""
+    assert _legacy_import_pairs(text, CORE_PATH.parent) == expected
+    assert _combined_import_pairs(text, monkeypatch) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Read **@FIELDMAP.md** first.\n\n# Fixture\n", [[1, "FIELDMAP.md"]]),
+        ("_@manual/field.md_\n\n# Fixture\n", [[1, "manual/field.md"]]),
+        ("**Trail**@route.md\n\n# Fixture\n", [[1, "route.md"]]),
+        ("**Trail\nand map**@route.md\n", [[2, "route.md"]]),
+        ("**Trail\n\nand map**@route.md\n", []),
+        ("*Trail@route.md\n", []),
+        ("a_@route.md_b\n", []),
+        ("\\*@route.md\n", [[1, "route.md"]]),
+        ("[*@label.md*](index.md)\n", [[1, "label.md"]]),
+        ("*[Trail](index.md)*@tail.md\n", [[1, "tail.md"]]),
+        ("[*Trail](index.md) end*@route.md\n", []),
+        ("*Trail***@route.md\n", []),
+        ("Read _@guide_v2.md_\n", [[1, "guide_v2.md"]]),
+        ("See @docs/__init__.py", [[1, "docs/__init__.py"]]),
+        ("See @docs/_drafts_/plan.md", [[1, "docs/_drafts_/plan.md"]]),
+        ("See @docs/a*b*c.md", [[1, "docs/a*b*c.md"]]),
+        ("See @docs/*notes*/file.md", [[1, "docs/*notes*/file.md"]]),
+        ("Read **@docs/*notes*/_drafts_/plan.md**.", [[1, "docs/*notes*/_drafts_/plan.md"]]),
+        ("_@docs/__init__.*bak*_", [[1, "docs/__init__.*bak*"]]),
+        ("See @__init__.py", [[1, "__init__.py"]]),
+        ("Read **@docs/__init__.py**.", [[1, "docs/__init__.py"]]),
+        ("_@docs/_drafts_/plan.md_", [[1, "docs/_drafts_/plan.md"]]),
+        ("[trail @docs/_drafts_/plan.md](index.md)", [[1, "docs/_drafts_/plan.md"]]),
+        ("[@title](index.md)_@docs/__init__.py_", [[1, "title"], [1, "docs/__init__.py"]]),
+        ("`@hidden.md`_@notes.md_", [[1, "notes.md"]]),
+        ("**@first.md**_@notes.md_", [[1, "first.md"], [1, "notes.md"]]),
+        ("Read @route.md*\n", [[1, "route.md*"]]),
+        ("*\x60Trail guide\x60*@route.md\n", [[1, "route.md"]]),
+        ("*<b>Trail</b>*@route.md\n", [[1, "route.md"]]),
+        ("*Trail <b title='*'>@route.md\n", [[1, "route.md"]]),
+        ("*Trail\x60*\x60@route.md\n", [[1, "route.md"]]),
+        ("Use \x60**@hidden.md**\x60 and @live.md\n", [[1, "live.md"]]),
+    ],
+)
+def test_active_import_emphasis_boundaries(
+    text: str, expected: list[list[int | str]], monkeypatch: Any
+) -> None:
+    """Recognize paired markers without rewriting literal filename characters."""
+    assert _legacy_import_pairs(text, CORE_PATH.parent) == expected
+    assert _combined_import_pairs(text, monkeypatch) == expected
+
+
+@pytest.mark.parametrize("separator", ["\u001c", "\u001d", "\u001e", "\u001f", "\u0085"])
+def test_claude_legacy_only_space_preserves_target_spelling(
+    anchor_validator: Any, separator: str
+) -> None:
+    """Preserve Python's prior ordinary boundaries and the loader's command-lookalike target."""
+    text = f"{separator}@route.md{separator}@next.md\nSee @codex{separator}route.md now\n"
+    command = (2, f"codex{separator}route.md")
+    legacy = ((1, "route.md"), (1, "next.md"), command)
+    core = anchor_validator
+    assert (
+        tuple((item.line, item.target) for item in core.legacy_claude_imports("CLAUDE.md", text))
+        == legacy
+    )
+    assert core.claude_port_imports(text) == (command,)
+    assert (
+        tuple((item.line, item.target) for item in core.active_claude_imports("CLAUDE.md", text))
+        == legacy
+    )
+
+
+def test_claude_target_spelling_and_independent_port_addition(anchor_validator: Any) -> None:
+    """A loader-only reference boundary adds a row after the legacy filename wins its own row."""
+    text = "See @docs/__init__.py\n\n[trail][ref]@extra.md\n\n[ref]: guide.md\n"
+    core = anchor_validator
+    legacy = tuple(
+        (item.line, item.target) for item in core.legacy_claude_imports("CLAUDE.md", text)
+    )
+    assert legacy == ((1, "docs/__init__.py"),)
+    assert core.claude_port_imports(text) == ((1, "docs/"), (3, "extra.md"))
+    combined = tuple(
+        (item.line, item.target) for item in core.active_claude_imports("CLAUDE.md", text)
+    )
+    assert combined == ((1, "docs/__init__.py"), (3, "extra.md"))
+
+
+def test_claude_command_lookalike_consumes_one_whitespace_run(anchor_validator: Any) -> None:
+    """Keep a command lookalike once and preserve an ordinary legacy target at its boundary."""
+    text = "@claude\u0085@codex\u001c@route.md"
+    targets = anchor_validator.legacy_claude_imports("CLAUDE.md", text)
+    assert tuple((item.line, item.target) for item in targets) == (
+        (1, "claude\u0085@codex\u001c@route.md"),
+        (1, "route.md"),
+    )
+
+
+@pytest.mark.parametrize("suffix", ["", "."])
+def test_claude_raw_item_closing_code_delimiter(anchor_validator: Any, suffix: str) -> None:
+    """Keep the legacy code span hidden and preserve the loader's raw punctuation spelling."""
+    text = f"100. Opening notes `first\n     @notes.md`{suffix}\n"
+    loaded = ((2, "notes.md`."),) if suffix else ()
+    core = anchor_validator
+    assert core.legacy_claude_imports("CLAUDE.md", text) == ()
+    assert core.claude_port_imports(text) == loaded
+    assert (
+        tuple((item.line, item.target) for item in core.active_claude_imports("CLAUDE.md", text))
+        == loaded
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "legacy", "port"),
+    [
+        (
+            "<details>\n<summary>Usage</summary>\nRun `npm i @types/node` first.\n</details>\n",
+            (),
+            (),
+        ),
+        ("<div>\nRun `open\n@hidden.md here` @outside.md\n</div>\n", ((3, "outside.md"),), ()),
+        ("<div>\nRun `one <!-- ok --> @hidden.md literal` first.\n</div>\n", (), ()),
+        (
+            "<div>\nRun `open <!-- ok -->\n @hidden.md closes` @outside.md\n</div>\n",
+            ((3, "outside.md"),),
+            (),
+        ),
+        ("<div>\nUnmatched `code @seen.md now\n\nclose`\n", ((2, "seen.md"),), ()),
+        ("<div>\nRun `open\n<!-- @hidden.md\n--> `see @tail.md now`\n\n", ((4, "tail.md"),), ()),
+        (
+            (
+                "<div>\nRun `read @masked.md here`; see @src/_compat.py and prose_. "
+                "<!-- done --> `read @tail.md next`\n</div>\n"
+            ),
+            ((2, "src/_compat.py"),),
+            (),
+        ),
+        ("See @src/_compat.py and avoid type_.", ((1, "src/_compat.py"),), ((1, "src/"),)),
+        ("See @_internal/notes.md and type_.", ((1, "_internal/notes.md"),), ()),
+        ("See @src/*compat.py and avoid type*.", ((1, "src/*compat.py"),), ((1, "src/"),)),
+        ("See _read @docs/foo_.md now", ((1, "docs/foo_.md"),), ((1, "docs/foo"),)),
+        ("See _read @docs/foo_/bar.md now", ((1, "docs/foo_/bar.md"),), ((1, "docs/foo"),)),
+        (
+            "See @src/_compat.py and @doc/x_.",
+            ((1, "src/_compat.py"), (1, "doc/x_.")),
+            ((1, "src/"), (1, "doc/x")),
+        ),
+        ("Read *see @file.md* now", ((1, "file.md*"),), ((1, "file.md"),)),
+        ("Read **@file.md**.", ((1, "file.md"),), ((1, "file.md"),)),
+        ("See _@docs/foo_.", ((1, "docs/foo"),), ((1, "docs/foo"),)),
+        ("_see @docs/foo_ now\n", ((1, "docs/foo_"),), ((1, "docs/foo"),)),
+        ("*see @docs/foo*", ((1, "docs/foo*"),), ((1, "docs/foo"),)),
+        ("__see @docs/foo__\n\nnext", ((1, "docs/foo__"),), ((1, "docs/foo"),)),
+        ("**see @docs/foo**\t", ((1, "docs/foo**"),), ((1, "docs/foo"),)),
+        ("> _see @docs/foo_", ((1, "docs/foo_"),), ((1, "docs/foo"),)),
+        ("- _see @docs/foo_", ((1, "docs/foo_"),), ((1, "docs/foo_"), (1, "docs/foo"))),
+        ("\ufeff_see @docs/foo_", ((1, "docs/foo_"),), ((1, "docs/foo"),)),
+        ("\ufeff_@manual/field.md_", ((1, "manual/field.md"),), ((1, "manual/field.md"),)),
+        ("_see\n@docs/foo_ now", ((2, "docs/foo_"),), ((2, "docs/foo"),)),
+        ("_see\n\ufeff@docs/foo_ now", ((2, "docs/foo"),), ((2, "docs/foo"),)),
+        ("_see \u0085@docs/foo_ now", ((1, "docs/foo_"),), ()),
+        (r"_see \@docs/foo_", (), ()),
+        (
+            "See _read @docs/foo_@other.md now",
+            ((1, "docs/foo_@other.md"),),
+            ((1, "docs/foo"), (1, "other.md")),
+        ),
+    ],
+)
+def test_claude_legacy_code_and_filename_boundaries(
+    anchor_validator: Any,
+    text: str,
+    legacy: tuple[tuple[int, str], ...],
+    port: tuple[tuple[int, str], ...],
+) -> None:
+    """Keep code spans, literal comment tails, and filename punctuation on their own reader paths."""
+    core = anchor_validator
+    assert (
+        tuple((i.line, i.target) for i in core.legacy_claude_imports("CLAUDE.md", text)) == legacy
+    )
+    assert core.claude_port_imports(text) == port
+    assert (
+        tuple((i.line, i.target) for i in core.active_claude_imports("CLAUDE.md", text)) == legacy
+    )
+
+
+@pytest.mark.parametrize(
+    ("boundary", "legacy_target"),
+    [
+        (" `code`", "docs/foo_"),
+        (" ``code``", "docs/foo_"),
+        (" <b>", "docs/foo"),
+        (" <!-- x -->", "docs/foo"),
+        (" [z](x.md)", "docs/foo"),
+        (" **word**", "docs/foo"),
+        (r" \*", "docs/foo"),
+        (r" \(", "docs/foo"),
+        ("\ufeff", "docs/foo"),
+    ],
+)
+def test_claude_target_spelling_after_inline_boundary(
+    anchor_validator: Any, boundary: str, legacy_target: str
+) -> None:
+    """Keep the legacy spelling after masked code and expose targets after other inline tokens."""
+    text = f"_see{boundary}@docs/foo_ now @visible.md"
+    expected = ((1, legacy_target), (1, "visible.md"))
+    core = anchor_validator
+    assert (
+        tuple((i.line, i.target) for i in core.legacy_claude_imports("CLAUDE.md", text)) == expected
+    )
+    assert core.claude_port_imports(text) == ((1, "docs/foo"), (1, "visible.md"))
+    assert (
+        tuple((i.line, i.target) for i in core.active_claude_imports("CLAUDE.md", text)) == expected
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "legacy"),
+    [
+        ("Run <!-- note --> `npm i @types/node` first.", ()),
+        ("<div>\nRun <!-- note --> `npm i @types/node` first.\n</div>", ()),
+        ("<details>\nWrap with `<!-- begin -->`, then run `npm i @types/node`.\n</details>", ()),
+        ("<div>\nRun `open\n<!-- note -->`, then `npm i @hidden.md`\n</div>", ()),
+        ("<div>\nRun ``open\n<!-- note -->``, then ``npm i @hidden.md``\n</div>", ()),
+        ("<div>\n    <!-- indented --> `read @hidden.md now`\n</div>", ()),
+        ("<div>\n   <!-- block --> `read @tail.md now`\n</div>", ((2, "tail.md"),)),
+        (
+            "<div>\nRun <!-- open\n --> `read @hidden.md now` @after.md\n</div>",
+            ((3, "after.md"),),
+        ),
+        (
+            "<div>\n  <!-- open\n --> `read @tail.md now` @after.md\n</div>",
+            ((3, "tail.md"), (3, "after.md")),
+        ),
+        (
+            "> - <div>\n>   Inline <!-- open\n>   --> `read @hidden.md now` @after.md\n>   </div>",
+            ((3, "after.md"),),
+        ),
+        (
+            "> - <div>\n>    <!-- open\n>   --> `read @tail.md now` @after.md\n>   </div>",
+            ((3, "tail.md"), (3, "after.md")),
+        ),
+    ],
+)
+def test_claude_raw_html_comment_tail_ownership(
+    anchor_validator: Any, text: str, legacy: tuple[tuple[int, str], ...]
+) -> None:
+    """A block comment owns its literal tail in the container where its opener appeared."""
+    core = anchor_validator
+    assert (
+        tuple((i.line, i.target) for i in core.legacy_claude_imports("CLAUDE.md", text)) == legacy
+    )
+    assert core.claude_port_imports(text) == ()
+    assert (
+        tuple((i.line, i.target) for i in core.active_claude_imports("CLAUDE.md", text)) == legacy
+    )
+
+
+@pytest.mark.parametrize(
+    "suffix", ["+copy.md", "~backup.md", "%20copy.md", "..hidden", r"\#literal.md", "#frag"]
+)
+def test_claude_target_keeps_interior_marker_before_punctuation(
+    anchor_validator: Any, suffix: str
+) -> None:
+    """Preserve the full visible legacy token after a closer that pairs with prose."""
+    text = f"See _read @docs/foo_{suffix} now"
+    expected = [(1, "docs/foo_" + suffix)]
+    core = anchor_validator
+    assert [(i.line, i.target) for i in core.legacy_claude_imports("CLAUDE.md", text)] == expected
+    assert core.claude_port_imports(text) == ((1, "docs/foo"),)
+    assert [(i.line, i.target) for i in core.active_claude_imports("CLAUDE.md", text)] == expected
+
+
+def test_active_import_emphasis_mask_is_independently_causal(tmp_path: Path) -> None:
+    """The legacy target boundary requires the matched emphasis positions."""
+    text = "# Fixture\n\n**Trail**@route.md\n"
+    assert _legacy_import_pairs(text, CORE_PATH.parent) == [[3, "route.md"]]
+    source = CORE_PATH.read_text(encoding="utf-8")
+    guard = 'if "*" in text or "_" in text:'
+    assert source.count(guard) == 1
+    (tmp_path / CORE_PATH.name).write_text(source.replace(guard, "if False:"), encoding="utf-8")
+    support = CORE_PATH.parent / "instruction_contract_support.py"
+    shutil.copyfile(support, tmp_path / support.name)
+    assert _legacy_import_pairs(text, tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    ("body", "target", "guard"),
+    [
+        ("See @FIELDMAP.md#trails<", "FIELDMAP.md#trails", "end"),
+        ("See @./FIELDMAP.md#< for the route", "./FIELDMAP.md#", "end"),
+        ("See @claude\u0085route.md now", "claude\u0085route.md", "command"),
+        ("<b>@route.md</b>", "route.md", "html"),
+    ],
+)
+def test_active_import_target_boundary_guards_are_independently_causal(
+    tmp_path: Path, body: str, target: str, guard: str
+) -> None:
+    """Restoring either old boundary test loses just the finding in its own fixture."""
+    text = "# Fixture\n\n" + body + "\n"
+    assert text.split("\n")[2] == body
+    assert _legacy_import_pairs(text, CORE_PATH.parent) == [[3, target]]
+    assert _legacy_import_pairs(text.replace("@", "!"), CORE_PATH.parent) == []
+    if guard == "end":
+        original = 'if visible.startswith(">", end):'
+        replacement = "if end < len(visible) and CLAUDE_IMPORT_SPACE.match(visible, end) is None:"
+    elif guard == "command":
+        original = 'CLAUDE_EXACT_COMMAND = re.compile(rf"(?:claude|codex)(?=$|[{CLAUDE_ECMASCRIPT_SPACE}])")'
+        replacement = 'CLAUDE_EXACT_COMMAND = re.compile(r"(?:claude|codex)(?=$|\\s)")'
+    else:
+        original = "include_html=True,"
+        replacement = "include_html=False,"
+    source = CORE_PATH.read_text(encoding="utf-8")
+    assert source.count(original) == 1
+    (tmp_path / CORE_PATH.name).write_text(source.replace(original, replacement), encoding="utf-8")
+    support = CORE_PATH.parent / "instruction_contract_support.py"
+    shutil.copyfile(support, tmp_path / support.name)
+    assert _legacy_import_pairs(text, tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    ("comment", "line"),
+    [("<!-- reminder -->", 3), ("<!--\nreminder\n-->", 5)],
+)
+def test_active_import_comment_tails_reject_restored_span_masking(
+    tmp_path: Path, comment: str, line: int
+) -> None:
+    """A complete comment's visible tail has its own legacy reading in the public CLI."""
+    fixture = tmp_path / "fixture"
+    _write_common_contract_repo(fixture, _contracts(required_headings=["# Fixture"]))
+    text = "# Fixture\n\n" + comment + " Example: `see @FIELDMAP.md now`\n"
+    assert text.split("\n")[line - 1].endswith(" Example: `see @FIELDMAP.md now`")
+    _write_text(fixture, "CLAUDE.md", text)
+    report_row = f"CLAUDE.md:{line}: @FIELDMAP.md"
+    mutant = _copy_validator_sources(tmp_path / "mutant", legacy_imports_only=True)
+    result = _run_validator(fixture, "--mode", "upstream-template", script=mutant)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert report_row in result.stdout
+
+    companion = text.replace("@FIELDMAP.md", "!FIELDMAP.md", 1)
+    _write_text(fixture, "CLAUDE.md", companion)
+    unmarked = _run_validator(fixture, "--mode", "upstream-template", script=mutant)
+    assert unmarked.returncode == 0, unmarked.stdout + unmarked.stderr
+    assert report_row not in unmarked.stdout
+    _write_text(fixture, "CLAUDE.md", text)
+
+    original = "return ClaudeImportLine(source=visible, visible=visible, literal=True)"
+    replacement = "return ClaudeImportLine(source=visible, visible=visible, literal=False)"
+    source = mutant.read_text(encoding="utf-8")
+    assert source.count(original) == 1
+    mutant.write_text(source.replace(original, replacement), encoding="utf-8")
+    changed = subprocess.run(
+        [sys.executable, str(mutant), "--repo-root", str(fixture), "--mode", "upstream-template"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert changed.returncode == 0, changed.stdout + changed.stderr
+    assert report_row not in changed.stdout
 
 
 def test_active_import_scan_skips_inapplicable_downstream_contract(
@@ -10221,13 +11752,13 @@ assert diagnostic == "PermissionError: Access denied"
 def test_active_import_mutants_are_detected(tmp_path: Path, mutation: str) -> None:
     """Independent CLI outcomes kill scan-removal and container-prefix mutants."""
     _write_claude_import_fixture(tmp_path, "# Fixture\n\n>@outside.md\n")
-    baseline = _run_validator(tmp_path, "--mode", "upstream-template")
+    mutant = _copy_validator_sources(tmp_path / f"mutant-{mutation}", legacy_imports_only=True)
+    baseline = _run_validator(tmp_path, "--mode", "upstream-template", script=mutant)
     assert baseline.returncode == 1, baseline.stdout + baseline.stderr
-    mutant = _copy_validator_sources(tmp_path / f"mutant-{mutation}")
     source = mutant.read_text(encoding="utf-8")
     if mutation == "scanner-call":
-        original = "active_imports.extend(active_claude_imports(contract.path, text))"
-        replacement = "pass"
+        original = "                active_claude_imports(\n"
+        replacement = "                (lambda *args, **kwargs: ())(\n"
     else:
         original = "normalized, content = claude_container_content(line)"
         replacement = "normalized, content = line, line"
