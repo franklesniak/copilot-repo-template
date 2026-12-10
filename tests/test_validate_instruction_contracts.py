@@ -5099,6 +5099,70 @@ def test_footnote_scan_respects_paragraph_owner_for_html_start(
     assert starts[-1] is not same_quote
 
 
+@pytest.mark.parametrize(
+    "body, expected_line",
+    [
+        ("[^é]: ~~~text\n\tcode\n\t~~~\n\t", 6),
+        ("[^é]:\n    ~~~text\n    code\n    ~~~\n\n    ", 8),
+        ("[^é]: > ~~~text\n    > code\n    > ~~~\n    ", 6),
+        ("[^é]: ~~~text\n    code\n    ~~~\n    ## ", 6),
+        ("[^é]: ~~~text\n    code\n    ~~~\n    Paragraph.\n", 7),
+        ("[^é]: ~~~text\n    code\n    ~~~\n    <pre>[literal](./hidden.md)</pre>\n\n    ", 8),
+        ("[^é]: ~~~text\n    code\n    ~~~\n        [literal](./hidden.md)\n\n    ", 8),
+    ],
+)
+def test_closed_footnote_fence_keeps_visible_prose(
+    monkeypatch: Any, body: str, expected_line: int
+) -> None:
+    """A closed fence keeps code literal while still exposing its note's prose."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    visible = "Agents MAY consult [the guide](./guide.md)."
+    text = f"See [^é].\n\n{body}{visible}\n\nOutside [the index](./index.md).\n"
+    assert core.markdown_link_targets_from_text(text) == (
+        (expected_line, "./guide.md"),
+        (expected_line + 2, "./index.md"),
+    )
+    for anchor_view in (False, True):
+        rows = core.read_policy_source(text, anchor_view=anchor_view)
+        note = rows[expected_line - 1]
+        assert note.line_number == expected_line
+        assert note.source.strip().removeprefix("## ") == visible
+        assert note.mark == "unsupported"
+        assert note.boundary is None
+        assert visible in note.value
+        assert rows[-1].mark is None
+
+
+def test_post_fence_footnote_definition_eligibility(monkeypatch: Any) -> None:
+    """Footnote paragraphs reject definition lookalikes and allow real definition runs."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    prefix = "See [^a].\n\n[^a]: ~~~text\n    code\n    ~~~\n"
+    assert core.markdown_link_targets_from_text(
+        prefix + '    A paragraph.\n    [candidate]: ./false.md "A [real link](./true.md)"\n'
+    ) == ((7, "./true.md"),)
+    assert core.markdown_link_targets_from_text(
+        prefix + "    [first]: ./first.md\n    [second]: ./second.md\n\n    [first] and [second].\n"
+    ) == ((6, "./first.md"), (7, "./second.md"))
+
+
+def test_post_fence_footnote_link_spans_keep_list_items_separate(monkeypatch: Any) -> None:
+    """Adjacent footnote list items do not share inline link delimiters."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    prefix = "See [^a].\n\n[^a]: ~~~text\n    code\n    ~~~\n"
+    assert (
+        core.markdown_link_targets_from_text(
+            prefix + "    - [first item\n    - second item](./not-a-link.md)\n"
+        )
+        == ()
+    )
+    assert core.markdown_link_targets_from_text(
+        prefix + "    - [a wrapped\n      link](./kept.md)\n    - [another link](./other.md)\n"
+    ) == ((6, "./kept.md"), (8, "./other.md"))
+
+
 def test_policy_anchor_and_footnote_views_receive_one_bom_each(monkeypatch: Any) -> None:
     """Pass physical rows to the supplemental scan before anchor normalization."""
     monkeypatch.syspath_prepend(str(CORE_PATH.parent))

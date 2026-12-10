@@ -987,15 +987,26 @@ def continues_lazy_container_paragraph(line: str, offset: int, thematic: tuple[i
     return consumed == offset
 
 
+@dataclass(frozen=True, slots=True)
+class FootnoteProse:
+    """A visible post-fence row with the note’s physical column and block state."""
+
+    column: int
+    starts_block: bool
+    heading: bool = False
+
+
 def footnote_fence_rows(
     lines: Sequence[str],
     *,
     markdown_document: bool,
     outer_opening_containers: dict[int, tuple[FenceContainer, ...]] | None = None,
+    post_fence_prose: dict[int, FootnoteProse] | None = None,
 ) -> dict[int, str]:
     """Return supplemental fence info by physical row, ignoring document metadata.
 
-    Optionally record the outside container prefixes on each fence opening row.
+    Optionally record outside prefixes at fence openings and the structural
+    offsets of visible text still owned by a footnote after a fence closes.
     """
     first_row = leading_policy_frontmatter_end(lines, strip_bom=True) if markdown_document else 0
     body = lines[first_row:]
@@ -1010,6 +1021,7 @@ def footnote_fence_rows(
     empty_list: int | None = None
     active: tuple[str, int, str] | None = None
     active_footnote = False
+    post_fence_depth = 0
     html_end: re.Pattern[str] | None = None
     paragraph = False
     for row, raw in enumerate(body, first_row):
@@ -1035,6 +1047,12 @@ def footnote_fence_rows(
                 source_line=line_body(raw),
             ):
                 active = None
+                if active_footnote and post_fence_prose is not None:
+                    post_fence_depth = next(
+                        index + 1
+                        for index in reversed(strict_positions)
+                        if containers[index][0] == "footnote"
+                    )
             continue
         active = None
         if html_end is not None and full:
@@ -1044,7 +1062,12 @@ def footnote_fence_rows(
         html_end = None
         thematic = markdown_thematic_suffix(line)
         if not full and paragraph and continues_lazy_container_paragraph(line, offset, thematic):
+            if post_fence_depth and post_fence_prose is not None:
+                post_fence_prose[row] = FootnoteProse(offset, starts_block=False)
             continue
+        if post_fence_depth > matched:
+            # A sibling started at the same depth is a different footnote.
+            post_fence_depth = 0
 
         del containers[matched:]
         if not full:
@@ -1082,13 +1105,19 @@ def footnote_fence_rows(
             if html_end.search(content):
                 html_end = None
             paragraph = False
+        elif FENCE_ATX.match(content):
+            if post_fence_depth and post_fence_prose is not None:
+                post_fence_prose[row] = FootnoteProse(offset, starts_block=True, heading=True)
+            paragraph = False
         elif (
             content.strip(" ")
-            and not FENCE_ATX.match(content)
             and not is_thematic_suffix_at(line, offset, thematic)
             and not (paragraph and FENCE_SETEXT.fullmatch(content))
         ):
+            starts_block = not paragraph
             paragraph = paragraph or len(content) - len(content.lstrip(" ")) < 4
+            if paragraph and post_fence_depth and post_fence_prose is not None:
+                post_fence_prose[row] = FootnoteProse(offset, starts_block=starts_block)
         else:
             paragraph = False
     return rows

@@ -1312,9 +1312,13 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
     # The anchor view and the supplemental scan each consume their own BOM.
     physical = markdown_lines(text) if anchor_view and text.startswith("\ufeff") else lines
     footnote_outer: dict[int, tuple[support.FenceContainer, ...]] = {}
+    footnote_prose: dict[int, support.FootnoteProse] = {}
     footnotes = set(
         footnote_fence_rows(
-            physical, markdown_document=True, outer_opening_containers=footnote_outer
+            physical,
+            markdown_document=True,
+            outer_opening_containers=footnote_outer,
+            post_fence_prose=footnote_prose,
         )
     )
     span_ends = policy_code_span_ends(lines, footnotes)
@@ -1839,6 +1843,9 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                 # These starts differ between CommonMark 0.31.2 and GFM 0.29.
                 # Keep document-level uncertainty visible even outside a section.
                 emit(row, POLICY_HTML_AMBIGUITY_PREFIX + line, mark="ambiguous_html")
+            if row in footnote_prose:
+                emit(row, "[unsupported indented policy] " + line, mark="unsupported")
+                continue
             indent = len(expanded) - len(expanded.lstrip(" "))
             quote_depth, quote_offset = consume_blockquote_prefix(expanded)
             quote_content = expanded[quote_offset:]
@@ -3492,6 +3499,7 @@ def markdown_indented_code_lines(
     include_indented: bool = True,
     active_definitions: set[int] | None = None,
     content_columns: dict[int, int] | None = None,
+    footnote_block_rows: dict[int, bool] | None = None,
 ) -> set[int]:
     """Locate literal blocks using container margins and paragraph context.
 
@@ -3506,12 +3514,17 @@ def markdown_indented_code_lines(
     empty_list: int | None = None
     paragraph_active = False
     definition_end = 0
+    footnote_definition_end = 0
     active_fence: MarkdownFence | None = None
     active_html_end: re.Pattern[str] | None = None
     physical = markdown_lines(text)
     outside_openers: dict[int, tuple[support.FenceContainer, ...]] = {}
+    footnote_prose: dict[int, support.FootnoteProse] = {}
     footnotes = footnote_fence_rows(
-        physical, markdown_document=True, outer_opening_containers=outside_openers
+        physical,
+        markdown_document=True,
+        outer_opening_containers=outside_openers,
+        post_fence_prose=footnote_prose,
     )
     for line_number, raw_line in enumerate(physical, 1):
         if line_number <= definition_end:
@@ -3528,6 +3541,20 @@ def markdown_indented_code_lines(
             code_lines.add(line_number)
             active_fence = None
             paragraph_active = False
+            continue
+        if (prose := footnote_prose.get(row)) is not None:
+            if content_columns is not None:
+                content_columns[line_number] = prose.column
+            if prose.starts_block and footnote_block_rows is not None:
+                footnote_block_rows[line_number] = prose.heading
+            if (
+                definition_ends is not None
+                and line_number in definition_ends
+                and (prose.starts_block or line_number == footnote_definition_end + 1)
+            ):
+                definition_end = footnote_definition_end = definition_ends[line_number]
+                if active_definitions is not None:
+                    active_definitions.add(line_number)
             continue
         line = expand_markdown_tabs(raw_line)
         if active_fence is not None:
@@ -3717,11 +3744,19 @@ def markdown_link_spans(
             definition_lines.update(active_definitions)
         return spans
     content_columns: dict[int, int] = {}
+    footnote_blocks: dict[int, bool] = {}
     literal_lines = markdown_indented_code_lines(
-        text, include_indented=False, content_columns=content_columns
+        text,
+        include_indented=False,
+        content_columns=content_columns,
+        footnote_block_rows=footnote_blocks,
     )
     spans = markdown_live_link_spans(
-        text, fence_context, literal_lines, content_columns=content_columns
+        text,
+        fence_context,
+        literal_lines,
+        content_columns=content_columns,
+        footnote_block_rows=footnote_blocks,
     )
     definition_ends = markdown_reference_definition_ends(spans)
     active_definitions = set()
@@ -3736,7 +3771,11 @@ def markdown_link_spans(
     if definition_lines is not None:
         definition_lines.update(active_definitions)
     return markdown_live_link_spans(
-        text, fence_context, code_lines, content_columns=content_columns
+        text,
+        fence_context,
+        code_lines,
+        content_columns=content_columns,
+        footnote_block_rows=footnote_blocks,
     )
 
 
@@ -3746,6 +3785,7 @@ def markdown_live_link_spans(
     code_lines: set[int],
     *,
     content_columns: dict[int, int] | None = None,
+    footnote_block_rows: dict[int, bool] | None = None,
 ) -> list[list[tuple[int, str]]]:
     """Partition live inline text without bridging fences, blank lines or blocks."""
     spans: list[list[tuple[int, str]]] = []
@@ -3767,12 +3807,20 @@ def markdown_live_link_spans(
         )
         content = line[offset:]
         list_match = LIST_MARKER_RE.match(content)
-        heading = re.match(r"^ {0,3}#{1,6}(?:[ \t]|$)", content) is not None
+        footnote_block = footnote_block_rows is not None and line_number in footnote_block_rows
+        heading = re.match(r"^ {0,3}#{1,6}(?:[ \t]|$)", content) is not None or (
+            footnote_block_rows is not None and footnote_block_rows.get(line_number, False)
+        )
         separator = re.fullmatch(r" {0,3}(?:[-*_][ \t]*){3,}| {0,3}=+[ \t]*", content) is not None
         # A plain unprefixed line can lazily continue a quote/list paragraph.
         new_container = depth != quote_depth and depth != 0
         if current and (
-            line_number != previous_line + 1 or new_container or list_match or heading or separator
+            line_number != previous_line + 1
+            or new_container
+            or list_match
+            or footnote_block
+            or heading
+            or separator
         ):
             spans.append(current)
             current = []
