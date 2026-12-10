@@ -1775,6 +1775,174 @@ def test_inherited_list_comment_tracks_dedented_fence(
     assert ("CLAUDE.md: missing required phrase: garden notes" in result.stdout) is not closed
 
 
+@pytest.mark.parametrize("closed", [False, True], ids=["open-root-fence", "closed-root-fence"])
+@pytest.mark.parametrize("roster", [False, True], ids=["loose-contract", "active-roster"])
+@pytest.mark.parametrize(
+    ("intro", "bridge", "closer", "root_starts_after_item"),
+    [
+        ("- Item\n\n", "", "   ~~~\n~~~\n> -->\n", True),
+        ("- Item\n  - Child\n", "", "   ~~~\n~~~\n> -->\n", True),
+        ("- Item with `code\n  span`\n", "", "   ~~~\n~~~\n> -->\n", True),
+        ("- Item <!-- earlier\n  end -->\n", "", "   ~~~\n~~~\n> -->\n", True),
+        ("- Item\n  > Child\n", "", "   ~~~\n~~~\n> -->\n", True),
+        ("- Item\n\n  <pre>\n  raw\n  </pre>\n\n", "", "   ~~~\n~~~\n> -->\n", True),
+        ("- Item\n\nroot prose\n", "", "   ~~~\n~~~\n> -->\n", False),
+        ("- Item\n  # End item paragraph\nroot text\n", "", "   ~~~\n~~~\n> -->\n", False),
+        ("- Item\n  <pre>\n  </pre>\nroot text\n", "", "   ~~~\n~~~\n> -->\n", False),
+        ("- Item\n\n", "  # End item paragraph\nroot text\n", "   ~~~\n~~~\n> -->\n", False),
+        ("- Item\n\n", "  ===\nroot text\n", "   ~~~\n~~~\n> -->\n", False),
+        ("- Item\n\n", "", "  ~~~~\n-->\n  ~~~\n", True),
+        ("2. Item\n\n ", "", "   ~~~\n~~~\n> -->\n", True),
+    ],
+    ids=[
+        "loose-item",
+        "nested-list-history",
+        "wrapped-code-span-history",
+        "wrapped-comment-history",
+        "nested-quote-history",
+        "closed-html-history",
+        "root-prose-after-blank",
+        "root-prose-after-item-heading",
+        "root-prose-after-item-html",
+        "dedent-after-heading-in-comment",
+        "dedent-after-setext-in-comment",
+        "indented-root-fence-after-comment-close",
+        "non-one-list-at-start",
+    ],
+)
+def test_wrapped_list_comment_preserves_proven_bare_fence_owner(
+    anchor_validator: Any,
+    tmp_path: Path,
+    intro: str,
+    bridge: str,
+    closer: str,
+    root_starts_after_item: bool,
+    roster: bool,
+    closed: bool,
+) -> None:
+    """Prove list-owned and genuine root fence transitions through both anchor checks."""
+    closing_fence = "~~~\n" if closed else ""
+    document = (
+        f"{intro}  more <!-- open\n{bridge}{closer}{closing_fence}"
+        "\n## Required\n\ngarden notes\n"
+    )
+    if roster:
+        document = f"## Stakeholders\n\n{ROSTER_TABLE}\n## Research\n\n{document}"
+    visible = closed == root_starts_after_item
+    heading_source, phrase_source = anchor_validator.required_anchor_inputs(document)
+    assert anchor_validator.heading_is_present(heading_source, "## Required") is visible
+    assert ("garden notes" in phrase_source) is visible
+
+    contract = _contracts(required_headings=["## Required"], required_phrases=["garden notes"])
+    if roster:
+        contract["instruction_contracts"][0]["required_sections"] = [
+            {
+                "heading": "## Stakeholders",
+                "next_heading": "## Research",
+                "required_table_columns": ["ID", "Stakeholder", "What they need"],
+            }
+        ]
+    _write_common_contract_repo(tmp_path, contract)
+    _write_text(tmp_path, "CLAUDE.md", document)
+    result = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert result.returncode == int(not visible), result.stdout + result.stderr
+    assert ("CLAUDE.md: missing required heading: ## Required" in result.stdout) is not visible
+    assert ("CLAUDE.md: missing required phrase: garden notes" in result.stdout) is not visible
+
+
+@pytest.mark.parametrize(
+    ("intro", "heading_indent", "phrase_visible"),
+    [
+        (
+            "- Item\n  > Quote\n  text <!-- open\n  text\n  >\n\n  ~~~\n      > ~~~\n2. -->\n",
+            "   ",
+            True,
+        ),
+        (
+            (
+                "- Item\n  > Quote\n  text <!-- open\n  ~~~\n"
+                "       <pre>\n   <div>\n  </pre>\n-\n   2. -->\n"
+            ),
+            "  ",
+            True,
+        ),
+        (
+            "- Item\n  <pre>\n  more <!-- open\n  > text\n  ~~~~\n> raw\n> -->\n   ~~~\n",
+            "",
+            False,
+        ),
+    ],
+    ids=["noninterrupting-ordered-marker", "empty-bullet-marker", "unfinished-html"],
+)
+def test_bare_fence_boundary_preserves_independent_anchor_eligibility(
+    anchor_validator: Any,
+    tmp_path: Path,
+    intro: str,
+    heading_indent: str,
+    phrase_visible: bool,
+) -> None:
+    """An out-of-scope heading cannot pass because a separate paragraph is live."""
+    document = f"{intro}\n\n{heading_indent}## Required\n\ngarden notes\n"
+    heading_source, phrase_source = anchor_validator.required_anchor_inputs(document)
+    assert not anchor_validator.heading_is_present(heading_source, "## Required")
+    assert ("garden notes" in phrase_source) is phrase_visible
+
+    contract = _contracts(required_headings=["## Required"], required_phrases=["garden notes"])
+    _write_common_contract_repo(tmp_path, contract)
+    _write_text(tmp_path, "CLAUDE.md", document)
+    result = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "CLAUDE.md: missing required heading: ## Required" in result.stdout
+    assert (
+        "CLAUDE.md: missing required phrase: garden notes" in result.stdout
+    ) is not phrase_visible
+
+
+@pytest.mark.parametrize("comment_text", ["-->", "lazy text -->"])
+@pytest.mark.parametrize("prior_live_phrase", [False, True])
+def test_bare_fence_closer_cannot_reinterpret_an_opaque_row_as_its_opener(
+    anchor_validator: Any, tmp_path: Path, comment_text: str, prior_live_phrase: bool
+) -> None:
+    """Keep a nested heading unavailable when opaque history blocks proof."""
+    lead = "garden notes\n\n" if prior_live_phrase else ""
+    document = (
+        f"{lead}- Item\n  ~~~\n  x <!-- a\n  ~~~\n  after\n{comment_text}\n"
+        "  ## Required\ngarden notes\n"
+    )
+    heading_source, phrase_source = anchor_validator.required_anchor_inputs(document)
+    assert not anchor_validator.heading_is_present(heading_source, "## Required")
+    assert ("garden notes" in phrase_source) is prior_live_phrase
+    contract = _contracts(required_headings=["## Required"], required_phrases=["garden notes"])
+    _write_common_contract_repo(tmp_path, contract)
+    _write_text(tmp_path, "CLAUDE.md", document)
+    result = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "CLAUDE.md: missing required heading: ## Required" in result.stdout
+    assert (
+        "CLAUDE.md: missing required phrase: garden notes" in result.stdout
+    ) is not prior_live_phrase
+
+
+@pytest.mark.parametrize("indent", ["", "  "], ids=["root-heading", "list-heading"])
+def test_bare_fence_preserves_ordinary_quoted_list_continuation(
+    anchor_validator: Any, tmp_path: Path, indent: str
+) -> None:
+    """Ordinary list code leaves the existing lazy quote continuation intact."""
+    document = f"- Item\n  ~~~\n  code\n  ~~~\n  > q\nlazy\n{indent}## Required\n\ngarden notes\n"
+    in_root = not indent
+    heading_source, phrase_source = anchor_validator.required_anchor_inputs(document)
+    assert anchor_validator.heading_is_present(heading_source, "## Required") is in_root
+    assert "garden notes" in phrase_source
+    _write_common_contract_repo(
+        tmp_path, _contracts(required_headings=["## Required"], required_phrases=["garden notes"])
+    )
+    _write_text(tmp_path, "CLAUDE.md", document)
+    result = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert result.returncode == int(not in_root), result.stdout + result.stderr
+    assert ("CLAUDE.md: missing required heading: ## Required" in result.stdout) is not in_root
+    assert "CLAUDE.md: missing required phrase: garden notes" not in result.stdout
+
+
 @pytest.mark.parametrize(
     ("wrapped_tail", "globally_ambiguous"),
     [

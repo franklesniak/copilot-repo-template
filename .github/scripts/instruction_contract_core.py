@@ -1082,6 +1082,33 @@ def policy_flat_list_paragraph(line: str, margin: int | None, active: bool) -> b
     )
 
 
+def policy_list_opaque_end(leaf: str) -> re.Pattern[str] | MarkdownFence | None:
+    """Recognize a possible opaque block inside the established outer margin."""
+    html_end = (
+        re.compile(r"-->")
+        if re.match(r"^ {0,3}<!--", leaf)
+        else policy_html_block_end(leaf, paragraph_can_continue=False)
+    )
+    if html_end is not None:
+        return html_end if html_end.search(leaf) is None else None
+    fence = parse_markdown_fence_open(leaf, MARKDOWN_FENCE_CONTEXT)
+    if fence is not None and not fence.quote_depth and fence.list_content_indent is None:
+        return fence
+    return None
+
+
+def policy_list_opaque_closes(leaf: str, end: re.Pattern[str] | MarkdownFence | None) -> bool:
+    """Test an opaque delimiter at the same physical margin as its opener."""
+    if isinstance(end, MarkdownFence):
+        return parse_fence_close_from_content(
+            leaf,
+            fence_character=end.character,
+            minimum_length=end.length,
+            allow_arbitrary_indent=end.allow_arbitrary_indent,
+        )
+    return end is not None and end.search(leaf) is not None
+
+
 def policy_root_block_interrupts_list(line: str) -> bool:
     """Recognize a shallow block that cannot continue the old item's prose."""
     item_margin = policy_list_content_indent(line)
@@ -1228,6 +1255,8 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
     tracked_list_comment = False
     uncertain_comment_block = False
     flat_list_paragraph = False
+    confirmed_list_margin: int | None = None
+    list_opaque_end: re.Pattern[str] | MarkdownFence | None = None
     comment_quote_margin: int | None = None
     comment_quote_depth = 0
     comment_quote_contains_item = False
@@ -1239,6 +1268,22 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
         if row < frontmatter_end:
             emit(row, boundary="frontmatter")
             continue
+        list_opaque_on_row = list_opaque_end is not None
+        if confirmed_list_margin is not None:
+            expanded = line.expandtabs(4)
+            if expanded.strip(" ") and not expanded.startswith(" " * confirmed_list_margin):
+                # Blanks can separate blocks inside a list item. A physical
+                # dedent might be lazy, but ends proof of continuous ownership.
+                confirmed_list_margin = None
+                list_opaque_end = None
+            elif code_end is None and active_fence is None and active_html_end is None:
+                outer_leaf = expanded[confirmed_list_margin:]
+                # Indented opaque blocks can own an apparent inline opener and
+                # fence even when the ordinary reader marks their rows unsupported.
+                if list_opaque_end is None and comment_kind is None:
+                    list_opaque_end = policy_list_opaque_end(outer_leaf)
+                elif policy_list_opaque_closes(outer_leaf, list_opaque_end):
+                    list_opaque_end = None
         continued_comment = comment_kind is not None
         if active_html_end is not None and html_outer_margin:
             expanded = line.expandtabs(4)
@@ -1253,6 +1298,7 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                 active_html_end = None
             emit(row)
             continue
+        left_proven_list_fence = False
         if active_fence is not None:
             fence_line = line.expandtabs(4) if fence_outer_margin else line
             contained = (
@@ -1278,6 +1324,13 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                 emit(row)
                 continue
             active_fence = None
+            left_proven_list_fence = bool(fence_outer_margin and not tracked_list_comment)
+            if left_proven_list_fence:
+                # This bare fallback fence was owned by the outer item. Its
+                # dedent leaves that item even while comment masking continues.
+                list_content_indent = None
+                paragraph_can_continue = False
+                uncertain_comment_block = False
         if anchor_view:
             flat_list_paragraph = (
                 comment_kind is None
@@ -1287,19 +1340,24 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
         if (
             comment_kind == "list-inline"
             and not tracked_list_comment
-            and row > 0
-            and line.strip(" \t")
-            and not line.lstrip(" ").startswith("\t")
-            and len(line) - len(line.lstrip(" ")) < 2
             and (
-                not lines[row - 1].strip(" \t")
-                or not uncertain_comment_block
-                and policy_root_block_interrupts_list(line)
+                left_proven_list_fence
+                or (
+                    row > 0
+                    and line.strip(" \t")
+                    and not line.lstrip(" ").startswith("\t")
+                    and len(line) - len(line.lstrip(" ")) < 2
+                    and (
+                        not lines[row - 1].strip(" \t")
+                        or not uncertain_comment_block
+                        and policy_root_block_interrupts_list(line)
+                    )
+                )
             )
         ):
-            # Every list item needs at least two content columns. At a
-            # smaller margin, a new block or a real blank ends any lazy
-            # continuation, even when the old item's ancestry was unknown.
+            # A proven fence owning the outer item must end on a real
+            # dedent. With unknown ancestry, at fewer than two columns a
+            # definite block or real blank still ends the old item.
             tracked_list_comment = True
             comment_list_margins = ()
             nested_comment_leaf = False
@@ -1468,8 +1526,21 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                 continue
             active_fence = parse_markdown_fence_open(line, MARKDOWN_FENCE_CONTEXT)
             if active_fence is not None:
-                fence_outer_margin = 0
-                uncertain_comment_block = True
+                # A bare fence at up to three spaces cannot be two list items
+                # deep or lazily continue a quote. A continuously qualified
+                # outer item is enough to establish which dedent ends it.
+                fence_outer_margin = (
+                    confirmed_list_margin
+                    if confirmed_list_margin is not None
+                    and confirmed_list_margin == list_content_indent
+                    and not active_fence.quote_depth
+                    and active_fence.list_content_indent is None
+                    and not list_opaque_on_row
+                    and list_opaque_end is None
+                    and not uncertain_comment_block
+                    else 0
+                )
+                uncertain_comment_block = not fence_outer_margin
                 if "-->" in line:
                     comment_kind = None
                 emit(row)
@@ -1554,6 +1625,19 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                     list_content_indent is None or indent < list_content_indent
                 ):
                     list_content_indent = item_indent
+                    item_leaf = expanded[item_indent:]
+                    if (
+                        anchor_view
+                        and indent < 2
+                        and item_leaf.strip(" ")
+                        and (
+                            row == frontmatter_end
+                            or not lines[row - 1].strip(" \t")
+                            or policy_list_interrupts_paragraph(expanded, item_indent)
+                        )
+                    ):
+                        confirmed_list_margin = item_indent
+                        list_opaque_end = policy_list_opaque_end(item_leaf)
                 if re.match(r"^ {0,3}(?:[-+*]|[0-9]{1,9}[.)]) {5,}[^ ]", expanded):
                     # More than four visual padding columns begin item code.
                     # Preserve its source instead of normalizing it into policy.
