@@ -86,28 +86,47 @@ def validate_standalone(root: Path, profile: dict[str, Any]) -> core.Instruction
         (item.path, f"reference:{item.contract_key}:{item.reference_kind}:{item.target}")
         for item in report.stale_protected_guide_references
     )
-    for declaration in exceptions:
-        path, directory = support.normalize_repository_path(declaration["path"], "exception.path")
-        if directory:
-            raise core.InstructionContractValidationError("Exception path must identify one file.")
-        key = (path, declaration["anchor"])
-        if key in applied:
-            raise core.InstructionContractValidationError(f"Duplicate exception: {key}")
-        if key not in failures or declaration["content_sha256"] != (
-            claude_digests.get(path) or file_digest(root, path)
-        ):
-            raise core.InstructionContractValidationError(
-                f"Exception does not match a current failure and exact content: {key}"
+    declaration_error: Exception | None = None
+    try:
+        for declaration in exceptions:
+            path, directory = support.normalize_repository_path(
+                declaration["path"], "exception.path"
             )
-        applied.add(key)
-        print(f"Applied local exception: {path}: {declaration['anchor']}")
-        print(f"  reason: {declaration['reason']}")
-        print(f"  declaration: {declaration['authorization_basis']}")
+            if directory:
+                raise core.InstructionContractValidationError(
+                    "Exception path must identify one file."
+                )
+            key = (path, declaration["anchor"])
+            if key in applied:
+                raise core.InstructionContractValidationError(f"Duplicate exception: {key}")
+            if key not in failures or declaration["content_sha256"] != (
+                claude_digests.get(path) or file_digest(root, path)
+            ):
+                if key not in failures and report.rendered_phrase_diagnostics:
+                    raise core.InstructionContractValidationError(
+                        f"Could not verify that the exception matches a current failure and exact content: {key}"
+                    )
+                raise core.InstructionContractValidationError(
+                    f"Exception does not match a current failure and exact content: {key}"
+                )
+            applied.add(key)
+            print(f"Applied local exception: {path}: {declaration['anchor']}")
+            print(f"  reason: {declaration['reason']}")
+            print(f"  declaration: {declaration['authorization_basis']}")
+    except (
+        core.InstructionContractValidationError,
+        support.TemplateSyncMaterializationError,
+        OSError,
+    ) as error:
+        if not report.rendered_phrase_diagnostics:
+            raise
+        # Keep independent findings visible when the renderer could not finish.
+        declaration_error = error
     if applied:
         print(
             "Local declarations are auditable data, not independent proof of owner authorization."
         )
-    return replace(
+    report = replace(
         report,
         missing_anchors=tuple(
             item for item in report.missing_anchors if (item.path, item.anchor) not in applied
@@ -128,6 +147,11 @@ def validate_standalone(root: Path, profile: dict[str, Any]) -> core.Instruction
             not in applied
         ),
     )
+
+    if declaration_error is not None:
+        core.print_report(report)
+        raise declaration_error
+    return report
 
 
 def main(argv: list[str] | None = None) -> int:

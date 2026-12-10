@@ -94,9 +94,9 @@ This preflight is gated to first-time adoption or missing first-adoption state. 
 
 ## Adoption Mode Opt-Ins
 
-`minimal-preservation` is the default for protected files and template-derived governance, community, process, workflow, and collaboration files. In this mode, keep upstream wording and structure; substitute placeholders, remove complete delimited sections owned by unadopted manifest modules, fix broken links, and record required local overrides in `.template-sync/marker.yml`.
+`minimal-preservation` is the default for protected files and template-derived governance, community, process, workflow, and collaboration files. In this mode, keep upstream wording and structure; substitute placeholders, remove complete delimited sections owned by unadopted manifest modules, fix broken links, and record the applicable local overrides when the marker remains after the change. For a stale section listed in the instruction catalog, follow the conditions in [Step 7 of the upstream template update procedure](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/TEMPLATE_UPDATE_PROCEDURE.md#step-7-review-each-candidate-file).
 
-Choose `tailored` only when the maintainer explicitly wants broader downstream rewriting for a specific file or file set. Legitimate opt-ins include:
+Choose `tailored` only when the maintainer explicitly approves an edit beyond `minimal-preservation`, such as one new local rule or a broader rewrite, for a specific file or file set. Legitimate opt-ins include:
 
 - Existing issue or PR templates with established fields, labels, or project-specific review checklists that must be merged with the template rather than preserved verbatim.
 - Community-health files such as `SECURITY.md`, `CODE_OF_CONDUCT.md`, or `CONTRIBUTING.md` when the downstream project has confirmed local policy text that goes beyond placeholder substitution.
@@ -104,9 +104,9 @@ Choose `tailored` only when the maintainer explicitly wants broader downstream r
 - Root README or onboarding guides that become downstream-owned product documentation after initial adoption.
 - Protected instruction files only after the maintainer separately grants explicit path-scoped protected-file authorization.
 
-The tradeoff is sync drift: `tailored` files are easier to make project-specific, but future upstream template changes require more manual review and may need path-specific `local_overrides`. Selecting `tailored` MUST NOT weaken security, validation, or pre-commit expectations, and it does not bypass protected-file authorization.
+The tradeoff is sync drift: `tailored` files are easier to make project-specific, but future upstream template changes require more manual review. When the marker remains, record local policies of non-protected template-managed files under `local_overrides`. Selecting `tailored` MUST NOT weaken security, validation, or pre-commit expectations, and it does not bypass protected-file authorization.
 
-Record the choice in `_TODO-repo-init.md`, `.template-sync/marker.yml` local overrides, or another committed adoption note before editing. If no explicit opt-in is recorded, agents should apply `minimal-preservation` without repeatedly prompting.
+Record the choice before editing in `_TODO-repo-init.md`, an applicable marker override, or another committed adoption note. When the marker remains after adoption, also make the applicable same-change marker record updates. Use the local Template Sync Marker Records subsection when available, or the [upstream subsection](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/copilot-instructions.md#template-sync-marker-records). If the marker after the change has a `last_reviewed_template_commit` that contains the subsection, replace `HEAD` in the link with that commit. If no explicit opt-in is recorded, agents should apply `minimal-preservation` without repeatedly prompting.
 
 ---
 
@@ -2679,13 +2679,13 @@ The main `.github/copilot-instructions.md` file provides repository-wide instruc
 
 ### Protected Instruction-File Cleanup
 
-The template protects `.github/copilot-instructions.md`, `.github/instructions/**`, `.cursor/rules/**`, and root agent files such as `.hermes.md`, `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md`. During stack selection:
+The template protects `.github/copilot-instructions.md`, `.github/decision-making-process.md`, `.github/decision-making-stakeholders.md`, `.github/instructions/**`, `.cursor/rules/**`, and root agent files such as `.hermes.md`, `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md`. During stack selection:
 
 1. Complete non-protected cleanup first, such as unused workflows, examples, templates, and lint configuration.
-2. Record the adoption mode for the protected files that remain. Use `minimal-preservation` by default; choose `tailored` only when the maintainer explicitly approves broader rewriting for named files.
+2. Record the adoption mode for the protected files that remain. Use `minimal-preservation` by default; choose `tailored` only when the maintainer explicitly approves an edit beyond `minimal-preservation`, such as one new local rule or a broader rewrite, for named files.
 3. Record the protected-file changes needed to remove references to deleted tools or stacks.
 4. Get explicit maintainer authorization for those protected-file edits. `minimal-preservation` limits the scope of an authorized edit but does not authorize protected-file changes by itself.
-5. Update `.github/copilot-instructions.md`, remaining root agent files, and relevant `.github/instructions/*.instructions.md` files.
+5. Update `.github/copilot-instructions.md`, remaining root agent files, and relevant `.github/instructions/*.instructions.md` files. When `.template-sync/marker.yml` will exist after the change, make the applicable marker record updates in the same change as the cleanup and any protected edits or removals. Use the local Template Sync Marker Records subsection when available, or the [upstream subsection](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/copilot-instructions.md#template-sync-marker-records). If the marker after the change has a `last_reviewed_template_commit` that contains the subsection, replace `HEAD` in the link with that commit. Apply this rule to the named edits and removals in the stack and agent setup steps as well.
 6. Bump `Last Updated` and `Version` metadata where those fields exist.
 7. Avoid temporary migration wording in governance docs that downstream maintainers will keep.
 
@@ -3218,18 +3218,14 @@ When this mode is enabled, record the warning debt in `_TODO-repo-init.md` durin
 
 ### Customizing Pester Test Paths
 
-By default, Pester tests are run from the `tests/` directory. To use a different directory, modify the `$config.Run.Path` setting in the "Run Pester tests" step:
-
-```powershell
-$config.Run.Path = "your_tests_directory/"  # Change from default "tests/"
-```
+The `test` job discovers and runs Pester tests under `tests/` by default. To use a different directory, set `PESTER_TEST_ROOT` in the `test` job's `env` block to the repository-relative directory containing your tests.
 
 ### Customizing Test Output Format
 
 The default test output format is `NUnitXml`. To use a different format:
 
 ```powershell
-$config.TestResult.OutputFormat = "JUnitXml"  # Default is "NUnitXml"
+$objConfig.TestResult.OutputFormat = "JUnitXml"  # Default is "NUnitXml"
 ```
 
 Available formats include `NUnitXml`, `JUnitXml`, and `NUnit2.5`.
@@ -3833,7 +3829,7 @@ This template uses the MIT License by default. If your project requires differen
 
 ### Files That Reference the License
 
-When changing your project's license, update all of the following files:
+For a software-license change, update the applicable files below. For owner-supplied content terms, complete the [content license and attribution review](#review-content-license-and-attribution-changes) before changing an affected file.
 
 | File | What to Update |
 | --- | --- |
@@ -3844,11 +3840,32 @@ When changing your project's license, update all of the following files:
 | `package.json` | Update `"license": "MIT"` field |
 | `templates/python/pyproject.toml` | Update `license = "MIT"` (only if keeping the templates directory) |
 
-> **Note:** The `package-lock.json` file contains `"license": "MIT"` entries, but these refer to the licenses of npm dependencies (not your project). These do NOT need to be changed when updating your project's license.
+In `package-lock.json`, review the root project record at `packages[""]` when that record exists. If the root license field is present and the owner-approved license applies to the root package, keep it consistent with `package.json` through the repository’s lockfile update process. Avoid replacing license strings globally. Review the generated diff and verify that every third-party package record stays unchanged. For content terms, the owner decides whether the root package license applies.
+
+### Review Content License and Attribution Changes
+
+Use this review when the owner wants the repository's content to carry owner-supplied license or attribution terms. Keep the decision, inventory, and verification in the local adoption review. Keep details unsuitable for public sharing in a maintainer-held record. The maintainer can record a public-safe disposition in `_TODO-repo-init.md` after reviewing the exact content for its audience.
+
+1. **Identify the controlling terms.** Ask the owner for the exact license identity and version, the jurisdiction where relevant, the complete canonical text or its authoritative source, and the exact attribution and stewardship wording. Record the attributable answer. Verify the complete controlling text against the designated authority. Record the source and the independent reference used for comparison, such as a pinned publisher copy or its expected digest. Refer missing, ambiguous, or conflicting terms back to the owner. Keep affected replacements blocked and continue the read-only inventory. The owner decides license choice, legal compatibility and equivalence, and which package or host metadata applies to the content.
+2. **Inventory the adoption tree while questions are open.** Review tracked and untracked non-ignored adoption files. Check `README.md`, root `LICENSE`, `LICENSING.md` if present, contribution terms, package manifests and the generated lockfile, issue and PR forms or templates, code-of-conduct contacts, the security policy, site and documentation footers, examples, source headers, and template self-identification. Record manual host metadata separately. For each occurrence record its path or field, current text, and evidence that it is a template default, downstream-authored, or unknown. A matching word or identifier alone does not establish provenance. Record unresolved occurrences and conflicts. When the owner answer supports a replacement, record and show the owner its exact proposed content and source. Include the complete replacement text for root `LICENSE` if it is in scope. Leave third-party dependency records, independent attribution, and downstream-authored notices outside the approved change intact.
+3. **Verify authorization at each write.** Match the current eligible occurrence, its provenance, the exact replacement, and the verified controlling text to the grant from the owner or a verified delegate. Record who granted the permission, when, which occurrences and replacements it covers, and any file-specific permissions. Confirm the scope of a delegate’s authority with the owner. The grant may precede or follow the preview. Apply any file-specific permission requirements. When the repository has a template sync marker after the change, make the required record updates in the same change under the local Template Sync Marker Records rule in `.github/copilot-instructions.md`. If the local rule is absent, use the [upstream Template Sync Marker Records subsection](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/copilot-instructions.md#template-sync-marker-records). If the marker after the change has a `last_reviewed_template_commit` that contains the subsection, replace `HEAD` in the link with that commit. Resolve missing or conflicting evidence before replacing an occurrence. Verify that the current preview matches the exact grant. Obtain further approval for any change outside that grant. Continue inventory while affected changes are blocked. Use the exact SPDX identifier where the field requires it and the owner has established its applicability. Keep the complete controlling text verbatim, including required line endings. Put repository explanations in a separate licensing guide. Preserve existing license text and attribution outside the exact approved changes. Before the first authorized write, capture the pre-write bytes of preserved occurrences and files, including untracked files. For a file that will stay wholly unchanged, you can record a SHA-256 digest of its raw bytes instead. Keep private evidence in the maintainer-held record.
+4. **Check the result independently.** Compare changed bytes against the approved source and scope. Verify the complete controlling text against the independent reference recorded earlier. Verify preserved occurrences and files against those pre-write bytes or digests. For files that must match exact approved bytes, check the applicable Git attributes and hooks and compare the staged bytes before publishing. If a normalizer would change required bytes, leave the affected write pending and resolve the conflict with the owner. Recheck the recorded answer, stale references, and conflicts. Keep the local review open while relevant conflicts, unresolved occurrences, or pending host changes remain. A file's presence or a cleanup decision does not settle license and attribution policy.
+
+For a newly authorized controlling license, write the approved text only after the review permits the replacement. To preserve existing controlling text, use the [existing repository license procedure](GETTING_STARTED_EXISTING_REPO.md#license-file).
+
+#### Review a Preserved Alternate License Before Removal
+
+The preservation command copies the selected alternate file to root `LICENSE` and reports the original path for manual review. If you propose optional removal, show the owner the reported source path and the three conditions. Verify all three before removal:
+
+1. The owner has separately and explicitly approved removal of that exact source path.
+2. The reported source path is still eligible for that removal. It identifies the same readable UTF-8 text file at the repository-relative path in the removal grant, is distinct from root `LICENSE`, and has no symlink or symlinked parent path.
+3. The complete current source and destination files are identical byte for byte.
+
+Preserve the source if any condition fails. Record the removal outcome separately from the license and attribution decision.
 
 ### Keeping MIT License (Default)
 
-No changes required. The MIT License is suitable for most open source projects where you want to allow maximum reuse with minimal restrictions.
+Keep the MIT license text when the owner selects the template default. Apply only the copyright notice changes the owner authorizes. The MIT License is suitable for most open source projects where you want to allow maximum reuse with minimal restrictions.
 
 ### Changing to Apache 2.0
 

@@ -45,6 +45,7 @@ from instruction_contract_support import (
     load_yaml_mapping,
     markdown_line_states,
     markdown_lines,
+    markdown_ordered_fence_guard,
     normalize_repository_path,
     os_error_summary,
     parse_fence_close_from_content,
@@ -116,6 +117,8 @@ SKIPPED_DISCOVERY_DIRS = frozenset(
 AGENT_INSTRUCTION_EXACT_PATHS = frozenset(
     {
         ".github/copilot-instructions.md",
+        ".github/decision-making-process.md",
+        ".github/decision-making-stakeholders.md",
         ".hermes.md",
         "AGENTS.md",
         "CLAUDE.md",
@@ -2082,6 +2085,11 @@ def apply_blank_line_hygiene(
     active_fence: MarkdownFence | None = None
 
     lines = markdown_lines(text, keepends=True)
+    allow_ordered = (
+        markdown_ordered_fence_guard(lines, markdown_document=True)
+        if fence_context == MARKDOWN_FENCE_CONTEXT
+        else None
+    )
     footnotes = (
         footnote_fence_rows(lines, markdown_document=True)
         if fence_context == MARKDOWN_FENCE_CONTEXT
@@ -2115,7 +2123,9 @@ def apply_blank_line_hygiene(
                     continue
                 active_fence = None
 
-            open_fence = parse_markdown_fence_open(body, fence_context)
+            open_fence = parse_markdown_fence_open(
+                body, fence_context, row=number, allow_ordered=allow_ordered
+            )
             if open_fence is not None:
                 active_fence = open_fence
             blank_run = 0

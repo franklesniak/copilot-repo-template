@@ -1311,6 +1311,50 @@ def test_ordinary_example_fence_respects_list_padding(
     assert policy.opaque_example_lines(lines) == expected
 
 
+@pytest.mark.parametrize("padding", [" ", "\t"])
+@pytest.mark.parametrize(
+    ("prefix", "literal"),
+    [
+        ("Paragraph.\n", False),
+        ("Paragraph.\n\n", True),
+        ("| Header |\n| --- |\n| Row |\n", True),
+        ("| Header |\n| --- | --- |\n| Row |\n", False),
+        ("| Header |\n| --- | --- |\n| Row |\n| --- |\n", False),
+        ("| Header |\n| --- |\n|\n", False),
+        ("Header\n:---:\nRow\n", True),
+        ("||\n|-|\nRow\n", True),
+        ("|\n|-|\nRow\n", False),
+        ("---\n", True),
+    ],
+)
+def test_ordered_example_fence_requires_paragraph_boundary(
+    padding: str, prefix: str, literal: bool
+) -> None:
+    """Only an actual ordered-list fence exempts its literal body."""
+    content = "    uses: example/sample-action@v1"
+    body = f"{prefix}2.{padding}~~~text\n{content}\n    ~~~\n"
+    if prefix == "---\n":
+        body += "---\n"
+    lines = body.splitlines()
+    assert (lines.index(content) in policy.opaque_example_lines(lines)) == literal
+    if literal:
+        assert policy.check_examples(body) == 0
+    else:
+        with pytest.raises(policy.PolicyError, match="full SHA"):
+            policy.check_examples(body)
+
+
+@pytest.mark.parametrize("separator", ["", "\n"])
+def test_first_ordered_example_fence_requires_closed_html(separator: str) -> None:
+    """A list that starts at one still cannot interrupt a continuing HTML block."""
+    body = f"<div>\n</div>\n{separator}1.\t~~~text\n    uses: example/sample-action@v1\n    ~~~\n"
+    if separator:
+        assert policy.check_examples(body) == 0
+    else:
+        with pytest.raises(policy.PolicyError, match="full SHA"):
+            policy.check_examples(body)
+
+
 @pytest.mark.parametrize("language", ["text", "yaml", "yml", ""])
 def test_tabbed_ordinary_workflow_fence_preserves_payload(monkeypatch: Any, language: str) -> None:
     """Apply structural tab stops without flattening the YAML scalar's literal tab."""
