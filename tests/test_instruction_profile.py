@@ -511,6 +511,89 @@ def test_valid_standalone_exception_preserves_independent_authoring_failure(
     assert ("AGENTS.md:4:1: raw-html:" in result.stdout) is authoring_error
 
 
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        (
+            "prerequisite",
+            "Required phrase mode 'rendered', prerequisite cmarkgfm: fixture unavailable",
+        ),
+        (
+            "evidence",
+            "AGENTS.md: Required phrase mode 'rendered', native evidence: fixture mapping unavailable",
+        ),
+    ],
+)
+@pytest.mark.parametrize("valid_digest", [True, False], ids=["matching-content", "changed-content"])
+def test_standalone_exception_error_preserves_rendered_report(
+    tmp_path: Path, fault: str, diagnostic: str, valid_digest: bool
+) -> None:
+    """A declaration error still reports a partial, accurately filtered result."""
+    document = profile(tmp_path)
+    document["required_phrase_mode"] = "rendered"
+    source = "Ordinary text.\n\nAgents MUST preserve authority.\n\n<em>Ordinary note</em>\n"
+    write(tmp_path, "AGENTS.md", source)
+    catalog_path = ".github/instruction-contracts.yml"
+    contracts = yaml.safe_load((tmp_path / catalog_path).read_text(encoding="utf-8"))
+    contracts["instruction_contracts"][0]["required_headings"] = ["## Waived", "## Retained"]
+    write(tmp_path, catalog_path, yaml.safe_dump(contracts))
+    checksum = hashlib.sha256(source.encode()).hexdigest()
+    document["exceptions"] = [
+        {
+            "path": "AGENTS.md",
+            "anchor": anchor,
+            "content_sha256": checksum if matching else "0" * 64,
+            "reason": "Reviewed fixture",
+            "authorization_basis": "Fixture declaration",
+        }
+        for anchor, matching in (
+            ("## Waived", True),
+            ("Agents MUST validate." if valid_digest else "## Retained", valid_digest),
+        )
+    ]
+    write(tmp_path, ".github/instruction-profile.yml", yaml.safe_dump(document))
+    bootstrap = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import validate_instruction_profile as cli
+
+def unavailable(*_args):
+    if sys.argv[3] == "prerequisite":
+        raise cli.support.RenderedPhrasePrerequisiteError("cmarkgfm", "fixture unavailable")
+    raise cli.support.RenderedPhraseEvidenceError("fixture mapping unavailable")
+
+if sys.argv[3] == "prerequisite":
+    cli.support.load_rendered_phrase_runtime = unavailable
+else:
+    cli.support.load_rendered_phrase_runtime = object
+    cli.support.RenderedNativeTreeAccess = lambda _runtime: object()
+    cli.support.open_rendered_native_tree = unavailable
+raise SystemExit(cli.main(["--repo-root", sys.argv[2]]))
+"""
+    scripts = tmp_path / ".github/scripts"
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", bootstrap, str(scripts), str(tmp_path), fault],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 1
+    assert "Applied local exception: AGENTS.md: ## Waived" in result.stdout
+    assert "missing required heading: ## Waived" not in result.stdout
+    assert "missing required heading: ## Retained" in result.stdout
+    assert result.stdout.count(diagnostic) == 1
+    assert result.stdout.index("Missing required anchors:") < result.stdout.index(diagnostic)
+    assert result.stdout.index(diagnostic) < result.stdout.index("Raw HTML authoring errors:")
+    assert "AGENTS.md:5:1: raw-html:" in result.stdout
+    assert "missing required phrase:" not in result.stdout
+    assert "A required phrase counts" not in result.stdout
+    if valid_digest:
+        assert "Could not verify that the exception matches" in result.stderr
+    else:
+        assert "Exception does not match a current failure and exact content" in result.stderr
+
+
 @pytest.mark.parametrize("change", ["delete", "weaken", "unrelated", "unsafe", "oversized"])
 def test_scoped_exception_cannot_hide_unrelated_failures(tmp_path: Path, change: str) -> None:
     """Fixed required clauses and a content-bound waiver have independent outcomes."""
