@@ -4294,7 +4294,7 @@ def protected_guide_reference_findings(
                 matches.append((line_number, target))
     else:
         for line_number, line in lines_outside_markdown_fences(
-            text, fence_context=MARKDOWN_FENCE_CONTEXT
+            text.removeprefix("\ufeff"), fence_context=MARKDOWN_FENCE_CONTEXT
         ):
             matches.extend((line_number, token) for token in obligation.tokens if token in line)
     return tuple(
@@ -4442,7 +4442,7 @@ def validate_contracts(
                     missing_file_paths.add(obligation.path)
                 continue
 
-            scannable_text = strip_fenced_code_blocks(text)
+            scannable_text = strip_fenced_code_blocks(text.removeprefix("\ufeff"))
             stale_sections: list[StaleProtectedGuideSection] = []
             for heading in obligation.stale_headings:
                 if heading_is_present(scannable_text, heading):
