@@ -7,7 +7,7 @@ description: "Documentation standards:  contract-first, traceable, drift-resista
 
 # Documentation Writing Style
 
-**Version:** 1.7.20261209.0
+**Version:** 1.8.20261209.0
 
 ## Metadata
 
@@ -90,6 +90,8 @@ The Tier 1 metadata header block consists of these fields:
 
 `Status`, `Owner`, `Last Updated`, and `Scope` MUST be present in every Tier 1 document. `Related` SHOULD be included when useful related documents, requirement IDs, ADR IDs, or policy references exist. It MAY be omitted when no meaningful related target exists. Authors MUST NOT invent placeholder or low-value links solely to populate the field.
 
+Each field line MUST use the form `- **<Field>:** <value>`: a `-` bullet, the field name and its colon inside `**` strong emphasis, one space, and the value. A plain label, such as `- Status: Active`, does not comply.
+
 Tier 1 documents MUST use a single `Status` metadata field for the document lifecycle; they MUST NOT add a separate narrative status field or section that duplicates that lifecycle. Statuses for individual requirements or tracked work remain distinct from the document lifecycle.
 
 ### Tier 2 — Not Required
@@ -124,7 +126,7 @@ Tier 2 documents MAY adopt YAML front matter later if a real tool consumes it, s
 
 ### Synchronizing `Last Updated` and `Version` on Content Changes
 
-This subsection applies to Tier 1 documents and to any other document that intentionally carries the metadata header block. The fields referenced in this subsection (`Last Updated`, and the optional `Version` line) are defined in the Tier 1 bullet list above; this subsection adds normative synchronization rules for those fields and does not redefine their semantics.
+This subsection applies to Tier 1 documents and to any other document that intentionally carries the metadata header block. The `Last Updated` field is defined in the Tier 1 bullet list above, and the optional `**Version:**` line is the line that the Placement Rules allow between the top-level `#` heading and the block; it is not a field line of the block. This subsection adds normative synchronization rules for that field and that line and does not redefine their semantics.
 
 For this subsection:
 
@@ -437,7 +439,7 @@ Runbooks MUST optimize for "2 a.m. usability."
 - **Immediate Triage:** safe checks first
 - **Diagnostics:** commands/steps with expected output patterns
 - **Mitigations:** reversible actions first; call out risks explicitly
-- **Escalation:** when to stop and who to contact
+- **Escalation:** when to stop and who to contact. For each role that a step assigns work to, define the role, and state its access and how to reach it in repository-observable terms. When the repository cannot name a contact, name a role that can reach one, or add an owned **Open Question:**. This item applies to runbook steps in any document, not only in runbooks.
 - **Postmortem Notes:** what to capture for later analysis
 
 All commands in runbooks MUST be copy/paste safe and must not destroy data without an explicit warning.
