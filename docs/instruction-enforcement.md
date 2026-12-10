@@ -5,11 +5,13 @@
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-03
+- **Last Updated:** 2026-12-09
 - **Scope:** Optional static instruction checks, applicability, local declarations, and migration.
 - **Related:** [Repository instructions](../.github/copilot-instructions.md)
 
 Select `agent-instructions` and `instruction-enforcement` to retain the checker, protected local profile and reviewed catalog. Select each desired agent module explicitly: `agent-copilot`, `agent-codex`, `agent-claude`, `agent-cursor`, `agent-gemini`, or `agent-hermes`. The language modules independently control their instruction contracts. Selecting only `agent-instructions` retains shared guidance; omitting enforcement is an explicit **policy-only** choice without the standalone validation runtime.
+
+The [owner request contract](../.github/copilot-instructions.md#owner-decisions-and-authorization-requests) applies wherever the shared instructions are retained. With enforcement selected, marker and standalone modes check the approved clauses, sections, and retained platform references. Use actual decision and review records to verify plausible evidence, authority, and the answers an owner supplied.
 
 | Selected modules | Execution route |
 | --- | --- |
@@ -67,6 +69,10 @@ The validator gives the second pass up to 64 nested levels and 16,777,216 weight
 
 ## Local exceptions and migration
 
+Retained instructions use the [shared decision process](../.github/decision-making-process.md) and [configured stakeholder needs](../.github/decision-making-stakeholders.md). Both enforcement modes check the roster's required headings and live tables. The table rule covers the Stakeholders section and its lower-level groups. Each live table needs data and exact `ID`, `Stakeholder`, and `What they need` headers. Required cells need values and IDs must be unique across groups. Adopters can add local groups, rows, and columns.
+
+An explicit roster `SKIP` selects the existing valid file. The materializer checks this selection before writing in marker, standalone, and policy-only adoption. When enforcement is selected, the effective catalog for that mode must retain the roster checks. Review the actual selection when carrying forward a local catalog. Policy-only operation keeps the decision and reading rules without an installed enforcement profile or checker.
+
 Each standalone exception names one exact `path`, one exact reported `anchor`, the file's `content_sha256`, a `reason`, and an `authorization_basis` declaration. The content digest is SHA-256 over strict UTF-8 text with CRLF/CR normalized to LF. `file:absent` uses the literal digest `absent`. Paths cannot name directories or traversal. An unrelated content edit invalidates the declaration; one exception cannot excuse another file or anchor. Active Claude imports and tracked local memory remain failures and cannot be excepted.
 
 Every applied exception is reported. A schema-valid declaration is auditable local data, **not independent proof of owner authorization**. Owner approval remains an external repository process. Candidate-owned static checks cannot establish human permission, arbitrary natural-language compliance, future agent behavior, or resistance to an attacker editing the checker and its catalog together.
@@ -83,6 +89,6 @@ Newly migrated waivers follow the file selection: protected files use their expl
 
 Existing standalone exceptions retain their original content hashes; changing the selected content does not silently renew them. Migration rejects an applicable retained exception before writing the profile when its original hash or failure anchor does not match the selected content. For example, `TAKE` of a changed guide requires review of its old exception even when the same anchor still fails. Review or remove the incompatible declaration explicitly, then rerun materialization. Declarations for excluded module scopes still retire into the recorded source decisions.
 
-Repeated materialization preserves identical content and surfaces changed protected local profiles through ordinary protected-file reconciliation. Later module removal uses the same reviewed cleanup: remove the owned runtime, schemas, hooks, host routes and references together. A legacy selection that predates per-agent modules must explicitly select the agents to retain before cleanup; no agent deletion should be inferred from the new taxonomy.
+Repeated materialization preserves identical content and surfaces changed protected local profiles through ordinary protected-file reconciliation. Later module removal uses the same reviewed cleanup: remove the owned runtime, schemas, hooks, host routes and references together. When the repository retains `.template-sync/marker.yml` after the change, make the applicable marker record updates in the same change. Apply the protected-file rule to each protected file that the cleanup changes or removes. Follow the local Template Sync Marker Records subsection when available. Otherwise, use the [upstream subsection](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/copilot-instructions.md#template-sync-marker-records). If the marker after the change has a `last_reviewed_template_commit` that contains the subsection, replace `HEAD` in the link with that commit. A legacy selection that predates per-agent modules must explicitly select the agents to retain before cleanup; no agent deletion should be inferred from the new taxonomy.
 
 The standalone catalog is seeded from the reviewed template obligations. Template maintainers update that seed with the marker catalog and test their equality. Downstream owners control their retained protected profile/catalog; weakening that catalog is a governance change requiring explicit authorization.
