@@ -1011,9 +1011,13 @@ def leading_policy_frontmatter_end(lines: list[str]) -> int:
     return 0
 
 
-def policy_table_interrupts_inline(line: str, previous: str) -> bool:
+def policy_table_interrupts_inline(
+    line: str, previous: str, *, allow_single_column: bool = False
+) -> bool:
     """Recognize a table separator paired with an apparent source header."""
-    if "|" not in line or "|" not in previous or line.startswith(("    ", "\t")):
+    if line.startswith(("    ", "\t")) or not previous.strip(" \t"):
+        return False
+    if not allow_single_column and ("|" not in line or "|" not in previous):
         return False
 
     def cells(row: str) -> list[str]:
@@ -1070,13 +1074,32 @@ def policy_list_interrupts_paragraph(line: str, margin: int) -> bool:
     return bool(line[margin:].strip(" ")) and (ordered is None or int(ordered[1]) == 1)
 
 
-def policy_plain_item_text(leaf: str, *, active: bool) -> bool:
+def policy_plain_item_text(leaf: str, *, active: bool, previous: str = "") -> bool:
     """Recognize direct item prose eligible to establish a later sibling."""
     return (
-        "|" not in leaf
-        and "<" not in leaf
+        not leaf.lstrip(" ").startswith(("<", "|"))
+        and not policy_table_interrupts_inline(leaf, previous, allow_single_column=True)
         and not consume_blockquote_prefix(leaf)[0]
         and claude_paragraph_text(leaf, paragraph_active=active)
+    )
+
+
+def policy_continued_sibling_margin(line: str, previous: str, margin: int | None) -> int | None:
+    """Keep an item's proof across direct or lazy continuation of its paragraph."""
+    if margin is None:
+        return None
+    expanded = line.expandtabs(4)
+    indent = " " * margin
+    if not expanded.startswith(indent):
+        # Only rows inside the item can open a table in its paragraph.
+        return margin if policy_plain_item_text(expanded, active=True) else None
+    previous = previous.expandtabs(4)
+    if previous.startswith(indent) or policy_list_content_indent(previous) == margin:
+        previous = previous[margin:]
+    return (
+        margin
+        if policy_plain_item_text(expanded[margin:], active=True, previous=previous)
+        else None
     )
 
 
@@ -1322,10 +1345,13 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
     sibling_paragraph_margin: int | None = None
     restart_after_item_blank = False
     after_owned_fence = False
+    previous_sibling_blank = False
     after_item_heading = False
     after_physical_plain = False
     flat_outer = False
     certain_shadow = False
+    sibling_shadow = False
+    previous_sibling_fence_close = False
     preceding_literal_close = False
     list_opaque_end: re.Pattern[str] | MarkdownFence | None = None
     comment_quote_margin: int | None = None
@@ -1341,6 +1367,7 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
             continue
         after_literal, preceding_literal_close = preceding_literal_close, False
         after_fence, after_owned_fence = after_owned_fence, False
+        after_sibling_fence, previous_sibling_fence_close = previous_sibling_fence_close, False
         after_heading, after_item_heading = after_item_heading, False
         after_plain, after_physical_plain = after_physical_plain, False
         list_opaque_on_row = list_opaque_end is not None
@@ -1348,26 +1375,27 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
         # A lazy prose row can outdent a list item without ending its
         # paragraph. Keep that proof for the next sibling marker only.
         prior_sibling_margin = sibling_paragraph_margin
-        if sibling_paragraph_margin is not None:
-            expanded_sibling_row = line.expandtabs(4)
-            sibling_leaf = (
-                expanded_sibling_row[sibling_paragraph_margin:]
-                if expanded_sibling_row.startswith(" " * sibling_paragraph_margin)
-                else expanded_sibling_row
-            )
-            if not policy_plain_item_text(sibling_leaf, active=True):
-                sibling_paragraph_margin = None
+        after_sibling_blank = previous_sibling_blank
+        previous_sibling_blank = (
+            prior_sibling_margin is not None
+            and prior_sibling_margin == confirmed_list_margin
+            and not line.strip(" \t")
+        )
+        sibling_paragraph_margin = policy_continued_sibling_margin(
+            line, lines[row - 1] if row else "", prior_sibling_margin
+        )
         prior_list_margin = confirmed_list_margin
         if confirmed_list_margin is not None:
             expanded = line.expandtabs(4)
             blank = not expanded.strip(" ")
             inside = expanded.startswith(" " * confirmed_list_margin)
+            from_direct_block = confirmed_empty_item or after_sibling_fence or after_sibling_blank
             if (
                 sibling_paragraph_margin is None
                 and inside
                 and flat_outer
                 and (
-                    confirmed_empty_item
+                    from_direct_block
                     or restart_after_item_blank
                     and row > 0
                     and not lines[row - 1].strip(" \t")
@@ -1407,6 +1435,7 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                 confirmed_empty_item = False
                 list_opaque_end = None
                 certain_shadow = False
+                sibling_shadow = False
             elif not blank:
                 confirmed_empty_item = False
             prior_quote_paragraph = confirmed_quote_paragraph
@@ -1437,6 +1466,20 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                 # fence even when the ordinary reader marks their rows unsupported.
                 if list_opaque_end is None and comment_kind is None:
                     list_opaque_end = policy_list_opaque_end(outer_leaf)
+                    # Keep separate proof for direct prose after this fence.
+                    # A preceding blank, empty item or close qualifies only
+                    # for a physically direct opening without a carried quote.
+                    sibling_shadow = (
+                        flat_outer
+                        and isinstance(list_opaque_end, MarkdownFence)
+                        and (
+                            prior_sibling_margin == confirmed_list_margin
+                            or from_direct_block
+                            and inside
+                            and not outer_leaf.startswith(" ")
+                            and not carried_quoted_opaque
+                        )
+                    )
                     certain_shadow = bool(
                         (
                             after_fence
@@ -1450,6 +1493,7 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                     )
                 elif policy_list_opaque_closes(outer_leaf, list_opaque_end):
                     preceding_literal_close = certain_shadow
+                    previous_sibling_fence_close, sibling_shadow = sibling_shadow, False
                     after_owned_fence, certain_shadow = certain_shadow, False
                     list_opaque_end = None
                 elif certain_shadow:
@@ -1530,6 +1574,15 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                             or not active_fence.quote_depth
                             and active_fence.list_content_indent == confirmed_list_margin
                         )
+                    )
+                    # The general fence may come from a masked list comment.
+                    # A genuine marker-line close separately proves its item.
+                    previous_sibling_fence_close = (
+                        confirmed_list_margin is not None
+                        and active_fence.list_content_indent == confirmed_list_margin
+                        and not active_fence.quote_depth
+                        and flat_outer
+                        and comment_kind is None
                     )
                     active_fence = None
                 emit(row)
@@ -1876,9 +1929,14 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                         sibling_paragraph_margin = (
                             item_indent if policy_plain_item_text(item_leaf, active=False) else None
                         )
+                        # Preserve the existing eligibility after a late
+                        # blank. Mid-line punctuation only proves the direct
+                        # paragraph and blanks immediately following it.
                         restart_after_item_blank = (
-                            sibling_paragraph_margin is not None or not item_leaf.strip(" ")
-                        )
+                            sibling_paragraph_margin is not None
+                            and "<" not in item_leaf
+                            and "|" not in item_leaf
+                        ) or not item_leaf.strip(" ")
                         flat_outer = not (
                             starts_policy_list(item_leaf[consume_blockquote_prefix(item_leaf)[1] :])
                         )
