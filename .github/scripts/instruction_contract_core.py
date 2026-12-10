@@ -345,7 +345,9 @@ def _required_string_list(
     return tuple(string_values)
 
 
-def parse_required_sections(raw_contract: dict[str, object]) -> tuple[RequiredSection, ...]:
+def parse_required_sections(
+    raw_contract: dict[str, object],
+) -> tuple[RequiredSection, ...]:
     """Reject ambiguous normalized paragraphs and table shapes in section contracts."""
     sections: list[RequiredSection] = []
     headings: set[str] = set()
@@ -520,7 +522,9 @@ def parse_contracts(
     return tuple(contracts)
 
 
-def validate_protected_guide_obligation_keys(contracts_document: dict[str, Any]) -> None:
+def validate_protected_guide_obligation_keys(
+    contracts_document: dict[str, Any],
+) -> None:
     """Keep the type-less marker waiver identity unique across obligation families."""
     family_keys: list[set[tuple[str, str]]] = []
     for kind in ("section", "reference"):
@@ -953,7 +957,8 @@ def policy_code_span_ends(lines: list[str]) -> dict[tuple[int, int], tuple[int, 
         if (
             not line.strip(" \t")
             or re.match(
-                r"^(?: {4}| *\t| {0,3}(?:>|#{1,6}(?:[ \t]|$)|<!--|[-+*] |[0-9]+[.)] ))", line
+                r"^(?: {4}| *\t| {0,3}(?:>|#{1,6}(?:[ \t]|$)|<!--|[-+*] |[0-9]+[.)] ))",
+                line,
             )
             or parse_markdown_fence_open(line, MARKDOWN_FENCE_CONTEXT) is not None
             or policy_html_block_end(line, paragraph_can_continue=True) is not None
@@ -1109,6 +1114,45 @@ def policy_list_opaque_closes(leaf: str, end: re.Pattern[str] | MarkdownFence | 
     return end is not None and end.search(leaf) is not None
 
 
+def policy_quoted_opaque_row(
+    leaf: str,
+    pending: tuple[tuple[ClaudeContainerStep, ...], re.Pattern[str] | MarkdownFence] | None,
+    paragraph: bool,
+) -> tuple[tuple[tuple[ClaudeContainerStep, ...], re.Pattern[str] | MarkdownFence] | None, bool]:
+    """Keep literal rows from proving a lazy paragraph inside an existing quote."""
+    if pending is not None:
+        steps, end = pending
+        content = leaf
+        for kind, amount in steps:
+            if kind == "quote":
+                depth, offset = consume_blockquote_prefix(content, max_depth=amount)
+                if depth != amount:
+                    break
+                content = content[offset:]
+            elif content.startswith(" " * amount) or not content.strip(" "):
+                content = content[amount:]
+            else:
+                break
+        else:
+            return (None if policy_list_opaque_closes(content, end) else pending), True
+    if not consume_blockquote_prefix(leaf)[0]:
+        return None, False
+    steps, offset, overflow = claude_explicit_container(leaf)
+    if overflow:
+        return None, False
+    content = leaf[offset:]
+    fence = parse_markdown_fence_open(content, MARKDOWN_FENCE_CONTEXT)
+    html_end = (
+        re.compile(r"-->")
+        if re.match(r"^ {0,3}<!--", content)
+        else policy_html_block_end(content, paragraph_can_continue=paragraph)
+    )
+    opener_end = fence or (
+        html_end if html_end is not None and html_end.search(content) is None else None
+    )
+    return ((steps, opener_end), True) if opener_end is not None else (None, False)
+
+
 def policy_root_block_interrupts_list(line: str) -> bool:
     """Recognize a shallow block that cannot continue the old item's prose."""
     item_margin = policy_list_content_indent(line)
@@ -1164,7 +1208,11 @@ def policy_list_comment_margin(
 
 
 def policy_list_comment_leaf(
-    line: str, previous: str, margins: tuple[int, ...], paragraph: bool, quote_margin: int | None
+    line: str,
+    previous: str,
+    margins: tuple[int, ...],
+    paragraph: bool,
+    quote_margin: int | None,
 ) -> tuple[tuple[int, ...], int | None, bool]:
     """Locate a physical leaf without relaxing the wrapped comment masking."""
     active: list[int] = []
@@ -1256,6 +1304,17 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
     uncertain_comment_block = False
     flat_list_paragraph = False
     confirmed_list_margin: int | None = None
+    confirmed_quote_paragraph = False
+    quoted_opaque: (
+        tuple[tuple[ClaudeContainerStep, ...], re.Pattern[str] | MarkdownFence] | None
+    ) = None
+    confirmed_empty_item = False
+    after_owned_fence = False
+    after_item_heading = False
+    after_physical_plain = False
+    flat_outer = False
+    certain_shadow = False
+    preceding_literal_close = False
     list_opaque_end: re.Pattern[str] | MarkdownFence | None = None
     comment_quote_margin: int | None = None
     comment_quote_depth = 0
@@ -1268,22 +1327,114 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
         if row < frontmatter_end:
             emit(row, boundary="frontmatter")
             continue
+        after_literal, preceding_literal_close = preceding_literal_close, False
+        after_fence, after_owned_fence = after_owned_fence, False
+        after_heading, after_item_heading = after_item_heading, False
+        after_plain, after_physical_plain = after_physical_plain, False
         list_opaque_on_row = list_opaque_end is not None
+        certain_on_row = False
+        prior_list_margin = confirmed_list_margin
         if confirmed_list_margin is not None:
             expanded = line.expandtabs(4)
-            if expanded.strip(" ") and not expanded.startswith(" " * confirmed_list_margin):
-                # Blanks can separate blocks inside a list item. A physical
-                # dedent might be lazy, but ends proof of continuous ownership.
+            blank = not expanded.strip(" ")
+            inside = expanded.startswith(" " * confirmed_list_margin)
+            lazy_quote = (
+                not inside
+                and flat_outer
+                and confirmed_quote_paragraph
+                and code_end is None
+                and active_fence is None
+                and active_html_end is None
+                and comment_kind is None
+                and not consume_blockquote_prefix(expanded)[0]
+                and claude_paragraph_text(expanded, paragraph_active=True)
+            )
+            if not inside and (blank and confirmed_empty_item or not blank and not lazy_quote):
+                # The marker itself supplies the first blank of an empty item.
+                # A blank that reaches its content margin can still belong
+                # to the item. A definite dedent drops ownership.
+                if certain_shadow or after_literal:
+                    list_content_indent = None
+                    paragraph_can_continue = False
                 confirmed_list_margin = None
+                quoted_opaque = None
+                confirmed_empty_item = False
                 list_opaque_end = None
-            elif code_end is None and active_fence is None and active_html_end is None:
+                certain_shadow = False
+            elif not blank:
+                confirmed_empty_item = False
+            prior_quote_paragraph = confirmed_quote_paragraph
+            if not lazy_quote:
+                confirmed_quote_paragraph = False
+            carried_quoted_opaque = quoted_opaque is not None
+            quoted_literal = False
+            if confirmed_list_margin is not None and carried_quoted_opaque:
+                quoted_opaque, quoted_literal = policy_quoted_opaque_row(
+                    expanded[confirmed_list_margin:],
+                    quoted_opaque,
+                    prior_quote_paragraph,
+                )
+            if (
+                confirmed_list_margin is not None
+                and not lazy_quote
+                and code_end is None
+                and active_fence is None
+                and active_html_end is None
+            ):
                 outer_leaf = expanded[confirmed_list_margin:]
+                _, seen_offset = consume_blockquote_prefix(outer_leaf)
+                # A child item can retain a lazy paragraph on rows at the
+                # outer margin. Those rows cannot prove a direct outer leaf.
+                if inside and starts_policy_list(outer_leaf[seen_offset:]):
+                    flat_outer = False
                 # Indented opaque blocks can own an apparent inline opener and
                 # fence even when the ordinary reader marks their rows unsupported.
                 if list_opaque_end is None and comment_kind is None:
                     list_opaque_end = policy_list_opaque_end(outer_leaf)
+                    certain_shadow = bool(
+                        (
+                            after_fence
+                            or flat_outer
+                            and after_heading
+                            or flat_outer
+                            and (after_plain or prior_quote_paragraph)
+                            and len(expanded) - len(expanded.lstrip(" ")) >= 4
+                        )
+                        and isinstance(list_opaque_end, MarkdownFence)
+                    )
                 elif policy_list_opaque_closes(outer_leaf, list_opaque_end):
+                    preceding_literal_close = certain_shadow
+                    after_owned_fence, certain_shadow = certain_shadow, False
                     list_opaque_end = None
+                elif certain_shadow:
+                    certain_on_row = True
+                after_item_heading = (
+                    not list_opaque_on_row
+                    and list_opaque_end is None
+                    and comment_kind is None
+                    and is_policy_heading(outer_leaf)
+                )
+                after_physical_plain = (
+                    not list_opaque_on_row
+                    and not outer_leaf.startswith(" ")
+                    and list_opaque_end is None
+                    and comment_kind is None
+                    and not consume_blockquote_prefix(outer_leaf)[0]
+                    and claude_paragraph_text(outer_leaf)
+                )
+                if not carried_quoted_opaque:
+                    quoted_opaque, quoted_literal = policy_quoted_opaque_row(
+                        outer_leaf, None, prior_quote_paragraph
+                    )
+                quote_depth, quote_offset = consume_blockquote_prefix(outer_leaf)
+                confirmed_quote_paragraph = (
+                    bool(quote_depth)
+                    and not quoted_literal
+                    and comment_kind is None
+                    and not list_opaque_on_row
+                    and list_opaque_end is None
+                    and claude_paragraph_text(outer_leaf[quote_offset:])
+                )
         continued_comment = comment_kind is not None
         if active_html_end is not None and html_outer_margin:
             expanded = line.expandtabs(4)
@@ -1300,7 +1451,13 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
             continue
         left_proven_list_fence = False
         if active_fence is not None:
-            fence_line = line.expandtabs(4) if fence_outer_margin else line
+            owned_marker_fence = (
+                anchor_view
+                and not active_fence.quote_depth
+                and active_fence.list_content_indent is not None
+                and active_fence.list_content_indent == prior_list_margin
+            )
+            fence_line = line.expandtabs(4) if fence_outer_margin or owned_marker_fence else line
             contained = (
                 not fence_outer_margin
                 or fence_line.startswith(" " * fence_outer_margin)
@@ -1320,6 +1477,14 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                     minimum_length=active_fence.length,
                     allow_arbitrary_indent=active_fence.allow_arbitrary_indent,
                 ):
+                    after_owned_fence = bool(
+                        confirmed_list_margin is not None
+                        and (
+                            fence_outer_margin == confirmed_list_margin
+                            or not active_fence.quote_depth
+                            and active_fence.list_content_indent == confirmed_list_margin
+                        )
+                    )
                     active_fence = None
                 emit(row)
                 continue
@@ -1395,7 +1560,11 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                     if html_end is POLICY_HTML_LITERAL_END and POLICY_HTML_TEXTAREA_END.search(
                         comment_leaf
                     ):
-                        emit(row, POLICY_HTML_AMBIGUITY_PREFIX + line, mark="ambiguous_html")
+                        emit(
+                            row,
+                            POLICY_HTML_AMBIGUITY_PREFIX + line,
+                            mark="ambiguous_html",
+                        )
                     active_html_end = None if html_end.search(comment_leaf) else html_end
                     html_outer_margin = offset
                     comment_quote_margin = None
@@ -1405,7 +1574,11 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                     if close >= 0:
                         comment_kind = None
                         if line[close + 3 :].strip(" \t"):
-                            emit(row, "[unsupported comment tail] " + line, mark="unsupported")
+                            emit(
+                                row,
+                                "[unsupported comment tail] " + line,
+                                mark="unsupported",
+                            )
                             continue
                     emit(row)
                     continue
@@ -1520,7 +1693,11 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                 if close >= 0:
                     comment_kind = None
                     if line[close + 3 :].strip(" \t"):
-                        emit(row, "[unsupported comment tail] " + line, mark="unsupported")
+                        emit(
+                            row,
+                            "[unsupported comment tail] " + line,
+                            mark="unsupported",
+                        )
                         continue
                 emit(row)
                 continue
@@ -1580,7 +1757,11 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
             ):
                 # A non-1 start cannot interrupt a direct paragraph. Do not
                 # let a stateless fence parser hide this live continuation.
-                emit(row, "[unsupported ordered continuation] " + line, mark="unsupported")
+                emit(
+                    row,
+                    "[unsupported ordered continuation] " + line,
+                    mark="unsupported",
+                )
                 continue
             outside_block = (
                 is_policy_heading(line)
@@ -1604,6 +1785,7 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                     continue
                 if indent < list_content_indent and (not paragraph_can_continue or outside_block):
                     list_content_indent = None
+            can_start_shallow_item = not paragraph_can_continue or prior_list_margin is not None
             if not line.strip(" \t") or outside_block:
                 paragraph_can_continue = False
             if not line.strip(" \t") or is_policy_heading(line):
@@ -1629,15 +1811,25 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                     if (
                         anchor_view
                         and indent < 2
-                        and item_leaf.strip(" ")
                         and (
-                            row == frontmatter_end
+                            item_leaf.strip(" ")
+                            or row == frontmatter_end
                             or not lines[row - 1].strip(" \t")
+                            or prior_list_margin is not None
+                        )
+                        and (
+                            can_start_shallow_item
                             or policy_list_interrupts_paragraph(expanded, item_indent)
                         )
                     ):
                         confirmed_list_margin = item_indent
+                        flat_outer = not (
+                            starts_policy_list(item_leaf[consume_blockquote_prefix(item_leaf)[1] :])
+                        )
+                        confirmed_empty_item = not item_leaf.strip(" ")
                         list_opaque_end = policy_list_opaque_end(item_leaf)
+                        quoted_opaque, _ = policy_quoted_opaque_row(item_leaf, None, False)
+                        confirmed_quote_paragraph = False
                 if re.match(r"^ {0,3}(?:[-+*]|[0-9]{1,9}[.)]) {5,}[^ ]", expanded):
                     # More than four visual padding columns begin item code.
                     # Preserve its source instead of normalizing it into policy.
@@ -1649,6 +1841,21 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
             active_fence = parse_markdown_fence_open(line, MARKDOWN_FENCE_CONTEXT)
             if active_fence is not None:
                 fence_outer_margin = 0
+                if (
+                    confirmed_list_margin is not None
+                    and active_fence.list_content_indent == confirmed_list_margin
+                    and not active_fence.quote_depth
+                    and isinstance(list_opaque_end, MarkdownFence)
+                    and (
+                        list_opaque_end.character,
+                        list_opaque_end.length,
+                        list_opaque_end.info,
+                    )
+                    == (active_fence.character, active_fence.length, active_fence.info)
+                ):
+                    # The normal reader owns this exact marker-line fence.
+                    # Its shadow must not survive a close observed there.
+                    list_opaque_end = None
                 quoted_paragraph_can_continue = False
                 emit(row)
                 continue
@@ -1746,6 +1953,10 @@ def read_policy_source(text: str, *, anchor_view: bool = False) -> list[PolicySo
                 if code_end is None:
                     visible.append(run.group())
                     column += width
+            elif certain_on_row and line.startswith("<!--", column):
+                row_marked = True
+                visible.append("<!--")
+                column += 4
             elif line.startswith("<!--", column):
                 end = line.find("-->", column + 2)
                 block_comment = column <= 3 and not line[:column].strip(" ")
@@ -2296,7 +2507,10 @@ def os_error_diagnostic(error: OSError) -> str:
 
 
 def run_bounded_git(
-    repo_root: Path, arguments: list[str], *, allowed_returncodes: tuple[int, ...] = (0,)
+    repo_root: Path,
+    arguments: list[str],
+    *,
+    allowed_returncodes: tuple[int, ...] = (0,),
 ) -> bytes:
     """Run one shell-free Git query with bounded captured output."""
     try:
@@ -2420,7 +2634,9 @@ def git_inventory_safe_prefix(repo_root: Path) -> list[str]:
     # Git <=2.35.1 treats even 'false' as a hook pathname, not a Boolean.
     # NUL termination distinguishes a configured empty value from an absent key.
     configured = run_bounded_git(
-        repo_root, ["config", "-z", "--get-all", "core.fsmonitor"], allowed_returncodes=(0, 1)
+        repo_root,
+        ["config", "-z", "--get-all", "core.fsmonitor"],
+        allowed_returncodes=(0, 1),
     )
     if configured:
         raise InstructionContractValidationError(
@@ -2648,7 +2864,7 @@ def expected_policy_blocks(section: RequiredSection) -> list[PolicyBlock]:
 def serialized_policy_blocks(blocks: list[PolicyBlock]) -> list[object]:
     """Keep typed source inventories serializable in content-bound waiver identities."""
     return [
-        [kind, value.headers, value.rows] if isinstance(value, RequiredTable) else [kind, value]
+        ([kind, value.headers, value.rows] if isinstance(value, RequiredTable) else [kind, value])
         for kind, value in blocks
     ]
 
@@ -2786,7 +3002,10 @@ def validate_roster_tables(
 
 
 def roster_section_failures(
-    lines: list[str], section: RequiredSection, index: PolicyLineIndex, table_spans: list[range]
+    lines: list[str],
+    section: RequiredSection,
+    index: PolicyLineIndex,
+    table_spans: list[range],
 ) -> list[str]:
     """Check a table-shape section and collect verified spans relative to its body."""
     prefix = f"section:{section.heading}"
@@ -3089,7 +3308,11 @@ def markdown_link_html_block_end(content: str, *, paragraph_active: bool) -> re.
         return re.compile(r"-->")
     if POLICY_HTML_LITERAL_START.match(content):
         return POLICY_HTML_LITERAL_END
-    for opening, closing in ((r"<\?", r"\?>"), (r"<![A-Za-z]", ">"), (r"<!\[CDATA\[", r"\]\]>")):
+    for opening, closing in (
+        (r"<\?", r"\?>"),
+        (r"<![A-Za-z]", ">"),
+        (r"<!\[CDATA\[", r"\]\]>"),
+    ):
         if re.match(r"^ {0,3}" + opening, content):
             return re.compile(closing)
     if POLICY_HTML_BLOCK_START.match(content):
@@ -3321,7 +3544,9 @@ def markdown_indented_code_lines(
     return code_lines
 
 
-def markdown_reference_definition_ends(spans: list[list[tuple[int, str]]]) -> dict[int, int]:
+def markdown_reference_definition_ends(
+    spans: list[list[tuple[int, str]]],
+) -> dict[int, int]:
     """Index complete definition boundaries with the existing component grammar."""
     ends: dict[int, int] = {}
     for span in spans:
@@ -3766,7 +3991,12 @@ def markdown_link_candidates(
                     continue
         if character == "[":
             brackets.append(
-                (index, len(candidates), visible_links, markdown_link_opening_is_image(text, index))
+                (
+                    index,
+                    len(candidates),
+                    visible_links,
+                    markdown_link_opening_is_image(text, index),
+                )
             )
         elif character == "]" and brackets:
             opening, candidate_checkpoint, link_checkpoint, is_image = brackets.pop()

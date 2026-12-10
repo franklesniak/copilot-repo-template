@@ -367,7 +367,13 @@ for field in ("heading", "next_heading"):
 print("Both heading fields agree for all canonical and invalid cases.")
 """
     result = subprocess.run(
-        [sys.executable, "-c", program, str(SCRIPT_PATH.parent), str(CONTRACTS_SCHEMA_PATH)],
+        [
+            sys.executable,
+            "-c",
+            program,
+            str(SCRIPT_PATH.parent),
+            str(CONTRACTS_SCHEMA_PATH),
+        ],
         check=False,
         capture_output=True,
         text=True,
@@ -648,7 +654,13 @@ def test_multiple_tables_preserve_interleaved_order(tmp_path: Path, mode: str, c
             {"headers": ["State", "Action"], "rows": [["Pending", "Wait"]]},
             {"headers": ["State", "Action"], "rows": [["Complete", "Stop"]]},
         ],
-        "required_block_order": ["paragraph", "table", "paragraph", "table", "paragraph"],
+        "required_block_order": [
+            "paragraph",
+            "table",
+            "paragraph",
+            "table",
+            "paragraph",
+        ],
     }
     parts = ["Before.", BLOCK_ORDER_TABLE, "Between.", second, "After."]
     if change == "cross-paragraph":
@@ -753,11 +765,17 @@ def test_default_block_order_is_enforced_and_missing_clause_stays_individual(
     _write_scoped_repo(tmp_path, section, "## Rules\n\nBefore.\n\nAfter.\n\n" + BLOCK_ORDER_TABLE)
     accepted = _run_validator(tmp_path, "--mode", "downstream")
     assert accepted.returncode == 0, accepted.stdout + accepted.stderr
-    _write_text(tmp_path, "CLAUDE.md", "## Rules\n\n" + BLOCK_ORDER_TABLE + "\n\nBefore.\n\nAfter.")
+    _write_text(
+        tmp_path,
+        "CLAUDE.md",
+        "## Rules\n\n" + BLOCK_ORDER_TABLE + "\n\nBefore.\n\nAfter.",
+    )
     rejected = _run_validator(tmp_path, "--mode", "downstream")
     assert rejected.returncode == 1 and ":blocks:" in rejected.stdout
     _write_scoped_repo(
-        tmp_path, _interleaved_policy(), "## Rules\n\n" + BLOCK_ORDER_TABLE + "\n\nAfter."
+        tmp_path,
+        _interleaved_policy(),
+        "## Rules\n\n" + BLOCK_ORDER_TABLE + "\n\nAfter.",
     )
     missing = _run_validator(tmp_path, "--mode", "downstream")
     assert missing.returncode == 1 and ":paragraph:" in missing.stdout
@@ -766,7 +784,10 @@ def test_default_block_order_is_enforced_and_missing_clause_stays_individual(
 
 @pytest.mark.parametrize(
     "table",
-    [BLOCK_ORDER_TABLE.replace("Wait", "Ignore"), BLOCK_ORDER_TABLE.replace("---", "bad", 1)],
+    [
+        BLOCK_ORDER_TABLE.replace("Wait", "Ignore"),
+        BLOCK_ORDER_TABLE.replace("---", "bad", 1),
+    ],
 )
 def test_table_waiver_identity_includes_cross_type_placement(tmp_path: Path, table: str) -> None:
     """Changed or malformed table waivers cannot survive relocation."""
@@ -824,7 +845,11 @@ def test_hard_break_guard_preserves_soft_and_inert_controls(
     tmp_path: Path, mode: str, clause: str, source: str
 ) -> None:
     """Wrapping, block-final padding and examples remain supported."""
-    section = {"heading": "## Rules", "next_heading": None, "required_paragraphs": [clause]}
+    section = {
+        "heading": "## Rules",
+        "next_heading": None,
+        "required_paragraphs": [clause],
+    }
     _write_scoped_repo(tmp_path, section, "## Rules\n\n" + source)
     result = _run_validator(tmp_path, "--mode", mode)
     assert result.returncode == 0, result.stdout + result.stderr
@@ -914,7 +939,11 @@ def test_thematic_boundaries_preserve_harmless_padding(
 ) -> None:
     """The admitted thematic source representation keeps block-final spaces harmless."""
     clauses = [f"Act. {thematic} After."] if separation == "\n" else ["Act.", thematic, "After."]
-    section = {"heading": "## Rules", "next_heading": None, "required_paragraphs": clauses}
+    section = {
+        "heading": "## Rules",
+        "next_heading": None,
+        "required_paragraphs": clauses,
+    }
     parts = [
         "Act." + ("  " if padding in {"before", "both"} else ""),
         thematic + ("  " if padding in {"after", "both"} else ""),
@@ -1036,7 +1065,9 @@ def test_actual_retained_azure_hosts_reject_protocol_loss(
     elif change == "clause":
         assert "does not satisfy required-reviewer policies" in text
         text = text.replace(
-            "does not satisfy required-reviewer policies", "satisfies required-reviewer policies", 1
+            "does not satisfy required-reviewer policies",
+            "satisfies required-reviewer policies",
+            1,
         )
     else:
         text = text.replace(heading, heading + "\n\n### Uncontracted boundary", 1)
@@ -1064,7 +1095,9 @@ def test_actual_azure_host_exclusion_and_owner_removal_oracle(tmp_path: Path, pa
         _marker(["agent-instructions", "azure-devops-collaboration"]),
     )
     changed = text.replace(
-        "does not satisfy required-reviewer policies", "satisfies required-reviewer policies", 1
+        "does not satisfy required-reviewer policies",
+        "satisfies required-reviewer policies",
+        1,
     )
     assert changed != text
     _write_text(tmp_path, path, changed)
@@ -1115,7 +1148,11 @@ def _copy_schemas(repo_root: Path) -> None:
     """Copy the real validator schemas into a fixture repository."""
     schemas_dir = repo_root / "schemas"
     schemas_dir.mkdir(parents=True, exist_ok=True)
-    for source_path in (CONTRACTS_SCHEMA_PATH, MARKER_SCHEMA_PATH, MANIFEST_SCHEMA_PATH):
+    for source_path in (
+        CONTRACTS_SCHEMA_PATH,
+        MARKER_SCHEMA_PATH,
+        MANIFEST_SCHEMA_PATH,
+    ):
         shutil.copyfile(source_path, schemas_dir / source_path.name)
 
 
@@ -1288,19 +1325,31 @@ def anchor_validator(monkeypatch: Any) -> Any:
                 "Read **garden notes** and `garden notes`.",
             ],
         ),
-        ("First row\n  garden notes\n", "garden notes", ["First row", "  garden notes"]),
+        (
+            "First row\n  garden notes\n",
+            "garden notes",
+            ["First row", "  garden notes"],
+        ),
         ("  garden notes\ncontinued\n", "garden notes", ["", ""]),
         ("\tgarden notes\n", "garden notes", [""]),
         ("garden notes\n    continuation\n", "garden notes", ["", ""]),
         ("garden\u2028notes\n", "garden\u2028notes", ["garden\u2028notes"]),
         ("garden notes\n====\n", "garden notes", ["garden notes", ""]),
         ("garden notes\n---\n", "garden notes", ["garden notes", ""]),
-        ("| a |\n| - |\n\ngarden notes\n", "garden notes", ["", "", "", "garden notes"]),
+        (
+            "| a |\n| - |\n\ngarden notes\n",
+            "garden notes",
+            ["", "", "", "garden notes"],
+        ),
         ("- item\n\ngarden notes\n", "garden notes", ["", "", "garden notes"]),
         ("[^id]: footnote\n\ngarden notes\n", "garden notes", ["", "", "garden notes"]),
         ("<!-- closed -->\n\ngarden notes\n", "garden notes", ["", "", "garden notes"]),
         ("garden <!-- concealed -->notes\n", "garden notes", ["garden notes"]),
-        ("Before <!-- concealed\ngarden notes --> After\n", "garden notes", ["Before ", " After"]),
+        (
+            "Before <!-- concealed\ngarden notes --> After\n",
+            "garden notes",
+            ["Before ", " After"],
+        ),
         ("garden notes\n<!-- hidden -->\ncontinuation\n", "garden notes", ["", "", ""]),
         (
             "garden notes\n## T <!-- a -- b -->\norchard notes\n",
@@ -1308,8 +1357,16 @@ def anchor_validator(monkeypatch: Any) -> Any:
             ["garden notes", "", "orchard notes"],
         ),
         ("<!--\n## Hidden -->\ngarden notes\n", "garden notes", ["", "", ""]),
-        ("<!--\n## Hidden -->\n\ngarden notes\n", "garden notes", ["", "", "", "garden notes"]),
-        ("---\ntitle: notes\n---\ngarden notes\n", "garden notes", ["", "", "", "garden notes"]),
+        (
+            "<!--\n## Hidden -->\n\ngarden notes\n",
+            "garden notes",
+            ["", "", "", "garden notes"],
+        ),
+        (
+            "---\ntitle: notes\n---\ngarden notes\n",
+            "garden notes",
+            ["", "", "", "garden notes"],
+        ),
         (
             "\ufeff---\ntitle: notes\n---\ngarden notes\n",
             "garden notes",
@@ -1329,7 +1386,11 @@ def anchor_validator(monkeypatch: Any) -> Any:
     ],
 )
 def test_required_phrase_structural_runs(
-    anchor_validator: Any, tmp_path: Path, text: str, phrase: str, phrase_rows: list[str]
+    anchor_validator: Any,
+    tmp_path: Path,
+    text: str,
+    phrase: str,
+    phrase_rows: list[str],
 ) -> None:
     """Verify provider rows and the public phrase-only contract independently."""
     _heading_text, phrase_text = anchor_validator.required_anchor_inputs(text)
@@ -1360,7 +1421,8 @@ def test_comment_only_rows_do_not_supply_required_headings(
     assert anchor_validator.heading_is_present(heading_text, markerless_heading)
 
     _write_common_contract_repo(
-        tmp_path, _contracts(required_headings=[hidden_heading, atx_heading, markerless_heading])
+        tmp_path,
+        _contracts(required_headings=[hidden_heading, atx_heading, markerless_heading]),
     )
     _write_text(tmp_path, "CLAUDE.md", document)
     result = _run_validator(tmp_path, "--mode", "upstream-template")
@@ -1417,7 +1479,12 @@ def test_required_heading_does_not_treat_setext_as_atx(
             "garden notes",
             "",
         ),
-        ("##\tgarden notes ###\t", "##\tgarden notes ###", "garden notes", "garden notes"),
+        (
+            "##\tgarden notes ###\t",
+            "##\tgarden notes ###",
+            "garden notes",
+            "garden notes",
+        ),
         (
             "## **garden notes** and `garden notes`# ",
             "## **garden notes** and `garden notes`#",
@@ -1425,7 +1492,12 @@ def test_required_heading_does_not_treat_setext_as_atx(
             "**garden notes** and `garden notes`#",
         ),
         ("  ## garden notes", "## garden notes", "garden notes", ""),
-        ("Plain legacy alias", "Plain legacy alias", "legacy alias", "Plain legacy alias"),
+        (
+            "Plain legacy alias",
+            "Plain legacy alias",
+            "legacy alias",
+            "Plain legacy alias",
+        ),
         (
             "## Protected Instruction Files",
             "## Protected Instruction Files",
@@ -1500,7 +1572,12 @@ def test_required_anchors_reject_non_live_sources(
         ("garden notes <!-- unclosed\n", False, False, {1}),
         ("garden notes <!-- open\n\n## Required\n-->\n", True, False, {1}),
         ("## Required\n\ngarden <!--\nconcealed --> notes\n", True, False, set()),
-        ("## Required\n\ngarden notes <!--\nconcealed --> remain live.\n", True, True, set()),
+        (
+            "## Required\n\ngarden notes <!--\nconcealed --> remain live.\n",
+            True,
+            True,
+            set(),
+        ),
         ("garden notes <!--\nconcealed --->\n\n## Required\n", True, False, {1}),
         ("garden notes <!-->\nconcealed -->\n\n## Required\n", True, False, {1}),
         ("garden notes <!-- open\n## Required\n-->\n", True, False, {1}),
@@ -1574,16 +1651,36 @@ def test_inline_comment_close_does_not_hide_container_prefix(
 @pytest.mark.parametrize(
     ("document", "heading_available", "phrase_available"),
     [
-        ("- Item <!-- open\n\n```\n-->\n\ngarden notes\n\n## Required\n\n```\n", False, False),
-        ("- Item <!-- open\n\n```\n\n--> garden notes\n```\n\n## Required\n", True, False),
-        ("- Item <!-- open\n\n~~~text -->\ngarden notes\n~~~\n\n## Required\n", True, False),
-        ("- Item <!-- open\n\n```\n-->\n```\n\ngarden notes\n\n## Required\n", True, True),
+        (
+            "- Item <!-- open\n\n```\n-->\n\ngarden notes\n\n## Required\n\n```\n",
+            False,
+            False,
+        ),
+        (
+            "- Item <!-- open\n\n```\n\n--> garden notes\n```\n\n## Required\n",
+            True,
+            False,
+        ),
+        (
+            "- Item <!-- open\n\n~~~text -->\ngarden notes\n~~~\n\n## Required\n",
+            True,
+            False,
+        ),
+        (
+            "- Item <!-- open\n\n```\n-->\n```\n\ngarden notes\n\n## Required\n",
+            True,
+            True,
+        ),
         (
             "- Item <!-- open\n\n```\nexample\n```\n\n## Required\n\ngarden notes\n-->\n",
             False,
             False,
         ),
-        ("- Item <!-- open\n\n<pre>\n-->\ngarden notes\n\n## Required\n</pre>\n", False, False),
+        (
+            "- Item <!-- open\n\n<pre>\n-->\ngarden notes\n\n## Required\n</pre>\n",
+            False,
+            False,
+        ),
         (
             "- Item <!-- open\n\n<div>\n```\n-->\n</div>\n\n## Required\n\ngarden notes\n",
             True,
@@ -1646,7 +1743,10 @@ def test_conservative_list_comment_preserves_real_block_state(
         ("- Item <!-- open\n> Quote\ntext\n2. New -->\n\n  ## Required\n", True),
         ("- Item <!-- open\n  > Quote\n   =\nClose -->\n\n  ## Required\n", False),
         ("- Item <!-- open\n  > Quote\n  > =\nClose -->\n\n  ## Required\n", True),
-        ("1. Item <!-- open\n\n- > Quote\n  <span>\nClose -->\n\n  ## Required\n", True),
+        (
+            "1. Item <!-- open\n\n- > Quote\n  <span>\nClose -->\n\n  ## Required\n",
+            True,
+        ),
         ("1. Item <!-- open\n\n- > Quote\n  > =\nClose -->\n\n  ## Required\n", True),
         ("- Outer\n  - Child <!-- open\nClose -->\n\n  ## Required\n", False),
         ("1. Outer\n   - Child <!-- open\nClose -->\n\n   ## Required\n", False),
@@ -1676,10 +1776,19 @@ def test_conservative_list_comment_preserves_real_block_state(
         ("1. Outer\nText <!-- open\n\n- New -->\n\n  ## Required\n", False),
         ("- Outer\n  Text <!-- open\n\n1. New -->\n\n  ## Required\n", True),
         ("- Outer\n  Text <!-- open\n\nDedented -->\n\n  ## Required\n", True),
-        ("- Item <!-- open\n\n  [r]:\n      /p\n  ===\nClose -->\n\n  ## Required\n", False),
-        ("- Item <!-- open\n\n  [my\n  label]: /p\n  ===\nClose -->\n\n  ## Required\n", False),
+        (
+            "- Item <!-- open\n\n  [r]:\n      /p\n  ===\nClose -->\n\n  ## Required\n",
+            False,
+        ),
+        (
+            "- Item <!-- open\n\n  [my\n  label]: /p\n  ===\nClose -->\n\n  ## Required\n",
+            False,
+        ),
         ("- Item <!-- open\n\n  [r]:\n/p\n  ===\nClose -->\n\n  ## Required\n", False),
-        ("- Item <!-- open\n\n  [my\nlabel]: /p\n  ===\nClose -->\n\n  ## Required\n", False),
+        (
+            "- Item <!-- open\n\n  [my\nlabel]: /p\n  ===\nClose -->\n\n  ## Required\n",
+            False,
+        ),
         ("10. Outer\ntext <!-- open\n\n - New -->\n\n   ## Required\n", False),
         ("- Outer\n  text <!-- open\n\n  inside -->\n\n  ## Required\n", False),
         (
@@ -1689,16 +1798,31 @@ def test_conservative_list_comment_preserves_real_block_state(
         ("- Item <!-- open\n  >> q\n  > =\nClose -->\n\n  ## Required\n", False),
         ("- Item <!-- open\n  >> q\n  >> =\nClose -->\n\n  ## Required\n", True),
         ("- Item <!-- open\n  > - q\n  > =\nClose -->\n\n  ## Required\n", False),
-        ('- Item <!-- open\n\n  [r]: /p\n  "title"\n  ===\nClose -->\n\n  ## Required\n', False),
-        ("- Item <!-- open\n\n  [r]:\n  /p\n  ===\nClose -->\n\n  ## Required\n", False),
-        ("- Item <!-- open\n\n  [r\\]]: /p\n  ===\nClose -->\n\n  ## Required\n", False),
+        (
+            '- Item <!-- open\n\n  [r]: /p\n  "title"\n  ===\nClose -->\n\n  ## Required\n',
+            False,
+        ),
+        (
+            "- Item <!-- open\n\n  [r]:\n  /p\n  ===\nClose -->\n\n  ## Required\n",
+            False,
+        ),
+        (
+            "- Item <!-- open\n\n  [r\\]]: /p\n  ===\nClose -->\n\n  ## Required\n",
+            False,
+        ),
         (
             '- Item <!-- open\n\n  [r]: /p\n  "long\n  title\n  carries\n  over\n  four\n  lines"\n  ===\nClose -->\n\n  ## Required\n',
             False,
         ),
         ("- Item <!-- open\n\n  [r]: /p\n  ===\nClose -->\n\n  ## Required\n", False),
-        ("- Item <!-- open\n\n  [^r]: note\n  ===\nClose -->\n\n  ## Required\n", False),
-        ("- Item <!-- open\n\n  [r]: /p\n  More\n  ===\nClose -->\n\n  ## Required\n", True),
+        (
+            "- Item <!-- open\n\n  [^r]: note\n  ===\nClose -->\n\n  ## Required\n",
+            False,
+        ),
+        (
+            "- Item <!-- open\n\n  [r]: /p\n  More\n  ===\nClose -->\n\n  ## Required\n",
+            True,
+        ),
         (
             "   2. Item <!-- open\n- > Quote\n     2. Next\n     </pre>\n   - Text\n -->\n\n  ## Required\n",
             True,
@@ -1743,7 +1867,8 @@ def test_list_comment_does_not_freeze_physical_list_margin(
     assert anchor_validator.heading_is_present(heading_text, "## Required") is heading_available
     assert "Required" not in phrase_text
     _write_common_contract_repo(
-        tmp_path, _contracts(required_headings=["## Required"], required_phrases=["Required"])
+        tmp_path,
+        _contracts(required_headings=["## Required"], required_phrases=["Required"]),
     )
     _write_text(tmp_path, "CLAUDE.md", document)
     result = _run_validator(tmp_path, "--mode", "upstream-template")
@@ -1766,7 +1891,8 @@ def test_inherited_list_comment_tracks_dedented_fence(
     assert anchor_validator.heading_is_present(heading_source, "## Required") is closed
     assert ("garden notes" in phrase_source) is closed
     _write_common_contract_repo(
-        tmp_path, _contracts(required_headings=["## Required"], required_phrases=["garden notes"])
+        tmp_path,
+        _contracts(required_headings=["## Required"], required_phrases=["garden notes"]),
     )
     _write_text(tmp_path, "CLAUDE.md", document)
     result = _run_validator(tmp_path, "--mode", "upstream-template")
@@ -1787,12 +1913,38 @@ def test_inherited_list_comment_tracks_dedented_fence(
         ("- Item\n  > Child\n", "", "   ~~~\n~~~\n> -->\n", True),
         ("- Item\n\n  <pre>\n  raw\n  </pre>\n\n", "", "   ~~~\n~~~\n> -->\n", True),
         ("- Item\n\nroot prose\n", "", "   ~~~\n~~~\n> -->\n", False),
-        ("- Item\n  # End item paragraph\nroot text\n", "", "   ~~~\n~~~\n> -->\n", False),
+        (
+            "- Item\n  # End item paragraph\nroot text\n",
+            "",
+            "   ~~~\n~~~\n> -->\n",
+            False,
+        ),
         ("- Item\n  <pre>\n  </pre>\nroot text\n", "", "   ~~~\n~~~\n> -->\n", False),
-        ("- Item\n\n", "  # End item paragraph\nroot text\n", "   ~~~\n~~~\n> -->\n", False),
+        (
+            "- Item\n\n",
+            "  # End item paragraph\nroot text\n",
+            "   ~~~\n~~~\n> -->\n",
+            False,
+        ),
         ("- Item\n\n", "  ===\nroot text\n", "   ~~~\n~~~\n> -->\n", False),
         ("- Item\n\n", "", "  ~~~~\n-->\n  ~~~\n", True),
         ("2. Item\n\n ", "", "   ~~~\n~~~\n> -->\n", True),
+        ("- ```\n  code\n  ```\n", "", "   ~~~\n~~~\n> -->\n", True),
+        ("- ~~~\n  ~~~\n  ~~~\n  code\n  ~~~\n", "", "   ~~~\n~~~\n> -->\n", True),
+        ("1. First\n2. Second\n\n ", "", "   ~~~\n~~~\n> -->\n", True),
+        ("1) First\n2) Second\n\n ", "", "   ~~~\n~~~\n> -->\n", True),
+        ("1. First\n2) Second\n\n ", "", "   ~~~\n~~~\n> -->\n", True),
+        ("- First\n2) Second\n\n ", "", "   ~~~\n~~~\n> -->\n", True),
+        ("# First\n2) Second\n\n ", "", "   ~~~\n~~~\n> -->\n", True),
+        ("~~~\ncode\n~~~\n2) Second\n\n ", "", "   ~~~\n~~~\n> -->\n", True),
+        ("> First\n2) Second\n\n ", "", "   ~~~\n~~~\n> -->\n", True),
+        ("First\n2) Second\n\n ", "", "   ~~~\n~~~\n> -->\n", False),
+        ("-\n", "", "   ~~~\n~~~\n> -->\n", True),
+        ("-\n\n", "", "   ~~~\n~~~\n> -->\n", False),
+        ("-\n \t\n", "", "   ~~~\n~~~\n> -->\n", True),
+        ("- Item\n  > Quote\nlazy\n", "", "   ~~~\n~~~\n> -->\n", True),
+        ("- Item\n  > # Quote heading\nroot\n", "", "   ~~~\n~~~\n> -->\n", False),
+        ("- Item\n  ~~~\n", "\t~~~\n   ~~~\n", "raw -->\n~~~\n", True),
     ],
     ids=[
         "loose-item",
@@ -1808,6 +1960,22 @@ def test_inherited_list_comment_tracks_dedented_fence(
         "dedent-after-setext-in-comment",
         "indented-root-fence-after-comment-close",
         "non-one-list-at-start",
+        "closed-marker-line-fence",
+        "consecutive-owned-fences",
+        "ordered-sibling",
+        "ordered-parenthesis-sibling",
+        "different-ordered-delimiter",
+        "different-list-family",
+        "non-one-after-heading",
+        "non-one-after-root-fence",
+        "non-one-after-root-quote",
+        "non-one-inside-root-prose",
+        "initial-empty-item",
+        "initial-empty-then-short-blank",
+        "initial-empty-then-full-column-blank",
+        "proven-quoted-lazy-paragraph",
+        "root-prose-after-quoted-heading",
+        "ordinary-fence-before-comment-and-reopened-list-fence",
     ],
 )
 def test_wrapped_list_comment_preserves_proven_bare_fence_owner(
@@ -1848,6 +2016,145 @@ def test_wrapped_list_comment_preserves_proven_bare_fence_owner(
     assert result.returncode == int(not visible), result.stdout + result.stderr
     assert ("CLAUDE.md: missing required heading: ## Required" in result.stdout) is not visible
     assert ("CLAUDE.md: missing required phrase: garden notes" in result.stdout) is not visible
+
+
+@pytest.mark.parametrize("roster", [False, True])
+@pytest.mark.parametrize(("root_fences", "visible"), [(0, True), (1, False), (2, True)])
+def test_consecutive_list_fences_keep_ordinary_anchor_ownership(
+    anchor_validator: Any,
+    tmp_path: Path,
+    roster: bool,
+    root_fences: int,
+    visible: bool,
+) -> None:
+    """A quoted lazy paragraph and three root fence outcomes keep distinct owners."""
+    introduction = "- ~~~\n  ~~~\n  ~~~\n  x\n  ~~~\n  > q\nlazy\n  ~~~\n"
+    document = introduction + "~~~\n" * root_fences + "## Required\n\ngarden notes\n"
+    if roster:
+        document = f"## Stakeholders\n\n{ROSTER_TABLE}\n## Research\n\n{document}"
+    heading_source, phrase_source = anchor_validator.required_anchor_inputs(document)
+    assert anchor_validator.heading_is_present(heading_source, "## Required") is visible
+    assert ("garden notes" in phrase_source) is visible
+
+    contract = _contracts(required_headings=["## Required"], required_phrases=["garden notes"])
+    if roster:
+        contract["instruction_contracts"][0]["required_sections"] = [
+            {
+                "heading": "## Stakeholders",
+                "next_heading": "## Research",
+                "required_table_columns": ["ID", "Stakeholder", "What they need"],
+            }
+        ]
+    _write_common_contract_repo(tmp_path, contract)
+    _write_text(tmp_path, "CLAUDE.md", document)
+    result = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert result.returncode == int(not visible), result.stdout + result.stderr
+    assert ("CLAUDE.md: missing required heading: ## Required" in result.stdout) is not visible
+    assert ("CLAUDE.md: missing required phrase: garden notes" in result.stdout) is not visible
+
+
+@pytest.mark.parametrize("roster", [False, True])
+@pytest.mark.parametrize(
+    ("document", "heading_visible", "phrase_visible"),
+    [
+        pytest.param(
+            "- ~~~\n\n  ~~~`x`\n\t```\n  <div>\n\t~~~\n  next <!-- open\n   ~~~\n~~~\n> -->\n\n## Required\n\ngarden notes\n",
+            False,
+            False,
+            id="tab-in-marker-fence",
+        ),
+        pytest.param(
+            "---\na: b\n---\n- ~~~\n  > ~~~\n  ~~~ -->\n    ~~~~\n    ~~~\n  next <!-- open\n   ~~~\n~~~\n> -->\n\n ## Required\ngarden notes\n",
+            False,
+            False,
+            id="adjacent-deeper-fence",
+        ),
+        pytest.param(
+            "-\n\n  </pre>\n  ```~~~\n  - ~~~\n  > ~~~\n-\n  next <!-- open\n   ~~~\n~~~\n> -->\n   ## Required\n\ngarden notes\n",
+            False,
+            True,
+            id="empty-marker-inside-html",
+        ),
+        pytest.param(
+            "[^a]: x\n- ~~~\n  -\n  ~~~\n  x <!-- a\n  text\n     ~~~~\n  next <!-- open\n   ~~~\n~~~\n> -->\n\n  ## Required\n\ngarden notes\n",
+            False,
+            False,
+            id="deep-fence-after-item-paragraph",
+        ),
+        pytest.param(
+            "[^a]: x\n- ~~~\n  <div>\n   ~~~~\n  # x\n  ~~~\n  next <!-- open\n   ~~~\n~~~\n> -->\n   ## Required\n\ngarden notes\n",
+            False,
+            False,
+            id="deep-fence-after-item-heading",
+        ),
+        pytest.param(
+            "- > <!-- block\n  > > ~~~\n  > -->\n  > a\nplain\n  more <!-- open\n   ~~~\n~~~\n> -->\n\n## Required\n\ngarden notes\n",
+            False,
+            False,
+            id="quoted-comment-close-over-nested-fence",
+        ),
+        pytest.param(
+            "- - child\n  - - ~~~\n  - > ~~~\n    more <!-- open\n    ~~~\n  ~~\n-->\n  </pre>\n\n   ## Required\n\ngarden notes\n",
+            False,
+            True,
+            id="nested-physical-paragraph-is-not-the-item-leaf",
+        ),
+        pytest.param(
+            "- Item\n  - child\n  x\n    ~~~\n  > q\nlazy\n  ~~~\n## Required\ngarden notes\n",
+            True,
+            True,
+            id="nested-child-retains-own-fence-true",
+        ),
+        pytest.param(
+            "- Item\n  - child\n  x\n    ~~~\n  > q\nlazy\n  ~~~\n~~~\n## Required\ngarden notes\n",
+            False,
+            False,
+            id="nested-child-retains-own-fence-false",
+        ),
+        pytest.param(
+            "- ```\n  x\n  ```\n  > plain\n    ```\n  more <!-- open\n  ~~~\n> -->\n\n ## Required\n\ngarden notes\n",
+            True,
+            True,
+            id="outer-fence-after-direct-quote",
+        ),
+    ],
+)
+def test_list_fence_ownership_respects_physical_block_history(
+    anchor_validator: Any,
+    tmp_path: Path,
+    roster: bool,
+    document: str,
+    heading_visible: bool,
+    phrase_visible: bool,
+) -> None:
+    """A proven item margin does not turn nested opaque content into live anchors."""
+    if roster:
+        document = f"## Stakeholders\n\n{ROSTER_TABLE}\n## Research\n\n{document}"
+    heading_source, phrase_source = anchor_validator.required_anchor_inputs(document)
+    assert anchor_validator.heading_is_present(heading_source, "## Required") is heading_visible
+    assert ("garden notes" in phrase_source) is phrase_visible
+
+    contract = _contracts(required_headings=["## Required"], required_phrases=["garden notes"])
+    if roster:
+        contract["instruction_contracts"][0]["required_sections"] = [
+            {
+                "heading": "## Stakeholders",
+                "next_heading": "## Research",
+                "required_table_columns": ["ID", "Stakeholder", "What they need"],
+            }
+        ]
+    _write_common_contract_repo(tmp_path, contract)
+    _write_text(tmp_path, "CLAUDE.md", document)
+    result = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert result.returncode == int(not (heading_visible and phrase_visible)), (
+        result.stdout + result.stderr
+    )
+    assert (
+        "CLAUDE.md: missing required heading: ## Required" in result.stdout
+    ) is not heading_visible
+    assert (
+        "CLAUDE.md: missing required phrase: garden notes" in result.stdout
+    ) is not phrase_visible
 
 
 @pytest.mark.parametrize(
@@ -1934,7 +2241,8 @@ def test_bare_fence_preserves_ordinary_quoted_list_continuation(
     assert anchor_validator.heading_is_present(heading_source, "## Required") is in_root
     assert "garden notes" in phrase_source
     _write_common_contract_repo(
-        tmp_path, _contracts(required_headings=["## Required"], required_phrases=["garden notes"])
+        tmp_path,
+        _contracts(required_headings=["## Required"], required_phrases=["garden notes"]),
     )
     _write_text(tmp_path, "CLAUDE.md", document)
     result = _run_validator(tmp_path, "--mode", "upstream-template")
@@ -1968,7 +2276,8 @@ def test_wrapped_list_comment_retains_file_wide_html_ambiguity(
         assert anchor_validator.heading_is_present(heading_source, "## Required")
         assert "garden notes" in phrase_source
     _write_common_contract_repo(
-        tmp_path, _contracts(required_headings=["## Required"], required_phrases=["garden notes"])
+        tmp_path,
+        _contracts(required_headings=["## Required"], required_phrases=["garden notes"]),
     )
     _write_text(tmp_path, "CLAUDE.md", document)
     result = _run_validator(tmp_path, "--mode", "upstream-template")
@@ -1995,7 +2304,14 @@ def test_wrapped_list_comment_retains_file_wide_html_ambiguity(
         ("", "*\n\n", "  ", "-->\n", False, False),
         ("\n", "* Other\n\n", "  ", "-->\n\n", True, True),
         ("\n", "  - Inner\n", "    ", "  outer prose\n-->\n\n  ", False, True),
-        ("\n", "  - Inner\n    - Deeper\n", "      ", "    inner prose\n-->\n\n  ", False, True),
+        (
+            "\n",
+            "  - Inner\n    - Deeper\n",
+            "      ",
+            "    inner prose\n-->\n\n  ",
+            False,
+            True,
+        ),
     ],
 )
 def test_wrapped_list_comment_tracks_opaque_block_owner(
@@ -2021,7 +2337,8 @@ def test_wrapped_list_comment_tracks_opaque_block_owner(
     assert anchor_validator.heading_is_present(heading_source, "## Required") is heading_available
     assert ("garden notes" in phrase_source) is phrase_available
     _write_common_contract_repo(
-        tmp_path, _contracts(required_headings=["## Required"], required_phrases=["garden notes"])
+        tmp_path,
+        _contracts(required_headings=["## Required"], required_phrases=["garden notes"]),
     )
     _write_text(tmp_path, "CLAUDE.md", document)
     result = _run_validator(tmp_path, "--mode", "upstream-template")
@@ -2111,7 +2428,10 @@ def test_marked_atx_still_delimits_phrase_runs(anchor_validator: Any, tmp_path: 
     )
     _write_common_contract_repo(
         tmp_path,
-        _contracts(required_headings=[heading], required_phrases=["garden notes", "orchard notes"]),
+        _contracts(
+            required_headings=[heading],
+            required_phrases=["garden notes", "orchard notes"],
+        ),
     )
     _write_text(tmp_path, "CLAUDE.md", document)
     result = _run_validator(tmp_path, "--mode", "upstream-template")
@@ -2133,7 +2453,8 @@ def test_multiline_block_comment_close_cannot_supply_a_phrase(
     assert "garden notes" not in phrases
 
     _write_common_contract_repo(
-        tmp_path, _contracts(required_headings=["## Required"], required_phrases=["garden notes"])
+        tmp_path,
+        _contracts(required_headings=["## Required"], required_phrases=["garden notes"]),
     )
     _write_text(tmp_path, "CLAUDE.md", document)
     result = _run_validator(tmp_path, "--mode", "upstream-template")
@@ -2171,7 +2492,11 @@ print("Long internal space accepted")
 
 @pytest.mark.parametrize(
     "literal",
-    ["[unsupported nested policy]", "[unsupported inline comment]", "[unsupported HTML grammar]"],
+    [
+        "[unsupported nested policy]",
+        "[unsupported inline comment]",
+        "[unsupported HTML grammar]",
+    ],
 )
 def test_anchor_reader_keeps_literal_diagnostics_unmarked(
     anchor_validator: Any, literal: str
@@ -2219,7 +2544,16 @@ def test_anchor_reader_keeps_literal_diagnostics_unmarked(
         ),
         (
             "## Required\n\n- Before <!-- open\n\nhidden\n--> after.\n\nLive garden notes.\n",
-            ["## Required", "", "- Before ", "", "", " after.", "", "Live garden notes."],
+            [
+                "## Required",
+                "",
+                "- Before ",
+                "",
+                "",
+                " after.",
+                "",
+                "Live garden notes.",
+            ],
             True,
         ),
         (
@@ -2293,7 +2627,14 @@ def test_native_required_anchor_inputs_detect_disconnected_checks(
     assert source.count(target) == 1
     mutant.write_text(source.replace(target, replacement), encoding="utf-8")
     changed = subprocess.run(
-        [sys.executable, str(mutant), "--repo-root", str(fixture), "--mode", "upstream-template"],
+        [
+            sys.executable,
+            str(mutant),
+            "--repo-root",
+            str(fixture),
+            "--mode",
+            "upstream-template",
+        ],
         check=False,
         capture_output=True,
         text=True,
@@ -2392,7 +2733,15 @@ def test_required_heading_bom_preserves_reader_limit_and_error_position(
 
 @pytest.mark.parametrize(
     "case",
-    ["one-phrase", "two-phrases", "mixed", "waived-phrase", "heading", "section", "clean"],
+    [
+        "one-phrase",
+        "two-phrases",
+        "mixed",
+        "waived-phrase",
+        "heading",
+        "section",
+        "clean",
+    ],
 )
 def test_structural_phrase_report_explains_only_unwaived_misses(tmp_path: Path, case: str) -> None:
     """Append one explanation after the final missing-anchor row on the native CLI."""
@@ -2407,7 +2756,10 @@ def test_structural_phrase_report_explains_only_unwaived_misses(tmp_path: Path, 
         _write_scoped_repo(tmp_path, section, "## Other\n\nDifferent content.\n")
         expected.append("  - CLAUDE.md: missing required section content:")
     else:
-        primary: dict[str, Any] = {"path": "CLAUDE.md", "requires_modules": ["agent-instructions"]}
+        primary: dict[str, Any] = {
+            "path": "CLAUDE.md",
+            "requires_modules": ["agent-instructions"],
+        }
         entries = [primary]
         if case in {"one-phrase", "two-phrases", "mixed", "waived-phrase", "clean"}:
             primary["required_phrases"] = ["garden notes"]
@@ -2431,7 +2783,9 @@ def test_structural_phrase_report_explains_only_unwaived_misses(tmp_path: Path, 
             _write_text(tmp_path, "AGENTS.md", "Different text.\n")
         _write_common_contract_repo(tmp_path, {"instruction_contracts": entries})
         _write_text(
-            tmp_path, "CLAUDE.md", "garden notes\n" if case == "clean" else "Different text.\n"
+            tmp_path,
+            "CLAUDE.md",
+            "garden notes\n" if case == "clean" else "Different text.\n",
         )
     waivers = (
         [
@@ -2446,7 +2800,9 @@ def test_structural_phrase_report_explains_only_unwaived_misses(tmp_path: Path, 
         else None
     )
     _write_yaml(
-        tmp_path, ".template-sync/marker.yml", _marker(["agent-instructions"], waivers=waivers)
+        tmp_path,
+        ".template-sync/marker.yml",
+        _marker(["agent-instructions"], waivers=waivers),
     )
     result = _run_validator(tmp_path, "--mode", "downstream", "--require-marker")
     assert result.returncode == int(case != "clean"), result.stdout + result.stderr
@@ -3906,14 +4262,20 @@ def test_downstream_missing_marker_skips_by_default_and_fails_when_required(
     assert "Marker is required but was not found" in required_result.stderr
 
 
-def test_upstream_mode_with_marker_present_warns_without_failing(tmp_path: Path) -> None:
+def test_upstream_mode_with_marker_present_warns_without_failing(
+    tmp_path: Path,
+) -> None:
     """A present marker is a non-blocking warning in upstream-template mode."""
     _write_common_contract_repo(
         tmp_path,
         _contracts(required_headings=["## Handling Code Review Comments"]),
     )
     _write_yaml(tmp_path, ".template-sync/marker.yml", {"not_template_sync": True})
-    _write_text(tmp_path, "CLAUDE.md", "# Agent Instructions\n\n## Handling Code Review Comments\n")
+    _write_text(
+        tmp_path,
+        "CLAUDE.md",
+        "# Agent Instructions\n\n## Handling Code Review Comments\n",
+    )
 
     result = _run_validator(tmp_path, "--mode", "upstream-template")
 
@@ -3996,7 +4358,9 @@ def test_required_heading_inside_tab_indented_line_is_not_satisfied(
     assert "CLAUDE.md: missing required heading: ## Handling Code Review Comments" in result.stdout
 
 
-def test_required_heading_with_three_leading_spaces_is_satisfied(tmp_path: Path) -> None:
+def test_required_heading_with_three_leading_spaces_is_satisfied(
+    tmp_path: Path,
+) -> None:
     """CommonMark allows up to 3 leading spaces for an ATX heading."""
     _write_common_contract_repo(
         tmp_path,
@@ -4014,7 +4378,9 @@ def test_required_heading_with_three_leading_spaces_is_satisfied(tmp_path: Path)
     assert "Instruction-contract validation passed." in result.stdout
 
 
-def test_required_heading_inside_fenced_code_block_is_not_satisfied(tmp_path: Path) -> None:
+def test_required_heading_inside_fenced_code_block_is_not_satisfied(
+    tmp_path: Path,
+) -> None:
     """A heading nested inside a fenced code block must not satisfy the contract."""
     _write_common_contract_repo(
         tmp_path,
@@ -4058,7 +4424,9 @@ def test_blockquote_fence_closure_allows_later_required_heading(
     assert "Instruction-contract validation passed." in result.stdout
 
 
-def test_required_phrase_inside_fenced_code_block_is_not_satisfied(tmp_path: Path) -> None:
+def test_required_phrase_inside_fenced_code_block_is_not_satisfied(
+    tmp_path: Path,
+) -> None:
     """A phrase nested inside a fenced code block must not satisfy the contract."""
     _write_common_contract_repo(
         tmp_path,
@@ -4130,7 +4498,11 @@ def test_downstream_skips_azure_devops_contract_when_module_excluded(
     """Azure-specific contracts are not mandatory for GitHub-only adopters."""
     _write_common_contract_repo(tmp_path, _host_specific_contracts())
     _write_yaml(tmp_path, ".template-sync/marker.yml", _marker(["agent-instructions"]))
-    _write_text(tmp_path, "CLAUDE.md", "# Agent Instructions\n\n## Handling Code Review Comments\n")
+    _write_text(
+        tmp_path,
+        "CLAUDE.md",
+        "# Agent Instructions\n\n## Handling Code Review Comments\n",
+    )
 
     result = _run_validator(tmp_path, "--mode", "downstream", "--require-marker")
 
@@ -4160,7 +4532,11 @@ def test_downstream_checks_azure_devops_contract_when_module_retained(
         ".template-sync/marker.yml",
         _marker(["agent-instructions", "azure-devops-collaboration"]),
     )
-    _write_text(tmp_path, "CLAUDE.md", "# Agent Instructions\n\n## Handling Code Review Comments\n")
+    _write_text(
+        tmp_path,
+        "CLAUDE.md",
+        "# Agent Instructions\n\n## Handling Code Review Comments\n",
+    )
     _write_text(tmp_path, "GEMINI.md", "# Agent Instructions\n")
 
     result = _run_validator(tmp_path, "--mode", "downstream", "--require-marker")
@@ -4296,7 +4672,9 @@ def test_file_absent_without_authorized_remove_local_fails(tmp_path: Path) -> No
     assert "CLAUDE.md" in result.stdout
 
 
-def test_file_absent_with_authorized_remove_local_is_visible_skip(tmp_path: Path) -> None:
+def test_file_absent_with_authorized_remove_local_is_visible_skip(
+    tmp_path: Path,
+) -> None:
     """An authorized protected-file removal skips anchors visibly."""
     _write_common_contract_repo(
         tmp_path,
@@ -4552,7 +4930,14 @@ def test_paragraph_loading_oracle_detects_removed_guard(
     assert source_text.count(guard) == 1
     mutant.write_text(source_text.replace(guard, "False"), encoding="utf-8")
     result = subprocess.run(
-        [sys.executable, str(mutant), "--repo-root", str(fixture), "--mode", "downstream"],
+        [
+            sys.executable,
+            str(mutant),
+            "--repo-root",
+            str(fixture),
+            "--mode",
+            "downstream",
+        ],
         check=False,
         capture_output=True,
         text=True,
@@ -4587,7 +4972,19 @@ def test_nonphysical_separator_cannot_expose_a_required_clause(
 @pytest.mark.parametrize("mode", ["upstream-template", "downstream"])
 @pytest.mark.parametrize(
     "literal",
-    ["\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029", "\u00a0", "\u2003", "\x1f"],
+    [
+        "\v",
+        "\f",
+        "\x1c",
+        "\x1d",
+        "\x1e",
+        "\x85",
+        "\u2028",
+        "\u2029",
+        "\u00a0",
+        "\u2003",
+        "\x1f",
+    ],
 )
 @pytest.mark.parametrize("position", ["prefix", "suffix"])
 def test_non_ascii_whitespace_cannot_supply_required_headings(
@@ -4638,7 +5035,14 @@ def test_physical_line_and_heading_oracle_detects_removed_guard(tmp_path: Path, 
     assert source_text.count(original) == 1
     mutant.write_text(source_text.replace(original, replacement), encoding="utf-8")
     result = subprocess.run(
-        [sys.executable, str(mutant), "--repo-root", str(fixture), "--mode", "downstream"],
+        [
+            sys.executable,
+            str(mutant),
+            "--repo-root",
+            str(fixture),
+            "--mode",
+            "downstream",
+        ],
         check=False,
         capture_output=True,
         text=True,
@@ -4702,8 +5106,16 @@ def _scoped_policy() -> dict[str, Any]:
             {
                 "headers": ["State", "Action", "Gate"],
                 "rows": [
-                    ["Failed", "Retry only failed service, at most three attempts", "Not clean"],
-                    ["Stale", "Count toward ten complete pending observations", "Unknown"],
+                    [
+                        "Failed",
+                        "Retry only failed service, at most three attempts",
+                        "Not clean",
+                    ],
+                    [
+                        "Stale",
+                        "Count toward ten complete pending observations",
+                        "Unknown",
+                    ],
                     ["One clean service", "Continue the other service", "Incomplete"],
                     ["Both clean", "Reconcile all findings and CI", "Review complete"],
                 ],
@@ -4722,7 +5134,8 @@ def _render_section(section: dict[str, Any]) -> str:
         lines.extend("| " + " | ".join(row) + " |" for row in table["rows"])
         tables.append("\n".join(lines))
     order = section.get(
-        "required_block_order", ["paragraph"] * len(paragraphs) + ["table"] * len(tables)
+        "required_block_order",
+        ["paragraph"] * len(paragraphs) + ["table"] * len(tables),
     )
     blocks = [section["heading"]]
     for kind in order:
@@ -5180,7 +5593,8 @@ def test_every_catalog_invariant_has_downstream_cli_mutation_coverage(
     content = _render_section(section)
     _write_scoped_repo(tmp_path, section, content)
     shutil.copyfile(
-        REPO_ROOT / ".template-sync/manifest.yml", tmp_path / ".template-sync/manifest.yml"
+        REPO_ROOT / ".template-sync/manifest.yml",
+        tmp_path / ".template-sync/manifest.yml",
     )
     _write_yaml(tmp_path, ".template-sync/marker.yml", _marker(modules))
     result = _run_validator(tmp_path, "--mode", "downstream", "--require-marker")
@@ -5334,7 +5748,11 @@ def test_live_commonmark_indentation_is_not_code(tmp_path: Path) -> None:
     [
         ("paragraph", 'failures.append(f"{prefix}:paragraph:{identity}")', "pass"),
         ("table", "tables != list(section.required_tables)", "False"),
-        ("boundary", "actual_next != section.next_heading or not unique_successor", "False"),
+        (
+            "boundary",
+            "actual_next != section.next_heading or not unique_successor",
+            "False",
+        ),
     ],
 )
 def test_security_oracle_detects_disabled_validator_assertion(
@@ -6143,7 +6561,10 @@ def test_security_oracle_detects_removed_scanner_guard(tmp_path: Path, kind: str
             "if line and not is_policy_heading(line):",
             'if line and not line.startswith("#"):',
         ),
-        "reference": ('not was_paragraph and content.lstrip(" ").startswith("[")', "False"),
+        "reference": (
+            'not was_paragraph and content.lstrip(" ").startswith("[")',
+            "False",
+        ),
         "unicode-list": (r"[0-9]{1,9}[.)]", r"\d{1,9}[.)]"),
         "comment-space": (
             "visible.append(line[column : end + 3])",
@@ -6163,7 +6584,14 @@ def test_security_oracle_detects_removed_scanner_guard(tmp_path: Path, kind: str
         source_text = source_text.replace("visible.append(line[column : end + 3])", "pass")
     target.write_text(source_text.replace(original, replacement), encoding="utf-8")
     result = subprocess.run(
-        [sys.executable, str(mutant), "--repo-root", str(fixture), "--mode", "downstream"],
+        [
+            sys.executable,
+            str(mutant),
+            "--repo-root",
+            str(fixture),
+            "--mode",
+            "downstream",
+        ],
         check=False,
         capture_output=True,
         text=True,
@@ -6492,7 +6920,14 @@ else:
 @pytest.mark.parametrize("mode", ["upstream-template", "downstream"])
 @pytest.mark.parametrize(
     "kind",
-    ["heading", "list", "ordered", "table-delimiter", "block-tail", "wrapped-block-tail"],
+    [
+        "heading",
+        "list",
+        "ordered",
+        "table-delimiter",
+        "block-tail",
+        "wrapped-block-tail",
+    ],
 )
 def test_comment_elision_cannot_create_policy_structure(
     tmp_path: Path, mode: str, kind: str
@@ -6721,7 +7156,9 @@ def test_module_section_traversal_follows_multiple_absent_successors(
     result = _run_validator(tmp_path, "--mode", "downstream")
     assert result.returncode == 0, result.stdout + result.stderr
     _write_text(
-        tmp_path, "CLAUDE.md", text.replace("Use the plugin.", "Use the plugin.\n\n## Intruder")
+        tmp_path,
+        "CLAUDE.md",
+        text.replace("Use the plugin.", "Use the plugin.\n\n## Intruder"),
     )
     rejected = _run_validator(tmp_path, "--mode", "downstream")
     assert rejected.returncode == 1, rejected.stdout + rejected.stderr
@@ -6824,7 +7261,14 @@ def test_section_module_security_mutants_are_detected(tmp_path: Path, mutation: 
     assert source_text.count(predicate) == 1
     mutant.write_text(source_text.replace(predicate, replacement), encoding="utf-8")
     result = subprocess.run(
-        [sys.executable, str(mutant), "--repo-root", str(fixture), "--mode", "downstream"],
+        [
+            sys.executable,
+            str(mutant),
+            "--repo-root",
+            str(fixture),
+            "--mode",
+            "downstream",
+        ],
         check=False,
         capture_output=True,
         text=True,
@@ -6833,7 +7277,9 @@ def test_section_module_security_mutants_are_detected(tmp_path: Path, mutation: 
     assert result.returncode != baseline.returncode
 
 
-def test_module_section_boundary_waiver_tracks_effective_successor(tmp_path: Path) -> None:
+def test_module_section_boundary_waiver_tracks_effective_successor(
+    tmp_path: Path,
+) -> None:
     """A waiver for excluded Azure cannot authorize a missing required Azure boundary."""
     text = "## Plugin\n\nUse the plugin.\n\n## Intruder\n\n## Review\n\nReview all findings.\n"
     _module_section_repo(tmp_path, text, ["agent-instructions"])
@@ -7002,7 +7448,11 @@ def test_paragraph_ascii_wrapping_preserves_literal_unicode(
     section: dict[str, Any] = {
         "heading": "## Review decisions",
         "next_heading": None,
-        "required_paragraphs": ["Agents MUST act.", "Agents\u00a0MUST act.", "État 中文."],
+        "required_paragraphs": [
+            "Agents MUST act.",
+            "Agents\u00a0MUST act.",
+            "État 中文.",
+        ],
     }
     text = _render_section(section).replace("Agents MUST", "Agents" + wrapping + "MUST")
     _write_scoped_repo(tmp_path, section, text)
@@ -7094,7 +7544,14 @@ def test_whitespace_matching_oracle_detects_broad_normalization(tmp_path: Path, 
     assert source_text.count(original) == 1
     mutant.write_text(source_text.replace(original, replacement), encoding="utf-8")
     result = subprocess.run(
-        [sys.executable, str(mutant), "--repo-root", str(fixture), "--mode", "downstream"],
+        [
+            sys.executable,
+            str(mutant),
+            "--repo-root",
+            str(fixture),
+            "--mode",
+            "downstream",
+        ],
         check=False,
         capture_output=True,
         text=True,
@@ -7394,7 +7851,14 @@ def test_removed_block_guard_is_detected_by_independent_policy_oracle(
     assert source_text.count(target) == 1
     mutant.write_text(source_text.replace(target, replacement), encoding="utf-8")
     result = subprocess.run(
-        [sys.executable, str(mutant), "--repo-root", str(fixture), "--mode", "downstream"],
+        [
+            sys.executable,
+            str(mutant),
+            "--repo-root",
+            str(fixture),
+            "--mode",
+            "downstream",
+        ],
         check=False,
         capture_output=True,
         text=True,
@@ -7488,7 +7952,9 @@ def test_dialect_failure_binds_source_outside_the_section(tmp_path: Path) -> Non
     assert anchors[0] != anchors[1]
 
 
-def test_removed_dialect_guard_is_detected_by_independent_oracle(tmp_path: Path) -> None:
+def test_removed_dialect_guard_is_detected_by_independent_oracle(
+    tmp_path: Path,
+) -> None:
     """GFM keeps the entire required section inside the unclosed script block."""
     section = _scoped_policy()
     fixture = tmp_path / "fixture"
@@ -7506,7 +7972,14 @@ def test_removed_dialect_guard_is_detected_by_independent_oracle(tmp_path: Path)
     assert source_text.count(target) == 1
     mutant.write_text(source_text.replace(target, "        if False:"), encoding="utf-8")
     result = subprocess.run(
-        [sys.executable, str(mutant), "--repo-root", str(fixture), "--mode", "downstream"],
+        [
+            sys.executable,
+            str(mutant),
+            "--repo-root",
+            str(fixture),
+            "--mode",
+            "downstream",
+        ],
         check=False,
         capture_output=True,
         text=True,
@@ -7517,7 +7990,8 @@ def test_removed_dialect_guard_is_detected_by_independent_oracle(tmp_path: Path)
 
 @pytest.mark.upstream_template_only
 @pytest.mark.parametrize(
-    "mutation", ["encoding-weakened", "encoding-fenced", "live-noncanonical", "schematic-ban"]
+    "mutation",
+    ["encoding-weakened", "encoding-fenced", "live-noncanonical", "schematic-ban"],
 )
 def test_yaml_encoding_and_live_placeholder_contract_rejects_policy_drift(
     tmp_path: Path, mutation: str
@@ -7974,7 +8448,9 @@ def test_active_import_scan_covers_cataloged_nested_claude_file(tmp_path: Path) 
     assert "tools/CLAUDE.md:3: @outside.md" in result.stdout
 
 
-def test_active_import_scan_skips_inapplicable_downstream_contract(tmp_path: Path) -> None:
+def test_active_import_scan_skips_inapplicable_downstream_contract(
+    tmp_path: Path,
+) -> None:
     """Module exclusion remains an explicit skip rather than reading the file."""
     contracts = {
         "instruction_contracts": [
@@ -8115,7 +8591,10 @@ def test_git_fsmonitor_oracle_detects_removed_guard(tmp_path: Path, kind: str) -
     replacements = {
         "modern-override": ('return ["-c", "core.fsmonitor=false"]', "return []"),
         "legacy-rejection": ("if configured:\n", "if False:\n"),
-        "absent-config-exit": ("allowed_returncodes=(0, 1)", "allowed_returncodes=(0,)"),
+        "absent-config-exit": (
+            "allowed_returncodes=(0, 1)",
+            "allowed_returncodes=(0,)",
+        ),
     }
     guard, replacement = replacements[kind]
     assert source.count(guard) == 1
@@ -8184,7 +8663,9 @@ def test_non_git_and_outer_repository_roots_report_inventory_not_applicable(
     assert "Tracked Claude local memory:\n" not in result.stdout
 
 
-def test_present_git_marker_requires_working_git_and_valid_metadata(tmp_path: Path) -> None:
+def test_present_git_marker_requires_working_git_and_valid_metadata(
+    tmp_path: Path,
+) -> None:
     """Missing Git and corrupt exact-root metadata cannot become silent N/A."""
     valid = tmp_path / "valid"
     _write_claude_import_fixture(valid, "# Fixture\n")
