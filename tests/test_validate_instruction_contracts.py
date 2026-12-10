@@ -1625,6 +1625,219 @@ def test_conservative_list_comment_preserves_real_block_state(
     assert ("CLAUDE.md: missing required phrase: garden notes" in result.stdout) != phrase_available
 
 
+@pytest.mark.parametrize(
+    ("document", "heading_available"),
+    [
+        ("- Item <!-- open\n\nDedented -->\n\n  ## Required\n", True),
+        ("1. Item <!-- open\n\nDedented -->\n\n   ## Required\n", True),
+        ("- Item <!-- open\n\nDedented\n  -->\n\n  ## Required\n", True),
+        ("1. Item <!-- open\n\n- New -->\n\n  ## Required\n", False),
+        ("- Item <!-- open\n\n1. New -->\n\n  ## Required\n", True),
+        ("- Item <!-- open\n2. New -->\n\n   ## Required\n", False),
+        ("- Item <!-- open\n2. New -->\n\n  ## Required\n", True),
+        ("- Item <!-- open\nDedented -->\n\n  ## Required\n", False),
+        ("- Item <!-- open\n\n  Inside -->\n\n  ## Required\n", False),
+        ("- Item <!-- open\n# Other\nClose -->\n\n  ## Required\n", True),
+        ("- Item <!-- open\n  # Other\nClose -->\n\n  ## Required\n", True),
+        ("- Item <!-- open\n    # Other\nClose -->\n\n  ## Required\n", True),
+        ("- Item <!-- open\n<span>\nClose -->\n\n  ## Required\n", True),
+        ("- Item <!-- open\n> Quote\n2. New -->\n\n  ## Required\n", True),
+        ("- Item <!-- open\n> Quote\ntext\n2. New -->\n\n   ## Required\n", False),
+        ("- Item <!-- open\n> Quote\ntext\n2. New -->\n\n  ## Required\n", True),
+        ("- Item <!-- open\n  > Quote\n   =\nClose -->\n\n  ## Required\n", False),
+        ("- Item <!-- open\n  > Quote\n  > =\nClose -->\n\n  ## Required\n", True),
+        ("1. Item <!-- open\n\n- > Quote\n  <span>\nClose -->\n\n  ## Required\n", True),
+        ("1. Item <!-- open\n\n- > Quote\n  > =\nClose -->\n\n  ## Required\n", True),
+        ("- Outer\n  - Child <!-- open\nClose -->\n\n  ## Required\n", False),
+        ("1. Outer\n   - Child <!-- open\nClose -->\n\n   ## Required\n", False),
+        ("  - Standalone <!-- open\nClose -->\n\n  ## Required\n", True),
+        ("- Outer\nlazy <!-- open\nClose -->\n\n  ## Required\n", False),
+        ("- Outer\n lazy <!-- open\nClose -->\n\n  ## Required\n", False),
+        ("1. Outer\n lazy <!-- open\nClose -->\n\n   ## Required\n", False),
+        ("- Outer\n  Explicit <!-- open\nClose -->\n\n  ## Required\n", False),
+        (
+            "- Item\n  - Child\n   text <!-- open\n\n     <div>\n  1. Next\nClose -->\n\n  ## Required\n",
+            False,
+        ),
+        (
+            "- Item\n  > Quote\n   text <!-- open\n      <source x\n     ===\n-->\n\n   ## Required\n",
+            False,
+        ),
+        (
+            "- Item\n  > Quote\n  text <!-- open\n   ===\ntext\n   - > q\n    > -->\n\n   ## Required\n",
+            False,
+        ),
+        (
+            "- Item\n  - Child\n text <!-- open\n   a | b\n   ===\n\n\n       [^x]: text\n-->\n\n   ## Required\n",
+            False,
+        ),
+        ("- Outer\n\nlazy <!-- open\nClose -->\n\n  ## Required\n", True),
+        ("1. Outer\n   Text <!-- open\n\n- New -->\n\n  ## Required\n", False),
+        ("1. Outer\nText <!-- open\n\n- New -->\n\n  ## Required\n", False),
+        ("- Outer\n  Text <!-- open\n\n1. New -->\n\n  ## Required\n", True),
+        ("- Outer\n  Text <!-- open\n\nDedented -->\n\n  ## Required\n", True),
+        ("- Item <!-- open\n\n  [r]:\n      /p\n  ===\nClose -->\n\n  ## Required\n", False),
+        ("- Item <!-- open\n\n  [my\n  label]: /p\n  ===\nClose -->\n\n  ## Required\n", False),
+        ("- Item <!-- open\n\n  [r]:\n/p\n  ===\nClose -->\n\n  ## Required\n", False),
+        ("- Item <!-- open\n\n  [my\nlabel]: /p\n  ===\nClose -->\n\n  ## Required\n", False),
+        ("10. Outer\ntext <!-- open\n\n - New -->\n\n   ## Required\n", False),
+        ("- Outer\n  text <!-- open\n\n  inside -->\n\n  ## Required\n", False),
+        (
+            '- Item <!-- open\n\n  [r]: /p\n      "long\n      title"\n  ===\nClose -->\n\n  ## Required\n',
+            False,
+        ),
+        ("- Item <!-- open\n  >> q\n  > =\nClose -->\n\n  ## Required\n", False),
+        ("- Item <!-- open\n  >> q\n  >> =\nClose -->\n\n  ## Required\n", True),
+        ("- Item <!-- open\n  > - q\n  > =\nClose -->\n\n  ## Required\n", False),
+        ('- Item <!-- open\n\n  [r]: /p\n  "title"\n  ===\nClose -->\n\n  ## Required\n', False),
+        ("- Item <!-- open\n\n  [r]:\n  /p\n  ===\nClose -->\n\n  ## Required\n", False),
+        ("- Item <!-- open\n\n  [r\\]]: /p\n  ===\nClose -->\n\n  ## Required\n", False),
+        (
+            '- Item <!-- open\n\n  [r]: /p\n  "long\n  title\n  carries\n  over\n  four\n  lines"\n  ===\nClose -->\n\n  ## Required\n',
+            False,
+        ),
+        ("- Item <!-- open\n\n  [r]: /p\n  ===\nClose -->\n\n  ## Required\n", False),
+        ("- Item <!-- open\n\n  [^r]: note\n  ===\nClose -->\n\n  ## Required\n", False),
+        ("- Item <!-- open\n\n  [r]: /p\n  More\n  ===\nClose -->\n\n  ## Required\n", True),
+        (
+            "   2. Item <!-- open\n- > Quote\n     2. Next\n     </pre>\n   - Text\n -->\n\n  ## Required\n",
+            True,
+        ),
+        ("- - Item <!-- open\n\n      Text\nClose -->\n\n  ## Required\n", False),
+        ("- Item <!-- open\n  Ordinary\nClose -->\n\n  ## Required\n", False),
+        ("- Item <!-- open\n\n  -\nClose -->\n\n  ## Required\n", True),
+        ("- Item <!-- open\n   +\nClose -->\n\n  ## Required\n", False),
+        ("- Item <!-- open\n   *\nClose -->\n\n  ## Required\n", False),
+        ("- Item <!-- open\n   1.\nClose -->\n\n  ## Required\n", False),
+        ("- Item <!-- open\n   2.\nClose -->\n\n  ## Required\n", False),
+        ("- Item <!-- open\n   1)\nClose -->\n\n  ## Required\n", False),
+        ("- Item <!-- open\n\t+\nClose -->\n\n  ## Required\n", False),
+        ("- Item <!-- open\n\n   +\nClose -->\n\n  ## Required\n", True),
+        ("- Item <!-- open\n   -\nClose -->\n\n  ## Required\n", True),
+        ("- Item <!-- open\n> Quote\n2. New -->\n\n   ## Required\n", False),
+        ("- > Quote <!-- open\n   =\nClose -->\n\n  ## Required\n", False),
+        ("- Item <!-- open\n~~~\nClose -->\n~~~\n\n  ## Required\n", True),
+        ("- Item <!-- open\n  ~~~\nClose -->\n\n  ## Required\n", True),
+        ("- Item <!-- open\n  ~~~\n  Close -->\n  ~~~\n\n  ## Required\n", False),
+        ("- Item <!-- open\n<div>\nClose -->\n</div>\n\n  ## Required\n", True),
+    ],
+)
+def test_list_comment_does_not_freeze_physical_list_margin(
+    anchor_validator: Any, tmp_path: Path, document: str, heading_available: bool
+) -> None:
+    """Follow actual list transitions while keeping comment text out of both inputs."""
+    rows = anchor_validator.read_policy_source(document, anchor_view=True)
+    final_heading = document.rstrip("\n").split("\n")[-1]
+    heading_row = rows[document.count("\n") - 1]
+    assert heading_row.source == final_heading
+    assert (heading_row.value == final_heading) is heading_available
+    assert heading_row.mark == (None if heading_available else "unsupported")
+    heading_text, phrase_text = anchor_validator.required_anchor_inputs(document)
+    assert anchor_validator.heading_is_present(heading_text, "## Required") is heading_available
+    assert "Required" not in phrase_text
+    _write_common_contract_repo(
+        tmp_path, _contracts(required_headings=["## Required"], required_phrases=["Required"])
+    )
+    _write_text(tmp_path, "CLAUDE.md", document)
+    result = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert (
+        "CLAUDE.md: missing required heading: ## Required" in result.stdout
+    ) is not heading_available
+    assert "CLAUDE.md: missing required phrase: Required" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("wrapped_tail", "globally_ambiguous"),
+    [
+        ("<source x\nClose -->\n", True),
+        ("  <source x\nClose -->\n", True),
+        ("~~~\n<source x\nClose -->\n~~~\n", False),
+        ("<pre>\n<source x\nClose -->\n</pre>\n", False),
+    ],
+)
+def test_wrapped_list_comment_retains_file_wide_html_ambiguity(
+    anchor_validator: Any, tmp_path: Path, wrapped_tail: str, globally_ambiguous: bool
+) -> None:
+    """Leave unrelated loose entries unavailable when the physical grammar is ambiguous."""
+    document = f"## Required\n\n- Text <!-- open\n{wrapped_tail}\ngarden notes\n"
+    rows = anchor_validator.read_policy_source(document, anchor_view=True)
+    heading_source, phrase_source = anchor_validator.required_anchor_inputs(document)
+    ambiguous_rows = [row for row in rows if row.mark == "ambiguous_html"]
+    if globally_ambiguous:
+        assert len(ambiguous_rows) == 1 and ambiguous_rows[0].source.lstrip() == "<source x"
+        assert (heading_source, phrase_source) == ("", "")
+    else:
+        assert not ambiguous_rows
+        assert anchor_validator.heading_is_present(heading_source, "## Required")
+        assert "garden notes" in phrase_source
+    _write_common_contract_repo(
+        tmp_path, _contracts(required_headings=["## Required"], required_phrases=["garden notes"])
+    )
+    _write_text(tmp_path, "CLAUDE.md", document)
+    result = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert result.returncode == int(globally_ambiguous), result.stdout + result.stderr
+    assert (
+        "CLAUDE.md: missing required heading: ## Required" in result.stdout
+    ) is globally_ambiguous
+    assert (
+        "CLAUDE.md: missing required phrase: garden notes" in result.stdout
+    ) is globally_ambiguous
+
+
+@pytest.mark.parametrize("opaque", ["~~~", "<pre>", "<div>"])
+@pytest.mark.parametrize(
+    (
+        "heading_phrase_gap",
+        "intervening",
+        "outer_prefix",
+        "after_opener",
+        "heading_available",
+        "phrase_available",
+    ),
+    [
+        ("", "*\n\n", "  ", "-->\n", False, False),
+        ("\n", "* Other\n\n", "  ", "-->\n\n", True, True),
+        ("\n", "  - Inner\n", "    ", "  outer prose\n-->\n\n  ", False, True),
+        ("\n", "  - Inner\n    - Deeper\n", "      ", "    inner prose\n-->\n\n  ", False, True),
+    ],
+)
+def test_wrapped_list_comment_tracks_opaque_block_owner(
+    anchor_validator: Any,
+    tmp_path: Path,
+    opaque: str,
+    heading_phrase_gap: str,
+    intervening: str,
+    outer_prefix: str,
+    after_opener: str,
+    heading_available: bool,
+    phrase_available: bool,
+) -> None:
+    """Fence and HTML scope follow the full owning list margin across dedents."""
+    document = (
+        f"- Text <!-- open\n{intervening}{outer_prefix}{opaque}\n"
+        f"{after_opener}## Required\n{heading_phrase_gap}garden notes\n"
+    )
+    rows = anchor_validator.read_policy_source(document, anchor_view=True)
+    heading_source, phrase_source = anchor_validator.required_anchor_inputs(document)
+    heading_row = next(row for row in rows if row.source.strip() == "## Required")
+    assert (heading_row.value == heading_row.source) is heading_available
+    assert anchor_validator.heading_is_present(heading_source, "## Required") is heading_available
+    assert ("garden notes" in phrase_source) is phrase_available
+    _write_common_contract_repo(
+        tmp_path, _contracts(required_headings=["## Required"], required_phrases=["garden notes"])
+    )
+    _write_text(tmp_path, "CLAUDE.md", document)
+    result = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert result.returncode == int(not (heading_available and phrase_available)), (
+        result.stdout + result.stderr
+    )
+    assert (
+        "CLAUDE.md: missing required heading: ## Required" in result.stdout
+    ) != heading_available
+    assert ("CLAUDE.md: missing required phrase: garden notes" in result.stdout) != phrase_available
+
+
 def test_footnote_definition_interrupts_wrapped_inline_comment(
     anchor_validator: Any, tmp_path: Path
 ) -> None:
