@@ -85,6 +85,9 @@ workflows:
             action: actions/setup-python
           - name: Install validator dependencies
             run_sha256: a789f19adf728f77afad280f08cbc2c77514d08e85ec1dfa3d8bfb22a486e165
+          - name: Install selected rendered phrase dependencies
+            shell: bash
+            run_sha256: fa9dd308b8f75142e4e044bf956c9a4826de31b03a9f0e8d010f9ffa1109b80f
           - name: Validate instruction contracts
             run_sha256: ceaf6773a5dbe08c5cb2f00901ac622ff1d36dba6f3457f3172c5c3ef3676073
   .github/workflows/auto-fix-precommit.yml:
@@ -412,10 +415,15 @@ workflows:
           runs-on: ${{ matrix.os }}
           strategy:
             matrix:
-              os:
-                - ubuntu-latest
-                - windows-latest
-                - macos-latest
+              os: >-
+                ${{ fromJSON(
+                github.repository_id == '1132324336'
+                && github.event_name == 'push'
+                && startsWith(github.event.ref, 'refs/heads/')
+                && github.event.ref != 'refs/heads/main'
+                && '["ubuntu-latest","windows-latest"]'
+                || '["ubuntu-latest","windows-latest","macos-latest"]'
+                ) }}
         steps:
           - name: Checkout repository
             with:
@@ -550,10 +558,15 @@ workflows:
           runs-on: ${{ matrix.os }}
           strategy:
             matrix:
-              os:
-                - ubuntu-latest
-                - windows-latest
-                - macos-latest
+              os: >-
+                ${{ fromJSON(
+                github.repository_id == '1132324336'
+                && github.event_name == 'push'
+                && startsWith(github.event.ref, 'refs/heads/')
+                && github.event.ref != 'refs/heads/main'
+                && '["ubuntu-latest","windows-latest"]'
+                || '["ubuntu-latest","windows-latest","macos-latest"]'
+                ) }}
               python-version:
                 - '3.14'
                 - '3.15'

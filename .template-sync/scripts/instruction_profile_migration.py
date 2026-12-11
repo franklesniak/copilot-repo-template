@@ -24,6 +24,7 @@ from template_sync_materialization_helpers import (
 )
 
 PROFILE_PATH = ".github/instruction-profile.yml"
+STAKEHOLDER_ROSTER_PATH = ".github/decision-making-stakeholders.md"
 TRUSTED_TOOL_ROOT = Path(__file__).resolve().parents[2]
 SOURCE_FIELDS = (
     "local_overrides",
@@ -47,10 +48,11 @@ def load_existing_profile(target_root: Path) -> dict[str, Any]:
     """Read bounded local data against the installed tool's reviewed schema."""
     path = core.support.resolve_repo_path(target_root, PROFILE_PATH)
     document = core.support.load_yaml_mapping(
-        path, target_root, maximum_bytes=core.MAXIMUM_INPUT_BYTES
+        path, target_root, maximum_bytes=core.MAXIMUM_INPUT_BYTES, instruction_profile=True
     )
     schema = load_reviewed_schema("schemas/instruction-profile.schema.json")
     core.support.validate_schema(document, schema, path, target_root)
+    core.parse_required_phrase_mode(document.get("required_phrase_mode", "structural"))
     return document
 
 
@@ -114,7 +116,8 @@ def declaration_applies(
             if anchor == prefix or (
                 anchor.startswith(prefix + ":")
                 and re.fullmatch(
-                    r"(?:boundary|html-grammar|hard-break|paragraph|paragraphs|tables|blocks):[0-9a-f]{64}",
+                    r"(?:boundary|html-grammar|hard-break|paragraph|paragraphs|tables|table-columns"
+                    r"|blocks):[0-9a-f]{64}",
                     anchor[len(prefix) + 1 :],
                 )
             ):
@@ -315,13 +318,13 @@ def validate_retained_catalog_selection(
         )
 
 
-def validate_selected_claude_state(
+def validate_selected_non_exceptable_findings(
     staging_root: Path,
     target_root: Path,
     marker: dict[str, Any],
     reports: dict[Path, core.InstructionContractReport],
 ) -> None:
-    """Reject non-exceptable selected imports and the preserved target Git inventory."""
+    """Reject non-exceptable findings in the selected instruction content."""
     removed = {
         item["path"]
         for item in marker.get("protected_file_decisions", [])
@@ -344,6 +347,147 @@ def validate_selected_claude_state(
         raise TemplateSyncMaterializationError(
             "Selected non-exceptable Claude instruction content conflicts with standalone migration. "
             "Review active imports and tracked local memory before migration."
+        )
+    for content_root, report in reports.items():
+        for finding in report.raw_html_findings:
+            if finding.path not in removed and selected_root(finding.path) == content_root:
+                raise TemplateSyncMaterializationError(
+                    "Selected instruction content has a non-exceptable authoring error: "
+                    f"{finding.render()}"
+                )
+
+
+def load_stakeholder_contract(
+    root: Path, relative_path: str, schema_path: str
+) -> core.InstructionContract | None:
+    """Load the roster entry from a catalog against the installed schema."""
+    path = core.support.resolve_repo_path(root, relative_path)
+    catalog = core.support.load_yaml_mapping(path, root, maximum_bytes=core.MAXIMUM_INPUT_BYTES)
+    core.support.validate_schema(catalog, load_reviewed_schema(schema_path), path, root)
+    entries = [
+        record
+        for record in catalog["instruction_contracts"]
+        if record["path"] == STAKEHOLDER_ROSTER_PATH
+    ]
+    if not entries:
+        return None
+    profile_schema = load_reviewed_schema("schemas/instruction-profile.schema.json")
+    known_modules = set(profile_schema["$defs"]["moduleName"]["enum"])
+    return core.parse_contracts({"instruction_contracts": entries}, known_modules)[0]
+
+
+def covers_stakeholder_contract(
+    candidate: core.InstructionContract,
+    required: core.InstructionContract,
+    modules: set[str],
+) -> bool:
+    """Require the active selected catalog to preserve the shared roster checks."""
+    if (
+        not set(candidate.requires_modules) <= modules
+        or not set(required.required_headings) <= set(candidate.required_headings)
+        or not set(required.required_phrases) <= set(candidate.required_phrases)
+    ):
+        return False
+    return all(
+        any(
+            actual.heading == expected.heading
+            and actual.next_heading == expected.next_heading
+            and set(actual.requires_modules) <= modules
+            and set(expected.required_table_columns) <= set(actual.required_table_columns)
+            for actual in candidate.required_sections
+        )
+        for expected in required.required_sections
+        if expected.required_table_columns
+    )
+
+
+def validate_selected_stakeholder_roster(
+    *,
+    staging_root: Path,
+    target_root: Path,
+    marker: dict[str, Any],
+    required_phrase_mode: core.RequiredPhraseMode = "structural",
+    reports: dict[Path, core.InstructionContractReport] | None = None,
+) -> None:
+    """Reject an explicitly selected missing or invalid roster before target writes."""
+    modules = set(marker["included_modules"])
+    if "agent-instructions" not in modules:
+        return
+    decision = next(
+        (
+            item["decision"]
+            for item in marker.get("protected_file_decisions", [])
+            if item["path"] == STAKEHOLDER_ROSTER_PATH
+        ),
+        None,
+    )
+    if decision not in {"TAKE", "SKIP"}:
+        return
+    selected_root = target_root if decision == "SKIP" else staging_root
+    trusted = load_stakeholder_contract(
+        TRUSTED_TOOL_ROOT,
+        ".template-sync/instruction-contracts.yml",
+        "schemas/template-sync-instruction-contracts.schema.json",
+    )
+    if trusted is None or not any(
+        section.required_table_columns for section in trusted.required_sections
+    ):
+        raise TemplateSyncMaterializationError(
+            f"Installed roster contract is incomplete: {STAKEHOLDER_ROSTER_PATH}."
+        )
+    selected = trusted
+    if "instruction-enforcement" in modules:
+        if "template-sync-support" in modules:
+            effective_path = ".template-sync/instruction-contracts.yml"
+            effective_schema = "schemas/template-sync-instruction-contracts.schema.json"
+        else:
+            effective_path = ".github/instruction-contracts.yml"
+            effective_schema = "schemas/instruction-contracts.schema.json"
+        effective_root, _ = selected_content_root(effective_path, staging_root, target_root, marker)
+        effective = load_stakeholder_contract(effective_root, effective_path, effective_schema)
+        if effective is None or not covers_stakeholder_contract(effective, trusted, modules):
+            raise TemplateSyncMaterializationError(
+                f"Selected enforcement catalog lacks the active stakeholder roster contract: "
+                f"{effective_path}."
+            )
+        selected = effective
+    if reports is None:
+        report = core.validate_contracts(
+            mode="migration",
+            repo_root=selected_root.resolve(),
+            contracts=(selected,),
+            included_modules=modules,
+            required_phrase_mode=required_phrase_mode,
+        )
+    else:
+        # Standalone migration has already inspected the exact selected bytes
+        # and catalog without applying declarations.
+        report = reports[selected_root.resolve()]
+    for diagnostic in report.rendered_phrase_diagnostics:
+        if diagnostic.path is None:
+            raise TemplateSyncMaterializationError(diagnostic.message)
+        if diagnostic.path == STAKEHOLDER_ROSTER_PATH:
+            raise TemplateSyncMaterializationError(f"{diagnostic.path}: {diagnostic.message}")
+    if required_phrase_mode == "rendered":
+        for finding in report.raw_html_findings:
+            if finding.path == STAKEHOLDER_ROSTER_PATH:
+                raise TemplateSyncMaterializationError(
+                    f"Selected stakeholder roster has a non-exceptable authoring error: "
+                    f"{finding.render()}"
+                )
+    findings = {
+        item.anchor for item in report.missing_anchors if item.path == STAKEHOLDER_ROSTER_PATH
+    }
+    if any(item.path == STAKEHOLDER_ROSTER_PATH for item in report.missing_files):
+        findings.add("file:absent")
+    elif reports is not None and selected not in report.contracts_checked:
+        raise TemplateSyncMaterializationError(
+            f"Selected stakeholder roster contract changed during migration: {STAKEHOLDER_ROSTER_PATH}."
+        )
+    if findings:
+        raise TemplateSyncMaterializationError(
+            f"Protected {decision} requires a valid stakeholder roster at "
+            f"{STAKEHOLDER_ROSTER_PATH}. " + ", ".join(sorted(findings))
         )
 
 
@@ -377,6 +521,9 @@ def _render_instruction_profile(
     marker = marker_document["template_sync"]
     modules = set(marker["included_modules"])
     if "instruction-enforcement" not in modules:
+        validate_selected_stakeholder_roster(
+            staging_root=staging_root, target_root=target_root, marker=marker
+        )
         return
     # Temporary roots can use OS aliases such as macOS /var -> /private/var.
     # Normalize the caller's roots, while keeping candidate containment checks.
@@ -388,16 +535,24 @@ def _render_instruction_profile(
     validate_selected_enforcement_inputs(staging_root, target_root, marker)
     validate_skipped_profile_applicability(target_root, marker)
     previous = target_root / PROFILE_PATH
-    if "template-sync-support" in modules:
-        if previous.is_file():
-            local = load_existing_profile(target_root)
-            if local.get("mode") == "standalone" and (
-                local.get("exceptions") or local.get("source_decisions")
-            ):
-                raise TemplateSyncMaterializationError(
-                    "Reintroducing sync requires explicitly translating local declarations into "
-                    "marker decisions and clearing the reviewed standalone declarations first."
-                )
+    local = load_existing_profile(target_root) if previous.is_file() else {}
+    phrase_mode = core.parse_required_phrase_mode(local.get("required_phrase_mode", "structural"))
+    marker_mode = "template-sync-support" in modules
+    if marker_mode or phrase_mode == "structural":
+        validate_selected_stakeholder_roster(
+            staging_root=staging_root,
+            target_root=target_root,
+            marker=marker,
+            required_phrase_mode=phrase_mode,
+        )
+    if marker_mode:
+        if local.get("mode") == "standalone" and (
+            local.get("exceptions") or local.get("source_decisions")
+        ):
+            raise TemplateSyncMaterializationError(
+                "Reintroducing sync requires explicitly translating local declarations into "
+                "marker decisions and clearing the reviewed standalone declarations first."
+            )
         document: dict[str, Any] = {"version": 1, "mode": "marker", "context": "downstream"}
     else:
         schema = load_reviewed_schema("schemas/instruction-profile.schema.json")
@@ -444,21 +599,39 @@ def _render_instruction_profile(
         retired_exceptions: list[dict[str, str]] = []
         # Retain declarations from an existing local standalone profile. Protected
         # reconciliation refuses to replace locally changed profile content.
-        if previous.is_file():
-            local = load_existing_profile(target_root)
-            if local.get("mode") == "standalone":
-                source_decisions = {**local.get("source_decisions", {}), **source_decisions}
-                retired_exceptions.extend(source_decisions.get("retired_exceptions", []))
-                exceptions.extend(local.get("exceptions", []))
+        if local.get("mode") == "standalone":
+            source_decisions = {**local.get("source_decisions", {}), **source_decisions}
+            retired_exceptions.extend(source_decisions.get("retired_exceptions", []))
+            exceptions.extend(local.get("exceptions", []))
         reports = {}
         for content_root in (target_root, staging_root):
-            reports[content_root] = core.validate_contracts(
+            report = core.validate_contracts(
                 mode="migration",
                 repo_root=content_root,
                 contracts=contracts,
                 included_modules=modules,
                 protected_guide_section_obligations=section_obligations,
                 protected_guide_reference_obligations=reference_obligations,
+                required_phrase_mode=phrase_mode,
+            )
+            for diagnostic in report.rendered_phrase_diagnostics:
+                if diagnostic.path is None:
+                    raise TemplateSyncMaterializationError(diagnostic.message)
+                selected_root, _ = selected_content_root(
+                    diagnostic.path, staging_root, target_root, marker
+                )
+                if selected_root == content_root:
+                    raise TemplateSyncMaterializationError(
+                        f"{diagnostic.path}: {diagnostic.message}"
+                    )
+            reports[content_root] = report
+        if phrase_mode == "rendered":
+            validate_selected_stakeholder_roster(
+                staging_root=staging_root,
+                target_root=target_root,
+                marker=marker,
+                required_phrase_mode=phrase_mode,
+                reports=reports,
             )
         removed_paths = {
             item["path"]
@@ -620,7 +793,7 @@ def _render_instruction_profile(
         }
         if retired_exceptions:
             source_decisions["retired_exceptions"] = retired_exceptions
-        validate_selected_claude_state(staging_root, target_root, marker, reports)
+        validate_selected_non_exceptable_findings(staging_root, target_root, marker, reports)
         if catalog_root == target_root or any(
             item["path"] == PROFILE_PATH and item["decision"] == "SKIP"
             for item in marker.get("protected_file_decisions", [])
@@ -628,6 +801,8 @@ def _render_instruction_profile(
             validate_retained_catalog_selection(
                 staging_root, target_root, marker, document, reports, path_applicability
             )
+    if "required_phrase_mode" in local:
+        document["required_phrase_mode"] = phrase_mode
     core.support.validate_schema(
         document,
         load_reviewed_schema("schemas/instruction-profile.schema.json"),
