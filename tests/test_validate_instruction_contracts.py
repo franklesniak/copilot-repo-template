@@ -6406,7 +6406,7 @@ GOVERNANCE_REFINEMENT_MUTATIONS = (
     pytest.param(
         ".github/instructions/docs.instructions.md",
         "### Synchronizing `Last Updated` and `Version` on Content Changes",
-        "The trailing-whitespace exemption MUST NOT be applied when the change removes or alters a Markdown hard line break",
+        "The trailing-whitespace exemption MUST NOT be applied when the change adds, removes, or alters a Markdown hard line break",
         "The trailing-whitespace exemption MAY ignore a Markdown hard line break",
         "paragraph",
         id="finalization-hard-break-exception",

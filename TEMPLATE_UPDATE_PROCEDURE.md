@@ -1,7 +1,7 @@
 <!-- markdownlint-disable MD013 -->
 # Downstream Template Update Procedure
 
-**Version:** 1.3.20261211.1
+**Version:** 1.3.20261211.2
 
 ## Metadata
 
@@ -795,7 +795,7 @@ Manifest version 2 and version 3 rows MAY also use `requires_any`: the path is i
 | `docs/azure-devops-support.md` | one of `azure-devops-platform`, `azure-pipelines`, `azure-devops-collaboration` |
 | `tests/test_dependabot_schema.py`, `tests/fixtures/dependabot/auto-assignment.yml` | `github-platform`, `schema` |
 | `docs/workflow-security.md` | `github-actions` |
-| `docs/upstream-style-guides.md` | `agent-instructions` plus one of `powershell`, `terraform` |
+| `docs/upstream-style-guides.md`, `.github/scripts/verify_vendored_style_guide.py` | `agent-instructions` plus one of `powershell`, `terraform` |
 | `.github/workflow-security-contract.yml` | `github-actions` |
 | `.github/scripts/validate_workflow_security.py`, `schemas/workflow-security-contract.schema.json` | one of `github-actions`, `template-sync-support` |
 | `.github/workflows/workflow-security.yml` | `github-actions` |
@@ -837,7 +837,9 @@ Manifest version 2 and version 3 rows MAY also use `requires_any`: the path is i
 | `schemas/examples/template-placeholders/**` | `baseline` |
 | `schemas/**` | `schema` |
 | `tests/test_schema_examples.py` | one of `schema`, `template-sync-support` |
-| `tests/test_generate_sync_candidates.py`, `tests/test_bootstrap_first_adoption.py`, `tests/test_first_adoption_state.*`, `tests/test_initialize_adoption_journal.*`, `tests/test_report_excluded_module_references.py`, `tests/test_materialize_downstream_adoption.*`, `tests/test_run_first_adoption_checks.*`, `tests/test_first_adoption_quality_reports.*`, `tests/test_template_manifest.py`, `tests/test_template_sync_materialization_helpers.py`, `tests/test_validate_marker.py`, `tests/test_validate_downstream_adoption.py`, `tests/*instruction_rendered_reference*.py`, `tests/test_validate_instruction_contracts.py`, `tests/test_instruction_input_limits.py`, `tests/test_precommit_runner.py` | `template-sync-support` |
+| `tests/test_generate_sync_candidates.py`, `tests/test_bootstrap_first_adoption.py`, `tests/test_first_adoption_state.*`, `tests/test_initialize_adoption_journal.*`, `tests/test_report_excluded_module_references.py`, `tests/test_materialize_downstream_adoption.*`, `tests/test_run_first_adoption_checks.*`, `tests/test_first_adoption_quality_reports.*`, `tests/test_template_manifest.py` | `template-sync-support` |
+| `tests/test_vendored_style_guide_provenance.py` | `template-sync-support`, `agent-instructions` plus one of `powershell`, `terraform` |
+| `tests/test_template_sync_materialization_helpers.py`, `tests/test_validate_marker.py`, `tests/test_validate_downstream_adoption.py`, `tests/*instruction_rendered_reference*.py`, `tests/test_validate_instruction_contracts.py`, `tests/test_instruction_input_limits.py`, `tests/test_precommit_runner.py` | `template-sync-support` |
 | `.github/scripts/terraform_hooks.py`, `tests/test_terraform_hooks.py` | `terraform` |
 | `templates/python/**`, `pyproject.toml`, `pyrightconfig.json`, `src/copilot_repo_template/**`, `tests/*.py`, `tests/**/*.py` | `python` |
 | `templates/terraform/**`, `docs/terraform/**`, `modules/**`, `tests/**/*.tftest.hcl`, `.tflint.hcl`, `*.tf`, `*.tfvars`, `*.tftpl`, `*.tfbackend` | `terraform` |
@@ -1647,6 +1649,33 @@ Step 14 does not always open a PR. Choose and record exactly one finalization mo
 | completed local branch with working-tree changes for inspection | The owner wants to inspect edits before committing, or validation debt requires local review first. | Leave the working tree in the requested inspection state and provide the sync summary as the local handoff record. The summary MUST state which changes are uncommitted, which validation passed or failed, and what remains before commit or PR. |
 | PR-ready branch | The sync is ready for normal review. | Commit the intended changes, record validation results, and prepare the sync summary for the PR body. Opening the PR MAY happen immediately when remote tooling and owner direction allow it. |
 | dry-run analysis only | The owner requested analysis without applying changes, or the sync must stop before changing files. | Do not advance `.template-sync/marker.yml` or commit sync changes. Provide the sync summary as a dry-run report with proposed decisions, proposed marker update, validation not run or simulated, and open questions. |
+
+Before finalizing, compare the complete proposed change with the pre-change version on the actual landing branch. Identify every meaningfully changed document that already carries the metadata header, including hidden files and earlier content edits in the same change. At the last author- or agent-controlled update, use the current UTC date for each existing `Last Updated` field and each existing four-segment Version date. Recheck the baseline and calculate each revision once. Apply the same check to an intentionally metadata-bearing committed sync summary after its last content change, including edits made during review. Follow the retained documentation guide for tier, header placement, version conventions, and any follow-up after automated merge machinery moves the target.
+
+| Finalization mode | Metadata and origin work |
+| --- | --- |
+| completed local branch with committed sync summary | Synchronize qualifying files and the assembled summary for the local commit. Record that a later landing on a different branch, or a later finalization, requires another check against its actual baseline and UTC date. |
+| completed local branch with working-tree changes for inspection | Preserve the requested uncommitted changes. Identify proposed metadata updates, any origin verification still due, and the work that remains before a later commit or PR. |
+| PR-ready branch | Prepare qualifying files and any committed summary for the update this branch actually makes. Record the baseline checked and whether the owner must recheck metadata before merging or entering a merge queue. |
+| dry-run analysis only | Report proposed metadata and origin actions as pending and name checks that did not run. Leave the files, marker, and commit history untouched. |
+
+When adoption or an authorized refresh changes a retained vendored guide, verify the exact source commit, consumer path, and imported blob in the retained origin record. Use the candidate's actual Git storage bytes. An exact unchanged import retains its source header, even when it shows an older date. For a specifically authorized metadata-only derivative, reproduce the full imported blob by restoring the recorded document-level values in a temporary representation. For an independently authorized body customization, record the deliberate difference and apply ordinary metadata rules. Preserve that customization when the metadata-only comparison rejects it.
+
+Worked example. The owner edits a metadata-bearing guide on November 27 UTC and a second document on November 28 UTC, and review changes the assembled, intentionally metadata-bearing summary on November 29 UTC. The older date in the draft summary can be valid before finalization. On November 29, the finalizing owner or agent updates the existing `Last Updated` fields in both documents and the committed summary to `2026-11-29` and uses `20261129` in their existing four-segment versions. The same operation leaves two-segment Version `1.0`, a distinct ADR decision date, headerless documents, and quoted examples as authored.
+
+| Finalization-time baseline and update | Result |
+| --- | --- |
+| `1.6.20261129.4` is still published on the actual landing branch on November 29. Three internal commits retain the two higher components. | `1.6.20261129.5` for one published transition. |
+| The same baseline is present when the change finalizes on November 30. | `1.6.20261130.0`. |
+| The applicable document convention changes the minor component to `7` on November 29. | `1.7.20261129.0`. |
+| The document already uses the four-segment format and has no published baseline. Its own convention gives it `1.6` on November 29. | `1.6.20261129.0`. |
+
+| Change observed in the final candidate | Metadata classification |
+| --- | --- |
+| File mode only, Git-confirmed line-ending normalization only, EOF newline repair only, or removal of insignificant trailing spaces. | A mechanical exemption can apply to each change. |
+| Adding, removing, or meaningfully changing a Markdown hard break formed by two or more trailing spaces or a trailing backslash before the newline. | Synchronize existing metadata because the change affects rendering. |
+| A proposed fix from optional pre-commit fix preview. | Classify the corresponding actual local edit using those same rules once the owner or agent reviews and applies it. The preview itself leaves commits and pushes to the owner or agent. |
+
 
 The sync summary MUST include:
 

@@ -2205,6 +2205,18 @@ instruction_contracts:
             carries the metadata header block, `Last Updated` in the final document MUST be the current UTC
             date in `YYYY-MM-DD` form at the finalization point.
           - >-
+            - At the finalization point, compare the complete final change with the pre-change version
+            on the actual landing branch. Use the unchanged-import exception below when it applies. For
+            every other meaningfully changed document that intentionally carries this metadata header,
+            including documents in hidden directories, documents last edited earlier in the change, and
+            an intentionally metadata-bearing committed summary after its final content edit, set its
+            existing `Last Updated` to the current UTC date in `YYYY-MM-DD` form. If it also has a
+            four-segment `**Version:**` line, use the same date as `YYYYMMDD` and calculate the revision
+            once under the rules below using the rechecked published baseline. Preserve the existing
+            audience-based tiers, document-level placement, major and minor conventions, and two-segment
+            Version format. Leave headerless documents, quoted examples, and distinct ADR decision dates
+            outside synchronization.
+          - >-
             - If the document also carries a `**Version:** <major>.<minor>.<YYYYMMDD>.<revision>` line, the
             final embedded `<YYYYMMDD>` segment MUST match the final `Last Updated` value.
           - >-
@@ -2247,8 +2259,8 @@ instruction_contracts:
             - Exemption for trivial mechanical changes. The bump MAY be omitted for changes that do not
             alter rendered content or documentation meaning, including pure file-mode changes, line-ending
             normalization, end-of-file newline fixes, or trailing-whitespace-only fixes produced by
-            pre-commit hooks. The trailing-whitespace exemption MUST NOT be applied when the change removes
-            or alters a Markdown hard line break (two or more trailing spaces, or a trailing backslash,
+            pre-commit hooks. The trailing-whitespace exemption MUST NOT be applied when the change adds,
+            removes, or alters a Markdown hard line break (two or more trailing spaces, or a trailing backslash,
             immediately before a newline), because such whitespace is rendering-significant; in that case
             the change alters rendered content and the bump is required. This exemption also applies when an
             agent or owner reviews and locally applies mechanical fixes from the optional pre-commit
@@ -2259,6 +2271,30 @@ instruction_contracts:
             including but not limited to `.github/copilot-instructions.md`,
             `.github/instructions/*.instructions.md`, `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.hermes.md`,
             and `.cursor/rules/*.mdc`.
+          - >-
+            - A retained vendored PowerShell or Terraform guide qualifies for the unchanged-import
+            exception when the actual candidate Git blob matches the imported blob that the repository's
+            origin record lists for the verified upstream repository, immutable commit and consumer
+            path. That snapshot is exempt from the `Last Updated` and `Version` requirements above.
+            Preserve that snapshot's imported header, including the new snapshot's source header after a
+            reviewed upstream refresh. Use the candidate with its current edits. Compare checkout input
+            after the path's actual Git storage conversion and committed input using its exact stored
+            bytes. LF and CRLF checkout forms are equivalent only when the conversion yields the same
+            imported blob. When the candidate blob differs, apply ordinary synchronization and its
+            mechanical exemptions. Record deliberate local differences in that origin record. Accurately
+            record a mechanical difference there or leave the snapshot intact. For a specifically
+            authorized metadata-only edit, preserve the source identity and imported `Version` and `Last
+            Updated` values in that record until the next upstream refresh. Identify the adopter's
+            current values from the candidate header, separately from the stable imported values in the
+            origin record. In a temporary representation, require the document-level `**Version:**` line
+            to be the first nonblank line after the title. Require its `## Metadata` heading to
+            immediately follow Version apart from blank lines, and require exactly one `Last Updated`
+            bullet in that section's metadata list. Restore the exact imported lines by replacing just
+            those values. Reject missing, duplicate or misplaced fields, missing imported values and any
+            remaining byte difference from the full imported blob. Leave the candidate and quoted
+            examples untouched. This reconstruction verifies provenance. Apply the ordinary metadata
+            rules to the authorized change and preserve separately authorized and recorded body
+            customizations through the local ownership process.
       - heading: '## ADR Standards'
         next_heading: '## Requirements Documentation Standards'
         required_paragraphs:
