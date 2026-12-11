@@ -413,16 +413,33 @@ Downstream work may assume a checklist item is complete only after it is recorde
 Before copying or generating planning Markdown for adoption, classify it by its current purpose and framing. Record the intended audience, which work it governs, and which other documents take precedence.
 
 - **Active contract.** Keep requirements used for current implementation, review, or operation under the repository's current validators. A copied `Archived` label has no effect on the classification.
-- **Draft work.** State the decisions that are still open and when the draft takes effect. Apply ordinary validation to new guidance and to any requirements already used to govern work.
+- **Draft work.** State the decisions that are still open and when the draft takes effect. Apply ordinary validation to every imported or generated draft, including drafts that have yet to take effect.
 - **Historical provenance.** Apply the non-normative historical-artifact rules for the H1 marker, adjacent explanatory note, source attribution, and safety checks. For mixed material, keep the active requirements in a validated document and place historical excerpts with their framing and attribution intact. [Historical-artifact rules](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/instructions/docs.instructions.md#non-normative-historical-artifacts)
 
-Keep uncertain-origin material, private plans, local paths, and sensitive identifiers in a restricted intake location outside the public working tree. This includes customer and device identifiers. Ask the responsible owner for a privacy decision about the exact material and proposed public destination. Describe the scope without repeating sensitive text in a shared question, log, or report.
+For any imported or generated Markdown, including transcripts and quotations, keep uncertain-origin material, private plans, local paths, and sensitive identifiers in restricted intake outside the public working tree. This includes customer and device identifiers. Ask the responsible owner for a privacy decision about the exact material and proposed public destination. Describe the scope without repeating sensitive text in a shared question, log, or report.
 
 Before including any affected material in a public file, commit, or review artifact, record both the attributable owner decision allowing that inclusion and applicable source permission. Require both records for artifacts labeled `Archived` as well. Preserve the license and required attribution. Continue classification and validation on independent material while either prerequisite is outstanding. Apply the existing safety rules to every artifact, including approved history. Before committing or publishing, inspect the staged diff, rendered documents, and public reports for restricted or unapproved material.
 
-Keep lint, link, placeholder, security, and privacy checks active for repository instructions, contributor documentation, product content, and new guidance. When the responsible authority approves a validator exception for preserved history, record the exact repository-relative file, validator and rule, reason, and checks that still apply. Keep any corresponding validator configuration limited to the approved file and rule. A directory containing both history and current guidance needs individual decisions. Withdraw the exception when the artifact moves, the path is reused for different content, or the file becomes active. Keep the old record as provenance and reassess any new exception on its own scope. First-adoption path-reference suppressions apply only to quality-debt reporting. Continue to run the retained validators and privacy checks.
+Keep lint, link, and placeholder checks active for repository instructions, contributor documentation, product content, and new guidance. Keep secret, security, and privacy checks active for all artifacts, including preserved history. When the responsible authority approves a quality-rule exception for preserved history, record the approval, exact repository-relative file, validator and rule, reason, and checks that still apply in `_TODO-repo-init.md` or its equivalent committed adoption note. Keep private permission evidence in restricted intake. Limit any validator configuration to the approved file and rule. A directory containing both history and current guidance needs individual decisions. Withdraw the exception when the artifact moves, the path is reused for different content, or the file becomes active. Keep the old record as provenance and reassess any new exception on its own scope. First-adoption path-reference suppressions apply only to quality-debt reporting.
 
-State what end users need to read or use the adopted material. Qualify claims of no or minimal tooling for that audience. Separately name the package, hook, schema, template-sync, and Markdown tools the maintainers actually keep. Open the rendered Markdown and check its headings and adjacent labels. Use a readable list or equivalent layout for labels such as status, participation, and artifact. Check moved links and anchors, and record the disposition of any you cannot resolve. Preserve bytes verbatim when required by the source agreement and compare them before publishing. Record accepted legacy formatting alongside its reason and scope.
+For a downstream repository using markdownlint-cli2 v0.23.3 and a root `.markdownlint.jsonc`, this example belongs in `docs/history/.markdownlint-cli2.jsonc` when `docs/history/` has no subdirectories or competing lint configuration. The exception changes the required list style to asterisks only for the approved file, `docs/history/framework.md`. The file itself keeps its original bytes. [Markdownlint CLI2 configuration](https://github.com/DavidAnson/markdownlint-cli2/blob/v0.23.3/README.md#markdownlint-cli2jsonc)
+
+```json
+{
+  "config": { "extends": "../../.markdownlint.jsonc" },
+  "overrides": [
+    {
+      "filter": ["framework.md"],
+      "config": { "MD004": { "style": "asterisk" } },
+      "combine": "merge"
+    }
+  ]
+}
+```
+
+Run the retained hook and CI lint entry points to verify that the exception affects only the approved file and rule. Verify that other rules still run on the historical file and that the same defect still fails in active files, including files with the same name elsewhere. Recheck the scope when the file layout or lint configuration changes. If the retained tooling cannot enforce the approved scope, retain ordinary validation and withhold the affected material until a permitted form passes.
+
+State what end users need to read or use the adopted material. Qualify claims of no or minimal tooling for that audience. Separately name the package, hook, schema, template-sync, and Markdown tools the maintainers actually keep. Open the rendered Markdown and check its headings and adjacent labels. Use a readable list or equivalent layout for labels such as status, participation, and artifact. Check moved links and anchors, and record the disposition of any you cannot resolve. When a source agreement requires verbatim bytes, compare the required bytes in the staged file with the source after hooks run and before publishing. If they differ, hold that artifact until a permitted representation preserves the required bytes. Continue independent work. Record accepted legacy formatting alongside its reason and scope.
 
 ### Structural Convention Assessment
 
