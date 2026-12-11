@@ -8,6 +8,7 @@ import os
 import re
 import subprocess
 import sys
+from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -41,6 +42,7 @@ class GuideOrigin:
     imported_blob: str
     imported_version: str | None
     imported_date: str | None
+    local_difference: str | None = None
 
 
 @dataclass(frozen=True)
@@ -63,8 +65,27 @@ def markdown_field(entry: str, name: str, pattern: str, *, required: bool = True
     return match.group(1)
 
 
-def read_origin(content: bytes, language: str) -> GuideOrigin:
-    """Read a retained origin entry and verify its linked source and destination."""
+def read_local_difference(entry: str) -> str | None:
+    """Read the exact optional action note without inferring it from nested prose."""
+    label = "- **Deliberate local content differences:**"
+    fields = [
+        line[len(label) + 1 :]
+        for line in entry.split("\n")
+        if line == label or line.startswith((f"{label} ", f"{label}\t"))
+    ]
+    if len(fields) > 1:
+        raise ProvenanceError(
+            "The origin must have one valid Deliberate local content differences field."
+        )
+    if fields and fields[0].strip():
+        return fields[0]
+    return None
+
+
+def read_origin(
+    content: bytes, language: str, *, include_local_difference: bool = False
+) -> GuideOrigin:
+    """Verify source and destination, with an optional exact adoption action note."""
     try:
         text = content.decode("utf-8")
     except UnicodeError as error:
@@ -106,6 +127,7 @@ def read_origin(content: bytes, language: str) -> GuideOrigin:
         imported_blob,
         markdown_field(entry, "Imported Version", rf"`({VERSION})`\.", required=False),
         markdown_field(entry, "Imported Last Updated", rf"`({LAST_UPDATED})`\.", required=False),
+        read_local_difference(entry) if include_local_difference else None,
     )
 
 
@@ -203,8 +225,9 @@ def compare(
 class GitCandidates:
     """Read a candidate from Git without updating the destination, index or object store."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, *, committed_paths: Collection[str] = CANDIDATE_PATHS) -> None:
         self.root = root.resolve(strict=True)
+        self.committed_paths = frozenset(committed_paths)
         self.environment = {
             key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")
         }
@@ -267,7 +290,7 @@ class GitCandidates:
 
     def committed(self, path: str, commit: str) -> bytes:
         """Read the selected path's literal stored bytes at the pinned commit."""
-        if path not in CANDIDATE_PATHS or BLOB_ID.fullmatch(commit) is None:
+        if path not in self.committed_paths or BLOB_ID.fullmatch(commit) is None:
             raise ProvenanceError("Select a supported path and a pinned commit.")
         entry = self.git("ls-tree", "-z", commit, "--", path)
         match = re.fullmatch(rb"100(?:644|755) blob ([0-9a-f]+)\t([^\0]+)\0", entry)
