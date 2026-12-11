@@ -1,7 +1,7 @@
 <!-- markdownlint-disable MD013 -->
 # Downstream Template Update Procedure
 
-**Version:** 1.3.20261211.0
+**Version:** 1.3.20261211.1
 
 ## Metadata
 
@@ -1178,7 +1178,7 @@ Create or refresh the adoption ledger during first sync and full-reconciliation 
 python .template-sync/scripts/generate_sync_candidates.py --range-head RANGE_HEAD_SHA --ledger --write-ledger ADOPTION_LEDGER_PATH
 ```
 
-For first-adoption or full-reconciliation work that needs the ledger before a delta range is available, emit only the ledger and skip git range inspection:
+For full reconciliation before a delta range is available, emit only the ledger and skip git range inspection:
 
 ```bash
 python .template-sync/scripts/generate_sync_candidates.py --ledger-only --write-ledger ADOPTION_LEDGER_PATH
@@ -1190,7 +1190,9 @@ For a PR-description-ready summary after `.template-sync/marker.yml` and any `_T
 python .template-sync/scripts/generate_sync_candidates.py --summary
 ```
 
-Use `--summary` for the final adoption PR body or owner handoff when maintainers need the high-level module set, protected-file decisions, local overrides, unresolved decisions, manual TODOs, and retained-module validation commands in a compact form. Use `--ledger` or `--ledger-only` for the detailed path-level review artifact, especially before editing protected files, auditing local overrides, or reviewing `_TODO-repo-init.md` checklist links. The summary is a standalone mode and cannot be combined with `--ledger`, `--ledger-only`, or `--preflight`. The summary is deterministic and pasteable, but it is not authoritative state and it does not replace the full ledger when protected-file review details are needed.
+Use `--summary` for a compact PR body or owner handoff covering the high-level module set, protected-file decisions, local overrides, unresolved decisions, manual TODOs, and retained-module validation commands. Use `--ledger` or `--ledger-only` for the detailed path-level review artifact, especially before editing protected files, auditing local overrides, or reviewing `_TODO-repo-init.md` checklist links. The summary is a standalone mode and cannot be combined with `--ledger`, `--ledger-only`, or `--preflight`. The summary is deterministic and pasteable, but it is not authoritative state and it does not replace the full ledger when protected-file review details are needed.
+
+For first adoption, run `python .template-sync/scripts/generate_sync_candidates.py --ledger-only --first-adoption` for the detailed ledger or `python .template-sync/scripts/generate_sync_candidates.py --summary --first-adoption` for a concise handoff. Use the first-adoption reports to include the privacy decision. Add `--write-ledger ADOPTION_LEDGER_PATH` to the ledger command when saving its output.
 
 The `ADOPTION_LEDGER_PATH` value MUST remain inside the repository root; the helper rejects paths that escape it. The ledger is a generated review artifact. It MUST be regenerated when `.template-sync/manifest.yml`, `.template-sync/marker.yml`, `_TODO-repo-init.md`, the selected adoption mode, or the included module set changes. Do not treat a stale committed ledger as authoritative: `.template-sync/manifest.yml` and `.template-sync/marker.yml` remain the machine-readable source of truth. Rows marked `manual TODO` link to `_TODO-repo-init.md` checklist lines when that file exists. Rows marked `local override` MUST show a reason from `.template-sync/marker.yml`; if a local override has no durable reason, fix the marker before relying on the ledger. Rows marked `local ownership` summarize `template_sync.local_path_ownership` records without treating those paths as manifest-owned template files. Protected rows with matching `protected_file_decisions` show the protected decision state, distinguish default `minimal-preservation` from authorized minimal edits and authorized tailored rewrites, and include a distinct `REMOVE-LOCAL` authorization section when protected removals are recorded.
 
@@ -1519,7 +1521,7 @@ For owner-supplied content terms, verify the owner's exact license, controlling 
 
 The materialization command writes non-conflicting retained files, reports conflicting paths as a separate actionable section, and uses exit code `2` for unrecorded conflicts by default. Existing downstream files such as `README.md`, `LICENSE`, and `.gitignore` commonly conflict during first adoption; resolve them with path-scoped `local_overrides`, `protected_file_decisions`, or deferred protected candidates rather than treating the run as a runtime failure. If source worktree cleanup fails after otherwise successful materialization, the helper exits with a dedicated cleanup-failure code and prints the residual path plus the manual `git worktree remove --force` command; the target tree remains intact. If materialization itself fails and cleanup also fails, the materialization error remains primary and the cleanup diagnostic names the residual worktree and manual removal command.
 
-Before editing protected files or finalizing adoption decisions, generate review artifacts with the existing candidate generator rather than reading the source tree broadly. Use `python .template-sync/scripts/generate_sync_candidates.py --ledger` during a normal delta review, `python .template-sync/scripts/generate_sync_candidates.py --ledger-only` when first-adoption or full-reconciliation work needs the ledger before a range is available, and `python .template-sync/scripts/generate_sync_candidates.py --summary` for the concise PR-description or owner-handoff summary after marker and checklist state are current.
+Before editing protected files or finalizing adoption decisions, generate review artifacts with the existing candidate generator rather than reading the source tree broadly. Run `python .template-sync/scripts/generate_sync_candidates.py --ledger` during a normal delta review, `python .template-sync/scripts/generate_sync_candidates.py --ledger-only` for full reconciliation before a range is available, or `python .template-sync/scripts/generate_sync_candidates.py --summary` for a general PR or owner handoff after marker and checklist state are current. For first adoption, use `--ledger-only --first-adoption` or `--summary --first-adoption` to include the privacy decision.
 
 Run the downstream adoption validation command after file removals, retained files, `included_modules`, `local_overrides`, `local_path_ownership`, `protected_file_decisions`, and `deferred_protected_candidates` reflect the intended sync result, and before finalizing the sync summary. Use `--require-marker` once the downstream repository has committed to carrying `.template-sync/marker.yml` in CI:
 

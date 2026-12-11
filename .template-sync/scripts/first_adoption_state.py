@@ -292,6 +292,8 @@ def find_bootstrap_state(text: str) -> ExistingBootstrapState:
         parsed, json_end = decoder.raw_decode(text, json_start)
     except json.JSONDecodeError as error:
         raise BootstrapStateError(f"Bootstrap state block is not valid JSON: {error}") from error
+    except (ValueError, RecursionError) as error:
+        raise BootstrapStateError("Bootstrap state block JSON could not be decoded.") from error
     end = _non_whitespace_offset(text, json_end)
     if not text.startswith(BOOTSTRAP_STATE_END, end):
         if text.find(BOOTSTRAP_STATE_END, end) == -1:
@@ -312,14 +314,22 @@ def find_bootstrap_state(text: str) -> ExistingBootstrapState:
 
 def format_privacy_checkpoint(state: dict[str, Any] | None) -> str:
     """Render only the approved status and fixed guidance, with no arbitrary input."""
-    record = privacy_checkpoint(state)
-    status = cast(str, record["status"])
+    record = recorded_privacy_checkpoint(state)
+    if record is None:
+        status_line = (
+            "- Status: unrecorded in structured state. Confirm the maintainer's current decision. "
+            "If starting a new checkpoint, use `not_yet_asked`. "
+            "Keep affected work unfinalized while review is unresolved."
+        )
+    else:
+        status = cast(str, record["status"])
+        status_line = f"- Status: `{status}`. {PRIVACY_STATUS_TEXT[status]}"
     return "\n".join(
         [
             "## First-Adoption Privacy Review",
             "",
             f"- `{PRIVACY_KEY}` - {PRIVACY_QUESTION}",
-            f"- Status: `{status}`. {PRIVACY_STATUS_TEXT[status]}",
+            status_line,
             f"- Follow the [first-adoption privacy review procedure]({PRIVACY_GUIDE_URL}).",
             "- Review pre-existing state and free text before sharing this output.",
         ]

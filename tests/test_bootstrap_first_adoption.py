@@ -188,7 +188,9 @@ def test_documented_privacy_checkbox_does_not_add_a_ledger_row(
     )
     report = capsys.readouterr().out
     assert report.count(privacy.PRIVACY_KEY) == 1
-    assert "Status: `not_yet_asked`." in report
+    assert "Status: unrecorded in structured state." in report
+    assert "Confirm the maintainer's current decision." in report
+    assert "If starting a new checkpoint, use `not_yet_asked`." in report
     assert "Keep affected work unfinalized" in report
 
 
@@ -203,6 +205,7 @@ def test_bootstrap_proposes_checkpoint_for_existing_checklist_without_it(tmp_pat
     todo = tmp_path / "_TODO-repo-init.md"
 
     preview = _run_bootstrap(tmp_path)
+    assert "Status: unrecorded in structured state." in preview
     assert "Status: `not_yet_asked`." in preview
     assert todo.read_text(encoding="utf-8") == original
     _run_bootstrap(tmp_path, "--write")

@@ -1073,6 +1073,30 @@ def test_first_adoption_summary_distinguishes_missing_and_empty_checklists(
     assert "Confirm the maintainer's current decision" in result.stdout
 
 
+@pytest.mark.parametrize("manual_status", ("asked_and_deferred", "resolved"))
+def test_first_adoption_reports_distinguish_manual_state_from_starter(
+    tmp_path: Path, manual_status: str
+) -> None:
+    """No structured record is evidence of absence, not an actual maintainer decision."""
+    _init_repo(tmp_path)
+    _write_text(
+        tmp_path,
+        "_TODO-repo-init.md",
+        "# Repository Initialization Checklist\n\n"
+        "## First-Adoption Privacy Review\n\n"
+        f"- [ ] `privacy.private_context_quarantine` Review artifacts. State: `{manual_status}`.\n",
+    )
+
+    for flags in (("--preflight",), ("--ledger-only", "--first-adoption")):
+        result = _run_generator(tmp_path, *flags)
+
+        assert result.returncode == 0, result.stderr
+        assert "Status: unrecorded in structured state." in result.stdout
+        assert "If starting a new checkpoint, use `not_yet_asked`." in result.stdout
+        assert "Status: `not_yet_asked`." not in result.stdout
+        assert f"Status: `{manual_status}`." not in result.stdout
+
+
 @pytest.mark.parametrize("flags", ((), ("--ledger",), ("--preflight",)))
 def test_first_adoption_modifier_requires_a_supported_mode(
     tmp_path: Path, flags: tuple[str, ...]

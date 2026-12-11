@@ -154,6 +154,23 @@ def test_privacy_state_rejects_stray_text_before_closing_marker() -> None:
         first_adoption_state.find_bootstrap_state(checklist)
 
 
+@pytest.mark.parametrize("exception", (ValueError, RecursionError))
+def test_bootstrap_state_reports_decoder_runtime_failures_safely(
+    monkeypatch: Any, exception: type[Exception]
+) -> None:
+    """Translate failures from the authoritative decoder into a fixed diagnostic."""
+    state = _privacy_input("[]")
+
+    def fail_decode(*args: object, **kwargs: object) -> None:
+        raise exception("synthetic decoder detail")
+
+    monkeypatch.setattr(first_adoption_state.json.JSONDecoder, "raw_decode", fail_decode)
+    with pytest.raises(first_adoption_state.BootstrapStateError) as outcome:
+        first_adoption_state.find_bootstrap_state(state)
+    assert str(outcome.value) == "Bootstrap state block JSON could not be decoded."
+    assert isinstance(outcome.value.__cause__, exception)
+
+
 def test_privacy_state_preserves_generic_extensions() -> None:
     """The closed privacy shape does not constrain ordinary checklist decisions."""
     original = {"key": "custom.downstream.choice", "extra": {"example": "examples/tile-game"}}
