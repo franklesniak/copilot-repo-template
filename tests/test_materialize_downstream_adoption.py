@@ -6896,6 +6896,15 @@ def test_materialized_markdown_ci_closes_source_regression_prerequisites(
 
     assert (target / "pyproject.toml").is_file() is python_retained
     assert (target / "tests/test_materialize_downstream_adoption.py").is_file() is support_retained
+
+    for component_test_path in (
+        "tests/test_markdown_component_readings.py",
+        "tests/markdown_destination_oracle.py",
+    ):
+        assert (target / component_test_path).is_file() is (python_retained and support_retained)
+    if profile == "python-only":
+        collection = run_downstream_pytest_gate(target, "--collect-only", "-q")
+        assert collection.returncode == 0, collection.stdout + collection.stderr
     if support_retained:
         setup_condition = " ".join(by_name["Setup Python"]["if"].split())
         generated_condition = " ".join(

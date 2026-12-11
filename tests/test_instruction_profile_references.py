@@ -291,8 +291,11 @@ def test_deployed_multiline_reference_fails_without_sync_and_exact_exception_pas
     assert "Exception does not match" in rejected.stderr
 
 
-def test_multiline_link_parser_mutations_have_independent_native_oracles(tmp_path: Path) -> None:
+def test_multiline_link_parser_mutations_have_independent_native_oracles(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
     """Restore the previous parser and remove each boundary separately."""
+    monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
     reference_fixture(tmp_path, "markdown-relative-link")
     body = MULTILINE_LINK_CASES[0]
     append_reference(tmp_path, body)
@@ -319,7 +322,7 @@ def test_multiline_link_parser_mutations_have_independent_native_oracles(tmp_pat
     assert missed.returncode == 0, missed.stdout + missed.stderr
     for guard, replacement, fragment in (
         ("line_number != previous_line + 1", "False", NON_LINK_CASES[1]),
-        (r'if not content.strip(" \t"):', "if False:", NON_LINK_CASES[2]),
+        ("if blank:", "if False:", NON_LINK_CASES[2]),
     ):
         boundary_start = source.index("def markdown_link_spans(")
         boundary_stop = source.index("def markdown_delimiter_pairs(", boundary_start)
@@ -342,6 +345,7 @@ def test_multiline_link_parser_mutations_have_independent_native_oracles(tmp_pat
         synthetic = run(tmp_path)
         assert synthetic.returncode == 1, synthetic.stdout + synthetic.stderr
         assert "Stale protected-guide references" in synthetic.stdout
+    assert not list((path.parent / "__pycache__").glob("instruction_contract_core.*.pyc"))
 
 
 def test_multiline_reference_migration_keeps_exact_identity_and_noop(tmp_path: Path) -> None:
@@ -433,25 +437,22 @@ def test_multiline_link_destinations_have_independent_fixed_oracles(
 def restore_raw_link_candidate_scanner(source: str) -> str:
     """Restore pre-code-context bracket enumeration in an isolated mutant only."""
     candidate_start = source.index("def markdown_link_candidates(")
-    guard = (
-        "    raw_labels, closes = markdown_delimiter_pairs("
-        "text, overdeep_parentheses=overdeep_parentheses)\n"
-    )
+    guard = "    active_span = span_work if span_work is not None else MarkdownSpanWork(text)\n"
     assert source.count(guard) == 1
-    raw_candidates = """def raw_link_candidates(text, starts, whitespace):
+    raw_candidates = """def raw_link_candidates(text, starts, whitespace, github, span_work):
     labels, closes = markdown_delimiter_pairs(text)
     candidates = []
     for opening, closing in labels:
         component = markdown_link_component(
             text, opening, closing, closes, whitespace,
-            starts[bisect_right(starts, opening) - 1])
+            starts[bisect_right(starts, opening) - 1], github=github, work=span_work)
         if component is not None:
             candidates.append((opening, *component))
     return candidates
 """
     replacement = (
         "    if authoring_tokens is None:\n"
-        "        return raw_link_candidates(text, starts, whitespace)\n" + guard
+        "        return raw_link_candidates(text, starts, whitespace, github, span_work)\n" + guard
     )
     return (
         source[:candidate_start]
@@ -1420,7 +1421,7 @@ def test_definition_boundary_removal_and_inventory_removal_have_native_oracles(
     )
     positive = run(tmp_path)
     assert positive.returncode == 0, positive.stdout + positive.stderr
-    guard = "definition_ends = markdown_reference_definition_ends(spans)"
+    guard = "definition_ends = markdown_reference_definition_ends(spans, github=github, work=work)"
     assert source.count(guard) == 1
     path.write_text(source.replace(guard, "definition_ends = {}"), encoding="utf-8", newline="\n")
     mutant = run(tmp_path)
@@ -2771,10 +2772,12 @@ def test_nested_definition_container_mutants_have_independent_native_oracles(
     source = path.read_text(encoding="utf-8")
     if mutation == "handoff":
         guard = (
-            "            if content_columns is not None:\n"
-            "                content = markdown_source_content(line, content_columns.get(line_number, 0))\n"
+            "        if not blank and content_columns is not None:\n"
+            "            content = markdown_source_content(\n"
+            "                line,\n"
+            "                content_columns.get(line_number, 0),\n"
         )
-        replacement = guard.replace("if content_columns is not None:", "if False:")
+        replacement = guard.replace("if not blank and content_columns is not None:", "if False:")
     else:
         guard = '    return " " * max(0, expanded_offset - column) + line[offset:]\n'
         replacement = "    return line[column:]\n"
@@ -2911,3 +2914,30 @@ def test_nested_definition_container_scanning_remains_bounded() -> None:
         timeout=20,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    ("body", "line"),
+    [
+        (r'[Guide](target.md "Caption\")', 4),
+        ('[Other]: kept.md "Caption\\"\n[Guide]: target.md', 5),
+        (r'[Guide](target.md "Caption\\") then "suffix"', 4),
+    ],
+)
+def test_deployed_component_reading_preserves_physical_findings(
+    tmp_path: Path, body: str, line: int
+) -> None:
+    """The copied standalone checker preserves newly recognizable targets and lines."""
+    reference_fixture(tmp_path, "markdown-relative-link")
+    target = TOKENS["markdown-relative-link"]
+    write(
+        tmp_path,
+        "AGENTS.md",
+        "Agents MUST validate.\nAgents MUST preserve authority.\n\n"
+        + body.replace("target.md", target)
+        + "\n",
+    )
+    result = run(tmp_path)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert f"AGENTS.md:{line}: azure-reference: markdown-relative-link: {target}" in result.stdout
+    assert not (tmp_path / ".template-sync").exists()

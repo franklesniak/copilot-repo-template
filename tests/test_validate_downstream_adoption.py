@@ -1171,6 +1171,9 @@ def test_marker_html_literals_and_live_links_have_native_boundary_controls(
 @pytest.mark.parametrize(
     ("body", "line_number"),
     [
+        ('[Guide](templates/json/example.json "Caption\\")', 3),
+        ('[Other]: kept.md "Caption\\"\n[Guide]: templates/json/example.json', 4),
+        (r'[Guide](templates/json/example.json "Caption\\") then "suffix"', 3),
         ("[outer [JSON](templates/json/example.json)](kept.md)", 3),
         ("[outer [kept](kept.md)](templates/json/example.json)", None),
         ("![outer [JSON](templates/json/example.json)](image.png)", None),

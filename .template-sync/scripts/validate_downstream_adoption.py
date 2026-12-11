@@ -529,7 +529,7 @@ def validate_inline_blocks(
 def markdown_link_targets_outside_fences(path: Path) -> tuple[tuple[int, str], ...]:
     """Return Markdown link targets using the shared fence-aware matcher."""
     return instruction_contract_core.markdown_link_targets_from_text(
-        path.read_text(encoding="utf-8")
+        path.read_text(encoding="utf-8", newline="")
     )
 
 
