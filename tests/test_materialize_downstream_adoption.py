@@ -7158,7 +7158,7 @@ def test_materialized_upstream_style_guide_provenance_profiles(
             ),
             "terraform": (
                 "franklesniak/TerraformStyleGuide",
-                "e81f68e38b49eebdb9669eb406c918f64f0e35fd",
+                "df24a7ec737ee085e8880d55a0e7fc7cfaaf8489",
                 "terraform-reference-only",
             ),
         }
