@@ -446,6 +446,57 @@ def test_existing_todo_state_update_preserves_free_form_notes(tmp_path: Path) ->
     assert "manual.github.discussions" in decisions
 
 
+@pytest.mark.parametrize("newline", (b"\n", b"\r\n", b"\r"))
+def test_scoped_checklist_update_preserves_original_bytes(tmp_path: Path, newline: bytes) -> None:
+    """Only the owned block changes, even when surrounding line endings differ."""
+    _init_fixture_repo(tmp_path)
+    privacy = bootstrap.first_adoption_state
+    record = privacy.default_privacy_checkpoint()
+    record["status"] = "asked_and_deferred"
+    state = {"schema_version": 1, "decisions": [record]}
+    block = bootstrap.state_block_text(state).encode().replace(b"\n", newline)
+    prefix = "# Maintainer checklist\r\n\nPréface with a hard break.  \r\n\r\n".encode()
+    suffix = b"\r\n\nNotes after the block.  \r\n"
+    checklist = tmp_path / "_TODO-repo-init.md"
+    checklist.write_bytes(prefix + block + suffix)
+    journal = tmp_path / "notes/adoption-difficulties.md"
+    journal.parent.mkdir()
+    journal_text = b"# Existing journal\r\n\r\nMaintainer evidence.\r\n"
+    journal.write_bytes(journal_text)
+    args = ("--journal-path", "notes/adoption-difficulties.md")
+
+    _run_bootstrap(tmp_path, *args)
+    assert checklist.read_bytes() == prefix + block + suffix
+    assert "updated bootstrap-owned structured state block only" in _run_bootstrap(
+        tmp_path, *args, "--write", "--update-existing-todo-state"
+    )
+    updated = checklist.read_bytes()
+    assert updated != prefix + block + suffix
+    assert updated.startswith(prefix + bootstrap.BOOTSTRAP_STATE_BEGIN.encode() + newline)
+    assert updated.endswith(bootstrap.BOOTSTRAP_STATE_END.encode() + suffix)
+    assert "Status: `asked_and_deferred`." in _run_bootstrap(tmp_path, *args)
+    assert journal.read_bytes() == journal_text
+    assert "unchanged; structured state block was already current" in _run_bootstrap(
+        tmp_path, *args, "--write", "--update-existing-todo-state"
+    )
+    assert checklist.read_bytes() == updated
+    assert journal.read_bytes() == journal_text
+
+
+def test_append_state_block_preserves_crlf_trailing_blank_lines() -> None:
+    """A first owned block preserves every preexisting checklist byte."""
+    state = {
+        "schema_version": 1,
+        "decisions": [bootstrap.first_adoption_state.default_privacy_checkpoint()],
+    }
+    original = "# Maintainer checklist\r\n\r\nFree-form note.  \r\n\r\n\r\n"
+
+    updated = bootstrap.replace_or_append_state_block(original, state)
+
+    assert updated.startswith(original + "## Bootstrap Durable State Contract\r\n")
+    assert bootstrap.find_existing_state(updated).state == state
+
+
 def test_append_state_block_preserves_trailing_note_spaces() -> None:
     """Appending the state block keeps rendering-significant trailing spaces."""
     state = bootstrap.default_bootstrap_state(

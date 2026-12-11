@@ -2724,6 +2724,47 @@ def test_protected_file_decision_is_reported_in_candidate_table(tmp_path: Path) 
     assert "Protected file decision record present in marker." in result.stdout
 
 
+def test_candidate_generator_reports_same_local_roster_skip_on_two_updates(tmp_path: Path) -> None:
+    """The read-only generator reuses the exact protected declaration from its marker."""
+    roster = ".github/decision-making-stakeholders.md"
+    _init_repo(
+        tmp_path, extra_mappings=[{"pattern": roster, "requires_all": ["agent-instructions"]}]
+    )
+    _write_text(tmp_path, roster, "Default roles A\n")
+    base = _commit_all(tmp_path, "Default roles A")
+    heads = []
+    for revision in ("B", "C"):
+        _write_text(tmp_path, roster, f"Default roles {revision}\n")
+        heads.append(_commit_all(tmp_path, f"Default roles {revision}"))
+
+    customized = "Équipe locale\r\nBesoin de diagnostics clairs\r\n".encode()
+    (tmp_path / roster).write_bytes(customized)
+    marker_path = tmp_path / ".template-sync/marker.yml"
+    _write_yaml(
+        tmp_path,
+        ".template-sync/marker.yml",
+        _marker(
+            ["agent-instructions"],
+            last_reviewed_template_commit=base,
+            protected_decisions=[
+                {
+                    "path": roster,
+                    "decision": "SKIP",
+                    "reason": "Fixture owner retained the local roster.",
+                }
+            ],
+        ),
+    )
+    saved_marker = marker_path.read_bytes()
+    for head in heads:
+        result = _run_generator(tmp_path, "--range-head", head)
+        assert result.returncode == 0, result.stderr
+        assert f"| {roster} | Modified |" in result.stdout
+        assert "decision=SKIP" in result.stdout
+        assert (tmp_path / roster).read_bytes() == customized
+        assert marker_path.read_bytes() == saved_marker
+
+
 def test_ledger_reports_protected_decision_modes_and_remove_local_section(
     tmp_path: Path,
 ) -> None:

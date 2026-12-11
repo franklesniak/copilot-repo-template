@@ -575,14 +575,25 @@ def merge_bootstrap_state(
 
 def replace_or_append_state_block(text: str, state: dict[str, Any]) -> str:
     """Insert or replace only the bootstrap-owned hidden state block."""
-    existing = find_existing_state(text)
-    block = state_block_text(state)
+    # The parser recognizes LF boundaries. Present lone CR as LF without changing offsets.
+    parser_text = re.sub(r"\r(?!\n)", "\n", text)
+    existing = find_existing_state(parser_text)
     if existing.start is None or existing.end is None:
-        # Trim only trailing newlines so rendering-significant trailing spaces in
-        # free-form notes survive; plain rstrip() would also strip those spaces.
-        body = text.rstrip("\n")
-        return f"{body}\n\n{bootstrap_contract_section(state)}\n"
-    return text[: existing.start] + block + text[existing.end :]
+        ending = re.search(r"\r\n|\n|\r", text)
+        newline = ending[0] if ending else "\n"
+        normalized = parser_text.replace("\r\n", "\n")
+        trailing_newlines = len(normalized) - len(normalized.rstrip("\n"))
+        separator = newline * max(0, 2 - trailing_newlines)
+        section = bootstrap_contract_section(state).replace("\n", newline)
+        return text + separator + section + newline
+
+    block = state_block_text(state)
+    if parser_text[existing.start : existing.end].replace("\r\n", "\n") == block:
+        return text
+    original_block = text[existing.start : existing.end]
+    ending = re.search(r"\r\n|\n|\r", original_block)
+    newline = ending[0] if ending else "\n"
+    return text[: existing.start] + block.replace("\n", newline) + text[existing.end :]
 
 
 def bootstrap_contract_section(state: dict[str, Any]) -> str:
@@ -860,11 +871,11 @@ def write_todo_if_requested(
     if not update_existing_todo_state:
         return "unchanged; existing checklist content was preserved"
     try:
-        existing_text = todo_path.read_text(encoding="utf-8")
+        existing_text = todo_path.read_text(encoding="utf-8", newline="")
         updated_text = replace_or_append_state_block(existing_text, merged_state)
         if updated_text == existing_text:
             return "unchanged; structured state block was already current"
-        todo_path.write_text(updated_text, encoding="utf-8")
+        todo_path.write_text(updated_text, encoding="utf-8", newline="")
     except OSError as error:
         raise FirstAdoptionBootstrapError(
             f"Unable to update checklist {todo_relative}: {os_error_summary(error)}"

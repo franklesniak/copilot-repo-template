@@ -4886,7 +4886,8 @@ def format_todo_starter(
             "",
             (
                 "- [ ] Protected instruction files identified before editing: "
-                "`.github/copilot-instructions.md`, `.github/instructions/*.instructions.md`, "
+                "`.github/copilot-instructions.md`, `.github/decision-making-process.md`, "
+                "`.github/decision-making-stakeholders.md`, `.github/instructions/*.instructions.md`, "
                 "`.cursor/rules/*.mdc`, `.hermes.md`, `AGENTS.md`, `CLAUDE.md`, and "
                 "`GEMINI.md`."
             ),

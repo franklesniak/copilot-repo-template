@@ -12,6 +12,7 @@ This guide walks you through creating a brand-new repository using `franklesniak
 
 - [What This Template Provides](#what-this-template-provides)
   - [Repo Layout Examples](#repo-layout-examples)
+- [Optional Agent-Assisted First Adoption](#optional-agent-assisted-first-adoption)
 - [Prerequisites](#prerequisites)
   - [Windows Setup](#windows-setup)
   - [macOS Setup](#macos-setup)
@@ -105,6 +106,24 @@ my-modules/
 ```
 
 Choose the structure that best fits your project when customizing the template.
+
+---
+
+## Optional Agent-Assisted First Adoption
+
+Start here if you want an agent to help with first adoption. You can also follow the [plain manual route](#creating-your-repository-on-github) and [optional CLI bootstrap](#first-adoption-preflight-checklist).
+
+1. **Plan.** We recommend a short specification for agent-assisted initialization or for nontrivial structure or policy. A simple manual adoption may omit it. Use `docs/spec/` as the default working location and see the [canonical specification guidance](OPTIONAL_CONFIGURATIONS.md#customizing-canonical-source-of-truth). Give a coding agent the [initialization prompt](docs/new-repo/agent-init-prompt.md) and any supplied specification to tailor the prompt and fill in the pre-run checklist. A supplied specification stays read-only throughout initialization.
+2. **Set up as maintainer.** Use the [pre-run checklist](docs/new-repo/pre-run-setup.md) to create the repository from the template. Set the description and topics from settled specification values and ask about missing or conflicting values. Place the optional specification and maintainer-owned `_TODO-repo-init.md` in the new repository. Commit the supplied inputs there before handoff. The maintainer owns identity, metadata, host settings, and checklist entries. To return to manual setup or use read-only CLI proposals, follow the [existing first-adoption instructions](#first-adoption-preflight-checklist). If you selected a custom journal, pass its repository-relative path with `--journal-path` in the CLI preview and any approved write invocation. Only the maintainer or a separately authorized setup operator using bootstrap can seed the missing checklist. Follow the existing explicit write and draft-marker opt-ins. The bootstrap preserves any existing marker.
+3. **Initialize.** Give the tailored prompt to an agent working in the new repository. Its first response inspects the repository and specification, reports settled facts, missing inputs, decisions and manual actions, then stops. A missing first-adoption marker is expected. The agent leaves files, index, and marker untouched and installs no dependencies. During preflight, the initializing agent leaves bootstrap execution to the maintainer. After preflight, the agent may use read-only bootstrap when the authorized scope calls for it. For the durable adoption state used by the tailored prompt, including `.template-sync/marker.yml` when retained, see the [First-Adoption Preflight Checklist](#first-adoption-preflight-checklist). Follow the tailored prompt's inspection and owner-request rules during the first response. Later initialization requires settled decisions and permissions for the agreed scope.
+
+### Owner response and handoff
+
+Use the [prompt's copy-and-return Q&A form](docs/new-repo/agent-init-prompt.md#owner-questions-and-authorization). The maintainer reviews, may edit, and returns one prefilled block of up to three distinct response requests. Later questions stay queued in the durable inventory. Use the repository's accepted canonical decision and owner-request process at its applicable steps. When a required check prevents display, record the missing evidence, affected work, responsible party if known, and condition for display as status in the decision and authorization inventory. Omit the request itself from the entire report, including drafts, summaries, and next steps. Put requests for an answer, missing evidence, or review help only in the active Q&A. At an authorization-only checkpoint, keep the selected action fixed and ask for the exact grant. Wait for attributable answers or explicit dispositions for each current item before asking a new batch. A partial response leaves unanswered items pending. A deferral blocks dependent work unless the scope changes and remaining dependencies permit that work. Continue independent authorized work. On resume, reread the full inventory, verified prior answers, applicable grants, and outstanding prerequisites. A recommendation, silence, timeout, restart, or broad adoption-mode selection supplies no additional grant. Reviewing or approving only the wording of a request, or displaying or reusing it, supplies no grant for the action.
+
+Review the [prompt's Repository Metadata handoff](docs/new-repo/agent-init-prompt.md#repository-metadata-handoff). The agent proposes a checklist item only when the supplied specification has a settled **Repository Metadata** section and any separately supplied description and topics agree with it. The item quotes the complete description and every topic verbatim and cites the specification path and heading. Where retained, check that repository-host metadata, README wording, package metadata, and module-manifest metadata convey the same meaning. Record settled table-only values without asking again. If the agreed work requires the cited checklist item, record a missing specification as pending. Keep missing or conflicting metadata pending when planning or alignment is in scope or the scope is unconfirmed. Mark planning inapplicable only when the verified handoff excludes it. Record a deferral of host changes separately from the status of metadata planning.
+
+The maintainer applies proposed checklist additions. The initializing agent must never create, edit, rewrite, or reformat `_TODO-repo-init.md`, including after a bootstrap seeds it or when work resumes. During initialization, the agent must never use bootstrap write flags. After preflight, put authorized observations only in the selected adoption journal. Before the first entry in a missing journal, verify a grant that covers creation at the selected path. If no such grant is recorded, the maintainer can create it or grant permission. Use `_ADOPTION-DIFFICULTIES.md` by default and keep an existing custom choice and file on resume. Protected-file edits or deletions, upstream changes, and public host settings require separate authorization.
 
 ---
 
@@ -604,6 +623,8 @@ Use `npm install --ignore-scripts` or `npm update --ignore-scripts` only for int
 
 ## First-Adoption Preflight Checklist
 
+If you are importing or generating planning documents, [classify them before import](GETTING_STARTED_EXISTING_REPO.md#classify-planning-documents-before-import). Before including Markdown of uncertain origin or material with private content, local paths, or sensitive identifiers in public adoption output, review its provenance and obtain the required owner and source permissions.
+
 Before editing files whose contents depend on maintainer choices, create a root `_TODO-repo-init.md` checklist in the downstream repository. Discovery and non-content setup may happen before this checklist exists, but agents and maintainers MUST NOT invent contact emails, reporting channels, branch protection policy, or GitHub repository settings to continue setup.
 
 When governance, security, community, CODEOWNERS, issue-template, PR-template, or other template-derived file content depends on unknown owner policy, ask the owner a concrete question before finalizing that file. The checklist records the answer or deferral state; it does not replace asking, and generated or adopted files MUST NOT ship unresolved placeholders or misleading policy defaults.
@@ -612,7 +633,7 @@ This preflight is for first-time template adoption only. Do not recreate it or r
 
 Use repository files and Git metadata for discoverable facts, such as the repository name, default branch, current placeholder values, and existing files. Use the checklist for manual GitHub settings and maintainer policy decisions that cannot be inferred safely from files, such as private vulnerability reporting, Discussions, branch protection, label availability, conduct reporting, security reporting, CODEOWNERS identity, GHES host override, and any explicit opt-in to broader rewriting of template-derived files. The checklist also tracks protected-file adoption decisions, unresolved settings with deferral states, and resolution evidence.
 
-The default adoption mode for protected files and template-derived governance, community, process, workflow, and collaboration files is `minimal-preservation`: keep upstream wording and structure, substitute placeholders, trim sections owned by unadopted manifest modules, fix broken links, and record required local overrides in `.template-sync/marker.yml` when template sync support is retained. Select `tailored` only when the maintainer explicitly wants broader downstream rewriting for a specific file or file set. Record that choice before editing so agents do not repeatedly prompt when the default applies.
+The default adoption mode for protected files and template-derived governance, community, process, workflow, and collaboration files is `minimal-preservation`: keep upstream wording and structure, substitute placeholders, trim sections owned by unadopted manifest modules, fix broken links, and record required local overrides in `.template-sync/marker.yml` when template sync support is retained. Select `tailored` only when the maintainer explicitly approves an edit beyond `minimal-preservation`, such as one new local rule or a broader rewrite, for a specific file or file set. Record that choice before editing so agents do not repeatedly prompt when the default applies.
 
 When the `.template-sync` helpers are still present, run the bootstrap command before pruning or finalizing policy-dependent files:
 
@@ -732,6 +753,7 @@ These settings may be completed through the GitHub UI even when `gh` is unavaila
 ## Protected-File Adoption Decisions
 
 - [ ] Protected instruction files identified before editing: `.github/copilot-instructions.md`, `.github/instructions/*.instructions.md`, `.cursor/rules/*.mdc`, `.hermes.md`, `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md`.
+- [ ] When `agent-instructions` is retained, `.github/decision-making-process.md` and `.github/decision-making-stakeholders.md` identified as separate protected paths before editing.
 - [ ] Protected-file edits authorized by maintainer: `[none, path-scoped authorization, or deferred]`
 - [ ] Protected-file removals authorized by maintainer: `[none, path-scoped authorization, or deferred]`
 - [ ] `.template-sync/marker.yml` protected-file decisions updated if template sync support is retained.
@@ -780,7 +802,7 @@ This template uses placeholder values that you **must** replace with your actual
 | `.github/CODEOWNERS` | `@OWNER` (appears five times) |
 | `CODE_OF_CONDUCT.md` | `[INSERT CONTACT METHOD]` (enforcement contact for code of conduct violations) |
 | `CONTRIBUTING.md` | `OWNER/REPO` (appears in clone URL and issues URL) |
-| `LICENSE` | `Frank Lesniak` (copyright holder name — replace with your name or organization) |
+| `LICENSE` | `Frank Lesniak` (replace the copyright holder when the owner chooses to keep the template's MIT terms and the replacement is authorized) |
 | `SECURITY.md` | `[security contact email]` and the security-contact `TODO: Replace` marker when using contact-based reporting, plus the `OWNER/REPO` placeholder in the direct private-reporting URL when using GitHub private vulnerability reporting |
 | `.vscode/settings.json` | `window.title` value (replace with your repository name) |
 
@@ -790,7 +812,7 @@ This template uses placeholder values that you **must** replace with your actual
 - **`REPO`:** Your repository name (e.g., `my-new-project`)
 - **`OWNER/REPO`:** Combined format used in GitHub URLs (e.g., `franklesniak/my-new-project`)
 - **`@OWNER`:** GitHub username with @ prefix for CODEOWNERS file (e.g., `@franklesniak`)
-- **`Frank Lesniak`:** The template author's name in the LICENSE file. Replace with your name or organization name (the copyright holder for your project).
+- **`Frank Lesniak`:** The template author's name in `LICENSE`. When the owner chooses to keep the template's MIT terms, verify the authorized copyright holder before replacing the name.
 - **`[INSERT CONTACT METHOD]`:** A method for reporting code of conduct violations (e.g., an email address, a form URL, or instructions to contact maintainers). This should be actively monitored and capable of receiving sensitive reports.
 - **`[security contact email]`:** A monitored security contact method used when your selected security-reporting mode includes contact-based reporting
 - **`window.title` in `.vscode/settings.json`:** The VS Code window title that appears in the title bar when working in this repository. Replace the instruction text with your repository name for easy identification.
@@ -859,11 +881,13 @@ For GitHub Enterprise Server, add `"github_host": "github.company.com"` to the a
 
 For simple values, direct flags remain supported. CLI flags take precedence over values from `--args-file`, so you can override one field without editing the file.
 
-The helper does not edit `LICENSE`, because `Frank Lesniak` is not a pattern-based placeholder. Update that file manually with your name or organization name.
+The helper leaves `LICENSE` untouched. When the owner chooses to keep the template's MIT terms, make the authorized copyright notice changes manually. For owner-supplied content terms, begin the [content license and attribution review](OPTIONAL_CONFIGURATIONS.md#review-content-license-and-attribution-changes) before changing any affected material.
 
 ### Option B: Exact Find and Replace Fallbacks
 
 The platform-specific commands below remain available as visible fallbacks. Keep them scoped to the exact placeholders shown here; do not run a broad replacement for `REPO`, because that can corrupt normal words such as `REPORT`, `REPOSITORY`, and `REPOSITORIES`. For GHES host substitution, prefer Option A with `--github-host`. If you use Option B on GHES, run the *GHES Host Substitution (GHES Adopters Only)* commands below after the platform-specific commands; they rewrite only the approved `https://github.com/OWNER/REPO...` URLs the template emits, never every `github.com` occurrence in a file. Option B's commands assume contact-based security reporting and use a single contact value for both the `[INSERT CONTACT METHOD]` Code of Conduct placeholder and the `[security contact email]` placeholder; if you want `github-private-only` or a distinct Code of Conduct contact, prefer Option A.
+
+When the owner chooses to keep the template's MIT terms, update the copyright holder and year only as authorized. For owner-supplied content terms, follow the [content license and attribution review](OPTIONAL_CONFIGURATIONS.md#review-content-license-and-attribution-changes).
 
 #### Windows (PowerShell)
 
@@ -910,8 +934,6 @@ $SecurityEmail = "security@example.com"
 #### macOS/Linux/FreeBSD (Bash)
 
 Open Terminal in your repository directory and run the commands below. Replace the placeholder values with your actual information.
-
-> **Note:** The `LICENSE` file contains the template author's name (`Frank Lesniak`) in the copyright notice. This is not a pattern-based placeholder, so you'll need to manually update it with your own name or organization. Optionally update the copyright year to the current year or your project's start year.
 
 **Step 1: Define your values** (all platforms):
 
@@ -1088,9 +1110,8 @@ If you prefer, you can open each file in a text editor and manually find and rep
    - Replace with: your repository name (e.g., `my-awesome-project`)
 
 9. **`LICENSE`:**
-   - Find: `Frank Lesniak`
-   - Replace with: your name or organization name (the copyright holder)
-   - Optionally update the copyright year to the current year or your project's start year
+   - When the owner chooses to keep the template's MIT terms, verify the authorized replacement for `Frank Lesniak` in the copyright notice. Apply that replacement and any authorized year change.
+   - When adopting owner-supplied terms for content, complete the [content license and attribution review](OPTIONAL_CONFIGURATIONS.md#review-content-license-and-attribution-changes) before changing the license or related notices.
 
 ### Understanding the CODEOWNERS File
 
@@ -2181,19 +2202,24 @@ The `.github/copilot-instructions.md` file contains repository-wide coding stand
 
 ### Protected-File Adoption Step
 
-The template protects `.github/copilot-instructions.md`, files under `.github/instructions/`, `.cursor/rules/`, and root agent files such as `.hermes.md`, `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md`. Stack selection usually requires legitimate updates to those files, but make those updates deliberately:
+The template protects `.github/copilot-instructions.md`, `.github/decision-making-process.md`, `.github/decision-making-stakeholders.md`, files under `.github/instructions/`, `.cursor/rules/`, and root agent files such as `.hermes.md`, `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md`. Stack selection usually requires legitimate updates to those files, but make those updates deliberately:
 
 1. Perform non-protected cleanup first, such as deleting unused workflows, templates, source files, and lint configuration.
-2. Record the adoption mode for the protected files that remain. Use `minimal-preservation` by default; choose `tailored` only when the maintainer explicitly approves broader rewriting for named files.
+2. Record the adoption mode for the protected files that remain. Use `minimal-preservation` by default; choose `tailored` only when the maintainer explicitly approves an edit beyond `minimal-preservation`, such as one new local rule or a broader rewrite, for named files.
 3. Record the protected-file edits that remain, including removed tool references, changed validation commands, and language-table updates.
 4. Obtain explicit maintainer authorization for the protected-file cleanup. `minimal-preservation` limits the scope of an authorized edit but does not authorize protected-file changes by itself.
-5. Update `.github/copilot-instructions.md`, any remaining root agent files, and relevant `.github/instructions/*.instructions.md` files so they no longer reference deleted tools or stacks.
+5. Update `.github/copilot-instructions.md`, any remaining root agent files, and relevant `.github/instructions/*.instructions.md` files so they no longer reference deleted tools or stacks. When `.template-sync/marker.yml` will exist after the change, make the applicable marker record updates in the same change as the cleanup and any protected edits or removals. Use the local Template Sync Marker Records subsection when available, or the [upstream subsection](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/copilot-instructions.md#template-sync-marker-records). If the marker after the change has a `last_reviewed_template_commit` that contains the subsection, replace `HEAD` in the link with that commit. Apply this rule to the named edits and removals in the stack and agent setup steps as well.
 6. Bump `Last Updated` and `Version` metadata in protected files that carry those fields.
 7. Use durable adoption language. Avoid temporary implementation notes such as "for this migration" in governance docs that downstream maintainers will keep.
 
+When you retain `agent-instructions`, authorize the reviewed process and either
+the default stakeholder list or an exact tailored list as separate protected
+paths. If you retain template sync support, follow the separate roster decision
+in Same-Sync Protected Edits in `TEMPLATE_UPDATE_PROCEDURE.md` for subsequent syncs.
+
 ### Customizing the Source of Truth Section
 
-Edit `.github/copilot-instructions.md` and update the "Source of Truth" section to point to your project's specification or design documents:
+After obtaining explicit authorization, edit `.github/copilot-instructions.md` to point the "Source of Truth" section to your project's specification or design documents. Follow the marker record rule in [Protected-File Adoption Step](#protected-file-adoption-step) for this edit.
 
 ```markdown
 ## Source of Truth
