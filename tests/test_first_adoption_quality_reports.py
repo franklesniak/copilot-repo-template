@@ -12,6 +12,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import Any, cast
 from unittest.mock import MagicMock
@@ -1759,6 +1760,14 @@ def _vendored_blob(content: bytes) -> str:
     ).hexdigest()
 
 
+def _without_import_metadata(origin: bytes, *fields: bytes) -> bytes:
+    """Omit selected optional fields from a pre-metadata origin fixture."""
+    prefixes = tuple(b"- **Imported " + field + b":** " for field in fields)
+    return b"".join(
+        line for line in origin.splitlines(keepends=True) if not line.startswith(prefixes)
+    )
+
+
 def _vendored_checkout(
     tmp_path: Path,
     *,
@@ -1912,6 +1921,7 @@ def _vendored_difference(
         "wrong-origin-difference",
         "no-effective-difference",
         "blank-origin-note",
+        "legacy-origin",
         "uncorroborated",
     ],
 )
@@ -1977,6 +1987,9 @@ def test_first_vendored_fork_needs_exact_grant_policy_and_effect(
         _write_bytes(root, VENDORED_ORIGIN_PATH, _vendored_difference(origin, "None."))
     elif defect == "blank-origin-note":
         _write_bytes(root, VENDORED_ORIGIN_PATH, _vendored_difference(origin, ""))
+    elif defect == "legacy-origin":
+        legacy_origin = _without_import_metadata(origin, b"Version", b"Last Updated")
+        _write_bytes(root, VENDORED_ORIGIN_PATH, _vendored_difference(legacy_origin, difference))
     else:
         _write_bytes(root, VENDORED_ORIGIN_PATH, _vendored_difference(origin, "Different policy."))
     origin_before = (root / VENDORED_ORIGIN_PATH).read_bytes()
@@ -1987,6 +2000,9 @@ def test_first_vendored_fork_needs_exact_grant_policy_and_effect(
         assert "The effective difference must match the grant, receipt, and origin entry." in report
     if defect == "no-effective-difference":
         assert "The deliberate fork receipt must record a valid effective difference." in report
+    if defect == "legacy-origin":
+        assert "Matches the required fields of the built-in source pin." in report
+        assert "Original imported source unverified." in report
     assert (root / VENDORED_GUIDE_PATH).read_bytes() == candidate
     assert (root / VENDORED_ORIGIN_PATH).read_bytes() == origin_before
     assert (root / ".git/index").read_bytes() == index
@@ -2189,6 +2205,10 @@ def test_vendored_evidence_normalizes_decoder_value_error(
             )
         assert rejected.value.__cause__ is error
 
+        stdout = io.StringIO()
+        patch.setattr(
+            quality_reports, "run_report", partial(quality_reports.run_report, stdout=stdout)
+        )
         with pytest.raises(SystemExit) as exited:
             quality_reports.main(
                 [
@@ -2205,9 +2225,10 @@ def test_vendored_evidence_normalizes_decoder_value_error(
                 ]
             )
         assert exited.value.code == 1
-    output = capsys.readouterr()
-    assert output.out == ""
-    assert output.err == f"ERROR: Vendored guide evidence rejected. {message}\n"
+    assert (
+        stdout.getvalue() == "Vendored instruction guides, module selection from explicit flags.\n"
+    )
+    assert capsys.readouterr().err == f"ERROR: Vendored guide evidence rejected. {message}\n"
 
 
 @pytest.mark.upstream_template_only
@@ -2747,6 +2768,21 @@ def test_vendored_refresh_history_establishes_later_import(tmp_path: Path) -> No
     assert f"Expected imported Git blob: {first_import}" in archived
     assert "Local Git objects match the supplied archived refresh source record." in archived
     assert "Current-task" not in archived
+    recorded_origin = (root / VENDORED_ORIGIN_PATH).read_bytes()
+    legacy_origin = _without_import_metadata(recorded_origin, b"Version", b"Last Updated")
+    _write_bytes(root, VENDORED_ORIGIN_PATH, legacy_origin)
+    live_without_metadata = _vendored_report(root, evidence, [], history=(old_fork, first))
+    assert "The archived outcome matches the live guide" not in live_without_metadata
+    assert "Imported version is missing." in live_without_metadata
+    assert "Imported last-updated date is missing." in live_without_metadata
+    incomplete_archive = deepcopy(first)
+    incomplete_archive["receipt"]["origin_blob"] = store(legacy_origin)
+    archive_without_metadata = _vendored_report(
+        root, evidence, [], history=(old_fork, incomplete_archive)
+    )
+    assert "Historical refresh chain unverified" in archive_without_metadata
+    assert "Verified historical refresh" not in archive_without_metadata
+    _write_bytes(root, VENDORED_ORIGIN_PATH, recorded_origin)
     second, second_result, second_import = install_refresh(
         "2.25.20261128.0", "2026-11-28", first_import, first_result
     )
@@ -2857,6 +2893,20 @@ def test_vendored_terraform_retention_requires_the_current_reviewed_import(tmp_p
     assert (root / TERRAFORM_GUIDE_PATH).read_bytes() == source
     assert (root / VENDORED_ORIGIN_PATH).read_bytes() == origin
 
+    for omitted in ((b"Version",), (b"Last Updated",), (b"Version", b"Last Updated")):
+        _write_bytes(root, VENDORED_ORIGIN_PATH, _without_import_metadata(origin, *omitted))
+        legacy = report()
+        assert "Disposition: Verified unchanged retention" in legacy
+        assert "Matches the required fields of the built-in source pin." in legacy
+    for original_value, different_value, label in (
+        (b"2.8.20261122.0", b"2.8.20261123.0", "Imported version"),
+        (b"2026-11-22", b"2026-11-23", "Imported last-updated date"),
+    ):
+        _write_bytes(root, VENDORED_ORIGIN_PATH, origin.replace(original_value, different_value))
+        bad_metadata = report()
+        assert "Disposition: Retained, origin unverified" in bad_metadata
+        assert f"{label} differs from the reviewed pin." in bad_metadata
+
     foreign = source + b"\nCandidate-authored guide content.\n"
     foreign_blob = _vendored_blob(foreign)
     foreign_origin = origin.replace(
@@ -2912,6 +2962,13 @@ def test_vendored_terraform_prior_fork_can_match_as_history_only(tmp_path: Path)
     assert f"Expected imported Git blob: {TERRAFORM_IMPORT}" in accepted
     assert "Current-task protected grant unverified" in accepted
     assert "Verified deliberate fork" not in accepted
+
+    legacy_origin = _without_import_metadata(old_origin, b"Version", b"Last Updated")
+    _write_bytes(root, VENDORED_ORIGIN_PATH, legacy_origin)
+    legacy_fork = report(action)
+    assert "Disposition: Historical deliberate fork matches the current candidate" in legacy_fork
+    assert "Current-task protected grant unverified" in legacy_fork
+    assert "Verified deliberate fork" not in legacy_fork
 
     _write_bytes(
         root,

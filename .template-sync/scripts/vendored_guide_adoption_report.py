@@ -64,6 +64,16 @@ class ImportedGuide:
             self.imported_date,
         )
 
+    def matches_legacy_origin(self, identity: tuple[object, ...] | None) -> bool:
+        """Match the required pin fields and any optional metadata that was recorded."""
+        expected = self.record_identity()
+        if identity is None or len(identity) != len(expected) or identity[:-2] != expected[:-2]:
+            return False
+        return all(
+            actual is None or actual == pinned
+            for actual, pinned in zip(identity[-2:], expected[-2:], strict=True)
+        )
+
 
 # Independently verified against the immutable upstream Git objects.
 PRIOR_TERRAFORM_IMPORT = ImportedGuide(
@@ -99,7 +109,7 @@ IMPORTED_GUIDES = (
 
 Presence = Literal["present", "absent", "unsafe or unreadable"]
 Selection = Literal["retained", "excluded", "pending"]
-OriginTrust = Literal["verified", "unavailable", "mismatch"]
+OriginTrust = Literal["verified", "legacy-match", "unavailable", "mismatch"]
 
 
 @dataclass(frozen=True)
@@ -135,7 +145,7 @@ class GuideObservation:
             return "Excluded, protected removal needs decision or applied-action evidence"
         if self.selection == "pending":
             return "Module selection pending"
-        if self.origin_trust != "verified":
+        if self.origin_trust not in {"verified", "legacy-match"}:
             return "Retained, origin unverified"
         if self.presence != "present" or self.representation != "Git storage blob":
             return "Retained, candidate unverified"
@@ -241,14 +251,38 @@ def observe_guides(
                 identity, local_difference = read_origin_fields(
                     verifier, git.working(verifier.ORIGIN_PATH), guide.module
                 )
-                if identity == guide.record_identity():
+                expected = guide.record_identity()
+                has_refresh = history is not None and history.last_snapshot is not None
+                if identity == expected:
                     trust = "verified"
-                    if history is not None and history.last_snapshot is not None:
+                    if has_refresh:
                         origin_evidence = (
                             "Local Git objects match the supplied archived refresh source record."
                         )
                     else:
                         origin_evidence = "Matches the source pin built into this report."
+                elif not has_refresh and guide.matches_legacy_origin(identity):
+                    trust = "legacy-match"
+                    origin_evidence = (
+                        "Matches the required fields of the built-in source pin. "
+                        "The origin omits optional imported metadata."
+                    )
+                elif identity[:-2] == expected[:-2]:
+                    trust = "mismatch"
+                    origin_evidence = " ".join(
+                        (
+                            f"{label} is missing."
+                            if actual is None
+                            else f"{label} differs from the reviewed pin."
+                        )
+                        for label, actual, pinned in zip(
+                            ("Imported version", "Imported last-updated date"),
+                            identity[-2:],
+                            expected[-2:],
+                            strict=True,
+                        )
+                        if actual != pinned
+                    )
                 else:
                     trust = "mismatch"
                     origin_evidence = (
@@ -264,7 +298,7 @@ def observe_guides(
                 try:
                     candidate = verifier.GitCandidates(root).working(guide.destination)
                     observed, storage = verifier.upstream_blob_id(candidate), "Git storage blob"
-                    if trust == "verified" and observed != guide.imported_blob:
+                    if trust in {"verified", "legacy-match"} and observed != guide.imported_blob:
                         try:
                             imported = verifier.GitCandidates(root).blob(guide.imported_blob)
                             difference_evidence = describe_content_delta(imported, candidate)
@@ -525,12 +559,14 @@ def historical_fork(
         or not matches_observed_action(action, historical, installed_blob)
     ):
         return None
-    matching_origin = observed.origin_trust == "verified" and observed.guide == fork_import
+    matching_origin = observed.guide == fork_import and (
+        observed.origin_trust == "verified"
+        or (not has_refresh and observed.origin_trust == "legacy-match")
+    )
     if not has_refresh and fork_import == PRIOR_TERRAFORM_IMPORT:
         # This match describes the archived fork only. The current import is separate.
-        matching_origin = (
-            observed.history_problem is None
-            and observed.recorded_origin == fork_import.record_identity()
+        matching_origin = observed.history_problem is None and fork_import.matches_legacy_origin(
+            observed.recorded_origin
         )
     same_live_result = (
         observed.selection == "retained"
