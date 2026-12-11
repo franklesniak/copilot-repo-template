@@ -16,6 +16,7 @@ ACTIONS = {"remove", "fork", "metadata-only", "refresh"}
 GIT_BLOB = re.compile(r"[0-9a-f]{40}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 MAX_EVIDENCE_BYTES = 64 * 1024
+EVIDENCE_READ_ERROR = "Unable to read the selected vendored guide evidence."
 
 
 class GuideEvidenceError(ValueError):
@@ -90,11 +91,15 @@ def load_evidence(
             raise GuideEvidenceError("The vendored guide evidence exceeds its byte limit.")
         if expected is not None and hashlib.sha256(content).hexdigest() != expected:
             raise GuideEvidenceError("The evidence bytes differ from the supplied SHA-256.")
-        document = mapping(
-            json.loads(content, object_pairs_hook=unique_object), "vendored guide evidence"
-        )
-    except (OSError, UnicodeError, json.JSONDecodeError, RecursionError) as error:
-        raise GuideEvidenceError("Unable to read the selected vendored guide evidence.") from error
+    except (OSError, UnicodeError, RecursionError) as error:
+        raise GuideEvidenceError(EVIDENCE_READ_ERROR) from error
+    try:
+        decoded = json.loads(content, object_pairs_hook=unique_object)
+    except GuideEvidenceError:
+        raise
+    except (ValueError, RecursionError) as error:
+        raise GuideEvidenceError(EVIDENCE_READ_ERROR) from error
+    document = mapping(decoded, "vendored guide evidence")
     checkout = root.resolve().as_posix()
     if not text_value(task) or document.get("task") != task or document.get("checkout") != checkout:
         raise GuideEvidenceError(

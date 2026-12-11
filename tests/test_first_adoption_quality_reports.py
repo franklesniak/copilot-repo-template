@@ -1939,6 +1939,8 @@ def test_first_vendored_fork_needs_exact_grant_policy_and_effect(
     index = (root / ".git/index").read_bytes()
     accepted = _vendored_report(root, evidence, [action])
     assert "Verified deliberate fork" in accepted and difference in accepted
+    verification_rule = "The report verifies a current action result only when"
+    assert verification_rule in pending and verification_rule in accepted
     if defect == "uncorroborated":
         report = _vendored_report(root, evidence, [action], corroborate_fixture=False)
         assert "Evidence records are uncorroborated" in report
@@ -2145,9 +2147,67 @@ def test_vendored_report_identifies_supplied_digest_equality(
     root, evidence, _, _ = _vendored_checkout(tmp_path)
     report = _vendored_report(root, evidence, [], uppercase_digest=uppercase)
     assert "Evidence file SHA-256 matches the supplied digest." in report
-    assert "Verified action results match supplied records and observed local effects." in report
+    evidence_summary = next(
+        line for line in report.splitlines() if line.startswith("Evidence file SHA-256")
+    )
+    assert (
+        "The report verifies a current action result only when the supplied records and "
+        "observed local effects agree." in evidence_summary
+    )
     assert "Actor authority and upstream attribution depend on the independent review." in report
     assert "Disposition: Verified unchanged retention" in _powershell_vendored_report_lines(report)
+
+
+@pytest.mark.upstream_template_only
+def test_vendored_evidence_normalizes_decoder_value_error(
+    tmp_path: Path, monkeypatch: Any, capsys: Any
+) -> None:
+    """The loader and command report a symbolic decoder failure through the same boundary."""
+    loader = importlib.import_module("vendored_guide_adoption_evidence")
+    root, evidence, _, _ = _vendored_checkout(tmp_path)
+    _vendored_report(root, evidence, [])
+    content = evidence.read_bytes()
+    digest = hashlib.sha256(content).hexdigest()
+    error = ValueError("Symbolic decoder failure")
+    original_loads = loader.json.loads
+
+    def decode(document: str | bytes | bytearray, *args: Any, **kwargs: Any) -> Any:
+        if document == content:
+            raise error
+        return original_loads(document, *args, **kwargs)
+
+    message = "Unable to read the selected vendored guide evidence."
+    with monkeypatch.context() as patch:
+        patch.setattr(loader.json, "loads", decode)
+        with pytest.raises(loader.GuideEvidenceError, match=message) as rejected:
+            loader.load_evidence(
+                evidence,
+                root,
+                VENDORED_TASK,
+                {VENDORED_GUIDE_PATH},
+                expected_sha256=digest,
+            )
+        assert rejected.value.__cause__ is error
+
+        with pytest.raises(SystemExit) as exited:
+            quality_reports.main(
+                [
+                    "--repo-root",
+                    str(root),
+                    "vendored-guides",
+                    *VENDORED_MODULES,
+                    "--guide-evidence",
+                    str(evidence),
+                    "--guide-task",
+                    VENDORED_TASK,
+                    "--expected-guide-evidence-sha256",
+                    digest,
+                ]
+            )
+        assert exited.value.code == 1
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert output.err == f"ERROR: Vendored guide evidence rejected. {message}\n"
 
 
 @pytest.mark.upstream_template_only

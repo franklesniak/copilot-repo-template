@@ -2804,7 +2804,8 @@ def run_report(args: argparse.Namespace, *, stdout: TextIO = sys.stdout) -> int:
             if evidence.corroborated:
                 print(
                     "Evidence file SHA-256 matches the supplied digest. "
-                    "Verified action results match supplied records and observed local effects. "
+                    "The report verifies a current action result only when the supplied "
+                    "records and observed local effects agree. "
                     "Actor authority and upstream attribution depend on the independent review.",
                     file=stdout,
                 )
