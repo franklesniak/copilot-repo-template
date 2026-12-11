@@ -623,6 +623,8 @@ Use `npm install --ignore-scripts` or `npm update --ignore-scripts` only for int
 
 ## First-Adoption Preflight Checklist
 
+If you are importing or generating planning documents, [classify them before import](GETTING_STARTED_EXISTING_REPO.md#classify-planning-documents-before-import). Before including Markdown of uncertain origin or material with private content, local paths, or sensitive identifiers in public adoption output, review its provenance and obtain the required owner and source permissions.
+
 Before editing files whose contents depend on maintainer choices, create a root `_TODO-repo-init.md` checklist in the downstream repository. Discovery and non-content setup may happen before this checklist exists, but agents and maintainers MUST NOT invent contact emails, reporting channels, branch protection policy, or GitHub repository settings to continue setup.
 
 When governance, security, community, CODEOWNERS, issue-template, PR-template, or other template-derived file content depends on unknown owner policy, ask the owner a concrete question before finalizing that file. The checklist records the answer or deferral state; it does not replace asking, and generated or adopted files MUST NOT ship unresolved placeholders or misleading policy defaults.
