@@ -4,7 +4,7 @@
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-09
+- **Last Updated:** 2026-12-11
 - **Scope:** Documents the retained workflow contract, validation commands, security limits, and module lifecycle.
 
 The `github-actions` module owns the workflow contract, this guide, and the standalone Workflow Security job. The validator, its parsing helper, and its schema are shared with `template-sync-support` as trusted materializer dependencies. The same helper supports instruction enforcement, but Actions does not require that module or its core/profile files. Actions validation remains usable without the Markdown, Python project, baseline, or template-sync-support modules. Install the validator dependencies declared in the standalone workflow before running the direct command:
@@ -45,6 +45,10 @@ Top-level and job permissions must explicitly be empty or `contents: read`. Chec
 Required workflow and job permissions, job and step controls, order, conditions, environments, and shell-body SHA-256 fingerprints must match the reviewed contract. Workflow and job concurrency, explicit cache access modes, job outputs and snapshots, and background/wait/cancel step controls are covered. Parallel step groups are rejected until recursive command and action validation is supported. Job display names and fallback job IDs are covered because they identify required checks. Top-level workflow display names remain free to change. Fingerprints normalize CRLF to LF and preserve all other decoded scalar whitespace, including leading indentation and trailing newlines. A removed permission, removed check, advisory conversion, changed shell, skipped condition, or altered failure aggregator fails validation. Fingerprints detect reviewed-byte drift; they do not prove arbitrary shell semantics. `actionlint` remains the syntax check.
 
 Existing exceptions are narrowly recorded: Markdown checks capture individual failures and aggregate their outcomes; the auto-fix preview restores pre-commit's native failure after collecting its artifact; Python type checks intentionally remain advisory in downstream repositories. Their exact conditions and shell bodies are covered by the contract. Changing these exceptions requires review and passing negative tests.
+
+The fix-preview job selects `github.actor == 'Copilot'` for eligible `copilot/**` pushes on GitHub.com. A push run uses the workflow from the pushed commit. The `github.actor` value identifies the original event actor, including on reruns. GitHub records the rerun initiator as `github.triggering_actor`, and the observed Copilot commits have `copilot-swe-agent[bot]` in the Git author field. Verify the actor on any other hosting surface before changing the condition.
+
+By default, GitHub requires a user with repository write access to approve workflows for Copilot cloud agent pull requests. Repository settings can allow automatic execution. The actor filter selects the preview route. Existing workflow approval requirements and the reviewed read-only permissions, checkout credential restrictions, and untrusted artifact boundary still apply. [GitHub workflow approval](https://docs.github.com/en/copilot/how-tos/use-copilot-agents/cloud-agent/use-cloud-agent-on-github#managing-github-actions-workflow-runs)
 
 Governed fences inside nested list and quote containers receive the same complete YAML checks. The scanner removes container prefixes while preserving physical line positions, so splitting a `uses` key from its value cannot bypass validation. Indented governed examples following list prose remain checked. An action-containing block that ends without a matching closing fence fails, including when its containing list or quote ends.
 

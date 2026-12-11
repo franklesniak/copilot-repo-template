@@ -2180,7 +2180,7 @@ Name and comment the workflow so it is clearly repository hygiene tooling, not P
 **Steps:**
 
 1. Copy `.github/workflows/auto-fix-precommit.yml` to your `.github/workflows/` directory
-2. The workflow triggers only on `copilot/**` branches when pushed by `copilot-swe-agent[bot]`
+2. Pushes to `copilot/**` match the workflow trigger. On GitHub.com, the preview job selects the original event actor `Copilot` via `github.actor`. The Git author name `copilot-swe-agent[bot]` and the rerun initiator are separate fields. When approval is required, a user with repository write access reviews and approves the pending run. Follow the repository's workflow approval settings.
 3. Review or reproduce the preview locally. Include accepted fixes with the substantive change, then run all required checks before committing. Reproduce untracked outputs separately; do not assume the patch contains them.
 
 > **Note:** This workflow is optional but recommended if you use GitHub Copilot Coding Agent. If you don't use the Copilot Coding Agent, you can skip adopting this workflow. If you've already adopted it but later decide to remove it, see [Auto-fix Pre-commit Workflow Configuration](OPTIONAL_CONFIGURATIONS.md#auto-fix-pre-commit-workflow-configuration) for removal instructions.
