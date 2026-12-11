@@ -1583,9 +1583,12 @@ def test_host_report_duplicate_guard_removal_restores_false_no_tasks(
     script = _copy_installed_host_report(installed)
     support = installed / ".github/scripts/instruction_contract_support.py"
     source = support.read_text(encoding="utf-8")
-    guard = "_load_yaml_with_merge_compatibility(text, yaml, UniqueKeySafeLoader)"
+    guard = "InstructionProfileSafeLoader if instruction_profile else UniqueKeySafeLoader"
+    without_marker_guard = (
+        "InstructionProfileSafeLoader if instruction_profile else yaml.SafeLoader"
+    )
     assert source.count(guard) == 1
-    support.write_text(source.replace(guard, "yaml.safe_load(text)"), encoding="utf-8")
+    support.write_text(source.replace(guard, without_marker_guard), encoding="utf-8")
     target = tmp_path / "target"
     _write_text(
         target,
