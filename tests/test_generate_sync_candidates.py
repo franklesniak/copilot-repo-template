@@ -823,18 +823,33 @@ def test_ledger_flag_appends_ledger_after_candidate_table(tmp_path: Path) -> Non
         ".template-sync/marker.yml",
         _marker(["baseline"], last_reviewed_template_commit=base_sha),
     )
+    _write_text(
+        tmp_path,
+        "_TODO-repo-init.md",
+        "- [ ] `privacy.private_context_quarantine` Review the fictional note.\n\n"
+        "<!-- first-adoption-bootstrap-state: begin v1\n"
+        '{"schema_version":1,"decisions":[{"key":"privacy.private_context_quarantine"}]}\n'
+        "first-adoption-bootstrap-state: end -->\n",
+    )
 
     result = _run_generator(
         tmp_path,
         "--range-head",
         head_sha,
         "--ledger",
+        "--write-ledger",
+        "delta-ledger.md",
     )
 
     assert result.returncode == 0, result.stderr
     assert "# Template Sync Candidate Table" in result.stdout
     assert "| README.md | Modified | requires all: baseline | Retained |" in result.stdout
     assert "# Template Adoption Ledger" in result.stdout
+    assert "First-Adoption Privacy Review" not in result.stdout
+    assert "fictional note" not in result.stdout
+    assert "First-Adoption Privacy Review" not in (tmp_path / "delta-ledger.md").read_text(
+        encoding="utf-8"
+    )
     assert result.stdout.index("# Template Sync Candidate Table") < result.stdout.index(
         "# Template Adoption Ledger"
     )
@@ -907,8 +922,193 @@ def test_summary_reports_clean_adoption_without_unresolved_decisions(tmp_path: P
         in result.stdout
     )
     assert "No unchecked items in machine-interpretable checklist sections." in result.stdout
+    assert "First-adoption privacy review:" not in result.stdout
     assert "python .template-sync/scripts/run_first_adoption_checks.py" in result.stdout
     assert 'pytest tests/ -m "not slow" -v --cov --cov-report=term-missing' not in result.stdout
+
+
+@pytest.mark.parametrize(
+    "status",
+    (
+        "not_yet_asked",
+        "asked_and_deferred",
+        "unavailable_manual_review_required",
+        "resolved",
+    ),
+)
+def test_summary_reports_recorded_privacy_decision(tmp_path: Path, status: str) -> None:
+    """Use authoritative state even when a visible checkbox says otherwise."""
+    _init_repo(tmp_path)
+    _write_yaml(
+        tmp_path,
+        ".template-sync/marker.yml",
+        _marker(
+            ["agent-instructions", "baseline"],
+            last_reviewed_template_commit=None,
+            protected_decisions=[
+                {
+                    "path": ".github/copilot-instructions.md",
+                    "decision": "MERGE",
+                    "adoption_mode": "minimal-preservation",
+                    "authorization_basis": "Maintainer approved guide preservation.",
+                    "authorized_scope": ".github/copilot-instructions.md only.",
+                }
+            ],
+        ),
+    )
+    state = cast(Any, importlib.import_module("first_adoption_state"))
+    record = state.default_privacy_checkpoint()
+    record["status"] = status
+    if status == "resolved":
+        record.update(answer="reviewed", dependent_file_status="reviewed")
+    raw_state = json.dumps({"schema_version": 1, "decisions": [record]})
+    checklist = (
+        "# Repository Initialization Checklist\n\n"
+        "## Unresolved Settings\n\n"
+        "- [x] Other settings reviewed.\n\n"
+        "- [ ] `privacy.private_context_quarantine` Fictional checklist reminder used for testing.\n\n"
+        f"{state.BOOTSTRAP_STATE_BEGIN}\n{raw_state}\n{state.BOOTSTRAP_STATE_END}\n"
+    )
+    _write_text(tmp_path, "_TODO-repo-init.md", checklist)
+    path = tmp_path / "_TODO-repo-init.md"
+    original = path.read_bytes()
+
+    results = {
+        mode: _run_generator(tmp_path, mode, "--first-adoption")
+        for mode in ("--summary", "--ledger-only")
+    }
+    summary = results["--summary"]
+    ledger = results["--ledger-only"]
+
+    assert summary.returncode == 0, summary.stderr
+    assert ledger.returncode == 0, ledger.stderr
+    expected_open = "No" if status == "resolved" else "Yes"
+    assert (
+        "- Unresolved maintainer decisions remain in available machine-readable state: "
+        f"{expected_open}."
+    ) in summary.stdout
+    expected_status = f"`{status}`. {state.PRIVACY_STATUS_TEXT[status]}"
+    assert f"- First-adoption privacy review: {expected_status}" in summary.stdout
+    assert f"- Status: {expected_status}" in ledger.stdout
+    assert "Fictional checklist reminder used for testing." not in summary.stdout
+    assert path.read_bytes() == original
+
+
+def test_summary_fails_closed_for_an_invalid_recorded_privacy_decision(tmp_path: Path) -> None:
+    """Reject a malformed record before rendering an adoption summary."""
+    _init_repo(tmp_path)
+    state = cast(Any, importlib.import_module("first_adoption_state"))
+    record = state.default_privacy_checkpoint()
+    record["notes"] = "Fictional note outside the closed record fields."
+    payload = json.dumps({"schema_version": 1, "decisions": [record]})
+    _write_text(
+        tmp_path,
+        "_TODO-repo-init.md",
+        "# Repository Initialization Checklist\n\n"
+        f"{state.BOOTSTRAP_STATE_BEGIN}\n{payload}\n{state.BOOTSTRAP_STATE_END}\n",
+    )
+
+    result = _run_generator(tmp_path, "--summary", "--first-adoption")
+
+    assert result.returncode != 0
+    assert not result.stdout
+    assert "Invalid first-adoption privacy checkpoint." in result.stderr
+    assert record["notes"] not in result.stderr
+
+
+@pytest.mark.parametrize("mode", ("--summary", "--ledger-only"))
+def test_generic_reports_skip_first_adoption_state(tmp_path: Path, mode: str) -> None:
+    """Routine reconciliation keeps manual TODOs and ignores reserved privacy state."""
+    _init_repo(tmp_path)
+    _write_text(
+        tmp_path,
+        "_TODO-repo-init.md",
+        "# Repository Initialization Checklist\n\n## Unresolved Settings\n\n"
+        "- [ ] Verify the repository label.\n"
+        "- [ ] `privacy.private_context_quarantine` Review the fictional note.\n\n"
+        "<!-- first-adoption-bootstrap-state: begin v1\n"
+        '{"schema_version":1,"decisions":[{"key":"privacy.private_context_quarantine"}]}\n'
+        "first-adoption-bootstrap-state: end -->\n",
+    )
+
+    result = _run_generator(tmp_path, mode)
+
+    assert result.returncode == 0, result.stderr
+    assert "Verify the repository label." in result.stdout
+    assert "fictional note" not in result.stdout
+    assert "First-adoption privacy review:" not in result.stdout
+    assert "## First-Adoption Privacy Review" not in result.stdout
+
+
+@pytest.mark.parametrize("flags", ((), ("--first-adoption",)))
+def test_summary_rejects_non_utf8_without_a_traceback(
+    tmp_path: Path, flags: tuple[str, ...]
+) -> None:
+    """Both summaries give the same stable guidance for unsupported bytes."""
+    _init_repo(tmp_path)
+    (tmp_path / "_TODO-repo-init.md").write_bytes(b"# Initialization\n\xff\n")
+
+    result = _run_generator(tmp_path, "--summary", *flags)
+
+    assert result.returncode == 1
+    assert not result.stdout
+    assert result.stderr.strip() == "ERROR: First-adoption checklist must use UTF-8."
+
+
+@pytest.mark.parametrize("present", (False, True))
+def test_first_adoption_summary_distinguishes_missing_and_empty_checklists(
+    tmp_path: Path, present: bool
+) -> None:
+    """An absent decision stays unrecorded in newly created or legacy checklists."""
+    _init_repo(tmp_path)
+    if present:
+        (tmp_path / "_TODO-repo-init.md").touch()
+
+    result = _run_generator(tmp_path, "--summary", "--first-adoption")
+
+    assert result.returncode == 0, result.stderr
+    expected = "found; not machine-interpretable" if present else "not found"
+    assert f"First-adoption checklist: `_TODO-repo-init.md` ({expected})" in result.stdout
+    assert "First-adoption privacy review: unrecorded in structured state." in result.stdout
+    assert "Confirm the maintainer's current decision" in result.stdout
+
+
+@pytest.mark.parametrize("manual_status", ("asked_and_deferred", "resolved"))
+def test_first_adoption_reports_distinguish_manual_state_from_starter(
+    tmp_path: Path, manual_status: str
+) -> None:
+    """No structured record is evidence of absence, not an actual maintainer decision."""
+    _init_repo(tmp_path)
+    _write_text(
+        tmp_path,
+        "_TODO-repo-init.md",
+        "# Repository Initialization Checklist\n\n"
+        "## First-Adoption Privacy Review\n\n"
+        f"- [ ] `privacy.private_context_quarantine` Review artifacts. State: `{manual_status}`.\n",
+    )
+
+    for flags in (("--preflight",), ("--ledger-only", "--first-adoption")):
+        result = _run_generator(tmp_path, *flags)
+
+        assert result.returncode == 0, result.stderr
+        assert "Status: unrecorded in structured state." in result.stdout
+        assert "If starting a new checkpoint, use `not_yet_asked`." in result.stdout
+        assert "Status: `not_yet_asked`." not in result.stdout
+        assert f"Status: `{manual_status}`." not in result.stdout
+
+
+@pytest.mark.parametrize("flags", ((), ("--ledger",), ("--preflight",)))
+def test_first_adoption_modifier_requires_a_supported_mode(
+    tmp_path: Path, flags: tuple[str, ...]
+) -> None:
+    """Require an explicit report mode for the first-adoption modifier."""
+    _init_repo(tmp_path)
+
+    result = _run_generator(tmp_path, "--first-adoption", *flags)
+
+    assert result.returncode == 1
+    assert not result.stdout
+    assert result.stderr.strip() == "ERROR: --first-adoption requires --summary or --ledger-only."
 
 
 def test_summary_reports_deferred_overrides_and_documented_todo_items(

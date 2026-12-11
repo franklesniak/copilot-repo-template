@@ -23,9 +23,15 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from first_adoption_state import (  # noqa: E402
     DEFAULT_ADOPTION_JOURNAL_PATH,
+    PRIVACY_KEY,
+    PRIVACY_STATUS_TEXT,
+    BootstrapStateError,
     FirstAdoptionState,
+    find_bootstrap_state,
     format_first_adoption_state,
+    format_privacy_checkpoint,
     inspect_first_adoption_state,
+    recorded_privacy_checkpoint,
 )
 from template_sync_materialization_helpers import (  # noqa: E402
     AGENT_INSTRUCTION_EXACT_PATHS,
@@ -365,6 +371,8 @@ class SummaryTodoState:
     exists: bool
     is_interpretable: bool
     unchecked_items: tuple[SummaryTodoItem, ...]
+    privacy_status: str | None = None
+    first_adoption: bool = False
 
 
 @dataclass(frozen=True)
@@ -871,7 +879,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help=(
             "Emit only the generated adoption ledger and skip git range inspection. "
             "Use this for first-adoption or full-reconciliation review when a delta "
-            "candidate table is not available."
+            "candidate table is not available. Add --first-adoption for the privacy checkpoint."
         ),
     )
     ledger_mode_group.add_argument(
@@ -879,8 +887,13 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         action="store_true",
         help=(
             "Emit a concise deterministic template adoption summary for PR "
-            "descriptions and skip git range inspection."
+            "descriptions and skip git range inspection. Add --first-adoption for privacy status."
         ),
+    )
+    parser.add_argument(
+        "--first-adoption",
+        action="store_true",
+        help="Include the first-adoption privacy decision with --summary or --ledger-only.",
     )
     ledger_mode_group.add_argument(
         "--preflight",
@@ -1644,12 +1657,14 @@ def matching_todo_links(
     return ", ".join(links)
 
 
-def load_todo_items(todo_path: Path, repo_root: Path) -> tuple[TodoItem, ...]:
-    """Load checkbox items from the first-adoption checklist when it exists."""
+def load_todo_text(todo_path: Path, repo_root: Path) -> str | None:
+    """Read the first-adoption checklist or return None when it is absent."""
     if not todo_path.exists():
-        return ()
+        return None
     try:
-        lines = todo_path.read_text(encoding="utf-8").splitlines()
+        return todo_path.read_text(encoding="utf-8")
+    except UnicodeError as error:
+        raise CandidateGenerationError("First-adoption checklist must use UTF-8.") from error
     except OSError as error:
         todo_relative = repository_relative_path(todo_path, repo_root)
         error_summary = f"{type(error).__name__}: {error.strerror or 'I/O error'}"
@@ -1657,34 +1672,41 @@ def load_todo_items(todo_path: Path, repo_root: Path) -> tuple[TodoItem, ...]:
             f"Unable to read adoption checklist {todo_relative}: {error_summary}"
         ) from error
 
+
+def parse_todo_items(text: str) -> tuple[TodoItem, ...]:
+    """Read ordinary checkboxes. The privacy decision comes from structured state."""
     items: list[TodoItem] = []
-    for line_number, line in enumerate(lines, start=1):
+    for line_number, line in enumerate(text.splitlines(), start=1):
         match = re.match(r"^\s*[-*]\s+\[(?P<status>[ xX])\]\s+(?P<text>.+?)\s*$", line)
         if match is None:
+            continue
+        item_text = match.group("text")
+        if f"`{PRIVACY_KEY}`" in item_text:
             continue
         items.append(
             TodoItem(
                 line_number=line_number,
-                text=match.group("text"),
+                text=item_text,
                 is_complete=match.group("status").lower() == "x",
             )
         )
     return tuple(items)
 
 
-def load_summary_todo_state(todo_path: Path, repo_root: Path) -> SummaryTodoState:
-    """Load unchecked checklist items only from the documented TODO shape."""
-    if not todo_path.exists():
-        return SummaryTodoState(exists=False, is_interpretable=True, unchecked_items=())
-    try:
-        lines = todo_path.read_text(encoding="utf-8").splitlines()
-    except OSError as error:
-        todo_relative = repository_relative_path(todo_path, repo_root)
-        error_summary = f"{type(error).__name__}: {error.strerror or 'I/O error'}"
-        raise CandidateGenerationError(
-            f"Unable to read adoption checklist {todo_relative}: {error_summary}"
-        ) from error
+def load_summary_todo_state(
+    todo_path: Path, repo_root: Path, *, first_adoption: bool = False
+) -> SummaryTodoState:
+    """Load unchecked TODO items and the privacy record for an explicit first-adoption handoff."""
+    text = load_todo_text(todo_path, repo_root)
+    if text is None:
+        return SummaryTodoState(
+            exists=False, is_interpretable=True, unchecked_items=(), first_adoption=first_adoption
+        )
 
+    privacy = (
+        recorded_privacy_checkpoint(find_bootstrap_state(text).state) if first_adoption else None
+    )
+    lines = text.splitlines()
     first_content_line = next(
         (line.strip() for line in lines if line.strip()),
         None,
@@ -1713,11 +1735,14 @@ def load_summary_todo_state(todo_path: Path, repo_root: Path) -> SummaryTodoStat
         if task_match is None or task_match.group("status").lower() == "x":
             continue
 
+        item_text = task_match.group("text")
+        if f"`{PRIVACY_KEY}`" in item_text:
+            continue
         unchecked_items.append(
             SummaryTodoItem(
                 line_number=line_number,
                 section=current_section,
-                text=task_match.group("text"),
+                text=item_text,
             )
         )
 
@@ -1726,6 +1751,8 @@ def load_summary_todo_state(todo_path: Path, repo_root: Path) -> SummaryTodoStat
         exists=True,
         is_interpretable=is_interpretable,
         unchecked_items=tuple(unchecked_items) if is_interpretable else (),
+        privacy_status=cast(str, privacy["status"]) if privacy is not None else None,
+        first_adoption=first_adoption,
     )
 
 
@@ -4049,6 +4076,7 @@ def format_adoption_ledger(
     marker_data: MarkerData,
     rows: tuple[LedgerRow, ...],
     default_adoption_mode: str,
+    privacy_section: str | None = None,
 ) -> str:
     """Render the generated adoption ledger as a Markdown snapshot."""
     marker_relative = repository_relative_path(marker_path, repo_root)
@@ -4077,6 +4105,8 @@ def format_adoption_ledger(
         "",
         format_ledger_table(rows) if rows else "No manifest mappings or manual TODO rows found.",
     ]
+    if privacy_section is not None:
+        lines.extend(["", privacy_section])
     protected_decision_records = format_protected_decision_records(marker_data)
     if protected_decision_records is not None:
         lines.extend(["", protected_decision_records])
@@ -4325,27 +4355,31 @@ def format_summary_unresolved_decisions(
                     ),
                 )
 
-    if unresolved:
-        return "\n".join(
-            [
-                (
-                    "- Unresolved maintainer decisions remain in available "
-                    "machine-readable state: Yes."
-                ),
-                *(f"- {item}" for item in unresolved),
-            ]
-        )
-
-    return "\n".join(
-        [
+    privacy_status = todo_state.privacy_status
+    privacy_open = privacy_status is not None and privacy_status != "resolved"
+    if unresolved or privacy_open:
+        outcome = [
+            "- Unresolved maintainer decisions remain in available machine-readable state: Yes.",
+            *(f"- {item}" for item in unresolved),
+        ]
+    else:
+        outcome = [
             "- Unresolved maintainer decisions remain in available machine-readable state: No.",
             (
-                "- No unresolved decisions were found in marker data, protected-file "
-                "decisions, deferred protected candidates, local overrides, or "
-                "machine-interpretable TODO state."
+                "- No unresolved decisions were found in marker data, protected-file decisions, "
+                "deferred protected candidates, local overrides, or machine-interpretable TODO state."
             ),
         ]
-    )
+    if todo_state.first_adoption:
+        if privacy_status is None:
+            privacy_summary = (
+                "unrecorded in structured state. Confirm the maintainer's current decision before "
+                "finalizing intended public artifacts."
+            )
+        else:
+            privacy_summary = f"`{privacy_status}`. {PRIVACY_STATUS_TEXT[privacy_status]}"
+        outcome.append(f"- First-adoption privacy review: {privacy_summary}")
+    return "\n".join(outcome)
 
 
 def summary_validation_commands(marker_data: MarkerData) -> tuple[str, ...]:
@@ -5228,6 +5262,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
     ledger_document: str | None = None
     try:
+        if args.first_adoption and not (args.summary or args.ledger_only):
+            raise CandidateGenerationError("--first-adoption requires --summary or --ledger-only.")
         if args.ledger_only and args.write_candidates is not None:
             raise CandidateGenerationError("--write-candidates cannot be used with --ledger-only.")
         if args.summary and args.write_candidates is not None:
@@ -5277,7 +5313,9 @@ def main(argv: list[str] | None = None) -> int:
                 marker_schema_path=marker_schema_path,
                 manifest_schema_path=manifest_schema_path,
             )
-            todo_items = load_todo_items(todo_path, repo_root)
+            todo_text = load_todo_text(todo_path, repo_root) or ""
+            privacy_section = format_privacy_checkpoint(find_bootstrap_state(todo_text).state)
+            todo_items = parse_todo_items(todo_text)
             ledger_rows = build_adoption_ledger_rows(
                 marker_data=marker_data,
                 manifest_modules=manifest_modules,
@@ -5295,6 +5333,7 @@ def main(argv: list[str] | None = None) -> int:
                 marker_data=marker_data,
                 rows=ledger_rows,
                 default_adoption_mode=args.adoption_mode,
+                privacy_section=privacy_section,
             )
             discovery = discover_repository_state(
                 repo_root=repo_root,
@@ -5343,7 +5382,9 @@ def main(argv: list[str] | None = None) -> int:
                     marker_schema_path=marker_schema_path,
                     manifest_schema_path=manifest_schema_path,
                 )
-            todo_state = load_summary_todo_state(todo_path, repo_root)
+            todo_state = load_summary_todo_state(
+                todo_path, repo_root, first_adoption=args.first_adoption
+            )
             summary_rows = build_adoption_ledger_rows(
                 marker_data=marker_data,
                 manifest_modules=manifest_modules,
@@ -5386,7 +5427,13 @@ def main(argv: list[str] | None = None) -> int:
             )
         ledger_document = None
         if args.ledger or args.ledger_only or write_ledger_path is not None:
-            todo_items = load_todo_items(todo_path, repo_root)
+            todo_text = load_todo_text(todo_path, repo_root) or ""
+            ledger_privacy_section = (
+                format_privacy_checkpoint(find_bootstrap_state(todo_text).state)
+                if args.first_adoption
+                else None
+            )
+            todo_items = parse_todo_items(todo_text)
             ledger_output_dir = write_ledger_path.parent if write_ledger_path is not None else None
             ledger_rows = build_adoption_ledger_rows(
                 marker_data=marker_data,
@@ -5406,6 +5453,7 @@ def main(argv: list[str] | None = None) -> int:
                 marker_data=marker_data,
                 rows=ledger_rows,
                 default_adoption_mode=args.adoption_mode,
+                privacy_section=ledger_privacy_section,
             )
 
         if args.ledger_only:
@@ -5438,7 +5486,11 @@ def main(argv: list[str] | None = None) -> int:
             if ledger_document is None:
                 raise CandidateGenerationError("Unable to generate adoption ledger.")
             write_adoption_ledger(repo_root, write_ledger_path, ledger_document)
-    except (CandidateGenerationError, TemplateSyncMaterializationError) as error:
+    except (
+        BootstrapStateError,
+        CandidateGenerationError,
+        TemplateSyncMaterializationError,
+    ) as error:
         fail(str(error))
 
     print_report(
