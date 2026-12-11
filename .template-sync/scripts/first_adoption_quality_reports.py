@@ -2803,13 +2803,14 @@ def run_report(args: argparse.Namespace, *, stdout: TextIO = sys.stdout) -> int:
         if evidence is not None:
             if evidence.corroborated:
                 print(
-                    "Evidence SHA-256 matches the operator's corroborated record. "
-                    "Actor authority and upstream attribution depend on the operator's checks.",
+                    "Evidence file SHA-256 matches the supplied digest. "
+                    "Verified action results match supplied records and observed local effects. "
+                    "Actor authority and upstream attribution depend on the independent review.",
                     file=stdout,
                 )
             else:
                 print(
-                    "Evidence records are uncorroborated. Reporting local observations.",
+                    "Evidence records are uncorroborated. No expected digest was supplied. Reporting local observations.",
                     file=stdout,
                 )
         histories = guide_histories(evidence) if evidence is not None else {}
@@ -2841,7 +2842,7 @@ def run_report(args: argparse.Namespace, *, stdout: TextIO = sys.stdout) -> int:
                     file=stdout,
                 )
                 origin_evidence = (
-                    "Local Git objects match the operator-corroborated refresh source record."
+                    "Local Git objects match the supplied reviewed refresh source record."
                     if refreshed is not None
                     else observation.origin_evidence
                 )

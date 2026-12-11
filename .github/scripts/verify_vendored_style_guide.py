@@ -65,8 +65,27 @@ def markdown_field(entry: str, name: str, pattern: str, *, required: bool = True
     return match.group(1)
 
 
-def read_origin(content: bytes, language: str) -> GuideOrigin:
-    """Read a retained origin entry and verify its linked source and destination."""
+def read_local_difference(entry: str) -> str | None:
+    """Read the exact optional action note without inferring it from nested prose."""
+    label = "- **Deliberate local content differences:**"
+    fields = [
+        line[len(label) + 1 :]
+        for line in entry.split("\n")
+        if line == label or line.startswith((f"{label} ", f"{label}\t"))
+    ]
+    if len(fields) > 1:
+        raise ProvenanceError(
+            "The origin must have one valid Deliberate local content differences field."
+        )
+    if fields and fields[0].strip():
+        return fields[0]
+    return None
+
+
+def read_origin(
+    content: bytes, language: str, *, include_local_difference: bool = False
+) -> GuideOrigin:
+    """Verify source and destination, with an optional exact adoption action note."""
     try:
         text = content.decode("utf-8")
     except UnicodeError as error:
@@ -108,7 +127,7 @@ def read_origin(content: bytes, language: str) -> GuideOrigin:
         imported_blob,
         markdown_field(entry, "Imported Version", rf"`({VERSION})`\.", required=False),
         markdown_field(entry, "Imported Last Updated", rf"`({LAST_UPDATED})`\.", required=False),
-        markdown_field(entry, "Deliberate local content differences", r"(.+)", required=False),
+        read_local_difference(entry) if include_local_difference else None,
     )
 
 

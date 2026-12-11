@@ -2565,15 +2565,18 @@ def test_materialized_dependabot_runner_ecosystems_follow_module_ownership(
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize("with_marker", [True, False])
 def test_materialized_template_sync_support_only_first_adoption_plan_omits_powershell(
-    tmp_path: Path,
+    tmp_path: Path, with_marker: bool
 ) -> None:
-    """A no-PowerShell support fixture does not plan stale PowerShell checks."""
+    """The runner forwards explicit module flags only when there is no marker."""
     target_root = materialize_module_fixture(
         tmp_path,
         ("baseline", "template-sync-support"),
         authorize_protected_files=True,
     )
+    if not with_marker:
+        (target_root / ".template-sync/marker.yml").unlink()
     run_git(target_root, "init", "-q")
     run_git(target_root, "add", ".")
 
@@ -2584,6 +2587,10 @@ def test_materialized_template_sync_support_only_first_adoption_plan_omits_power
             "--repo-root",
             str(target_root),
             "--plan-only",
+            "--retained-module",
+            "template-sync-support",
+            "--retained-module",
+            "agent-instructions",
             "--retained-module",
             "powershell",
             "--guide-evidence",
@@ -2611,8 +2618,12 @@ def test_materialized_template_sync_support_only_first_adoption_plan_omits_power
     assert "--guide-evidence" in planned_report and "independent.json" in planned_report
     assert "--guide-task adoption-test" in planned_report
     assert f"--expected-guide-evidence-sha256 {'a' * 64}" in planned_report
-    assert "--retained-module" not in planned_report
-    assert "first_adoption_quality_reports.py powershell" not in result.stdout
+    if with_marker:
+        assert "--retained-module" not in planned_report
+        assert "first_adoption_quality_reports.py powershell" not in result.stdout
+    else:
+        for module in ("template-sync-support", "agent-instructions", "powershell"):
+            assert f"--retained-module {module}" in planned_report
 
 
 @pytest.mark.slow
@@ -7284,9 +7295,11 @@ def test_materialized_upstream_style_guide_provenance_profiles(
             assert len(executed) == 1
             result = executed[0]
             assert result.returncode == 0, result.stdout + result.stderr
-            assert ("Evidence SHA-256 matches" in result.stdout) is include_evidence
+            assert (
+                "Evidence file SHA-256 matches the supplied digest." in result.stdout
+            ) is include_evidence
             assert result.stdout.count("Verified unchanged retention") == len(expected_languages)
-            assert result.stdout.count("Excluded, destination absent, removal unverified") == (
+            assert result.stdout.count("Excluded, destination absent, no removal established") == (
                 2 - len(expected_languages)
             )
         assert run_git(target, "rev-parse", "HEAD").stdout == head

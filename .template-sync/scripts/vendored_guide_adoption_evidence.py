@@ -89,9 +89,7 @@ def load_evidence(
         if len(content) > MAX_EVIDENCE_BYTES:
             raise GuideEvidenceError("The vendored guide evidence exceeds its byte limit.")
         if expected is not None and hashlib.sha256(content).hexdigest() != expected:
-            raise GuideEvidenceError(
-                "The evidence bytes differ from the independently supplied SHA-256."
-            )
+            raise GuideEvidenceError("The evidence bytes differ from the supplied SHA-256.")
         document = mapping(
             json.loads(content, object_pairs_hook=unique_object), "vendored guide evidence"
         )

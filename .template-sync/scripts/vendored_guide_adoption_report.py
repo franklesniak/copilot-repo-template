@@ -127,9 +127,11 @@ class GuideObservation:
         """Describe evidence present in this scan without inferring granted authority."""
         if self.selection == "excluded":
             if self.presence == "absent":
-                return "Excluded, destination absent, removal unverified"
+                return "Excluded, destination absent, no removal established"
             if self.protected_decision == "SKIP":
                 return "Excluded, recorded decision to keep the local destination"
+            if self.protected_decision == "REMOVE-LOCAL":
+                return "Excluded, removal decision recorded, applied removal unverified"
             return "Excluded, protected removal needs decision or applied-action evidence"
         if self.selection == "pending":
             return "Module selection pending"
@@ -243,7 +245,7 @@ def observe_guides(
                     trust = "verified"
                     if history is not None and history.last_snapshot is not None:
                         origin_evidence = (
-                            "Matches the operator-corroborated archived refresh source."
+                            "Local Git objects match the supplied archived refresh source record."
                         )
                     else:
                         origin_evidence = "Matches the source pin built into this report."
@@ -307,7 +309,7 @@ def read_origin_fields(
     verifier: ModuleType, content: bytes, module: str
 ) -> tuple[tuple[object, ...], str | None]:
     """Read the durable source identity and recorded local change in Git storage bytes."""
-    entry = verifier.read_origin(content, module)
+    entry = verifier.read_origin(content, module, include_local_difference=True)
     local_difference: str | None = entry.local_difference
     return (
         (
@@ -570,7 +572,7 @@ def assess_action(
             (
                 f"Declined protected {action.action}."
                 if evidence.corroborated
-                else "Decline uncorroborated."
+                else "Decline uncorroborated. No expected evidence digest was supplied."
             ),
             False,
         )
@@ -594,7 +596,7 @@ def assess_action(
         permission = "Current-task protected grant unverified"
         report = observed.history_problem
     elif not evidence.corroborated:
-        report = "Supplied action records lack independently corroborated evidence."
+        report = "No expected evidence digest was supplied for the action records."
     elif (selected is not None or not policy_required) and grant:
         if action.action == "refresh":
             effective_guide, report = verify_refresh(evidence, action, observed)
@@ -640,13 +642,15 @@ def verify_action_result(
             "Exact-path fork policy recorded. Applied effect unverified on the live candidate.",
         )
     difference = text_value(action.receipt.get("effective_difference"))
+    if difference in NO_LOCAL_DIFFERENCE:
+        return False, "The deliberate fork receipt must record a valid effective difference."
+    if observed.observed == observed.guide.imported_blob:
+        return False, "The live guide matches the import. No deliberate fork effect is verified."
     if (
-        difference in NO_LOCAL_DIFFERENCE
-        or observed.observed == observed.guide.imported_blob
-        or difference != action.grant.get("effective_difference")
+        difference != action.grant.get("effective_difference")
         or difference != observed.local_difference
     ):
-        return False, "The deliberate fork's effective difference lacks matching recorded evidence."
+        return False, "The effective difference must match the grant, receipt, and origin entry."
     return True, (
         f"Verified deliberate fork, imported {observed.guide.imported_blob}, "
         f"before {action.receipt['before']}, after {observed.observed} "
@@ -734,11 +738,13 @@ def verify_refresh(
 
     old_difference = text_value(action.receipt.get("preserved_difference"))
     if before != original:
-        if (
-            old_difference in NO_LOCAL_DIFFERENCE
-            or action.grant.get("preserved_difference") != old_difference
-        ):
-            return None, "The refreshed candidate's local difference is unverified."
+        if old_difference in NO_LOCAL_DIFFERENCE:
+            return (
+                None,
+                "A refresh that preserves a local change needs a valid preserved difference in the receipt.",
+            )
+        if action.grant.get("preserved_difference") != old_difference:
+            return None, "The preserved difference must match the grant and receipt."
         try:
             expected = replay_local_difference(candidate_git.git, original, before, new_bytes)
         except OSError, verifier.ProvenanceError:

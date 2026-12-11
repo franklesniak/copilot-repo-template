@@ -32,6 +32,7 @@ NEW_DATE = b"2026-11-29"
 DATE_LINE = b"- **Last Updated:** " + NEW_DATE
 QUOTED_EXAMPLE = b"\n> **Version:** " + NEW_VERSION + b"\n> " + DATE_LINE + b"\n"
 BODY_CHANGE = b"\nDeliberate change to the vendored guidance.\n"
+LOCAL_DIFFERENCE_LABEL = b"- **Deliberate local content differences:**"
 
 
 def git(root: Path, *args: str, data: bytes | None = None) -> bytes:
@@ -151,6 +152,78 @@ def test_metadata_only_requires_both_pinned_values(field: bytes) -> None:
         provenance.compare(derivative, older, verify_metadata_only=True)
 
 
+def origin_with_local_note(note: bytes) -> bytes:
+    """Replace only the optional action note in the actual PowerShell origin."""
+    start = ORIGIN_BYTES.index(b"## PowerShell\n")
+    beginning = ORIGIN_BYTES.index(LOCAL_DIFFERENCE_LABEL, start)
+    end = ORIGIN_BYTES.index(b"\n", beginning) + 1
+    return ORIGIN_BYTES[:beginning] + note + ORIGIN_BYTES[end:]
+
+
+@pytest.mark.parametrize(
+    ("note", "expected"),
+    [
+        (b"", None),
+        (LOCAL_DIFFERENCE_LABEL + b"\n", None),
+        (LOCAL_DIFFERENCE_LABEL + b"  \n  - Nested prose.\n", None),
+        (
+            LOCAL_DIFFERENCE_LABEL + b"  Preserve the note exactly. \n",
+            " Preserve the note exactly. ",
+        ),
+    ],
+)
+def test_read_origin_opt_in_preserves_legacy_behavior_and_exact_action_note(
+    note: bytes, expected: str | None
+) -> None:
+    """Only the adoption caller reads the optional note and keeps its exact value."""
+    record = origin_with_local_note(note)
+    original = provenance.read_origin(ORIGIN_BYTES, "powershell")
+    assert provenance.read_origin(record, "powershell") == original
+    adoption = provenance.read_origin(record, "powershell", include_local_difference=True)
+    assert adoption == replace(original, local_difference=expected)
+
+
+@pytest.mark.parametrize("separator", [b"", b" ", b"\t"])
+def test_repeated_optional_note_only_blocks_the_adoption_reader(separator: bytes) -> None:
+    """A blank repeated field cannot be used to select affirmative action evidence."""
+    record = origin_with_local_note(
+        LOCAL_DIFFERENCE_LABEL
+        + separator
+        + b"\n"
+        + LOCAL_DIFFERENCE_LABEL
+        + b" Keep this addition.\n"
+    )
+    assert provenance.read_origin(record, "powershell") == provenance.read_origin(
+        ORIGIN_BYTES, "powershell"
+    )
+    with pytest.raises(
+        provenance.ProvenanceError, match="one valid Deliberate local content differences"
+    ):
+        provenance.read_origin(record, "powershell", include_local_difference=True)
+
+
+def test_custom_committed_candidate_paths_are_exact_and_leave_default_scope_unchanged(
+    tmp_path: Path,
+) -> None:
+    """The report may select its reviewed source path without broadening normal verification."""
+    git(tmp_path, "init", "--quiet")
+    path = "guide.instructions.md"
+    sibling = tmp_path / "other"
+    sibling.mkdir()
+    (tmp_path / path).write_bytes(b"Reviewed source.\n")
+    (sibling / path).write_bytes(b"Different source.\n")
+    git(tmp_path, "add", "--", ".")
+    git(tmp_path, "commit", "--quiet", "-m", "Store two source paths")
+    commit = git(tmp_path, "rev-parse", "HEAD").decode("ascii").strip()
+
+    scoped = provenance.GitCandidates(tmp_path, committed_paths={path})
+    assert scoped.committed(path, commit) == b"Reviewed source.\n"
+    with pytest.raises(provenance.ProvenanceError, match="supported path and a pinned commit"):
+        scoped.committed(f"other/{path}", commit)
+    with pytest.raises(provenance.ProvenanceError, match="supported path and a pinned commit"):
+        provenance.GitCandidates(tmp_path).committed(path, commit)
+
+
 @pytest.mark.parametrize("language", ["powershell", "terraform"])
 def test_exact_checkout_conversion_and_committed_bytes(tmp_path: Path, language: str) -> None:
     """Use checkout path conversion, immutable commit bytes, and read-only verification."""
@@ -159,7 +232,9 @@ def test_exact_checkout_conversion_and_committed_bytes(tmp_path: Path, language:
     (tmp_path / ".gitattributes").write_bytes(b"*.md text eol=lf\n")
     origins = tmp_path / provenance.ORIGIN_PATH
     origins.parent.mkdir(parents=True)
-    origins.write_bytes(ORIGIN_BYTES)
+    origins.write_bytes(
+        origin_with_local_note(LOCAL_DIFFERENCE_LABEL + b" \n" + LOCAL_DIFFERENCE_LABEL + b"\n")
+    )
     guide = tmp_path / origin.destination
     guide.parent.mkdir(parents=True)
     guide.write_bytes(source)

@@ -14,6 +14,7 @@ from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
+from unittest.mock import MagicMock
 
 from tests._pytest_compat import pytest
 
@@ -1678,7 +1679,7 @@ def test_vendored_report_observes_local_candidate_independently_of_head(tmp_path
     initial = report(*flags)
     assert "Verified unchanged retention" in initial
     assert "Matches the source pin built into this report." in initial
-    assert "Excluded, destination absent, removal unverified" in initial
+    assert "Excluded, destination absent, no removal established" in initial
 
     claimed_difference = "Retain a local addition."
     _write_bytes(tmp_path, record, _vendored_difference(origins, claimed_difference))
@@ -1840,6 +1841,7 @@ def _vendored_report(
     modules: tuple[str, ...] = VENDORED_MODULES,
     history: tuple[dict[str, Any], ...] = (),
     corroborate_fixture: bool = True,
+    uppercase_digest: bool = False,
 ) -> str:
     """Run the read-only report with evidence reviewed by this synthetic fixture."""
     evidence.write_text(
@@ -1853,6 +1855,9 @@ def _vendored_report(
         ),
         encoding="utf-8",
     )
+    expected_digest = hashlib.sha256(evidence.read_bytes()).hexdigest()
+    if uppercase_digest:
+        expected_digest = expected_digest.upper()
     args = quality_reports.parse_args(
         [
             "--repo-root",
@@ -1866,7 +1871,7 @@ def _vendored_report(
             *(
                 (
                     "--expected-guide-evidence-sha256",
-                    hashlib.sha256(evidence.read_bytes()).hexdigest(),
+                    expected_digest,
                 )
                 if corroborate_fixture
                 else ()
@@ -1906,6 +1911,7 @@ def _vendored_difference(
         "wrong-receipt",
         "wrong-origin-difference",
         "no-effective-difference",
+        "blank-origin-note",
         "uncorroborated",
     ],
 )
@@ -1967,12 +1973,18 @@ def test_first_vendored_fork_needs_exact_grant_policy_and_effect(
         action["grant"]["effective_difference"] = "None."
         action["receipt"]["effective_difference"] = "None."
         _write_bytes(root, VENDORED_ORIGIN_PATH, _vendored_difference(origin, "None."))
+    elif defect == "blank-origin-note":
+        _write_bytes(root, VENDORED_ORIGIN_PATH, _vendored_difference(origin, ""))
     else:
         _write_bytes(root, VENDORED_ORIGIN_PATH, _vendored_difference(origin, "Different policy."))
     origin_before = (root / VENDORED_ORIGIN_PATH).read_bytes()
     report = _vendored_report(root, evidence, [action])
     assert "Verified deliberate fork" not in report
     assert "Unexplained drift" in report
+    if defect in {"blank-origin-note", "wrong-origin-difference"}:
+        assert "The effective difference must match the grant, receipt, and origin entry." in report
+    if defect == "no-effective-difference":
+        assert "The deliberate fork receipt must record a valid effective difference." in report
     assert (root / VENDORED_GUIDE_PATH).read_bytes() == candidate
     assert (root / VENDORED_ORIGIN_PATH).read_bytes() == origin_before
     assert (root / ".git/index").read_bytes() == index
@@ -1983,7 +1995,7 @@ def test_first_vendored_fork_needs_exact_grant_policy_and_effect(
 @pytest.mark.parametrize(
     ("problem", "diagnostic"),
     [
-        ("changed-bytes", "differ from the independently supplied"),
+        ("changed-bytes", "differ from the supplied SHA-256"),
         ("invalid-digest", "64-digit SHA-256"),
         ("duplicate-field", "evidence field is repeated"),
         ("wrong-task", "does not match the current task and checkout"),
@@ -2029,6 +2041,218 @@ def test_vendored_evidence_rejects_invalid_review_input(
     with pytest.raises(quality_reports.FirstAdoptionQualityError, match=diagnostic):
         quality_reports.run_report(args, stdout=io.StringIO())
     assert (root / VENDORED_GUIDE_PATH).read_bytes() == source
+
+
+@pytest.mark.upstream_template_only
+@pytest.mark.parametrize("entry_point", ["runner", "report"])
+@pytest.mark.parametrize(
+    ("flags", "diagnostic"),
+    [
+        (("--guide-evidence", "missing.json"), "Select both --guide-evidence and --guide-task."),
+        (("--guide-task", "test-task"), "Select both --guide-evidence and --guide-task."),
+        (
+            ("--expected-guide-evidence-sha256", "a" * 64),
+            "An expected guide evidence digest needs an evidence file and task.",
+        ),
+    ],
+)
+def test_vendored_evidence_cli_rejects_incomplete_arguments(
+    tmp_path: Path, entry_point: str, flags: tuple[str, ...], diagnostic: str
+) -> None:
+    """Both native entry points reject incomplete evidence before opening a file."""
+    _init_repo(tmp_path)
+    entry = {
+        "runner": (str(SCRIPT_DIR / "run_first_adoption_checks.py"), "--plan-only"),
+        "report": (str(SCRIPT_PATH), "vendored-guides"),
+    }[entry_point]
+    result = subprocess.run(
+        [sys.executable, "-B", *entry, *flags],
+        cwd=tmp_path,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert diagnostic in result.stderr
+    assert not (tmp_path / "missing.json").exists()
+
+
+@pytest.mark.upstream_template_only
+@pytest.mark.parametrize(
+    ("missing", "unrelated"),
+    [
+        (None, False),
+        ("vendored_guide_adoption_report.py", False),
+        ("vendored_guide_adoption_evidence.py", False),
+        (None, True),
+    ],
+)
+def test_vendored_report_identifies_missing_installed_helpers(
+    tmp_path: Path, missing: str | None, unrelated: bool
+) -> None:
+    """Only missing report helpers get the incomplete-installation diagnostic."""
+    root, _, _, _ = _vendored_checkout(tmp_path)
+    installed_root = tmp_path / "installed"
+    installed = installed_root / ".template-sync" / "scripts"
+    shutil.copytree(SCRIPT_DIR, installed, ignore=shutil.ignore_patterns("__pycache__"))
+    shared_scripts = installed_root / ".github" / "scripts"
+    shared_scripts.mkdir(parents=True)
+    for name in ("instruction_contract_support.py", "verify_vendored_style_guide.py"):
+        shutil.copyfile(REPO_ROOT / ".github" / "scripts" / name, shared_scripts / name)
+    if missing is not None:
+        (installed / missing).unlink()
+    if unrelated:
+        path = installed / "vendored_guide_adoption_report.py"
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write(
+                '\nraise ModuleNotFoundError("missing fixture module", name="fixture_dependency")\n'
+            )
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            str(installed / SCRIPT_PATH.name),
+            "--repo-root",
+            str(root),
+            "vendored-guides",
+            *VENDORED_MODULES,
+        ],
+        cwd=root,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    if missing is not None:
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert "Vendored guide report installation is incomplete." in result.stderr
+    elif unrelated:
+        assert result.returncode != 0
+        assert "missing fixture module" in result.stderr
+        assert "installation is incomplete" not in result.stderr
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "Vendored instruction guides" in result.stdout
+
+
+@pytest.mark.upstream_template_only
+@pytest.mark.parametrize("uppercase", [False, True])
+def test_vendored_report_identifies_supplied_digest_equality(
+    tmp_path: Path, uppercase: bool
+) -> None:
+    """A matching digest establishes byte equality and keeps authority checks separate."""
+    root, evidence, _, _ = _vendored_checkout(tmp_path)
+    report = _vendored_report(root, evidence, [], uppercase_digest=uppercase)
+    assert "Evidence file SHA-256 matches the supplied digest." in report
+    assert "Verified action results match supplied records and observed local effects." in report
+    assert "Actor authority and upstream attribution depend on the independent review." in report
+    assert "Disposition: Verified unchanged retention" in _powershell_vendored_report_lines(report)
+
+
+@pytest.mark.upstream_template_only
+def test_vendored_evidence_limits_read_size_and_reports_oversize(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """The bounded read and the native threshold diagnostic test distinct properties."""
+    loader = importlib.import_module("vendored_guide_adoption_evidence")
+    root, evidence, _, _ = _vendored_checkout(tmp_path)
+    _vendored_report(root, evidence, [])
+    payload = evidence.read_bytes()
+    cap = 64 * 1024
+    valid = payload.ljust(cap, b" ")
+    evidence.write_bytes(valid)
+    actual_open = Path.open
+    read_counts: list[int] = []
+
+    def observe_open(path: Path, *args: Any, **kwargs: Any) -> Any:
+        stream = actual_open(path, *args, **kwargs)
+        if path != evidence:
+            return stream
+        wrapper = MagicMock()
+        wrapper.__enter__.return_value = wrapper
+        wrapper.__exit__.side_effect = stream.__exit__
+
+        def read(size: int) -> bytes:
+            read_counts.append(size)
+            data = stream.read(size)
+            assert isinstance(data, bytes)
+            return data
+
+        wrapper.read.side_effect = read
+        return wrapper
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", observe_open)
+        loaded = loader.load_evidence(
+            evidence,
+            root,
+            VENDORED_TASK,
+            {VENDORED_GUIDE_PATH},
+            expected_sha256=hashlib.sha256(valid).hexdigest(),
+        )
+        assert loaded.corroborated
+        with actual_open(evidence, "wb") as stream:
+            stream.write(valid + b" ")
+        with pytest.raises(loader.GuideEvidenceError, match="exceeds its byte limit"):
+            loader.load_evidence(evidence, root, VENDORED_TASK, {VENDORED_GUIDE_PATH})
+    assert read_counts == [cap + 1, cap + 1]
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            str(SCRIPT_PATH),
+            "--repo-root",
+            str(root),
+            "vendored-guides",
+            "--guide-evidence",
+            str(evidence),
+            "--guide-task",
+            VENDORED_TASK,
+        ],
+        cwd=root,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "The vendored guide evidence exceeds its byte limit." in result.stderr
+
+
+@pytest.mark.upstream_template_only
+def test_vendored_evidence_refuses_external_symlink_before_open(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """A matching digest does not allow a file alias to be opened as evidence."""
+    loader = importlib.import_module("vendored_guide_adoption_evidence")
+    root, evidence, _, _ = _vendored_checkout(tmp_path)
+    _vendored_report(root, evidence, [])
+    expected = hashlib.sha256(evidence.read_bytes()).hexdigest()
+    alias = evidence.with_name("alias.json")
+    original_open = Path.open
+    original_resolve = Path.resolve
+    try:
+        alias.symlink_to(evidence)
+    except OSError:
+        # Some Windows hosts cannot create symlinks. Model only the resolver result.
+        def resolve(path: Path, *args: Any, **kwargs: Any) -> Path:
+            return evidence if path == alias else original_resolve(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "resolve", resolve)
+
+    def open_without_alias(path: Path, *args: Any, **kwargs: Any) -> Any:
+        assert path != alias, "Rejected evidence alias was opened"
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_without_alias)
+    assert loader.load_evidence(
+        evidence, root, VENDORED_TASK, {VENDORED_GUIDE_PATH}, expected_sha256=expected
+    ).corroborated
+    with pytest.raises(loader.GuideEvidenceError, match="ordinary evidence file"):
+        loader.load_evidence(
+            alias, root, VENDORED_TASK, {VENDORED_GUIDE_PATH}, expected_sha256=expected
+        )
 
 
 @pytest.mark.upstream_template_only
@@ -2078,6 +2302,37 @@ def _powershell_vendored_report_lines(report: str) -> list[str]:
 
 
 @pytest.mark.upstream_template_only
+@pytest.mark.parametrize(
+    ("field", "wrong"),
+    [
+        ("task", "previous-task"),
+        ("checkout", "/another-checkout"),
+        ("path", ".github/instructions/terraform.instructions.md"),
+        ("action", "fork"),
+        ("prior_import", "a" * 40),
+        ("before", "b" * 40),
+    ],
+)
+def test_excluded_removal_checks_each_grant_binding(tmp_path: Path, field: str, wrong: str) -> None:
+    """Each altered grant is refused even when independently recorded absence is valid."""
+    root, evidence, _, _ = _vendored_checkout(tmp_path)
+    action = _vendored_action(root, "remove", VENDORED_IMPORT, None)
+    excluded = ("--retained-module", "agent-instructions")
+    (root / VENDORED_GUIDE_PATH).unlink()
+    valid = _powershell_vendored_report_lines(
+        _vendored_report(root, evidence, [action], modules=excluded)
+    )
+    assert any(line.startswith("Disposition: Verified authorized removal") for line in valid)
+    action["grant"][field] = wrong
+    rejected = _powershell_vendored_report_lines(
+        _vendored_report(root, evidence, [action], modules=excluded)
+    )
+    assert "Disposition: Excluded, destination absent, no removal established" in rejected
+    assert not any("Verified authorized removal" in line for line in rejected)
+    assert not (root / VENDORED_GUIDE_PATH).exists()
+
+
+@pytest.mark.upstream_template_only
 def test_excluded_vendored_removal_needs_attributable_observed_absence(tmp_path: Path) -> None:
     """Recorded or planned deletion remains distinct from an observed effect."""
     root, evidence, source, _ = _vendored_checkout(tmp_path)
@@ -2093,10 +2348,24 @@ def test_excluded_vendored_removal_needs_attributable_observed_absence(tmp_path:
     assert "Verified authorized removal" not in declined
     assert (root / VENDORED_GUIDE_PATH).read_bytes() == source
     action["decision"]["status"] = "approved"
+    marker = (
+        "template_sync:\n"
+        "  included_modules: [agent-instructions]\n"
+        "  protected_file_decisions:\n"
+        f"    - path: {VENDORED_GUIDE_PATH}\n"
+        "      decision: REMOVE-LOCAL\n"
+    )
+    _write_text(root, ".template-sync/marker.yml", marker)
+    present = _powershell_vendored_report_lines(
+        _vendored_report(root, evidence, [action], modules=excluded)
+    )
+    assert "Disposition: Excluded, removal decision recorded, applied removal unverified" in present
+    assert "Recorded protected decision: REMOVE-LOCAL" in present
+    assert (root / VENDORED_GUIDE_PATH).read_bytes() == source
     (root / VENDORED_GUIDE_PATH).unlink()
     receipt = action.pop("receipt")
     missing_receipt = _vendored_report(root, evidence, [action], modules=excluded)
-    assert "Disposition: Excluded, destination absent, removal unverified" in (
+    assert "Disposition: Excluded, destination absent, no removal established" in (
         _powershell_vendored_report_lines(missing_receipt)
     )
     action["receipt"] = receipt
@@ -2115,7 +2384,7 @@ def test_excluded_vendored_removal_needs_attributable_observed_absence(tmp_path:
             "Excluded, recorded decision to keep the local destination",
             id="present",
         ),
-        pytest.param(False, "Excluded, destination absent, removal unverified", id="absent"),
+        pytest.param(False, "Excluded, destination absent, no removal established", id="absent"),
     ],
 )
 def test_excluded_vendored_skip_preserves_the_recorded_disposition(
@@ -2210,6 +2479,26 @@ def test_vendored_refresh_binds_new_pin_origin_and_worktree(tmp_path: Path) -> N
     _write_bytes(root, VENDORED_ORIGIN_PATH, _vendored_difference(new_origin, description))
     approved = _vendored_report(root, evidence, [action])
     assert "Verified authorized refresh" in approved and fresh_blob in approved
+    assert _run_git(root, "rev-parse", "HEAD") == head
+    assert (root / ".git/index").read_bytes() == git_index
+
+    _run_git(root, "add", "--", VENDORED_GUIDE_PATH, VENDORED_ORIGIN_PATH)
+    _run_git(root, "-c", "commit.gpgsign=false", "commit", "-m", "Record the approved refresh")
+    head = _run_git(root, "rev-parse", "HEAD")
+    git_index = (root / ".git/index").read_bytes()
+    assert _run_git(root, "rev-parse", f"HEAD:{VENDORED_GUIDE_PATH}") == _vendored_blob(after)
+    live_change = after + b"\nOnly the working guide changed.\n"
+    _write_bytes(root, VENDORED_GUIDE_PATH, live_change)
+    live_rejected = _powershell_vendored_report_lines(_vendored_report(root, evidence, [action]))
+    assert any(
+        "The live candidate does not establish the authorized refresh effect." in line
+        for line in live_rejected
+    ), live_rejected
+    assert not any("Verified authorized refresh" in line for line in live_rejected)
+    assert (root / VENDORED_GUIDE_PATH).read_bytes() == live_change
+    assert (root / ".git/index").read_bytes() == git_index
+    assert _run_git(root, "rev-parse", "HEAD") == head
+    _write_bytes(root, VENDORED_GUIDE_PATH, after)
     _write_bytes(upstream, upstream_path, b"Unreviewed upstream working tree edit.\n")
     assert "Verified authorized refresh" in _vendored_report(root, evidence, [action])
     grant = action.pop("grant")
@@ -2396,7 +2685,7 @@ def test_vendored_refresh_history_establishes_later_import(tmp_path: Path) -> No
     assert "The archived outcome matches the live guide" in archived
     assert "Historical deliberate fork recorded" in archived
     assert f"Expected imported Git blob: {first_import}" in archived
-    assert "Matches the operator-corroborated archived refresh source." in archived
+    assert "Local Git objects match the supplied archived refresh source record." in archived
     assert "Current-task" not in archived
     second, second_result, second_import = install_refresh(
         "2.25.20261128.0", "2026-11-28", first_import, first_result
