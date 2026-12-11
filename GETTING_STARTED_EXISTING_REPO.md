@@ -21,6 +21,7 @@ This guide walks you through adopting features from `franklesniak/copilot-repo-t
 - [Planning Your Adoption](#planning-your-adoption)
   - [Feature Decision Matrix](#feature-decision-matrix)
   - [First-Adoption Preflight Checklist](#first-adoption-preflight-checklist)
+  - [Classify Planning Documents Before Import](#classify-planning-documents-before-import)
   - [Structural Convention Assessment](#structural-convention-assessment)
   - [Required Structural Alignment Catalog](#required-structural-alignment-catalog)
   - [Post-Adoption Issue Drafting](#post-adoption-issue-drafting)
@@ -217,6 +218,52 @@ Use this matrix to decide which features to adopt based on complexity and depend
 
 When this is the first import of template content into an existing repository, create or update a root `_TODO-repo-init.md` checklist before adopting template files whose contents depend on unresolved maintainer choices. If the repository already records these answers in `_TODO-repo-init.md`, `.template-sync/marker.yml`, or an equivalent committed adoption note named by a prior adoption procedure, carry those answers forward and do not re-ask resolved questions.
 
+#### Review intended public artifacts for private context
+
+Bootstrap, read-only preflight, and the first-adoption ledger and summary reports stop when the authoritative structured state block is malformed or has an unsupported schema version. Have the maintainer correct the state before rerunning the helper.
+
+Use this checkpoint for a new repository or the first import into an existing repository. You can do the review by hand without template helpers, language lint tools, or a scanner.
+
+1. **Identify the audience and artifacts.** Include selected existing material and new output. Review the README and other documents, code comments, tests, fixtures, contribution guidance, issue templates, issue drafts, and generated reports. Include examples, fenced text, and ignored files selected for sharing. Git ignore rules and parser exclusions do not determine who will see the material.
+2. **Translate before writing public content.** The maintainer or an authorized agent can turn a necessary private planning fact into a requirement readers can verify from the repository or link to a public reference they can inspect. Private context includes both material unsuitable for the destination and explanations that rely on sources readers cannot access. Examples include private paths, tenant or device identifiers, customer identities or data, and unpublished roadmap, presentation, or event plans. Verify authorization and suitability for the specific destination before including any such material. Syntax and escaping do not establish suitability.
+3. **Ask a question safe for the intended audience when translation is blocked.** Name the decision needed without requesting or repeating the private source. Leave the affected material out of the candidate and keep the affected files and publications open. Continue independent authorized work.
+4. **Review the actual artifacts before final validation.** The maintainer checks the files and outputs in the form readers will see, including rendered text and generated drafts. A checked box, a claim that private inputs were never used, successful lint or path checks, and zero scan matches cannot establish this review. If material changes after review, have the maintainer review the affected additions or changes and make a fresh decision before completion.
+5. **Record the maintainer's decision in `_TODO-repo-init.md`.** Resolve the checkpoint only when private dependencies have been removed or safely replaced, the maintainer has reviewed the current artifacts, and no known private-context item remains. Only the maintainer makes this decision. An authorized agent may record it with attribution to the maintainer.
+
+Use the stable key `privacy.private_context_quarantine`. The bootstrap checklist, read-only preflight, and first-adoption ledger display the same structured decision. If you use a manual checklist, add the item under **First-Adoption Privacy Review** from the example below. Record the maintainer's decision by updating its visible `State` value in `_TODO-repo-init.md`.
+
+| State | When to use it |
+| --- | --- |
+| `not_yet_asked` | The review question is unanswered. Start here and keep affected work unfinalized. |
+| `asked_and_deferred` | The maintainer deliberately postponed review. Keep affected files and publications unfinalized. |
+| `unavailable_manual_review_required` | Available safe tools or context cannot support completion. Keep affected work unfinalized until the maintainer can review it. |
+| `resolved` | The maintainer resolved the checkpoint for the material reviewed at that time. Use the current review to finalize. |
+
+On resume, use the recorded decision and check whether the intended artifacts have changed. A saved resolution records an earlier decision. Confirm maintainer attribution independently and confirm that the review covers the current artifacts before finalizing. The maintainer can correct a decision by returning it to an unresolved state.
+
+Bootstrap prints a proposal by default. Use `--write --update-existing-todo-state` for an authorized update confined to its owned block. If the visible reminder is missing, propose the item for insertion or update a generated block already authorized for editing. If the selected workflow reserves the checklist to the maintainer, give the maintainer the proposed item to add. The decision supplies no edit authority. Obtain protected-file authorization separately.
+
+If you adopt the helpers after manual review, have the maintainer or an explicitly authorized agent transfer the confirmed decision to the bootstrap-owned structured record under the same key. Set `status` to the confirmed state. For `resolved`, set both `answer` and `dependent_file_status` to `reviewed`. For an unresolved state, keep `answer` empty and set `dependent_file_status` to `not_finalized`. The structured `owner` and `evidence` fields may be empty. Regeneration preserves the recorded structured decision without inferring it from visible text or the checkbox.
+
+Use the structured record to check the current stored value in a bootstrap-managed checklist. The generated visible status shows the value at generation time.
+
+Keep the structured decision limited to its prescribed fields and values. Record process evidence in the adoption journal. Record only that private planning context was omitted, a neutral category when safe, the remaining public requirement, the review state, and a safe follow-up. Keep raw values, private excerpts and source paths, raw scan markers, and hashes of private values out of answers, notes, evidence, file lists, journal entries, generated Markdown, console output, and hidden JSON. Review existing state, manually supplied free text, and generated reports for the intended audience before sharing.
+
+The maintainer can complete the review by hand. If you choose a local scan, run it against the final intended artifacts before final validation. Repeat affected checks after content or scan configuration changes. Record scan use in public-safe prose, outside the structured decision.
+
+- **performed** when the scan completed. Describe its limited scope without recording raw markers.
+- **not run** when you did not run a scan.
+- **not applicable** when the scan does not fit the artifacts. Give a reason safe for the intended audience.
+- **incomplete** when the scan was partial or failed.
+
+The maintainer reviews the actual artifacts in all four cases.
+
+- **Translation.** For a fictional tile game, publish “When the tile bag is empty, skip the draw step,” and add a matching test. Omit the private planning detail. A fictional public example path such as `examples/tile-game/empty-bag.txt` can appear in ordinary guidance when suitable for the destination.
+- **Deferral.** The fictional game fixture still needs a publishable illustration. Leave it out of the candidate and ask, “Can we use an original drawing for the empty-bag fixture?” Keep the work unfinalized until the replacement and review are complete.
+- **Optional scan.** For the fictional game instructions, record, “Scan not applicable because this example has no suitable marker set. The maintainer reviewed the intended text.” The maintainer can resolve the checkpoint when the review conditions are met. Review any later addition before completion.
+
+#### Inspect adoption state and prepare the candidate
+
 If you want an AI coding agent to help run this discovery step, use [Prompt 0: Existing Repository Adoption Preflight](COPILOT_CHAT_PROMPTS.md#prompt-0-existing-repository-adoption-preflight) in `COPILOT_CHAT_PROMPTS.md`. The prompt is an operator aid for collecting preflight facts and questions; this guide and [TEMPLATE_UPDATE_PROCEDURE.md](TEMPLATE_UPDATE_PROCEDURE.md) remain the authoritative adoption and sync procedures.
 
 After copying `.template-sync/manifest.yml`, `.template-sync/scripts/generate_sync_candidates.py`, `.template-sync/scripts/validate_marker.py`, and the template-sync schemas, run the read-only preflight mode before finalizing `_TODO-repo-init.md` or policy-dependent files:
@@ -283,15 +330,15 @@ python .template-sync/scripts/materialize_downstream_adoption.py \
   --license-source-path LICENSE.txt
 ```
 
-This preservation path copies the existing source text byte-for-byte to root `LICENSE`, suppresses the template `LICENSE`, records a `template_sync.local_overrides` `SKIP` decision for `LICENSE` when template-sync support is retained, and leaves the source file in place as a residual manual-cleanup path for the operator to review and remove later. Do not use these flags when the downstream repository already has root `LICENSE`; same-path preservation stays on the ordinary `template_sync.local_overrides` `SKIP` path.
+This preservation path copies the existing source text byte for byte to root `LICENSE`, suppresses the template `LICENSE`, and records a `template_sync.local_overrides` `SKIP` decision for `LICENSE` when template-sync support is retained. It leaves the source in place and reports it for [separate manual review](OPTIONAL_CONFIGURATIONS.md#review-a-preserved-alternate-license-before-removal). If the downstream repository already has root `LICENSE`, use the ordinary same-path `template_sync.local_overrides` `SKIP` decision. Do not use the alternate-path flags in that case.
 
-Use the existing review-artifact commands around materialization instead of broad manual source reads: `python .template-sync/scripts/generate_sync_candidates.py --ledger`, `python .template-sync/scripts/generate_sync_candidates.py --ledger-only`, and `python .template-sync/scripts/generate_sync_candidates.py --summary`.
+Use generated review artifacts to focus source inspection around materialization. Run `python .template-sync/scripts/generate_sync_candidates.py --ledger-only --first-adoption` for the ledger with the privacy checkpoint. Replace `--ledger-only` with `--summary` for a concise first-adoption handoff. During routine sync, use `--ledger` with a candidate delta or `--ledger-only` for full reconciliation. Use `--summary` for a general handoff. To save a ledger snapshot, add `--write-ledger PATH`. Use separate repository-relative paths for separate snapshots because a later write to the same path replaces the earlier snapshot.
 
 Use the concrete `_TODO-repo-init.md` example in [GETTING_STARTED_NEW_REPO.md](GETTING_STARTED_NEW_REPO.md#first-adoption-preflight-checklist) and keep only the items that are unresolved for this repository. Discovery may inspect files and Git metadata first, but agents and maintainers MUST NOT invent contact emails, reporting channels, branch protection policy, CODEOWNERS identities, GHES hosts, label availability, GitHub repository settings, or adoption modes beyond the documented default.
 
 When governance, security, community, CODEOWNERS, issue-template, PR-template, or other template-derived file content depends on unknown owner policy, ask the owner a concrete question before finalizing that file. The checklist records the answer or deferral state; it does not replace asking, and generated or adopted files MUST NOT ship unresolved placeholders or misleading policy defaults.
 
-The default adoption mode for protected files and template-derived governance, community, process, workflow, and collaboration files is `minimal-preservation`: keep upstream wording and structure, substitute placeholders, trim sections owned by unadopted manifest modules, fix broken links, and record required local overrides in `.template-sync/marker.yml` when template sync support is retained. Select `tailored` only when the maintainer explicitly wants broader downstream rewriting for a specific file or file set. For protected files, record that choice in `template_sync.protected_file_decisions` with the required authorization fields before editing. For non-protected files, record that choice in `_TODO-repo-init.md`, `.template-sync/marker.yml` local overrides, or another committed adoption note before editing.
+The default adoption mode for protected files and template-derived governance, community, process, workflow, and collaboration files is `minimal-preservation`: keep upstream wording and structure, substitute placeholders, trim sections owned by unadopted manifest modules, fix broken links, and record required local overrides in `.template-sync/marker.yml` when template sync support is retained. Select `tailored` only when the maintainer explicitly approves an edit beyond `minimal-preservation`, such as one new local rule or a broader rewrite, for a specific file or file set. For protected files, record that choice in `template_sync.protected_file_decisions` with the required authorization fields before editing. For non-protected files, record that choice before editing in `_TODO-repo-init.md`, an applicable marker override, or another committed adoption note. When the marker remains after adoption, also make the applicable same-change marker record updates. Use the local Template Sync Marker Records subsection when available, or the [upstream subsection](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/copilot-instructions.md#template-sync-marker-records). If the marker after the change has a `last_reviewed_template_commit` that contains the subsection, replace `HEAD` in the link with that commit.
 
 Separate the checklist into:
 
@@ -374,6 +421,7 @@ These settings may be completed through the GitHub UI even when `gh` is unavaila
 ## Protected-File Adoption Decisions
 
 - [ ] Protected instruction files identified before editing: `.github/copilot-instructions.md`, `.github/instructions/*.instructions.md`, `.cursor/rules/*.mdc`, `.hermes.md`, `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md`.
+- [ ] When `agent-instructions` is retained, `.github/decision-making-process.md` and `.github/decision-making-stakeholders.md` identified as separate protected paths before editing.
 - [ ] Protected-file edits authorized by maintainer: `[none, path-scoped authorization, or deferred]`
 - [ ] Protected-file removals authorized by maintainer: `[none, path-scoped authorization, or deferred]`
 - [ ] Protected-file authorization bundle selected: `[full selected-agent bundle, Copilot + Codex only, Copilot + Claude Code only, defer all protected files, or path-by-path tailored selection]`
@@ -381,6 +429,10 @@ These settings may be completed through the GitHub UI even when `gh` is unavaila
 - [ ] Copy-ready maintainer authorization wording captured for each authorized protected edit or removal and mapped to marker fields (`authorization_basis`, `authorized_scope`, and `tailored_authorization_basis` for `tailored` records).
 - [ ] Unselected protected agent files recorded separately as `[SKIP, REMOVE-LOCAL, DEFER, PROTECTED-REVIEW, or left untouched with rationale]`; smaller bundle selection alone does not authorize deletion.
 - [ ] `.template-sync/marker.yml` protected-file decisions updated if template sync support is retained.
+
+## First-Adoption Privacy Review
+
+- [ ] Has the maintainer reviewed the intended public artifacts for private context? Decision key: `privacy.private_context_quarantine`. State: `not_yet_asked`.
 
 ## Unresolved Settings
 
@@ -405,6 +457,39 @@ Tag each unresolved item with exactly one deferral state:
 ```
 
 Downstream work may assume a checklist item is complete only after it is recorded as resolved, or after the owner intentionally chooses `asked and deferred` with dependent-file status, in `_TODO-repo-init.md`, `.template-sync/marker.yml`, or the equivalent committed adoption note named by the adoption procedure. Items tagged `not yet asked` or `unavailable through current safe tooling / manual review required` keep dependent files unfinalized.
+
+### Classify Planning Documents Before Import
+
+Before copying or generating planning Markdown for adoption, classify it by its current purpose and framing. Record the intended audience, which work it governs, and which other documents take precedence.
+
+- **Active contract.** Keep requirements used for current implementation, review, or operation under the repository's current validators. A copied `Archived` label has no effect on the classification.
+- **Draft work.** State the decisions that are still open and when the draft takes effect. Apply ordinary validation to every imported or generated draft, including drafts that have yet to take effect.
+- **Historical provenance.** Apply the non-normative historical-artifact rules for the H1 marker, adjacent explanatory note, source attribution, and safety checks. For mixed material, keep the active requirements in a validated document and place historical excerpts with their framing and attribution intact. [Historical-artifact rules](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/instructions/docs.instructions.md#non-normative-historical-artifacts)
+
+For any imported or generated Markdown, including transcripts and quotations, keep uncertain-origin material, private plans, local paths, and sensitive identifiers in restricted intake outside the public working tree. This includes customer and device identifiers. Ask the responsible owner for a privacy decision about the exact material and proposed public destination. Describe the scope without repeating sensitive text in a shared question, log, or report.
+
+Before including any affected material in a public file, commit, or review artifact, record both the attributable owner decision allowing that inclusion and applicable source permission. Require both records for artifacts labeled `Archived` as well. Preserve the license and required attribution. Continue classification and validation on independent material while either prerequisite is outstanding. Apply the existing safety rules to every artifact, including approved history. Before committing or publishing, inspect the staged diff, rendered documents, and public reports for restricted or unapproved material.
+
+Keep lint, link, and placeholder checks active for repository instructions, contributor documentation, product content, and new guidance. Keep secret, security, and privacy checks active for all artifacts, including preserved history. When the responsible authority approves a quality-rule exception for preserved history, record the approval, exact repository-relative file, validator and rule, reason, and checks that still apply in `_TODO-repo-init.md` or its equivalent committed adoption note. Keep private permission evidence in restricted intake. Limit any validator configuration to the approved file and rule. A directory containing both history and current guidance needs individual decisions. Withdraw the exception when the artifact moves, the path is reused for different content, or the file becomes active. Keep the old record as provenance and reassess any new exception on its own scope. First-adoption path-reference suppressions apply only to quality-debt reporting.
+
+For a downstream repository using markdownlint-cli2 v0.23.3 and a root `.markdownlint.jsonc`, this example belongs in `docs/history/.markdownlint-cli2.jsonc` when `docs/history/` has no subdirectories or competing lint configuration. The exception changes the required list style to asterisks only for the approved file, `docs/history/framework.md`. The file itself keeps its original bytes. [Markdownlint CLI2 configuration](https://github.com/DavidAnson/markdownlint-cli2/blob/v0.23.3/README.md#markdownlint-cli2jsonc)
+
+```json
+{
+  "config": { "extends": "../../.markdownlint.jsonc" },
+  "overrides": [
+    {
+      "filter": ["framework.md"],
+      "config": { "MD004": { "style": "asterisk" } },
+      "combine": "merge"
+    }
+  ]
+}
+```
+
+Run the retained hook and CI lint entry points to verify that the exception affects only the approved file and rule. Verify that other rules still run on the historical file and that the same defect still fails in active files, including files with the same name elsewhere. Recheck the scope when the file layout or lint configuration changes. If the retained tooling cannot enforce the approved scope, retain ordinary validation and withhold the affected material until a permitted form passes.
+
+State what end users need to read or use the adopted material. Qualify claims of no or minimal tooling for that audience. Separately name the package, hook, schema, template-sync, and Markdown tools the maintainers actually keep. Open the rendered Markdown and check its headings and adjacent labels. Use a readable list or equivalent layout for labels such as status, participation, and artifact. Check moved links and anchors, and record the disposition of any you cannot resolve. When a source agreement requires verbatim bytes, compare the required bytes in the staged file with the source after hooks run and before publishing. If they differ, hold that artifact until a permitted representation preserves the required bytes. Continue independent work. Record accepted legacy formatting alongside its reason and scope.
 
 ### Structural Convention Assessment
 
@@ -459,7 +544,7 @@ Use this catalog with the [Stack Selection Cleanup Checklist](#stack-selection-c
 | Test roots expected by CI | `tests/`, `tests/PowerShell/`, Terraform test paths, schema example fixtures, or other roots referenced by retained workflows, package metadata, or pre-commit hooks. | Required when retained validation invokes those paths. Deferred when test reorganization is cleanup and every retained command already points at the downstream path. |
 | Template sync marker and schema support | `.template-sync/marker.yml`, `.template-sync/manifest.yml`, instruction contracts, schemas, and validation scripts retained by `template-sync-support`. | Required when future template sync support is retained. Not required when the downstream repository deliberately excludes the module and records that choice. |
 | Workflow and config locations | `.github/workflows/**`, `.pre-commit-config.yaml`, `.yamllint.yml`, `.markdownlint.jsonc`, `package.json` scripts, schema files, and other locations consumed by retained validators. | Required when the tool or platform only reads the conventional path, or when the retained workflow references that path. Recommended when a tool supports an explicit alternate path and the alternate path is already documented. |
-| Instruction-contract files | `.github/copilot-instructions.md`, `.github/instructions/*.instructions.md`, root agent files, and `.cursor/rules/**` retained by the `agent-instructions` module. | Required when retained instruction-contract validation expects the file and no authorized removal or waiver exists. Protected-file authorization is still required before changing protected instruction files. |
+| Instruction-contract files | `.github/copilot-instructions.md`, `.github/decision-making-process.md`, `.github/decision-making-stakeholders.md`, `.github/instructions/*.instructions.md`, root agent files, and `.cursor/rules/**` retained by the `agent-instructions` module. | Required when retained instruction-contract validation expects the file and no authorized removal or waiver exists. Protected-file authorization is still required before changing protected instruction files. |
 | Documentation command references | README, contributing docs, runbooks, issue templates, PR templates, and onboarding docs that name adopted commands or paths. | Required whenever adopted structure changes a user-facing command, workflow name, path, prerequisite, or validation step. |
 
 For any move or rename, record which reason applies:
@@ -746,7 +831,7 @@ Template adoption is complete. Baseline validation is in place, so this issue co
 
 ### Stack Selection Cleanup Checklist
 
-Use this checklist when adopting only part of the template's language/tooling stack. Remove files as a set so CI, pre-commit hooks, Dependabot, and agent instructions do not keep pointing at deleted tools.
+Use this checklist when adopting only part of the template's language/tooling stack. Remove files as a set so CI, pre-commit hooks, Dependabot, and agent instructions do not keep pointing at deleted tools. For any named cleanup that affects a protected file or a local policy, follow the [Protected-File Adoption Step](#protected-file-adoption-step) for authorization and applicable same-change record updates.
 
 #### Python Project/Source Stack
 
@@ -1118,10 +1203,10 @@ The template includes an MIT License file with the template author's name as the
 
 **Steps:**
 
-1. **If you want to use the MIT License:**
-   - Copy `LICENSE` from the template to your repository root
-   - Replace `Frank Lesniak` with your name or organization name (the copyright holder)
-   - Optionally update the copyright year to the current year or your project's start year
+1. **If the owner chooses the template's MIT terms for a repository without an existing license:**
+   - Copy the template's `LICENSE` to the repository root when the owner authorizes its adoption.
+   - Replace `Frank Lesniak` with the verified and authorized copyright holder.
+   - Apply any authorized copyright year change.
 
 2. **If you already have a LICENSE file:**
    - Keep your existing license text unless the repository owner explicitly requests a license-text edit
@@ -1131,10 +1216,11 @@ The template includes an MIT License file with the template author's name as the
    - Confirm with the repository owner that this is the license text to preserve
    - Run the first-adoption materializer with `--preserve-existing-license --license-source-path LICENSE.txt` or the owner-approved source path
    - Review the generated root `LICENSE` and the residual source path reported by the materializer
-   - Remove the original source file only after manual owner review; the materializer does not delete it
+   - Apply the [three separate removal checks](OPTIONAL_CONFIGURATIONS.md#review-a-preserved-alternate-license-before-removal) before any optional manual removal
 
 4. **If you want a different license type:**
-   - See the [License Customization](OPTIONAL_CONFIGURATIONS.md#license-customization) section in `OPTIONAL_CONFIGURATIONS.md` for guidance on Apache 2.0, proprietary licenses, and updating all license references across your project
+   - See [License Customization](OPTIONAL_CONFIGURATIONS.md#license-customization) for the existing software-license workflow
+   - For owner-supplied content terms, complete the [content license and attribution review](OPTIONAL_CONFIGURATIONS.md#review-content-license-and-attribution-changes) before changing affected text, attribution, or metadata
 
 ### Code of Conduct
 
@@ -1352,21 +1438,21 @@ GitHub Copilot Instructions guide AI-assisted development by providing project-s
 
 ### Protected-File Adoption Step
 
-The template treats `.github/copilot-instructions.md`, `.github/instructions/**`, `.cursor/rules/**`, root agent instruction files such as `.hermes.md`, `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md`, and the retained `.template-sync/instruction-contracts.yml` catalog as protected governance files. When adopting into an existing repository:
+The template treats `.github/copilot-instructions.md`, `.github/decision-making-process.md`, `.github/decision-making-stakeholders.md`, `.github/instructions/**`, `.cursor/rules/**`, root agent instruction files such as `.hermes.md`, `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md`, and the retained `.template-sync/instruction-contracts.yml` catalog as protected governance files. When adopting into an existing repository:
 
 1. Perform non-protected cleanup first, including unused workflows, source examples, tests, templates, and lint configuration.
-2. Record the adoption mode for the protected files that remain. Use `minimal-preservation` by default; choose `tailored` only when the maintainer explicitly approves broader rewriting for named files.
+2. Record the adoption mode for the protected files that remain. Use `minimal-preservation` by default; choose `tailored` only when the maintainer explicitly approves an edit beyond `minimal-preservation`, such as one new local rule or a broader rewrite, for named files.
 3. Record the protected-file changes still needed after stack selection.
 4. Obtain explicit maintainer authorization for those protected-file edits or removals. `minimal-preservation` limits the scope of an authorized edit but does not authorize protected-file changes by itself.
-5. Before editing or removing a protected file, add a matching `template_sync.protected_file_decisions` marker record. `TAKE` and `MERGE` records need `adoption_mode`, `authorization_basis`, and `authorized_scope`; `tailored` records also need `tailored_authorization_basis`; `REMOVE-LOCAL` records need explicit removal authorization, `authorized_scope`, and a substantive `reason`.
-6. For `REMOVE-LOCAL`, make `authorization_basis` name the removed file and mention removal, deletion, or equivalent wording. Reviewers should verify that wording before approving; maintainers who want an automated brittle check can run `python .template-sync/scripts/validate_marker.py --require-marker --strict-remove-local-phrasing`.
-7. If a retained protected instruction file intentionally omits a required anchor from `.template-sync/instruction-contracts.yml`, record a matching `template_sync.instruction_contract_waivers` entry with `path`, `anchor`, `reason`, and `authorization_basis`. A waiver is visible validation state, not protected-file edit or removal authorization.
+5. When `.template-sync/marker.yml` will exist after the change, make the applicable marker record updates in the same change as the cleanup and any protected edits or removals. Use the local Template Sync Marker Records subsection when available, or the [upstream subsection](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/copilot-instructions.md#template-sync-marker-records). If the marker after the change has a `last_reviewed_template_commit` that contains the subsection, replace `HEAD` in the link with that commit. Before editing or removing a protected file in a change that retains the marker, apply the applicable `template_sync.protected_file_decisions` rule. `TAKE` and `MERGE` records need `adoption_mode`, `authorization_basis`, and `authorized_scope`; `tailored` records also need `tailored_authorization_basis`; `REMOVE-LOCAL` records need explicit removal authorization, `authorized_scope`, and a substantive `reason`.
+6. For a `REMOVE-LOCAL` record, make `authorization_basis` name the removed file and mention removal, deletion, or equivalent wording. Reviewers should verify that wording before approving; maintainers who want an automated brittle check can run `python .template-sync/scripts/validate_marker.py --require-marker --strict-remove-local-phrasing`.
+7. If the change retains the marker and an authorized edit omits a required anchor from `.template-sync/instruction-contracts.yml`, record the matching `template_sync.instruction_contract_waivers` entry in the same change with `path`, `anchor`, `reason`, and `authorization_basis`. A waiver is visible validation state, not protected-file edit or removal authorization.
 8. Update `.github/copilot-instructions.md`, remaining root agent files, and relevant `.github/instructions/*.instructions.md` files so they match the stacks and tools actually retained.
 9. Remove references to deleted tools, workflows, hooks, and validation commands.
 10. Bump `Last Updated` and `Version` metadata where those fields exist.
 11. Avoid ephemeral implementation-stage language in durable governance docs.
 
-Use this copy-ready checklist for step 4 before creating marker records. Maintainer wording MAY use globs for readability, but implementation MUST expand every glob to concrete protected paths before editing, removing, skipping, deferring, or sending files through protected review. Do not write a glob such as `.github/instructions/*.instructions.md` into `template_sync.protected_file_decisions[].path`; expand it to the concrete instruction files for retained modules. For example, include `.github/instructions/docs.instructions.md` only when the Markdown module is retained, `.github/instructions/yaml.instructions.md` only when the YAML module is retained, and so on. The bundle scope is the retained-module instruction files, not every optional language instruction file in the template.
+Use this copy-ready checklist for step 4. Its marker directions apply when the marker will exist after the change. The protected-file authorization applies in either case. Maintainer wording MAY use globs for readability, but implementation MUST expand every glob to concrete protected paths before editing, removing, skipping, deferring, or sending files through protected review. Do not write a glob such as `.github/instructions/*.instructions.md` into `template_sync.protected_file_decisions[].path`; expand it to the concrete instruction files for retained modules. For example, include `.github/instructions/docs.instructions.md` only when the Markdown module is retained, `.github/instructions/yaml.instructions.md` only when the YAML module is retained, and so on. The bundle scope is the retained-module instruction files, not every optional language instruction file in the template.
 
 `minimal-preservation` is the default protected-file adoption mode, but it still requires explicit maintainer authorization before any protected path is edited. Under `minimal-preservation`, the authorized edit scope is limited to placeholder substitution, removal of unadopted-module sections, link fixes, and recorded local overrides required by the downstream repository. It does not authorize broad rewriting, new policy, or structural redesign.
 
@@ -1377,6 +1463,13 @@ I authorize minimal-preservation TAKE of .template-sync/instruction-contracts.ym
 ```
 
 Record that decision under `template_sync.protected_file_decisions` with the exact catalog path, `decision: TAKE`, `adoption_mode: minimal-preservation`, the maintainer's wording as `authorization_basis`, and the stated scope as `authorized_scope`. A substantive catalog `MERGE` needs its own explicitly bounded authorization. Candidate-local validation does not prove that authorization. Excluding `template-sync-support` does not require a catalog decision or retain the catalog.
+
+When you retain `agent-instructions`, record separate exact-path decisions for
+`.github/decision-making-process.md` and `.github/decision-making-stakeholders.md`.
+Authorize the reviewed process copy and either the default roster or a specific
+tailored roster. The agent bundles below cover their listed paths. If you retain
+template sync support, follow the roster selection in Same-Sync Protected Edits
+in `TEMPLATE_UPDATE_PROCEDURE.md` for subsequent syncs.
 
 1. **Full selected-agent bundle (`minimal-preservation`)**
 
@@ -1396,7 +1489,7 @@ Record that decision under `template_sync.protected_file_decisions` with the exa
    I authorize minimal-preservation TAKE or MERGE edits for this Copilot + Codex protected instruction-file bundle: .github/copilot-instructions.md; the concrete .github/instructions/*.instructions.md files for retained modules; and AGENTS.md. Authorized scope: substitute repository placeholders, remove unadopted-module sections, fix links affected by retained stack selection, preserve required Codex platform protocol, and record required local overrides; no broad rewriting is authorized.
    ```
 
-   Record one concrete `template_sync.protected_file_decisions` entry per retained path with the same `TAKE` or `MERGE` fields described above. Excluding `.cursor/rules/repository-instructions.mdc`, `.hermes.md`, `CLAUDE.md`, or `GEMINI.md` from this smaller bundle does not authorize deletion. Removal requires a separate `REMOVE-LOCAL` record with removal-specific maintainer wording, `authorized_scope`, and `reason`; deferral or protected review requires a separate `DEFER` or `PROTECTED-REVIEW` record with `reason`; a deliberate no-action decision requires a separate `SKIP` record with `reason`.
+   Record one concrete `template_sync.protected_file_decisions` entry per retained path with the same `TAKE` or `MERGE` fields described above. Excluding `.cursor/rules/repository-instructions.mdc`, `.hermes.md`, `CLAUDE.md`, or `GEMINI.md` from this smaller bundle does not authorize deletion. Removal needs separate, explicit authorization. When the change retains the marker, apply the protected-file removal rule, including removal-specific wording, `authorized_scope`, and `reason` for any applicable `REMOVE-LOCAL` record; deferral or protected review requires a separate `DEFER` or `PROTECTED-REVIEW` record with `reason`; a deliberate no-action decision requires a separate `SKIP` record with `reason`.
 
 3. **Copilot + Claude Code only (`minimal-preservation`)**
 
@@ -1406,7 +1499,7 @@ Record that decision under `template_sync.protected_file_decisions` with the exa
    I authorize minimal-preservation TAKE or MERGE edits for this Copilot + Claude Code protected instruction-file bundle: .github/copilot-instructions.md; the concrete .github/instructions/*.instructions.md files for retained modules; and CLAUDE.md. Authorized scope: substitute repository placeholders, remove unadopted-module sections, fix links affected by retained stack selection, preserve required Claude Code platform protocol, and record required local overrides; no broad rewriting is authorized.
    ```
 
-   Record one concrete `template_sync.protected_file_decisions` entry per retained path with the same `TAKE` or `MERGE` fields described above. Excluding `.cursor/rules/repository-instructions.mdc`, `.hermes.md`, `AGENTS.md`, or `GEMINI.md` from this smaller bundle does not authorize deletion. Removal requires a separate `REMOVE-LOCAL` record with removal-specific maintainer wording, `authorized_scope`, and `reason`; deferral or protected review requires a separate `DEFER` or `PROTECTED-REVIEW` record with `reason`; a deliberate no-action decision requires a separate `SKIP` record with `reason`.
+   Record one concrete `template_sync.protected_file_decisions` entry per retained path with the same `TAKE` or `MERGE` fields described above. Excluding `.cursor/rules/repository-instructions.mdc`, `.hermes.md`, `AGENTS.md`, or `GEMINI.md` from this smaller bundle does not authorize deletion. Removal needs separate, explicit authorization. When the change retains the marker, apply the protected-file removal rule, including removal-specific wording, `authorized_scope`, and `reason` for any applicable `REMOVE-LOCAL` record; deferral or protected review requires a separate `DEFER` or `PROTECTED-REVIEW` record with `reason`; a deliberate no-action decision requires a separate `SKIP` record with `reason`.
 
 4. **Defer all protected files**
 
@@ -2171,7 +2264,7 @@ Name and comment the workflow so it is clearly repository hygiene tooling, not P
 **Steps:**
 
 1. Copy `.github/workflows/auto-fix-precommit.yml` to your `.github/workflows/` directory
-2. The workflow triggers only on `copilot/**` branches when pushed by `copilot-swe-agent[bot]`
+2. Pushes to `copilot/**` match the workflow trigger. On GitHub.com, the preview job selects the original event actor `Copilot` via `github.actor`. The Git author name `copilot-swe-agent[bot]` and the rerun initiator are separate fields. When approval is required, a user with repository write access reviews and approves the pending run. Follow the repository's workflow approval settings.
 3. Review or reproduce the preview locally. Include accepted fixes with the substantive change, then run all required checks before committing. Reproduce untracked outputs separately; do not assume the patch contains them.
 
 > **Note:** This workflow is optional but recommended if you use GitHub Copilot Coding Agent. If you don't use the Copilot Coding Agent, you can skip adopting this workflow. If you've already adopted it but later decide to remove it, see [Auto-fix Pre-commit Workflow Configuration](OPTIONAL_CONFIGURATIONS.md#auto-fix-pre-commit-workflow-configuration) for removal instructions.
@@ -2487,6 +2580,8 @@ PSAvoidUsingPositionalParameters = @{
 
 ## Validation and Testing
 
+For first adoption, complete the [maintainer privacy review](#review-intended-public-artifacts-for-private-context) before final validation of affected material.
+
 Before considering adoption complete, verify that all configurations work correctly.
 
 ### Verify All Configurations Work
@@ -2521,6 +2616,35 @@ python .template-sync/scripts/run_first_adoption_checks.py --check
 ```
 
 Expected result: `--plan-only` prints the Git-visible file collection result, explanatory notes, and the deterministic numbered command plan without running validation commands; planned commands printed in this mode are not executed validation-command boundaries, so status changes in plan-only mode cannot receive command-boundary attribution. The normal check run prints the same command plan before the first validation command starts, warns that cold pre-commit hook environment bootstrapping may be slow, then validates tracked plus untracked non-ignored regular files. It differs from `pre-commit run --all-files` because it builds its file list from `git ls-files --cached --others --exclude-standard`, then runs `pre-commit run --files ...` against that list so newly copied adoption files are checked before they are committed. Each planned command reports its group label, index, UTC start and end timestamps, elapsed time, and exit status; the run also reports a deterministic before/after Git changed-file summary, supplements it with command-boundary status transitions observed after executed planned validation commands when transitions occur, reports total elapsed time, and continues through the full plan so multiple failures are reported together. Nonzero planned commands still fail the run. In check mode, when planned commands otherwise pass, a final aggregate Git status change exits with the distinct changed-file code after status-scoped follow-up guidance. In fix mode, final aggregate Git status changes are tolerated only when planned commands otherwise pass. Transient command-boundary status transitions are reported but do not change the exit code by themselves. If a planned command also fails, resolve the validation failure separately from any changed-file keep/revert decision. If the `pre-commit` console script is not on PATH, it uses the equivalent `python -m pre_commit run --files ...` form. When the supporting files are present, it also runs read-only line-ending, path-reference, Markdownlint, and optional PSScriptAnalyzer debt reports before fixers, then runs the placeholder scan, marker validation, and Markdown package scripts such as `npm run lint:md` and `npm run lint:md:links`. In `--fix` mode, the Markdown quality report becomes an explicit Markdown fixer command and reports changed files afterward. Intentional path-reference findings can be suppressed in the downstream-created `.template-sync/first-adoption/quality-suppressions.json` file.
+
+The first-adoption checks include a read-only report for vendored instruction guides. It uses the recorded module selection and shows the expected source and observed working bytes for retained guides. Investigate unexplained drift with the maintainer. Obtain and record the maintainer’s separate fork-policy decision for the exact path before changing a guide with unexplained drift or starting any deliberate fork, including when the retained guide still matches its imported bytes. Before editing, verify that the current task’s protected-file grant covers the exact path, action, and content.
+
+Before a marker exists, pass each selected module with a separate `--retained-module` flag to either command. For a retained PowerShell guide, include `--retained-module template-sync-support --retained-module agent-instructions --retained-module powershell` with the rest of the selection. Template sync support provides the report tooling. The agent-instructions and language modules determine guide selection. An existing marker supplies the selection. Correct a malformed marker before running the report. With no module selection, the report shows that selection is pending.
+
+```bash
+python -B .template-sync/scripts/first_adoption_quality_reports.py vendored-guides
+python -B .template-sync/scripts/run_first_adoption_checks.py --check --guide-evidence ../reviewed-guide-evidence.json --guide-task adoption-123 --expected-guide-evidence-sha256 "$REVIEWED_GUIDE_EVIDENCE_SHA256"
+```
+
+Run the evidence check in PowerShell with its environment variable syntax.
+
+```powershell
+python -B .template-sync/scripts/run_first_adoption_checks.py --check --guide-evidence ../reviewed-guide-evidence.json --guide-task adoption-123 --expected-guide-evidence-sha256 "$env:REVIEWED_GUIDE_EVIDENCE_SHA256"
+```
+
+Run the report from a trusted installation. To inspect a separate checkout, invoke `first_adoption_quality_reports.py` from that installation and put `--repo-root <checkout>` before `vendored-guides`. The full first-adoption check plan runs the candidate checkout's own tooling. Pass both `--guide-evidence` and `--guide-task` when supplying decision, grant, or action records. Use a JSON file outside the inspected checkout and keep the original owner and reviewer references. To corroborate those records, obtain the expected SHA-256 of the exact evidence file through a separate trusted channel from the reviewer who checked the original decision, current-task grant, and action receipt. For refreshes, that reviewer also verifies the named upstream repository, full revision, source path, and Git blob against the producer. Include any history you rely on in that review. Use the digest from that review as `REVIEWED_GUIDE_EVIDENCE_SHA256`. Computing it from the presented file does not establish corroboration. The report verifies the file digest, local Git objects, scope, and observed effect. Source membership and actor authority come from the reviewer. Without the digest, the report shows local observations and treats the supplied records as uncorroborated. The file has a `task` identifier, the resolved checkout path in `checkout` using forward slashes, and an `actions` array. Each entry identifies the exact `path` and `action` (`remove`, `fork`, `metadata-only`, or `refresh`). Include the records that apply. Use 1–250 printable characters on one line for task and record identifiers, actor names, evidence references, and difference notes. Leave leading and trailing whitespace out of these values.
+
+- **Decision** records have an `id`, `actor`, `reference`, the `status` of the decision, the exact `checkout`, `path`, and `action`, the `prior_import` Git blob, and the selected `policy`. Fork and refresh decisions use `approved` for the selected policy.
+- **Grant** records have their own `id`, `actor`, `reference`, `status`, the current `task`, exact `checkout`, `path`, and `action`, the `prior_import` blob, and the authorized `before` and `after` Git-storage blob IDs. An approved removal has a null `after` value.
+- **Receipt** records describe the actual effect and include their own `id`, `actor`, `reference`, the current `task`, exact `checkout`, `path`, and `action`, the matching `grant_id` and, for forks and refreshes, `decision_id`, a `before_reference` for the prior worktree observation, and the observed `before` and `after` values. Record a fork's `effective_difference` in the grant, receipt, and origin entry. Record a local difference that a refresh preserves in those same places using `preserved_difference` for the grant and receipt. Use the same exact text in all three places. The report compares the values without trimming or normalizing them.
+- **Reviewed source** records for refreshes have an `id`, `actor`, `reference`, `status` of `verified`, exact external `repository`, full `revision`, `source_path`, downstream `destination`, imported `blob`, `imported_version`, and `imported_date`. Set `checkout` to the resolved absolute path of the independently obtained upstream clone outside the inspected checkout. Its `origin` must match the source repository and it must have the reviewed commit locally. The policy and grant identify this exact reviewed record using `reviewed_source_id`.
+
+Keep attributable past fork and refresh records in the optional `history` array, ordered from earliest to latest for each guide. Each entry keeps its original grant and receipt task. For a past refresh, include the receipt's `origin_blob`, the Git blob ID of the origin record captured after the refresh. Keep the origin snapshot, recorded guide result, prior import, and observed pre-refresh guide in the inspected repository's Git object storage. Retain a commit that references the archived bytes or an archive that can restore them after Git pruning. Keep the reviewed upstream checkout at its recorded path with the pinned commit available, or restore it there before rechecking the archive. The report verifies the chain from the original import, compares the latest authorized result with the live candidate, and shows the effective current source. Obtain a separate current-task grant tied to that import for a new protected action.
+
+The report checks the supplied records against the current task, live working path, and origin entry. Use the existing owner decision and protected-file process to obtain and attribute the underlying authority. The report preserves the previous import and distinguishes current candidate evidence, policy selection, permission, and completed action. The ordinary report is available without selecting a refresh or passing evidence.
+
+For a refresh, preserve the prior import and observed pre-refresh guide as Git objects in the inspected checkout. Git already has the stored bytes for committed files. For a working-only candidate, run `git hash-object -w -- .github/instructions/powershell.instructions.md` before replacing it, or use the exact Terraform destination for that guide. Record the returned digest with its observation reference. The report reads the pinned upstream commit and its guide metadata from the selected clone, then compares the current candidate with the new import and a clean replay of any observed local change. If the result matches the new source byte for byte, record `None.` as the resulting origin's deliberate local content difference. A replay conflict leaves the outcome unverified for review. The report runs locally and uses temporary files for the replay.
+
 
 **3. Structural consistency checks:**
 

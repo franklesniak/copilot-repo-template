@@ -18,6 +18,10 @@ from pathlib import Path, PurePosixPath
 from typing import NoReturn, Protocol, TextIO, cast
 
 import yaml  # type: ignore[import-untyped]
+
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+
 from template_sync_materialization_helpers import (
     TemplateSyncMaterializationError,
     YamlMergeCompatibilityError,
@@ -2671,6 +2675,31 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Report Azure DevOps Services first-adoption service setup follow-ups.",
     )
 
+    vendored_parser = subparsers.add_parser(
+        "vendored-guides",
+        help="Report retained or excluded vendored guide evidence without changing files.",
+    )
+    vendored_parser.add_argument(
+        "--retained-module",
+        action="append",
+        default=None,
+        help="Module retained by the current decision before a repository marker exists.",
+    )
+
+    vendored_parser.add_argument(
+        "--guide-evidence",
+        type=Path,
+        help="Independent recorded decisions and observations outside the candidate checkout.",
+    )
+    vendored_parser.add_argument(
+        "--guide-task",
+        help="Current task identifier that must match the supplied evidence file.",
+    )
+    vendored_parser.add_argument(
+        "--expected-guide-evidence-sha256",
+        help="Expected SHA-256 supplied separately by the operator who verified the evidence.",
+    )
+
     markdown_parser = subparsers.add_parser(
         "markdown",
         help="Report Markdownlint debt or run the explicit Markdown fixer.",
@@ -2719,6 +2748,137 @@ def run_report(args: argparse.Namespace, *, stdout: TextIO = sys.stdout) -> int:
     if args.command == "host-setup":
         host_setup_report = build_host_setup_report(repo_root)
         print_host_setup_report(host_setup_report, stdout=stdout)
+        return 0
+
+    if args.command == "vendored-guides":
+        try:
+            from vendored_guide_adoption_evidence import GuideEvidenceError, load_evidence
+            from vendored_guide_adoption_report import (
+                IMPORTED_GUIDES,
+                action_observations,
+                guide_histories,
+                observe_guides,
+            )
+        except ModuleNotFoundError as error:
+            if error.name not in {
+                "vendored_guide_adoption_evidence",
+                "vendored_guide_adoption_report",
+            }:
+                raise
+            raise FirstAdoptionQualityError(
+                "Vendored guide report installation is incomplete. Restore its report and evidence helpers."
+            ) from error
+
+        template_sync = load_marker_template_sync(repo_root)
+        if template_sync is not None and isinstance(template_sync.get("included_modules"), list):
+            modules = marker_modules(template_sync)
+            selection = "module selection from the repository marker"
+        elif args.retained_module is not None:
+            modules = args.retained_module
+            selection = "module selection from explicit flags"
+        else:
+            modules = None
+            selection = "module selection pending"
+        print(f"Vendored instruction guides, {selection}.", file=stdout)
+        if (args.guide_evidence is None) != (args.guide_task is None):
+            raise FirstAdoptionQualityError("Select both --guide-evidence and --guide-task.")
+        if args.expected_guide_evidence_sha256 is not None and args.guide_evidence is None:
+            raise FirstAdoptionQualityError(
+                "An expected guide evidence digest needs an evidence file and task."
+            )
+        evidence = None
+        if args.guide_evidence is not None:
+            try:
+                evidence = load_evidence(
+                    args.guide_evidence,
+                    repo_root,
+                    args.guide_task,
+                    {guide.destination for guide in IMPORTED_GUIDES},
+                    expected_sha256=args.expected_guide_evidence_sha256,
+                )
+            except GuideEvidenceError as error:
+                raise FirstAdoptionQualityError(
+                    f"Vendored guide evidence rejected. {error}"
+                ) from error
+        if evidence is not None:
+            if evidence.corroborated:
+                print(
+                    "Evidence file SHA-256 matches the supplied digest. "
+                    "The report verifies a current action result only when the supplied "
+                    "records and observed local effects agree. "
+                    "Actor authority and upstream attribution depend on the independent review.",
+                    file=stdout,
+                )
+            else:
+                print(
+                    "Evidence records are uncorroborated. No expected digest was supplied. Reporting local observations.",
+                    file=stdout,
+                )
+        histories = guide_histories(evidence) if evidence is not None else {}
+        observations = observe_guides(repo_root, modules, template_sync or {}, evidence, histories)
+        actions = (
+            action_observations(evidence, observations, histories) if evidence is not None else {}
+        )
+        for observation in observations:
+            guide_actions = actions.get(observation.guide.destination, [])
+            refreshed = next(
+                (
+                    item.effective_guide
+                    for item in guide_actions
+                    if item.effective_guide is not None
+                ),
+                None,
+            )
+            guide = refreshed or observation.guide
+            print(f"  {guide.destination} ({guide.module})", file=stdout)
+            applied = next(
+                (item.result for item in guide_actions if item.verified),
+                observation.disposition,
+            )
+            print(f"    Disposition: {applied}", file=stdout)
+            print(f"    Local path: {observation.presence}", file=stdout)
+            if observation.selection != "excluded":
+                print(
+                    f"    Origin: {guide.repository}@{guide.revision}:{guide.source_path}",
+                    file=stdout,
+                )
+                origin_evidence = (
+                    "Local Git objects match the supplied reviewed refresh source record."
+                    if refreshed is not None
+                    else observation.origin_evidence
+                )
+                print(f"    Origin evidence: {origin_evidence}", file=stdout)
+                print(f"    Expected imported Git blob: {guide.imported_blob}", file=stdout)
+                original = observation.original_guide
+                if original is not None and original != guide:
+                    print(
+                        f"    Original import: {original.repository}@{original.revision}:"
+                        f"{original.source_path} blob {original.imported_blob}",
+                        file=stdout,
+                    )
+            if observation.observed is not None:
+                print(
+                    f"    Observed {observation.representation}: {observation.observed}",
+                    file=stdout,
+                )
+            if observation.candidate_evidence is not None:
+                print(f"    Candidate evidence: {observation.candidate_evidence}", file=stdout)
+            if observation.difference_evidence is not None:
+                print(f"    Difference: {observation.difference_evidence}", file=stdout)
+            if observation.local_difference is not None:
+                recorded = single_line_text(observation.local_difference)
+                print(f"    Recorded local difference: {recorded}", file=stdout)
+            if observation.protected_decision is not None:
+                print(
+                    f"    Recorded protected decision: {observation.protected_decision}",
+                    file=stdout,
+                )
+            if not any(item.action == "refresh" and not item.historical for item in guide_actions):
+                print("    Refresh: not selected.", file=stdout)
+            for item in guide_actions:
+                print(f"    {item.action} policy: {item.policy}", file=stdout)
+                print(f"    {item.action} permission: {item.permission}", file=stdout)
+                print(f"    {item.action} result: {item.result}", file=stdout)
         return 0
 
     if args.command == "markdown":
