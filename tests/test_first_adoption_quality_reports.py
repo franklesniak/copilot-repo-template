@@ -2768,6 +2768,21 @@ def test_vendored_refresh_history_establishes_later_import(tmp_path: Path) -> No
     assert f"Expected imported Git blob: {first_import}" in archived
     assert "Local Git objects match the supplied archived refresh source record." in archived
     assert "Current-task" not in archived
+
+    candidate_paths = (VENDORED_GUIDE_PATH, VENDORED_ORIGIN_PATH, ".git/HEAD", ".git/index")
+    candidate_before = tuple((root / path).read_bytes() for path in candidate_paths)
+    without_digest = _vendored_report(
+        root, evidence, [], history=(old_fork, first), corroborate_fixture=False
+    )
+    assert "Evidence records are uncorroborated. No expected digest was supplied." in without_digest
+    assert f"Expected imported Git blob: {VENDORED_IMPORT}" in without_digest
+    assert f"Expected imported Git blob: {first_import}" not in without_digest
+    assert "Original import:" not in without_digest
+    assert "Verified historical refresh" not in without_digest
+    assert "Historical deliberate fork" not in without_digest
+    assert "The archived outcome matches the live guide" not in without_digest
+    assert tuple((root / path).read_bytes() for path in candidate_paths) == candidate_before
+
     recorded_origin = (root / VENDORED_ORIGIN_PATH).read_bytes()
     legacy_origin = _without_import_metadata(recorded_origin, b"Version", b"Last Updated")
     _write_bytes(root, VENDORED_ORIGIN_PATH, legacy_origin)

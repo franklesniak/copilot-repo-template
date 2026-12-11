@@ -75,7 +75,8 @@ class ImportedGuide:
         )
 
 
-# Independently verified against the immutable upstream Git objects.
+# An independent review confirmed this archived pin against upstream Git objects.
+# At runtime, the report checks this prior import against the candidate's local evidence.
 PRIOR_TERRAFORM_IMPORT = ImportedGuide(
     "terraform",
     "franklesniak/TerraformStyleGuide",
