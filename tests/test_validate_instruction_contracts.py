@@ -17,7 +17,7 @@ from importlib import metadata, util
 from importlib.machinery import ModuleSpec
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
-from typing import Any, cast
+from typing import Any, SupportsIndex, cast
 
 import yaml  # type: ignore[import-untyped]
 
@@ -112,6 +112,34 @@ def test_heading_only_contract_fails_for_raw_html_without_phrase_explanation(
     assert "Raw HTML authoring errors:" in output
     assert "AGENTS.md:3:1: raw-html: <br>" in output
     assert "A required phrase counts" not in output
+
+
+@pytest.mark.parametrize(
+    ("original", "selected", "eligible"),
+    [
+        ("Notes for the reader. Garden planning.", "Garden planning.", "Garden planning."),
+        ("Use the [garden guide](guide.md). Garden planning.", "Garden planning.", ""),
+        ("Garden planning.", "Garden planning.", "Garden planning."),
+        (
+            "\u00a0Read the <!-- editorial -->garden notes.",
+            "Read the <!-- editorial -->garden notes.",
+            "Read the garden notes.",
+        ),
+    ],
+)
+@pytest.mark.parametrize("captured", [False, True])
+def test_required_structural_phrase_needs_original_evidence(
+    rendered_source_core: Any, original: str, selected: str, eligible: str, captured: bool
+) -> None:
+    """Retain original structural evidence when comparing projected plain rows."""
+    capture = rendered_source_core.read_policy_source_origins
+    _, phrase_text = rendered_source_core.required_anchor_inputs(
+        selected,
+        original=original,
+        captured_original=capture(original) if captured else None,
+        captured_selected=capture(selected) if captured else None,
+    )
+    assert phrase_text == eligible
 
 
 @pytest.mark.parametrize(
@@ -984,6 +1012,119 @@ def test_verified_rendered_phrase_matches_require_the_same_native_unit(
         core.match_verified_rendered_phrases(
             tree, origins, units, ("literal positive",), "", maximum_comparison_bytes=1
         )
+
+
+def test_rendered_claude_transport_rejects_out_of_range_header(
+    rendered_source_core: Any,
+) -> None:
+    """Slicing must not normalize malformed bounds into valid physical positions."""
+    core = rendered_source_core
+    source = "---\nkey: value\n---\n\nBody"
+    loaded = core.support.prepare_claude_import_source(source)
+    assert loaded.frontmatter_end is not None
+    rows = source.count("\n") * "\n"
+    malformed = (
+        core.support.ClaudeImportSource(loaded.text, loaded.frontmatter_end - len(source)),
+        core.support.ClaudeImportSource(rows, len(source) + 1),
+    )
+    for view in malformed:
+        with pytest.raises(
+            core.support.RenderedPhraseEvidenceError, match="header bound is invalid"
+        ):
+            core.claude_rendered_phrase_sources(source, view)
+
+
+def test_rendered_shared_source_jumps_across_unrelated_original_parts(
+    rendered_source_core: Any,
+) -> None:
+    """Bound a sparse join without joining across disjoint original units."""
+    core = rendered_source_core
+    source = b"A" + b"x" * 16_384 + b"B"
+
+    class CountedParts(list[Any]):
+        accesses = 0
+
+        def __getitem__(self, item: SupportsIndex | slice, /) -> Any:
+            self.accesses += 1
+            return super().__getitem__(item)
+
+    original = CountedParts(
+        core.ordered_rendered_physical_parts(
+            ((index, index + 1, False),) for index in range(len(source))
+        )
+    )
+    selected = core.ordered_rendered_physical_parts(
+        [((0, 1, False), (len(source) - 1, len(source), False))]
+    )
+    assert tuple(core.shared_rendered_source_runs(source, original, selected)) == (b"A", b"B")
+    assert original.accesses < 64
+
+
+def test_rendered_original_confirmation_preserves_selected_budget(
+    rendered_source_core: Any, monkeypatch: Any
+) -> None:
+    """Original confirmation neither drops selected costs nor borrows a candidate."""
+    core = rendered_source_core
+    source = "one\n\ntwo"
+    origins = core.read_policy_source_origins(source)
+    units = tuple(
+        core.RenderedPolicyUnitSource(
+            index,
+            (
+                core.RenderedPolicySourceSpan(
+                    row.line_number, 0, row.body_end - row.body_start, row.body_start, row.body_end
+                ),
+            ),
+        )
+        for index, row in enumerate(origins, 1)
+        if row.line_number in {1, 3}
+    )
+    tree = SimpleNamespace(source_bytes=source.encode("utf-8"))
+    monkeypatch.setattr(core.support, "render_native_unit_text", lambda *_: {1: "one", 3: "two"})
+    candidates: list[tuple[int, bytes]] = []
+
+    def confirms(unit: Any, literal: bytes) -> bool:
+        candidates.append((unit.node_index, literal))
+        return literal == b"two"
+
+    with pytest.raises(
+        core.support.RenderedPhraseEvidenceError, match="matching exceeds its work limit"
+    ):
+        core.match_verified_rendered_phrases(
+            tree,
+            origins,
+            units,
+            ("absent",),
+            "",
+            maximum_comparison_bytes=2,
+            confirms_original_source=confirms,
+        )
+    assert candidates == []
+
+    with pytest.raises(
+        core.support.RenderedPhraseEvidenceError, match="matching exceeds its work limit"
+    ):
+        core.match_verified_rendered_phrases(
+            tree,
+            origins,
+            units,
+            ("one", "two"),
+            "",
+            maximum_comparison_bytes=29,
+            confirms_original_source=confirms,
+        )
+    assert candidates == [(1, b"one")]
+    candidates.clear()
+    assert core.match_verified_rendered_phrases(
+        tree,
+        origins,
+        units,
+        ("one", "two"),
+        "",
+        maximum_comparison_bytes=30,
+        confirms_original_source=confirms,
+    ) == {"two"}
+    assert candidates == [(1, b"one"), (3, b"two")]
 
 
 @pytest.mark.parametrize(
@@ -3733,6 +3874,31 @@ def test_comment_only_rows_do_not_supply_required_headings(
     assert f"CLAUDE.md: missing required heading: {hidden_heading}" in result.stdout
     assert f"CLAUDE.md: missing required heading: {atx_heading}" not in result.stdout
     assert f"CLAUDE.md: missing required heading: {markerless_heading}" not in result.stdout
+
+
+def test_required_heading_uses_matching_source_row_in_both_views(anchor_validator: Any) -> None:
+    """Only the heading shared by the aligned views supplies heading evidence."""
+    original = "# Incoming\n\nA shared note.\n\n  ## Retained\n"
+    selected = "# Revised\n\nA shared note.\n\n  ## Retained\n"
+    headings, phrases = anchor_validator.required_anchor_inputs(selected, original=original)
+    assert anchor_validator.heading_is_present(headings, "## Retained")
+    assert not anchor_validator.heading_is_present(headings, "# Revised")
+    assert "A shared note." in phrases
+
+
+@pytest.mark.parametrize("shared", [True, False], ids=["shared", "selected-only"])
+def test_plain_heading_alias_requires_equal_source_rows(
+    anchor_validator: Any, shared: bool
+) -> None:
+    """Retain a supported plaintext alias only when the original row supports it."""
+    alias = "Orchard notes"
+    original_text = alias if shared else "Garden schedule"
+    original = f"---\ntitle: Garden\n---\n{original_text}\n"
+    selected = f"\n\n\n{alias}\n"
+
+    headings, _phrases = anchor_validator.required_anchor_inputs(selected, original=original)
+
+    assert anchor_validator.heading_is_present(headings, alias) is shared
 
 
 @pytest.mark.parametrize(
@@ -7918,6 +8084,101 @@ def test_protected_guide_reference_reader_uses_document_fences(
     )
     results = core.protected_guide_reference_findings(repo_root=tmp_path, obligation=obligation)
     assert [(item.line_number, item.target) for item in results] == [(10, "orchard")]
+
+
+@pytest.mark.parametrize("has_required_contract", [False, True])
+def test_claude_digest_covers_protected_guide_obligations(
+    monkeypatch: Any, tmp_path: Path, has_required_contract: bool
+) -> None:
+    """Bind retained guide findings to the normalized content the readers actually use."""
+    from hashlib import sha256
+
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    path = "CLAUDE.md"
+    text = "\ufeff# Review notes\n\n## Orchard notes\n\nSee the orchard guide.\n"
+    (tmp_path / path).write_bytes(text.replace("\n", "\r\n").encode("utf-8"))
+    read_repository_text = core.read_repository_text
+    read_modes: list[bool] = []
+
+    def record_read(source: Path, root: Path, **kwargs: Any) -> str:
+        if source.name == path:
+            read_modes.append(bool(kwargs.get("preserve_newlines", False)))
+        result: str = read_repository_text(source, root, **kwargs)
+        return result
+
+    monkeypatch.setattr(core, "read_repository_text", record_read)
+    observations: dict[str, str | None] = {path: None}
+    contract = core.InstructionContract(
+        path=path,
+        requires_modules=(),
+        required_headings=(),
+        required_phrases=("See the orchard guide.",),
+    )
+    section = core.ProtectedGuideSectionObligation(
+        key="orchard-heading",
+        path=path,
+        target_modules=("orchard",),
+        stale_headings=("## Orchard notes",),
+        stale_phrases=(),
+    )
+    reference = core.ProtectedGuideReferenceObligation(
+        key="orchard-reference",
+        path=path,
+        reference_kind="literal-token",
+        target_modules=("orchard",),
+        target_path=None,
+        tokens=("orchard guide",),
+    )
+    report = core.validate_contracts(
+        mode="standalone",
+        repo_root=tmp_path,
+        contracts=(contract,) if has_required_contract else (),
+        included_modules=set(),
+        protected_guide_section_obligations=(section,),
+        protected_guide_reference_obligations=(reference,),
+        observed_claude_digests=observations,
+    )
+    assert observations == {path: sha256(text.encode("utf-8")).hexdigest()}
+    assert not report.missing_anchors
+    assert [item.anchor for item in report.stale_protected_guide_sections] == ["## Orchard notes"]
+    assert [
+        (item.line_number, item.target) for item in report.stale_protected_guide_references
+    ] == [(5, "orchard guide")]
+    assert read_modes == ([True] if has_required_contract else []) + [False, False]
+
+
+def test_claude_observations_reject_an_unstable_read(monkeypatch: Any, tmp_path: Path) -> None:
+    """Report an inconsistent source rather than returning a mixed report."""
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    path = "CLAUDE.md"
+    snapshots = iter(("# Garden notes\n", "# Orchard notes\n"))
+
+    def read_snapshot(root: Path, relative_path: str, **_: Any) -> str:
+        assert (root, relative_path) == (tmp_path, path)
+        return next(snapshots)
+
+    monkeypatch.setattr(core, "read_instruction_file", read_snapshot)
+    contract = core.InstructionContract(
+        path=path, requires_modules=(), required_headings=(), required_phrases=()
+    )
+    obligation = core.ProtectedGuideSectionObligation(
+        key="sample-section",
+        path=path,
+        target_modules=("sample",),
+        stale_headings=("## Archived sample",),
+        stale_phrases=(),
+    )
+    with pytest.raises(core.InstructionContractValidationError, match="content changed"):
+        core.validate_contracts(
+            mode="standalone",
+            repo_root=tmp_path,
+            contracts=(contract,),
+            included_modules=set(),
+            protected_guide_section_obligations=(obligation,),
+            observed_claude_digests={path: None},
+        )
 
 
 def test_embedded_markdown_retains_physical_tab_origin(monkeypatch: Any) -> None:
@@ -13131,6 +13392,36 @@ def test_claude_port_limit_warning_preserves_validation_result(
         assert f"WARNING: {warning}" in output
 
 
+def test_claude_loaded_removal_preserves_import_limit_warning(
+    anchor_validator: Any, monkeypatch: Any, tmp_path: Path
+) -> None:
+    """An import fallback advisory is independent of the loader-removal warning."""
+    core = anchor_validator
+    _initialize_git_repository(tmp_path)
+    source = "\ufeff---\r\nkey: note\r\n---\r\n\r\n# Fixture\r\n"
+    (tmp_path / "CLAUDE.md").write_bytes(source.encode("utf-8"))
+    raw_scan = core.active_claude_imports
+
+    def observe(path: str, raw: str, *, on_limit: Any) -> Any:
+        assert raw == source
+        on_limit("Fixture import limit.")
+        return raw_scan(path, raw)
+
+    monkeypatch.setattr(core, "active_claude_imports", observe)
+    report = core.validate_contracts(
+        mode="upstream-template",
+        repo_root=tmp_path,
+        contracts=(core.InstructionContract("CLAUDE.md", (), ("# Fixture",), ()),),
+        warnings=("Upstream advisory.",),
+    )
+    assert not report.has_failures
+    assert report.warnings == (
+        "Upstream advisory.",
+        "'CLAUDE.md': Fixture import limit. Used the conservative Claude import scan.",
+        "Claude frontmatter was removed from 'CLAUDE.md'.",
+    )
+
+
 def test_claude_port_depth_limit_and_wrapper_fallback(monkeypatch: Any) -> None:
     """Check the named error and keep the separately reached conservative source scan."""
     monkeypatch.syspath_prepend(str(CORE_PATH.parent))
@@ -13660,6 +13951,396 @@ def test_active_import_comment_tails_reject_restored_span_masking(
     assert changed.returncode == 1, changed.stdout + changed.stderr
     assert authoring_row in changed.stdout
     assert report_row not in changed.stdout
+
+
+def _write_claude_loaded_scope(root: Path, text: str) -> None:
+    """Create a valid catalog that reaches separate heading, phrase, and section checks."""
+    contracts = _contracts(
+        required_headings=["# Fixture"], required_phrases=["Keep the selected rule."]
+    )
+    contracts["instruction_contracts"][0]["required_sections"] = [
+        {
+            "heading": "## Review decisions",
+            "next_heading": "## Examples",
+            "required_paragraphs": ["Agents MUST reject stale results."],
+        }
+    ]
+    _write_common_contract_repo(root, contracts)
+    _write_yaml(root, ".template-sync/marker.yml", _marker(["agent-instructions"]))
+    (root / "CLAUDE.md").write_bytes(text.encode("utf-8"))
+
+
+CLAUDE_REQUIRED_FIXTURE = (
+    "# Fixture\n\nKeep the selected rule.\n\n## Review decisions\n\n"
+    "Agents MUST reject stale results.\n\n## Examples\n"
+)
+CLAUDE_REMOVAL_WARNING = "WARNING: Claude frontmatter was removed from 'CLAUDE.md'."
+# The NBSP is ignored by Claude's opener and prevents GitHub's reader from
+# independently hiding the same preprocessed region in the causal tests.
+CLAUDE_REMOVED_REQUIRED = "---\u00a0\n\n" + CLAUDE_REQUIRED_FIXTURE + "\n---\n"
+
+
+@pytest.mark.parametrize("mode", ["upstream-template", "downstream"])
+def test_claude_loaded_required_anchor_views(tmp_path: Path, mode: str) -> None:
+    """Require surviving, rendered-eligible headings, phrases, and section content."""
+    _write_claude_loaded_scope(tmp_path, CLAUDE_REQUIRED_FIXTURE)
+    ordinary = _run_validator(tmp_path, "--mode", mode)
+    assert ordinary.returncode == 0, ordinary.stdout + ordinary.stderr
+    assert CLAUDE_REMOVAL_WARNING not in ordinary.stdout
+
+    _write_claude_loaded_scope(tmp_path, "---\nkey: value\n---\n" + CLAUDE_REQUIRED_FIXTURE)
+    harmless = _run_validator(tmp_path, "--mode", mode)
+    assert harmless.returncode == 0, harmless.stdout + harmless.stderr
+    assert harmless.stdout.splitlines().count(CLAUDE_REMOVAL_WARNING) == 1
+    indented = "  " + CLAUDE_REQUIRED_FIXTURE
+    _write_claude_loaded_scope(tmp_path, indented)
+    ordinary_indent = _run_validator(tmp_path, "--mode", mode)
+    assert ordinary_indent.returncode == 0, ordinary_indent.stdout + ordinary_indent.stderr
+    assert CLAUDE_REMOVAL_WARNING not in ordinary_indent.stdout
+
+    _write_claude_loaded_scope(tmp_path, "---\nkey: value\n---\n" + indented)
+    stripped_indent = _run_validator(tmp_path, "--mode", mode)
+    assert stripped_indent.returncode == 0, stripped_indent.stdout + stripped_indent.stderr
+    assert stripped_indent.stdout.splitlines().count(CLAUDE_REMOVAL_WARNING) == 1
+
+    _write_claude_loaded_scope(tmp_path, "---\n@x.md\n---\n" + CLAUDE_REQUIRED_FIXTURE)
+    raw_only = _run_validator(tmp_path, "--mode", mode)
+    assert raw_only.returncode == 1, raw_only.stdout + raw_only.stderr
+    assert raw_only.stdout.splitlines().count(CLAUDE_REMOVAL_WARNING) == 1
+    assert _section_entries(raw_only.stdout, "Active Claude imports") == {"CLAUDE.md:2: @x.md"}
+    assert "missing required" not in raw_only.stdout
+
+    hidden = "<!--\n" + CLAUDE_REQUIRED_FIXTURE + "-->\n"
+    removed_source = "---\n\n" + CLAUDE_REQUIRED_FIXTURE + "\n---\n\n" + hidden
+    _write_claude_loaded_scope(tmp_path, removed_source)
+    removed = _run_validator(tmp_path, "--mode", mode)
+    assert removed.returncode == 1, removed.stdout + removed.stderr
+    assert removed.stdout.splitlines().count(CLAUDE_REMOVAL_WARNING) == 1
+    assert "CLAUDE.md: missing required heading: # Fixture" in removed.stdout
+    assert "CLAUDE.md: missing required phrase: Keep the selected rule." in removed.stdout
+    assert (
+        "CLAUDE.md: missing required section content: section:## Review decisions" in removed.stdout
+    )
+
+
+@pytest.mark.parametrize("bom", ["", "\ufeff"])
+def test_claude_loaded_required_views_keep_github_hidden_rows_excluded(
+    tmp_path: Path, bom: str
+) -> None:
+    """An earlier Claude closer leaves the original GitHub frontmatter boundary in force."""
+    source = bom + "---\nkey: earlier---\n\n" + CLAUDE_REQUIRED_FIXTURE + "\n---\n"
+    _write_claude_loaded_scope(tmp_path, source)
+    result = _run_validator(tmp_path, "--mode", "downstream")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert CLAUDE_REMOVAL_WARNING in result.stdout
+    assert "CLAUDE.md: missing required heading: # Fixture" in result.stdout
+    assert "CLAUDE.md: missing required phrase: Keep the selected rule." in result.stdout
+    assert (
+        "CLAUDE.md: missing required section content: section:## Review decisions" in result.stdout
+    )
+
+
+@pytest.mark.parametrize(
+    ("body", "matches"),
+    [
+        ("Keep the selected\n rule.\n", True),
+        ("Keep the selected\n\nrule.\n", False),
+        ("Keep the selected\n## rule.\n", False),
+    ],
+    ids=["wrapped", "separate-paragraphs", "adjacent-heading"],
+)
+def test_loaded_anchor_folds_only_verified_plain_runs(
+    anchor_validator: Any, body: str, matches: bool
+) -> None:
+    """A wrapped phrase must stay inside one run verified by both views."""
+    header = "---\ntitle: Notes\n---\n"
+    _, phrases = anchor_validator.required_anchor_inputs(
+        body,
+        original=header + body,
+        original_row_offset=3,
+        fold_phrase_wrapping=True,
+    )
+    assert ("Keep the selected rule." in phrases) is matches
+
+
+def test_claude_loaded_required_views_align_after_consumed_bare_cr(tmp_path: Path) -> None:
+    """Align the retained GitHub rows when the loader counts only original LFs."""
+    _write_claude_loaded_scope(tmp_path, "---\nkey: value\rnote---\n" + CLAUDE_REQUIRED_FIXTURE)
+    result = _run_validator(tmp_path, "--mode", "downstream")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert CLAUDE_REMOVAL_WARNING in result.stdout
+
+
+def test_claude_loaded_checks_keep_original_raw_html_authoring_failure(tmp_path: Path) -> None:
+    """A removed raw HTML ambiguity still follows the existing authoring rule."""
+    _write_claude_loaded_scope(
+        tmp_path,
+        "---\u00a0\n\n<textarea>\nan example\n</textarea>\n---\n" + CLAUDE_REQUIRED_FIXTURE,
+    )
+    result = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert CLAUDE_REMOVAL_WARNING in result.stdout
+    assert "section:## Review decisions:html-grammar:" in result.stdout
+    assert "CLAUDE.md:3:1: raw-html:" in result.stdout
+    assert "CLAUDE.md: missing required heading: # Fixture" in result.stdout
+    assert "CLAUDE.md: missing required phrase: Keep the selected rule." in result.stdout
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "---\nkey: value\n---\n",
+        "\ufeff---\nkey: value\n---\n",
+        "---\nkey: value\rnext---\n",
+        "\ufeff---\nexample: |\n  ```\n---\n",
+    ],
+)
+def test_claude_loaded_sections_preserve_aligned_html_ambiguity_in_body(
+    tmp_path: Path, prefix: str
+) -> None:
+    """Keep section-local ambiguity evidence separate from the document waiver."""
+    body = CLAUDE_REQUIRED_FIXTURE.replace(
+        "Agents MUST reject stale results.\n\n",
+        "Agents MUST reject stale results.\n<textarea></textarea>\n\n",
+    )
+
+    def paragraph_diagnostics(stdout: str) -> list[str]:
+        return [
+            line
+            for line in stdout.splitlines()
+            if "missing required section content" in line and ":html-grammar:" not in line
+        ]
+
+    _write_claude_loaded_scope(tmp_path, body)
+    ordinary = _run_validator(tmp_path, "--mode", "upstream-template")
+    _write_claude_loaded_scope(tmp_path, prefix + body)
+    loaded = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert ordinary.returncode == loaded.returncode == 1
+    assert CLAUDE_REMOVAL_WARNING in loaded.stdout
+    assert loaded.stdout.count(":html-grammar:") == 1
+    expected = paragraph_diagnostics(ordinary.stdout)
+    assert any(":paragraph:" in line for line in expected)
+    assert any(":paragraphs:" in line for line in expected)
+    assert paragraph_diagnostics(loaded.stdout) == expected
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
+@pytest.mark.parametrize("bom", ["", "\ufeff"], ids=["plain", "bom"])
+@pytest.mark.parametrize(
+    "block",
+    [
+        "~~~markdown\nAn example rule.\n~~~",
+        "<!-- An explanatory comment. -->",
+        "| Plot | Status |\n| --- | --- |\n| Oak | Open |",
+        "- Record the outcome.\n  - Retain the reason.",
+    ],
+    ids=["fence", "comment", "table", "nested-list"],
+)
+def test_claude_loaded_sections_match_ordinary_review_blocks(
+    tmp_path: Path, ending: str, bom: str, block: str
+) -> None:
+    """Keep the ordinary section distinction after harmless metadata removal."""
+    body = CLAUDE_REQUIRED_FIXTURE.replace(
+        "Agents MUST reject stale results.", f"{block}\n\nRecord the current outcome."
+    ).replace("\n", ending)
+
+    def run(text: str) -> tuple[int, str, list[str]]:
+        _write_claude_loaded_scope(tmp_path, text)
+        result = _run_validator(tmp_path, "--mode", "upstream-template")
+        failures = [
+            line
+            for line in result.stdout.splitlines()
+            if "CLAUDE.md: missing required section content:" in line
+        ]
+        return result.returncode, result.stdout, failures
+
+    ordinary, ordinary_output, expected = run(bom + body)
+    header_ending = "\n" if ending == "\r" else ending
+    header = header_ending.join(("---", "key: value", "---", ""))
+    loaded, loaded_output, actual = run(bom + header + body)
+    assert ordinary == loaded == 1
+    assert CLAUDE_REMOVAL_WARNING not in ordinary_output
+    assert CLAUDE_REMOVAL_WARNING in loaded_output
+    assert any(":paragraphs:" in line for line in expected), expected
+    assert actual == expected
+
+
+def test_claude_loaded_sections_keep_independent_selected_html_ambiguity(tmp_path: Path) -> None:
+    """A shortened row can introduce HTML-block ambiguity in the selected view."""
+    wrapper = "<textarea>\nAn example\n</textarea>\n\n"
+    _write_claude_loaded_scope(
+        tmp_path, "---\nname: example---" + wrapper + CLAUDE_REQUIRED_FIXTURE
+    )
+    result = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert CLAUDE_REMOVAL_WARNING in result.stdout
+    assert (
+        "CLAUDE.md: missing required section content: section:## Review decisions:html-grammar:"
+        in (result.stdout)
+    )
+    assert "CLAUDE.md: missing required heading: # Fixture" in result.stdout
+    assert "CLAUDE.md: missing required phrase: Keep the selected rule." in result.stdout
+    assert "CLAUDE.md:2:17: raw-html:" in result.stdout
+
+
+def test_claude_loaded_sections_preserve_unsupported_rows(tmp_path: Path) -> None:
+    """Removal preserves a retained unsupported clause and its section findings."""
+    body = CLAUDE_REQUIRED_FIXTURE.replace(
+        "Agents MUST reject stale results.\n\n",
+        "Agents MUST reject stale results.\n    except when convenient\n\n",
+    )
+    _write_claude_loaded_scope(tmp_path, body)
+    ordinary = _run_validator(tmp_path, "--mode", "upstream-template")
+    _write_claude_loaded_scope(tmp_path, "---\nkey: value\n---\n" + body)
+    loaded = _run_validator(tmp_path, "--mode", "upstream-template")
+    section_failures = [
+        line for line in ordinary.stdout.splitlines() if "missing required section content" in line
+    ]
+    assert ordinary.returncode == loaded.returncode == 1
+    assert CLAUDE_REMOVAL_WARNING not in ordinary.stdout
+    assert CLAUDE_REMOVAL_WARNING in loaded.stdout
+    assert any(":paragraph:" in line for line in section_failures)
+    assert [
+        line for line in loaded.stdout.splitlines() if "missing required section content" in line
+    ] == section_failures
+    assert "missing required heading" not in loaded.stdout
+    assert "missing required phrase" not in loaded.stdout
+
+
+def test_required_section_uses_matching_boundary_rows_in_both_views(anchor_validator: Any) -> None:
+    """A section needs original evidence for its start and successor."""
+    selected = "## Start\n\nKeep the note.\n\n## End\n"
+    section = anchor_validator.RequiredSection("## Start", ("Keep the note.",), (), "## End")
+
+    def failures(original: str) -> list[str]:
+        return cast(
+            "list[str]",
+            anchor_validator.section_failures(original, (section,), required_text=selected),
+        )
+
+    assert failures(selected) == []
+    assert "section:## Start" in failures(selected.replace("## Start", "Overview"))
+    assert any(
+        failure.startswith("section:## Start:boundary:")
+        for failure in failures(selected.replace("## End", "Closing note"))
+    )
+
+
+def test_claude_loaded_sections_do_not_promote_an_original_unsupported_row(tmp_path: Path) -> None:
+    """A shortened unsupported original row cannot satisfy a section heading."""
+    source = (
+        "---\u00a0\n\nPrior paragraph\n    note---## Review decisions\n\n"
+        "Agents MUST reject stale results.\n\n## Examples\n\n"
+        "# Fixture\n\nKeep the selected rule.\n"
+    )
+    _write_claude_loaded_scope(tmp_path, source)
+    result = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert CLAUDE_REMOVAL_WARNING in result.stdout
+    assert "missing required section content: section:## Review decisions" in result.stdout
+    assert "missing required heading" not in result.stdout
+    assert "missing required phrase" not in result.stdout
+
+
+def test_claude_loaded_sections_ignore_a_fully_removed_unsupported_row(
+    tmp_path: Path, monkeypatch: Any, rendered_source_core: Any
+) -> None:
+    """Keep fully removed rows as padding at the actual section index."""
+    core = rendered_source_core
+    source = "---\u00a0\n\nPrior paragraph\n    note\n---\n" + CLAUDE_REQUIRED_FIXTURE
+    (tmp_path / "CLAUDE.md").write_bytes(source.encode())
+    index = core.index_policy_lines
+    observed: list[list[str]] = []
+
+    def record(lines: list[str]) -> Any:
+        observed.append(lines.copy())
+        return index(lines)
+
+    monkeypatch.setattr(core, "index_policy_lines", record)
+    section = core.RequiredSection(
+        "## Review decisions", ("Agents MUST reject stale results.",), (), "## Examples"
+    )
+    contract = core.InstructionContract("CLAUDE.md", (), ("# Fixture",), (), (section,))
+    report = core.validate_contracts(
+        mode="upstream-template", repo_root=tmp_path, contracts=(contract,)
+    )
+    assert not report.has_failures
+    assert CLAUDE_REMOVAL_WARNING.removeprefix("WARNING: ") in report.warnings
+    (indexed,) = observed
+    assert indexed[: indexed.index("# Fixture")] == [""] * 5
+
+
+@pytest.mark.parametrize("guard", ["raw", "loaded", "warning", "heading", "phrase", "section"])
+def test_claude_loaded_contract_checks_are_independently_causal(tmp_path: Path, guard: str) -> None:
+    """Remove one reached operation and require its own diagnostic to change."""
+    if guard in {"raw", "loaded"}:
+        _write_common_contract_repo(tmp_path, _contracts(required_headings=["# Fixture"]))
+        exact_loaded = "---\nexample: |\n  ```\n---\n@docs/a.md\n"
+        if guard == "raw":
+            text = exact_loaded.replace("---\n", "---\n@raw.md#part\n", 1) + "\n# Fixture\n"
+            expected, unchanged = "CLAUDE.md:2: @raw.md#part", "CLAUDE.md:6: @docs/a.md"
+        else:
+            text = exact_loaded
+            expected = "CLAUDE.md:5: @docs/a.md"
+            unchanged = "CLAUDE.md: missing required heading: # Fixture"
+        _write_text(tmp_path, "CLAUDE.md", text)
+        original, replacement = {
+            "raw": ("legacy = legacy_claude_imports(path, text)", "legacy = ()"),
+            "loaded": (
+                "loaded=claude_port_imports_or_fallback(text, on_limit=on_limit)",
+                "loaded=()",
+            ),
+        }[guard]
+    else:
+        _write_claude_loaded_scope(tmp_path, CLAUDE_REMOVED_REQUIRED)
+        expected, original, replacement = {
+            "warning": (
+                CLAUDE_REMOVAL_WARNING,
+                'report_warnings.append(f"Claude frontmatter was removed from {contract.path!r}.")',
+                "pass",
+            ),
+            "heading": (
+                "CLAUDE.md: missing required heading: # Fixture",
+                "if heading_is_present(heading_text, heading):",
+                "if heading_is_present(required_anchor_inputs(text)[0], heading):",
+            ),
+            "phrase": (
+                "CLAUDE.md: missing required phrase: Keep the selected rule.",
+                "if phrase in phrase_text:",
+                "if phrase in required_anchor_inputs(text)[1]:",
+            ),
+            "section": (
+                "CLAUDE.md: missing required section content: section:## Review decisions",
+                "required_text=loaded_required_text",
+                "required_text=None",
+            ),
+        }[guard]
+        unchanged = (
+            "CLAUDE.md: missing required phrase: Keep the selected rule."
+            if guard == "heading"
+            else "CLAUDE.md: missing required heading: # Fixture"
+        )
+    script = _copy_validator_sources(tmp_path / f"claude-loaded-mutant-{guard}")
+    baseline = _run_validator(tmp_path, "--mode", "upstream-template", script=script)
+    assert baseline.returncode == 1, baseline.stdout + baseline.stderr
+    assert expected in baseline.stdout and unchanged in baseline.stdout
+    code = script.read_text(encoding="utf-8")
+    assert code.count(original) == 1
+    script.write_text(code.replace(original, replacement), encoding="utf-8")
+    mutant = _run_validator(tmp_path, "--mode", "upstream-template", script=script)
+    assert mutant.returncode == 1, mutant.stdout + mutant.stderr
+    assert expected not in mutant.stdout and unchanged in mutant.stdout
+
+
+def test_claude_loaded_contract_finds_import_after_removed_fence(tmp_path: Path) -> None:
+    """Exercise the exact accepted loader-only import at original physical line five."""
+    source = "---\nexample: |\n  ```\n---\n@docs/a.md\n"
+    _write_common_contract_repo(tmp_path, _contracts(required_headings=["# Fixture"]))
+    _write_text(tmp_path, "CLAUDE.md", source)
+    result = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert CLAUDE_REMOVAL_WARNING in result.stdout
+    assert _section_entries(result.stdout, "Active Claude imports") == {"CLAUDE.md:5: @docs/a.md"}
 
 
 def test_active_import_scan_skips_inapplicable_downstream_contract(

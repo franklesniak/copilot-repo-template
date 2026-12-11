@@ -240,6 +240,19 @@ class RenderedNativeTree:
             raise RenderedPhraseEvidenceError("the native tree is closed")
         return self._source
 
+    def authored_html(self, index: int) -> bytes:
+        """Read the complete authored HTML payload from this live native node."""
+        if (
+            self._source is None
+            or not 0 <= index < len(self.nodes)
+            or self.nodes[index].kind not in {"html_inline", "html_block"}
+        ):
+            raise RenderedPhraseEvidenceError("the native HTML node is unavailable")
+        literal = self._access.literal(self._addresses[index])
+        if literal is None:
+            raise RenderedPhraseEvidenceError("the native HTML payload is unavailable")
+        return cast("bytes", literal)
+
     def __copy__(self) -> RenderedNativeTree:
         """Do not duplicate native ownership."""
         raise TypeError("An open native render tree cannot be copied.")

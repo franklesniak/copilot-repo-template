@@ -15,6 +15,7 @@ import threading
 import time
 from array import array
 from bisect import bisect_left, bisect_right
+from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from html import unescape
@@ -1186,6 +1187,29 @@ class PolicySourceOrigins(Sequence[PolicySourceOrigin]):
     def __len__(self) -> int:
         return len(self._line_ends)
 
+    def live_rows(self) -> Iterator[PolicySourceOrigin]:
+        """Visit rows with nonempty physical source spans in order."""
+        return (row for row in self._detailed.values() if row.kept_spans)
+
+    @staticmethod
+    def _empty_record(number: int, kind: int) -> PolicySourceRow:
+        return PolicySourceRow(
+            number,
+            "",
+            "" if kind == _LIVE_EMPTY_ROW else None,
+            boundary="frontmatter" if kind == _FRONTMATTER_EMPTY_ROW else None,
+            kept_columns=() if kind == _LIVE_EMPTY_ROW else None,
+        )
+
+    def anchor_records(self) -> Iterator[PolicySourceRow]:
+        """Replay the same anchor classifications without rescanning the source."""
+        for number, kind in enumerate(self._empty_kinds, 1):
+            detailed = self._detailed.get(number)
+            if detailed is None:
+                yield self._empty_record(number, kind)
+            else:
+                yield from detailed.records
+
     @overload
     def __getitem__(self, index: int) -> PolicySourceOrigin: ...
 
@@ -1206,13 +1230,7 @@ class PolicySourceOrigins(Sequence[PolicySourceOrigin]):
         line_start = self._line_ends[index - 1] if index else 0
         kind = self._empty_kinds[index]
         kept: tuple[tuple[int, int], ...] | None = () if kind == _LIVE_EMPTY_ROW else None
-        record = PolicySourceRow(
-            number,
-            "",
-            "" if kind == _LIVE_EMPTY_ROW else None,
-            boundary="frontmatter" if kind == _FRONTMATTER_EMPTY_ROW else None,
-            kept_columns=kept,
-        )
+        record = self._empty_record(number, kind)
         return PolicySourceOrigin(
             number, line_start, line_start, line_start, self._line_ends[index], (record,), kept
         )
@@ -3389,11 +3407,11 @@ def verify_rendered_native_table_units(
     return tuple(units)
 
 
-def eligible_rendered_source_runs(
+def iter_eligible_rendered_source_run_pieces(
     raw: bytes,
     origins: Sequence[PolicySourceOrigin],
     unit: RenderedPolicyUnitSource,
-) -> tuple[bytes, ...]:
+) -> Iterator[tuple[tuple[int, int, bool], ...]]:
     """Project one verified unit into uninterrupted literal original-source runs."""
     exclusions = unit.inline_exclusions
     raw_end = len(raw)
@@ -3452,8 +3470,7 @@ def eligible_rendered_source_runs(
             if start < end:
                 yield from exclude(start, end)
 
-    runs: list[bytes] = []
-    parts: list[bytes] = []
+    parts: list[tuple[int, int, bool]] = []
     previous_span: RenderedPolicySourceSpan | None = None
     previous_line: PolicySourceOrigin | None = None
     source_end = 0
@@ -3509,16 +3526,27 @@ def eligible_rendered_source_runs(
                 ):
                     # A consumed inline range can also cover the raw line
                     # ending or prefix, even when neither visible edge moved.
-                    parts.append(b"\n")
+                    parts.append((piece_end, origin.line_start, True))
                     joined = True
                 if not joined:
-                    runs.append(b"".join(parts))
+                    yield tuple(parts)
                     parts = []
-            parts.append(raw[start:end])
+            parts.append((start, end, False))
             previous_span, previous_line, piece_end = span, origin, end
     if parts:
-        runs.append(b"".join(parts))
-    return tuple(runs)
+        yield tuple(parts)
+
+
+def eligible_rendered_source_runs(
+    raw: bytes,
+    origins: Sequence[PolicySourceOrigin],
+    unit: RenderedPolicyUnitSource,
+) -> tuple[bytes, ...]:
+    """Materialize the verified physical runs with normalized line endings."""
+    return tuple(
+        b"".join(b"\n" if line_break else raw[start:end] for start, end, line_break in run)
+        for run in iter_eligible_rendered_source_run_pieces(raw, origins, unit)
+    )
 
 
 def rendered_reachable_footnotes(
@@ -3555,6 +3583,766 @@ def rendered_reachable_footnotes(
     return reached
 
 
+def claude_rendered_phrase_sources(
+    source: str, loaded: support.ClaudeImportSource
+) -> tuple[bytes, int, int]:
+    """Map the selected native view to verified original byte coordinates."""
+    without_bom = source.removeprefix("\ufeff")
+    end = loaded.frontmatter_end
+    if end is None or not 0 < end <= len(without_bom):
+        raise support.RenderedPhraseEvidenceError("the selected Claude header bound is invalid")
+    prefix = without_bom[:end]
+    retained = without_bom[end:].encode("utf-8")
+    selected = loaded.text.encode("utf-8")
+    padding = prefix.count("\n")
+    if selected != b"\n" * padding + retained:
+        raise support.RenderedPhraseEvidenceError(
+            "the selected Claude source does not map to the original suffix"
+        )
+    shift = len(source.encode("utf-8")) - len(retained) - padding
+
+    return selected, shift, padding
+
+
+def passive_claude_html(literal: bytes) -> bool:
+    """Recognize complete inert comments without accepting an early HTML5 close."""
+    offset = 0
+    whitespace = b" \t\r\n\f"
+    while offset < len(literal):
+        while offset < len(literal) and literal[offset] in whitespace:
+            offset += 1
+        if offset == len(literal):
+            break
+        if not literal.startswith(b"<!--", offset):
+            return False
+        start = offset + 4
+        end = literal.find(b"-->", start)
+        if end == -1:
+            return False
+        body = literal[start:end]
+        if b"--!>" in body or b"<!--" in body or body.startswith((b">", b"->")):
+            return False
+        offset = end + 3
+    return True
+
+
+ClaudeSpanAction = Literal["visible", "hidden", "close"]
+
+
+class UnverifiedClaudeHtmlPlacement(support.RenderedPhraseEvidenceError):
+    """The original native source is available but its HTML placement is unproved."""
+
+
+@dataclass(frozen=True, slots=True)
+class ClaudeOriginalHtmlContext:
+    """Original native HTML effects and the units with unproved placement."""
+
+    hidden_after: int | None
+    active_spans: dict[int, dict[int, ClaudeSpanAction]]
+    unverified_units: range
+    nested_references: dict[int, set[int]]
+    nested_link_units: set[int]
+
+
+def claude_original_html_context(
+    tree: support.RenderedNativeTree,
+) -> ClaudeOriginalHtmlContext:
+    """Classify authored HTML whose effects follow from its native ownership."""
+    inline_context: list[tuple[int | None, bool, bool]] = []
+    authored_bytes = 0
+    root: tuple[int, bytes] | None = None
+    spans: dict[int, dict[int, ClaudeSpanAction]] = {}
+    depths: dict[int, int] = {}
+    nested_references: dict[int, set[int]] = {}
+    nested_link_units: set[int] = set()
+    generated = {
+        "document",
+        "paragraph",
+        "heading",
+        "text",
+        "softbreak",
+        "linebreak",
+        "code",
+        "code_block",
+        "thematic_break",
+        "block_quote",
+        "list",
+        "item",
+        "tasklist",
+        "emph",
+        "strong",
+        "strikethrough",
+        "link",
+        "image",
+        "footnote_reference",
+        "footnote_definition",
+        "table",
+        "table_header",
+        "table_row",
+        "table_cell",
+    }
+    closes_paragraph = {
+        "paragraph",
+        "heading",
+        "list",
+        "block_quote",
+        "thematic_break",
+        "code_block",
+        "table",
+        "footnote_definition",
+    }
+    for index, node in enumerate(tree.nodes):
+        owner, under_link, under_image = (
+            inline_context[node.parent] if node.parent is not None else (None, False, False)
+        )
+        if node.kind in {"paragraph", "heading", "table_cell"}:
+            owner = index
+        if under_link and not under_image and node.kind in {"link", "footnote_reference"}:
+            if owner is None:
+                raise support.RenderedPhraseEvidenceError(
+                    "an original nested anchor has no native content unit"
+                )
+            if node.kind == "footnote_reference":
+                nested_references.setdefault(owner, set()).add(index)
+            else:
+                nested_link_units.add(owner)
+        inline_context.append(
+            (owner, under_link or node.kind == "link", under_image or node.kind == "image")
+        )
+        if node.kind in {"html_inline", "html_block"}:
+            # The pinned renderer emits image descendants into an escaped alt
+            # attribute. Original authoring validation still checks their tags.
+            if node.kind == "html_inline" and under_image:
+                continue
+            literal = tree.authored_html(index)
+            authored_bytes += len(literal)
+            if authored_bytes > MAXIMUM_INPUT_BYTES:
+                raise support.RenderedPhraseEvidenceError("original HTML exceeds its byte limit")
+            if passive_claude_html(literal):
+                continue
+            tag = literal.strip(b" \t\r\n\f").lower()
+            parent = node.parent
+            if (
+                node.kind == "html_inline"
+                and parent is not None
+                and tree.nodes[parent].kind in {"paragraph", "heading", "table_cell"}
+            ):
+                action: ClaudeSpanAction
+                if tag == b"</span>":
+                    action = "close"
+                elif tag == b"<span hidden>":
+                    action = "hidden"
+                elif tag == b"<span>" or re.fullmatch(rb'<span (?:id|class)="[a-z0-9 _-]+">', tag):
+                    action = "visible"
+                else:
+                    raise UnverifiedClaudeHtmlPlacement(
+                        "the original inline HTML context cannot be verified"
+                    )
+                depth = depths.get(parent, 0) + (-1 if action == "close" else 1)
+                if depth < 0:
+                    raise UnverifiedClaudeHtmlPlacement(
+                        "an original span closes an unverified earlier HTML element"
+                    )
+                depths[parent] = depth
+                spans.setdefault(parent, {})[index] = action
+                continue
+            if (
+                root is not None
+                or node.kind != "html_block"
+                or node.parent != 0
+                or (
+                    tag
+                    not in {
+                        b"<div hidden>",
+                        b"<p hidden>",
+                        b"<div>",
+                        b"<article>",
+                        b"<table>",
+                        b"<table hidden>",
+                    }
+                    and re.fullmatch(
+                        rb'<div (?:id|class|title)=(?:[a-z0-9_-]+|"[a-z0-9 _-]+")>', tag
+                    )
+                    is None
+                )
+            ):
+                raise UnverifiedClaudeHtmlPlacement(
+                    "the original HTML placement cannot be verified for the required phrase"
+                )
+            root = index, tag
+        elif node.kind not in generated:
+            raise UnverifiedClaudeHtmlPlacement("the original native context is unknown")
+        elif (
+            root is not None
+            and root[1] == b"<p hidden>"
+            and node.parent == 0
+            and node.kind not in closes_paragraph
+        ):
+            raise UnverifiedClaudeHtmlPlacement(
+                "the original hidden paragraph boundary cannot be verified"
+            )
+    if any(depths.values()):
+        raise UnverifiedClaudeHtmlPlacement("an original inline span remains open")
+    # Generated root blocks close an open paragraph, whereas no generated
+    # sibling or passive comment closes the uniquely open authored div.
+    hidden_after = root[0] if root is not None and root[1] == b"<div hidden>" else None
+    unverified = range(0)
+    if root is not None and root[1] in {b"<table>", b"<table hidden>"}:
+        # A generated table opener ends the authored table in fragment mode.
+        # Its nodes and containing block may have moved during repair.
+        recovery = next(
+            (
+                index
+                for index, node in enumerate(tree.nodes)
+                if index > root[0] and node.kind == "table"
+            ),
+            None,
+        )
+        end = None
+        if recovery is not None:
+            while (parent := tree.nodes[recovery].parent) is not None and parent != 0:
+                recovery = parent
+            # Virtual definitions share one rendered footnote container.
+            # Their native sibling edge does not close that HTML container.
+            if tree.nodes[recovery].kind != "footnote_definition":
+                end = tree.nodes[recovery].next_sibling
+        unverified = range(root[0] + 1, len(tree.nodes) if end is None else end)
+    return ClaudeOriginalHtmlContext(
+        hidden_after, spans, unverified, nested_references, nested_link_units
+    )
+
+
+def apply_claude_original_span_visibility(
+    unit: RenderedPolicyUnitSource, spans: dict[int, ClaudeSpanAction]
+) -> RenderedPolicyUnitSource:
+    """Mask original hidden source and footnote references inside balanced spans."""
+    html = {index for index, _start, _end in unit.authored_html_ranges}
+    if not spans.keys() <= html:
+        raise support.RenderedPhraseEvidenceError(
+            "an original visibility span has no verified source bounds"
+        )
+    boundaries: dict[int, tuple[bool, bool]] = {}
+    hidden_openers: list[bool] = []
+    hidden_depth = 0
+    visible_references: list[int] = []
+    for index in sorted(html.union(unit.live_footnote_references)):
+        if index not in html:
+            if not hidden_depth:
+                visible_references.append(index)
+            continue
+        before = bool(hidden_depth)
+        action = spans.get(index)
+        if action == "close":
+            hidden_depth -= hidden_openers.pop()
+        elif action is not None:
+            hidden_openers.append(action == "hidden")
+            hidden_depth += action == "hidden"
+        boundaries[index] = before, bool(hidden_depth)
+    return replace(
+        mask_rendered_hidden_source(unit, boundaries),
+        live_footnote_references=tuple(visible_references),
+    )
+
+
+def project_original_nested_anchors(
+    runtime: support.RenderedPhraseRuntime,
+    tree: support.RenderedNativeTree,
+    owner: int,
+    nested: set[int],
+    spans: dict[int, ClaudeSpanAction],
+) -> tuple[str, str | None, dict[int, tuple[int, str, bytes | None]]] | None:
+    """Project one native root paragraph without including authored text."""
+    nodes = tree.nodes
+    unit = nodes[owner]
+    if unit.kind != "paragraph" or unit.parent != 0:
+        return None
+    links: set[int] = set()
+    for index in nested:
+        parent = nodes[index].parent
+        if parent is None or nodes[parent].kind != "link" or nodes[parent].parent != owner:
+            return None
+        links.add(parent)
+    depth = 0
+    for index in sorted(spans.keys() | links):
+        if index in links:
+            if depth:
+                return None
+        else:
+            depth += -1 if spans[index] == "close" else 1
+    position = None
+    if runtime.options & 2:  # CMARK_OPT_SOURCEPOS
+        position = f"{unit.start_line}:{unit.start_column}-{unit.end_line}:{unit.end_column}"
+    sourcepos = f' data-sourcepos="{position}"' if position is not None else ""
+    markup = [f"<p{sourcepos}>", original_reference_marker(owner, "b")]
+    references: dict[int, tuple[int, str, bytes | None]] = {}
+    tags = {"link": "a", "emph": "em", "strong": "strong", "strikethrough": "del"}
+    work = [(index, False) for index in reversed(tuple(rendered_native_children(nodes, owner)))]
+    while work:
+        index, closing = work.pop()
+        node = nodes[index]
+        if closing:
+            markup.append(f"</{tags[node.kind]}>")
+        elif node.kind in tags:
+            href = ' href="/"' if node.kind == "link" else ""
+            markup.append(f"<{tags[node.kind]}{href}>")
+            work.append((index, True))
+            work.extend(
+                (child, False) for child in reversed(tuple(rendered_native_children(nodes, index)))
+            )
+        elif node.kind in {"text", "code"} and node.literal is not None:
+            # Preserve the HTML5 whitespace classes. No source spelling is needed.
+            content = re.sub(rb"[^ \t\r\n\f]+", b"x", node.literal).decode("ascii")
+            markup.append(f"<code>{content}</code>" if node.kind == "code" else content)
+        elif node.kind in {"softbreak", "linebreak"}:
+            markup.append("<br />\n" if node.kind == "linebreak" else "\n")
+        elif node.kind == "image":
+            markup.append('<img src="/" alt="x" />')
+        elif (
+            node.kind == "footnote_reference"
+            and node.literal is not None
+            and node.literal.isdigit()
+            and node.footnote_target is not None
+        ):
+            references[index] = owner, node.kind, node.literal
+            anchor = (
+                f'<sup class="footnote-ref"><a id="ref-{index}" '
+                f'href="#note-{node.footnote_target}" data-footnote-ref>'
+                f'{node.literal.decode("ascii")}</a></sup>'
+            )
+            markup.extend(
+                (
+                    original_reference_marker(index, "b"),
+                    anchor,
+                    original_reference_marker(index, "e"),
+                )
+            )
+        elif node.kind == "html_inline":
+            if (action := spans.get(index)) is not None:
+                markup.append(
+                    {"close": "</span>", "visible": "<span>", "hidden": "<span hidden>"}[action]
+                )
+            elif not passive_claude_html(tree.authored_html(index)):
+                return None
+        else:
+            return None
+    markup.extend((original_reference_marker(owner, "e"), "</p>"))
+    return "".join(markup), position, references
+
+
+_ORIGINAL_REFERENCE_MARKER_PREFIX = "codex-original-note:"
+
+
+def original_reference_marker(index: int, edge: str) -> str:
+    return f"<!--{_ORIGINAL_REFERENCE_MARKER_PREFIX}{index}:{edge}-->"
+
+
+def prove_original_nested_reference_visibility(
+    runtime: support.RenderedPhraseRuntime,
+    tree: support.RenderedNativeTree,
+    owner: int,
+    nested: set[int],
+    spans: dict[int, ClaudeSpanAction],
+    *,
+    remaining_bytes: int,
+) -> tuple[set[int] | None, int]:
+    """Check the known repaired anchor shape in one source-neutral fragment."""
+    from xml.etree.ElementTree import Comment, Element
+
+    if remaining_bytes <= 0:
+        return None, 0
+    projection = project_original_nested_anchors(runtime, tree, owner, nested, spans)
+    if projection is None:
+        return None, 0
+    fragment, position, references = projection
+    cost = len(fragment)
+    if cost > remaining_bytes:
+        return None, cost
+    prefix = _ORIGINAL_REFERENCE_MARKER_PREFIX
+    maximum_nodes = 1_048_576
+    try:
+        root = support.parse_rendered_html_fragment(
+            runtime.html5lib, fragment, maximum_nodes=maximum_nodes
+        )
+    except (
+        support.RenderedPhraseEvidenceError,
+        AssertionError,
+        AttributeError,
+        MemoryError,
+        RuntimeError,
+        TypeError,
+        ValueError,
+    ):
+        # An unavailable fragment contributes no original-placement proof.
+        return None, cost
+    if not isinstance(root, Element):
+        return None, cost
+    order: dict[Element, int] = {}
+    parents: dict[Element, Element] = {}
+    markers: dict[str, Element] = {}
+    anchors: dict[str, Element] = {}
+    for number, node in enumerate(root.iter()):
+        if number >= maximum_nodes:
+            return None, cost
+        order[node] = number
+        parents.update((child, node) for child in node)
+        if node.tag is Comment and node.text is not None and node.text.startswith(prefix):
+            if node.text in markers:
+                return None, cost
+            markers[node.text] = node
+        if node.tag == "a" and (identity := node.get("id")) is not None:
+            if identity in anchors:
+                return None, cost
+            anchors[identity] = node
+    start, finish = markers.get(f"{prefix}{owner}:b"), markers.get(f"{prefix}{owner}:e")
+    if start is None or finish is None or parents[start] is not parents[finish]:
+        return None, cost
+    unit_parent = parents[start]
+    repaired: set[int] = set()
+    remove: set[Element] = set()
+    for index in nested:
+        begin = markers.get(f"{prefix}{index}:b")
+        end = markers.get(f"{prefix}{index}:e")
+        anchor = anchors.get(f"ref-{index}")
+        if begin is None or end is None or anchor is None or index not in references:
+            return None, cost
+        outer = parents[begin]
+        if outer is parents[end]:
+            continue  # The ordinary extractor will verify this undisturbed reference.
+        if (
+            outer.tag != "a"
+            or outer.get("href") != "/"
+            or parents.get(outer) is not unit_parent
+            or parents[end] is not unit_parent
+            or parents[anchor] is not unit_parent
+            or not order[start] < order[begin] < order[anchor] < order[end] < order[finish]
+            or anchor.get("data-footnote-ref") != ""
+            or anchor.get("href") != f"#note-{tree.nodes[index].footnote_target}"
+            or (anchor.text or "").encode("utf-8") != references[index][2]
+            or len(anchor)
+            or begin.tail
+        ):
+            return None, cost
+        children = list(outer)
+        after = children[children.index(begin) + 1 :]
+        if (
+            len(after) != 1
+            or after[0].tag != "sup"
+            or after[0].attrib != {"class": "footnote-ref"}
+            or len(after[0])
+            or after[0].text
+            or after[0].tail
+        ):
+            return None, cost
+        repaired.add(index)
+        remove.update((begin, end))
+    for parent in {parents[marker] for marker in remove}:
+        previous = None
+        for child in list(parent):
+            if child not in remove:
+                previous = child
+                continue
+            if child.tail:
+                if previous is None:
+                    parent.text = (parent.text or "") + child.tail
+                else:
+                    previous.tail = (previous.tail or "") + child.tail
+            parent.remove(child)
+    visible: set[int] = set()
+    try:
+        support.extract_rendered_unit_text(
+            root,
+            prefix,
+            {owner: ("p", position)},
+            {index: evidence for index, evidence in references.items() if index not in repaired},
+            maximum_nodes=1_048_576,
+            visible_footnote_references=visible,
+        )
+    except support.RenderedPhraseEvidenceError:
+        return None, cost
+    return visible | repaired, cost
+
+
+@dataclass(frozen=True, slots=True)
+class RenderedPhysicalPart:
+    """A fragment's byte interval and position within one eligible source run."""
+
+    start: int
+    end: int
+    line_break: bool
+    run_index: int
+    run_offset: int
+
+    def position(self, coordinate: int) -> tuple[int, int]:
+        """Return the logical boundary at the physical byte coordinate."""
+        offset = int(coordinate == self.end) if self.line_break else coordinate - self.start
+        return self.run_index, self.run_offset + offset
+
+
+def ordered_rendered_physical_parts(
+    runs: Iterable[tuple[tuple[int, int, bool], ...]],
+    *,
+    shift: int = 0,
+    minimum: int = 0,
+) -> list[RenderedPhysicalPart]:
+    """Translate disjoint eligible runs into original physical coordinates."""
+    parts: list[RenderedPhysicalPart] = []
+    for index, run in enumerate(runs):
+        offset = 0
+        for start, end, line_break in run:
+            if not minimum <= start < end:
+                raise support.RenderedPhraseEvidenceError("a retained source part has no origin")
+            parts.append(
+                RenderedPhysicalPart(start + shift, end + shift, line_break, index, offset)
+            )
+            offset += 1 if line_break else end - start
+    parts.sort(key=lambda part: part.start)
+    if any(left.end > right.start for left, right in pairwise(parts)):
+        raise support.RenderedPhraseEvidenceError("retained source parts have overlapping origins")
+    return parts
+
+
+def shared_rendered_source_runs(
+    original: bytes,
+    original_parts: Sequence[RenderedPhysicalPart],
+    selected_parts: Sequence[RenderedPhysicalPart],
+) -> Iterator[bytes]:
+    """Join physical overlaps only while both eligible runs remain contiguous."""
+    original_index = 0
+    previous_end: tuple[tuple[int, int], tuple[int, int]] | None = None
+    run = bytearray()
+    for right in selected_parts:
+        if original_index == len(original_parts):
+            break
+        if original_parts[original_index].end <= right.start:
+            # Both indexes contain sorted disjoint intervals. Jump across
+            # omitted source without inspecting unrelated original fragments.
+            original_index = bisect_right(
+                original_parts, right.start, lo=original_index + 1, key=lambda part: part.end
+            )
+        while original_index < len(original_parts):
+            left = original_parts[original_index]
+            if left.start >= right.end:
+                break
+            start, end = max(left.start, right.start), min(left.end, right.end)
+            if left.line_break != right.line_break or (
+                left.line_break
+                and not (start == left.start == right.start and end == left.end == right.end)
+            ):
+                raise support.RenderedPhraseEvidenceError(
+                    "original and selected line boundaries disagree"
+                )
+            at = left.position(start), right.position(start)
+            if previous_end != at and run:
+                yield bytes(run)
+                run.clear()
+            run.extend(b"\n" if left.line_break else original[start:end])
+            previous_end = left.position(end), right.position(end)
+            if left.end > right.end:
+                break
+            original_index += 1
+    if run:
+        yield bytes(run)
+
+
+def original_rendered_candidate_rows(
+    raw: bytes, origins: PolicySourceOrigins, phrases: tuple[str, ...]
+) -> frozenset[int] | None:
+    """Find physical rows that could supply a literal component of a phrase."""
+    seeds = {
+        max(phrase.split("\n"), key=len).encode("utf-8", errors="surrogatepass")
+        for phrase in phrases
+    }
+    # Eligible runs only synthesize LF at verified physical line boundaries.
+    # An all-LF phrase cannot use this shortcut. Bound repeated raw scans too.
+    if b"" in seeds or (len(raw) + len(origins)) * len(seeds) > 8 * MAXIMUM_INPUT_BYTES:
+        return None
+    rows: set[int] = set()
+    for origin in origins.live_rows():
+        body = raw[origin.body_start : origin.body_end]
+        if any(seed in body for seed in seeds):
+            rows.add(origin.line_number)
+    return frozenset(rows)
+
+
+def claude_original_source_parts(
+    runtime: support.RenderedPhraseRuntime,
+    tree: support.RenderedNativeTree,
+    origins: PolicySourceOrigins,
+    phrases: tuple[str, ...],
+) -> tuple[list[RenderedPhysicalPart], list[RenderedPhysicalPart]]:
+    """Index proved original runs and runs whose HTML placement needs evidence."""
+    try:
+        context = claude_original_html_context(tree)
+    except UnverifiedClaudeHtmlPlacement:
+        # Unknown HTML can exclude a candidate, but it cannot add a literal
+        # outside verified native source bounds. Preserve independently
+        # settled misses and report only surviving unproved candidates.
+        context = ClaudeOriginalHtmlContext(None, {}, range(len(tree.nodes)), {}, set())
+    candidate_rows = original_rendered_candidate_rows(tree.source_bytes, origins, phrases)
+    units = verified_rendered_policy_units(tree, origins, original_candidate_rows=candidate_rows)
+    uncertain_range = context.unverified_units
+    unverified = set(context.nested_link_units)
+    remaining_bytes = 16 * MAXIMUM_INPUT_BYTES
+    adjusted = []
+    for unit in units:
+        owner = unit.node_index
+        if context.hidden_after is not None and owner >= context.hidden_after:
+            continue
+        if (
+            owner in context.nested_references
+            and owner not in uncertain_range
+            and owner not in unverified
+        ):
+            refs, cost = prove_original_nested_reference_visibility(
+                runtime,
+                tree,
+                owner,
+                context.nested_references[owner],
+                context.active_spans.get(owner, {}),
+                remaining_bytes=remaining_bytes,
+            )
+            remaining_bytes -= cost
+            if refs is None:
+                unverified.add(owner)
+            else:
+                unit = replace(
+                    unit,
+                    live_footnote_references=tuple(
+                        ref for ref in unit.live_footnote_references if ref in refs
+                    ),
+                )
+        if (
+            owner in context.active_spans
+            and owner not in uncertain_range
+            and owner not in unverified
+        ):
+            unit = apply_claude_original_span_visibility(unit, context.active_spans[owner])
+        adjusted.append(unit)
+    units = tuple(adjusted)
+    visible = {
+        ref
+        for unit in units
+        if unit.node_index not in uncertain_range and unit.node_index not in unverified
+        for ref in unit.live_footnote_references
+    }
+    reached = rendered_reachable_footnotes(tree.nodes, units, visible)
+    possible = reached
+    if uncertain_range or unverified:
+        possible = rendered_reachable_footnotes(
+            tree.nodes, units, {ref for unit in units for ref in unit.live_footnote_references}
+        )
+    definite_runs: list[tuple[tuple[int, int, bool], ...]] = []
+    unverified_runs: list[tuple[tuple[int, int, bool], ...]] = []
+    for unit in units:
+        if unit.footnote_owner not in possible:
+            continue
+        parts = iter_eligible_rendered_source_run_pieces(tree.source_bytes, origins, unit)
+        if (
+            unit.node_index in uncertain_range
+            or unit.node_index in unverified
+            or unit.footnote_owner not in reached
+        ):
+            unverified_runs.extend(parts)
+        else:
+            definite_runs.extend(parts)
+    return ordered_rendered_physical_parts(definite_runs), ordered_rendered_physical_parts(
+        unverified_runs
+    )
+
+
+def match_claude_rendered_phrases(
+    runtime: support.RenderedPhraseRuntime,
+    access: support.RenderedNativeTreeAccess,
+    source: str,
+    loaded: support.ClaudeImportSource,
+    phrases: tuple[str, ...],
+    *,
+    maximum_comparison_bytes: int,
+    captured_original: PolicySourceOrigins | None = None,
+    captured_selected: PolicySourceOrigins | None = None,
+) -> tuple[frozenset[str], frozenset[str]]:
+    """Pair selected rendered candidates with surviving eligible original source."""
+    original_bytes = source.encode("utf-8")
+    selected, shift, padding = claude_rendered_phrase_sources(source, loaded)
+    projected, header_lines = rendered_phrase_source(source)
+    body_start = shift + padding
+    blank_prefix = projected[:body_start].removeprefix(b"\xef\xbb\xbf")
+    # Equivalent complete leading rows preserve the native body context. A
+    # consumed indentation or a boundary in the middle of a row does not.
+    same_projected_body = (
+        header_lines > 0
+        and blank_prefix.endswith(b"\n")
+        and blank_prefix.replace(b"\r\n", b"\n").replace(b" ", b"").replace(b"\t", b"")
+        == selected[:padding]
+        and projected[body_start:] == selected[padding:]
+    )
+    original_origins = captured_original if not header_lines else None
+    if original_origins is None:
+        original_origins = read_policy_source_origins(source, excluded_header_lines=header_lines)
+    if original_origins.has_ambiguous_html:
+        raise support.RenderedPhraseEvidenceError(
+            "the original source uses an ambiguous HTML block boundary"
+        )
+    selected_origins = (
+        read_policy_source_origins(loaded.text) if captured_selected is None else captured_selected
+    )
+    physical_views: tuple[list[RenderedPhysicalPart], list[RenderedPhysicalPart]] | None = None
+    last_unit: RenderedPolicyUnitSource | None = None
+    shared_runs: tuple[bytes, ...] = ()
+    unverified_runs: tuple[bytes, ...] = ()
+    unverified_literals: set[bytes] = set()
+
+    def confirms(unit: RenderedPolicyUnitSource, literal: bytes) -> bool:
+        nonlocal physical_views, last_unit, shared_runs, unverified_runs
+        if physical_views is None:
+            with support.open_rendered_native_tree(runtime, access, projected) as original_tree:
+                physical_views = claude_original_source_parts(
+                    runtime, original_tree, original_origins, phrases
+                )
+        if last_unit is not unit:
+            selected_parts = ordered_rendered_physical_parts(
+                iter_eligible_rendered_source_run_pieces(selected, selected_origins, unit),
+                shift=shift,
+                minimum=padding,
+            )
+            shared_runs = tuple(
+                shared_rendered_source_runs(original_bytes, physical_views[0], selected_parts)
+            )
+            unverified_runs = tuple(
+                shared_rendered_source_runs(original_bytes, physical_views[1], selected_parts)
+            )
+            last_unit = unit
+        if any(literal in run for run in shared_runs):
+            return True
+        if any(literal in run for run in unverified_runs):
+            # The selected candidate already has matching rendered text and
+            # eligible source. An identical projected body gives the same
+            # rendering context to these aligned original source bytes.
+            if same_projected_body:
+                return True
+            unverified_literals.add(literal)
+        return False
+
+    with support.open_rendered_native_tree(runtime, access, selected) as tree:
+        units = verified_rendered_policy_units(tree, selected_origins)
+        matched = match_verified_rendered_phrases(
+            tree,
+            selected_origins,
+            units,
+            phrases,
+            "",
+            maximum_comparison_bytes=maximum_comparison_bytes,
+            confirms_original_source=confirms,
+        )
+    unverified = frozenset(
+        phrase
+        for phrase in phrases
+        if phrase not in matched
+        and phrase.encode("utf-8", errors="surrogatepass") in unverified_literals
+    )
+    return matched, unverified
+
+
 def match_verified_rendered_phrases(
     tree: support.RenderedNativeTree,
     origins: Sequence[PolicySourceOrigin],
@@ -3563,11 +4351,14 @@ def match_verified_rendered_phrases(
     structural_text: str,
     *,
     maximum_comparison_bytes: int = 64 * MAXIMUM_INPUT_BYTES,
+    confirms_original_source: Callable[[RenderedPolicyUnitSource, bytes], bool] | None = None,
 ) -> frozenset[str]:
     """Add literal matches with eligible source and rendered text in one unit.
 
     The caller verifies the runtime before structural evaluation and supplies
     complete provenance for eligible native units, including inline exclusions.
+    A second source view can confirm an already eligible candidate. Every
+    selected comparison is charged, and an unconfirmed phrase remains pending.
     """
     found: set[str] = set()
     remaining: dict[str, bytes] = {}
@@ -3636,7 +4427,11 @@ def match_verified_rendered_phrases(
                 raise support.RenderedPhraseEvidenceError(
                     "literal phrase matching exceeds its work limit"
                 )
-            if literal in text and any(literal in run for run in source_runs):
+            if (
+                literal in text
+                and any(literal in run for run in source_runs)
+                and (confirms_original_source is None or confirms_original_source(unit, literal))
+            ):
                 matched.append(phrase)
         for phrase in matched:
             found.add(phrase)
@@ -3662,9 +4457,7 @@ def plain_phrase_heading(value: str) -> str:
     return body.strip(" \t")
 
 
-def fill_plain_phrase_run(
-    run: list[PolicySourceRow], output: list[str], *, fold_wrapping: bool
-) -> None:
+def fill_plain_phrase_run(run: list[PolicySourceRow], output: list[str]) -> None:
     """Supply a whole eligible paragraph run at its original physical rows."""
     if not run or run[0].source.startswith((" ", "\t")):
         return
@@ -3691,49 +4484,147 @@ def fill_plain_phrase_run(
             return
         else:
             accepted.append(value)
-    if fold_wrapping:
-        start = 0
-        for index, value in enumerate([*accepted, ""]):
-            if not value:
-                if start < index:
-                    output[run[start].line_number - 1] = normalize_policy_paragraph(
-                        "\n".join(accepted[start:index])
-                    )
-                start = index + 1
-        return
     for row, value in zip(run, accepted, strict=True):
         output[row.line_number - 1] = value
 
 
-def required_anchor_inputs(text: str, *, fold_phrase_wrapping: bool = False) -> tuple[str, str]:
+def same_retained_phrase_row(original: PolicySourceRow, selected: PolicySourceRow) -> bool:
+    """Confirm the selected live columns came from the original physical suffix."""
+    offset = len(original.source) - len(selected.source)
+    if offset < 0 or not original.source.endswith(selected.source):
+        return False
+    original_columns = original.kept_columns
+    selected_columns = selected.kept_columns
+    if original_columns is None:
+        if original.value != original.source:
+            return False
+        original_columns = ((0, len(original.source)),)
+    if selected_columns is None:
+        if selected.value != selected.source:
+            return False
+        selected_columns = ((0, len(selected.source)),)
+    return (
+        tuple(
+            (max(start, offset) - offset, end - offset)
+            for start, end in original_columns
+            if end > offset
+        )
+        == selected_columns
+    )
+
+
+def required_anchor_inputs(
+    text: str,
+    *,
+    original: str | None = None,
+    original_row_offset: int = 0,
+    captured_original: PolicySourceOrigins | None = None,
+    captured_selected: PolicySourceOrigins | None = None,
+    fold_phrase_wrapping: bool = False,
+) -> tuple[str, str]:
     """Build distinct heading and structural phrase views from trusted live rows."""
+    original_rows: Iterable[PolicySourceRow] | None = None
+    if captured_original is not None:
+        original_rows = captured_original.anchor_records()
+    elif original is not None:
+        original_rows = iter_policy_source(original, anchor_view=True, capture_origins=True)
+    github_rows: dict[int, PolicySourceRow] | None = None
+    original_phrases: list[str] = []
+    if original_rows is not None:
+        github_rows = {}
+        _, original_phrase_text = required_anchor_inputs(
+            original or "", captured_selected=captured_original
+        )
+        original_phrases = original_phrase_text.split("\n")
+        for row in original_rows:
+            if row.mark == "ambiguous_html":
+                return "", ""
+            if row.mark is None and row.value:
+                github_rows[row.line_number - original_row_offset] = row
+    selected_rows = (
+        iter_policy_source(text, anchor_view=True, capture_origins=github_rows is not None)
+        if captured_selected is None
+        else captured_selected.anchor_records()
+    )
     headings: list[str] = []
     phrases: list[str] = []
     run: list[PolicySourceRow] = []
-    for row in iter_policy_source(text, anchor_view=True):
+    selected_live: dict[int, PolicySourceRow] = {}
+    plain_paragraphs: list[tuple[int, int]] = []
+    for row in selected_rows:
         if row.mark == "ambiguous_html":
             return "", ""
         index = row.line_number - 1
         if index == len(headings):
             headings.append("")
             phrases.append("")
+        if github_rows is not None and row.line_number not in github_rows:
+            row = replace(row, value=None)
         # Removing an inline comment can leave only its indentation.
         eligible = row.mark is None and bool(row.value and row.value.strip(" \t"))
         if eligible:
-            headings[index] = row.source
+            if github_rows is None:
+                headings[index] = row.source
+            else:
+                original_row = github_rows[row.line_number]
+                if original_row.boundary == row.boundary and (
+                    original_row.source == row.source
+                    or (row.boundary == "atx" and original_row.source.lstrip(" ") == row.source)
+                ):
+                    headings[index] = row.source
+                selected_live[index] = row
         if row.boundary is not None or not row.source.strip(" \t"):
             if run:
-                fill_plain_phrase_run(run, phrases, fold_wrapping=fold_phrase_wrapping)
+                fill_plain_phrase_run(run, phrases)
+                if fold_phrase_wrapping:
+                    plain_paragraphs.append((run[0].line_number - 1, run[-1].line_number))
                 run.clear()
             if row.boundary == "atx" and eligible and row.value is not None:
-                phrase = plain_phrase_heading(row.value)
-                phrases[index] = (
-                    normalize_policy_paragraph(phrase) if fold_phrase_wrapping else phrase
-                )
+                phrases[index] = plain_phrase_heading(row.value)
         else:
             run.append(row)
-    fill_plain_phrase_run(run, phrases, fold_wrapping=fold_phrase_wrapping)
+    fill_plain_phrase_run(run, phrases)
+    if fold_phrase_wrapping and run:
+        plain_paragraphs.append((run[0].line_number - 1, run[-1].line_number))
+    if github_rows is not None:
+        for index, phrase in enumerate(phrases):
+            if not phrase:
+                continue
+            original_index = index + original_row_offset
+            witness = (
+                original_phrases[original_index]
+                if 0 <= original_index < len(original_phrases)
+                else ""
+            )
+            original_row = github_rows[index + 1]
+            selected_row = selected_live[index]
+            same_row = original_row.source == selected_row.source
+            phrase_agrees = witness == phrase if same_row else witness.endswith(phrase)
+            if not phrase_agrees or not same_retained_phrase_row(original_row, selected_row):
+                phrases[index] = ""
+    if fold_phrase_wrapping:
+        for first, stop in plain_paragraphs:
+            start = first
+            for index in range(first, stop + 1):
+                if index == stop or not phrases[index]:
+                    if start < index:
+                        phrases[start:index] = [
+                            normalize_policy_paragraph("\n".join(phrases[start:index])),
+                            *([""] * (index - start - 1)),
+                        ]
+                    start = index + 1
+        phrases = [normalize_policy_paragraph(phrase) for phrase in phrases]
     return "\n".join(headings), "\n".join(phrases)
+
+
+def capture_reusable_anchor_origins(text: str) -> PolicySourceOrigins | None:
+    """Reuse valid origin rows without imposing native checks on structural hits."""
+    try:
+        return read_policy_source_origins(text)
+    except InstructionContractValidationError:
+        # A reached native miss will verify the original and selected inputs
+        # in their usual order and report any source integrity error there.
+        return None
 
 
 def claude_list_item(
@@ -6299,11 +7190,64 @@ def section_failures(
     text: str,
     sections: tuple[RequiredSection, ...],
     included_modules: set[str] | None = None,
+    *,
+    required_text: str | None = None,
+    original_row_offset: int = 0,
 ) -> list[str]:
     """Return stable, individually waivable failures for scoped policy contracts."""
+    if required_text is not None and not sections:
+        return []
     failures: list[str] = []
-    lines = operative_markdown_lines(text)
-    ambiguous_html = [line for line in lines if line.startswith(POLICY_HTML_AMBIGUITY_PREFIX)]
+    if required_text is None:
+        lines = operative_markdown_lines(text)
+        ambiguous_html = [line for line in lines if line.startswith(POLICY_HTML_AMBIGUITY_PREFIX)]
+    else:
+        original_rows = read_policy_source(text)
+        # GitHub's frontmatter view may ignore the first original BOM. Keep the
+        # original section grammar diagnostics independent of that eligibility.
+        github_rows = iter_policy_source(text[1:]) if text.startswith("\ufeff") else original_rows
+        original_section_rows: dict[int, PolicySourceRow] = {}
+        github_ambiguities: set[tuple[int, str]] = set()
+        for row in github_rows:
+            if not row.value:
+                continue
+            line = row.line_number - original_row_offset
+            if row.mark == "ambiguous_html":
+                github_ambiguities.add((line, row.value))
+            else:
+                original_section_rows[line] = row
+        original_ambiguities = [
+            (row.line_number - original_row_offset, row.value)
+            for row in original_rows
+            if row.mark == "ambiguous_html" and row.value
+        ]
+        ambiguous_html = [value for _, value in original_ambiguities]
+        remaining_original_ambiguities = Counter(original_ambiguities)
+        lines = []
+        for row in iter_policy_source(required_text):
+            if row.mark == "ambiguous_html" and row.value:
+                ambiguity_key = row.line_number, row.value
+                if remaining_original_ambiguities[ambiguity_key]:
+                    remaining_original_ambiguities[ambiguity_key] -= 1
+                else:
+                    ambiguous_html.append(row.value)
+                if ambiguity_key in github_ambiguities:
+                    # Preserve section-local evidence for an aligned mark,
+                    # alongside the independently waivable grammar finding.
+                    lines.append(row.value)
+                    continue
+            original_row = original_section_rows.get(row.line_number)
+            if original_row is None or not row.value:
+                lines.append("")
+            elif row.mark is None and (
+                original_row.mark == "unsupported"
+                or (is_policy_heading(row.value) and original_row.value != row.value)
+            ):
+                # Keep body evidence without establishing a boundary absent from
+                # the aligned original row.
+                lines.append("[unsupported original policy] " + row.value)
+            else:
+                lines.append(row.value)
     document_identity = hashlib.sha256(text.encode("utf-8")).hexdigest() if ambiguous_html else ""
     sections_by_heading = {section.heading: section for section in sections}
     live_lines = set(lines)
@@ -7940,7 +8884,10 @@ def verify_rendered_inline_exclusions(
 
 
 def verified_rendered_policy_units(
-    tree: support.RenderedNativeTree, origins: PolicySourceOrigins
+    tree: support.RenderedNativeTree,
+    origins: PolicySourceOrigins,
+    *,
+    original_candidate_rows: frozenset[int] | None = None,
 ) -> tuple[RenderedPolicyUnitSource, ...]:
     """Build original-source and inline evidence for units of the live native tree."""
     if origins.has_ambiguous_html:
@@ -7950,9 +8897,18 @@ def verified_rendered_policy_units(
     raw = tree.source_bytes
     nodes = tree.nodes
     physical_openers: dict[int, list[support.RenderedNativeNode]] = {}
-    for node in nodes:
+    inline_owners: list[int | None] = []
+    visibility_units: set[int] = set()
+    for index, node in enumerate(nodes):
         if node.kind in {"item", "tasklist", "block_quote"}:
             physical_openers.setdefault(node.start_line, []).append(node)
+        if original_candidate_rows is not None:
+            owner = inline_owners[node.parent] if node.parent is not None else None
+            if node.kind in {"paragraph", "heading", "table_cell"}:
+                owner = index
+            if owner is not None and node.kind in {"html_inline", "footnote_reference"}:
+                visibility_units.add(owner)
+            inline_owners.append(owner)
     for row in physical_openers.values():
         row.sort(key=lambda node: node.start_column)
     owners: list[int | None] = []
@@ -7974,6 +8930,12 @@ def verified_rendered_policy_units(
         else:
             continue
         for unit in candidates:
+            if (
+                original_candidate_rows is not None
+                and unit.node_index not in visibility_units
+                and not any(span.line_number in original_candidate_rows for span in unit.spans)
+            ):
+                continue
             if any(origins[span.line_number - 1].kept_spans for span in unit.spans):
                 units.append(
                     verify_rendered_inline_exclusions(
@@ -8673,6 +9635,12 @@ def protected_guide_reference_findings(
                 target_modules=obligation.target_modules,
             ),
         )
+    return _protected_guide_reference_findings_from_text(obligation, text)
+
+
+def _protected_guide_reference_findings_from_text(
+    obligation: ProtectedGuideReferenceObligation, text: str
+) -> tuple[ProtectedGuideReferenceFinding, ...]:
     matches: list[tuple[int, str]] = []
     if obligation.reference_kind == "markdown-relative-link":
         for line_number, target in markdown_link_targets_from_text(text):
@@ -8710,8 +9678,26 @@ def validate_contracts(
     protected_guide_waivers: tuple[support.ProtectedGuideContractWaiver, ...] = (),
     warnings: tuple[str, ...] = (),
     required_phrase_mode: RequiredPhraseMode = "structural",
+    observed_claude_digests: dict[str, str | None] | None = None,
 ) -> InstructionContractReport:
-    """Validate selected instruction contracts against the working tree."""
+    """Validate contracts and optionally bind CLAUDE exceptions to consistent inputs."""
+
+    def observe_claude_digest(path: str, text: str | None) -> bool:
+        if (
+            observed_claude_digests is None
+            or path.rsplit("/", 1)[-1] != "CLAUDE.md"
+            or path not in observed_claude_digests
+        ):
+            return False
+        digest = "absent" if text is None else hashlib.sha256(text.encode("utf-8")).hexdigest()
+        previous = observed_claude_digests[path]
+        if previous is not None and previous != digest:
+            raise InstructionContractValidationError(
+                f"{path}: content changed during instruction-contract validation."
+            )
+        observed_claude_digests[path] = digest
+        return True
+
     phrase_mode = parse_required_phrase_mode(required_phrase_mode)
     rendered_parser: (
         tuple[support.RenderedPhraseRuntime, support.RenderedNativeTreeAccess] | None
@@ -8753,8 +9739,10 @@ def validate_contracts(
             )
             continue
 
+        is_claude = contract.path.rsplit("/", 1)[-1] == "CLAUDE.md"
         source = read_instruction_file(repo_root, contract.path, preserve_newlines=True)
         if source is None:
+            observe_claude_digest(contract.path, None)
             authorized_removal = authorized_removal_for(protected_decisions, contract.path)
             if authorized_removal is not None:
                 authorized_removals.append(authorized_removal)
@@ -8765,7 +9753,11 @@ def validate_contracts(
         checked_contracts.append(contract)
         authoring_findings.extend(find_raw_html(contract.path, source))
         text = source.replace("\r\n", "\n").replace("\r", "\n")
-        if contract.path.rsplit("/", 1)[-1] == "CLAUDE.md":
+        loaded = None
+        loaded_required_text = None
+        original_row_offset = 0
+        if is_claude:
+            observe_claude_digest(contract.path, text)
 
             def report_import_limit(reason: str, path: str = contract.path) -> None:
                 report_warnings.append(
@@ -8779,16 +9771,41 @@ def validate_contracts(
                     on_limit=report_import_limit,
                 )
             )
+            loaded = support.prepare_claude_import_source(source)
+            if loaded.frontmatter_end is not None:
+                report_warnings.append(f"Claude frontmatter was removed from {contract.path!r}.")
+                loaded_required_text = loaded.text
+                prefix = source.removeprefix("\ufeff")[: loaded.frontmatter_end]
+                # The loader pads consumed LF bytes. Bare CR still counts as an original row.
+                original_row_offset = prefix.count("\r") - prefix.count("\r\n")
         heading_text = phrase_text = ""
+        captured_original = captured_selected = None
         if contract.required_headings or contract.required_phrases:
-            # Existing table-shape contracts allow wrapping within a live phrase paragraph.
-            if any(
+            fold_phrase_wrapping = any(
                 section.required_table_columns and section_applies(section, included_modules)
                 for section in contract.required_sections
-            ):
-                heading_text, phrase_text = required_anchor_inputs(text, fold_phrase_wrapping=True)
+            )
+            if loaded_required_text is None:
+                if fold_phrase_wrapping:
+                    heading_text, phrase_text = required_anchor_inputs(
+                        text, fold_phrase_wrapping=True
+                    )
+                else:
+                    heading_text, phrase_text = required_anchor_inputs(text)
             else:
-                heading_text, phrase_text = required_anchor_inputs(text)
+                if rendered_parser is not None and contract.required_phrases:
+                    captured_selected = capture_reusable_anchor_origins(loaded_required_text)
+                    first = next(support.iter_markdown_lines(source.removeprefix("\ufeff")), "")
+                    if first != "---":
+                        captured_original = capture_reusable_anchor_origins(source)
+                heading_text, phrase_text = required_anchor_inputs(
+                    loaded_required_text,
+                    original=text,
+                    original_row_offset=original_row_offset,
+                    captured_original=captured_original,
+                    captured_selected=captured_selected,
+                    fold_phrase_wrapping=fold_phrase_wrapping,
+                )
         missing_rendered_phrases: set[str] = set()
         if rendered_parser is not None and contract.required_phrases:
             try:
@@ -8802,15 +9819,37 @@ def validate_contracts(
                     )
                 misses = tuple(phrase for phrase in phrases if phrase not in phrase_text)
                 if misses:
-                    projected, header_lines = rendered_phrase_source(source)
-                    origins = read_policy_source_origins(source, excluded_header_lines=header_lines)
                     runtime, access = rendered_parser
-                    with support.open_rendered_native_tree(runtime, access, projected) as tree:
-                        units = verified_rendered_policy_units(tree, origins)
-                        rendered_matches = match_verified_rendered_phrases(
-                            tree, origins, units, misses, "", maximum_comparison_bytes=available
+                    unverified_phrases: frozenset[str] = frozenset()
+                    if loaded is not None and loaded.frontmatter_end is not None:
+                        rendered_matches, unverified_phrases = match_claude_rendered_phrases(
+                            runtime,
+                            access,
+                            source,
+                            loaded,
+                            misses,
+                            maximum_comparison_bytes=available,
+                            captured_original=captured_original,
+                            captured_selected=captured_selected,
                         )
-                    missing_rendered_phrases = set(misses) - rendered_matches
+                    else:
+                        projected, header_lines = rendered_phrase_source(source)
+                        origins = read_policy_source_origins(
+                            source, excluded_header_lines=header_lines
+                        )
+                        with support.open_rendered_native_tree(runtime, access, projected) as tree:
+                            units = verified_rendered_policy_units(tree, origins)
+                            rendered_matches = match_verified_rendered_phrases(
+                                tree, origins, units, misses, "", maximum_comparison_bytes=available
+                            )
+                    if unverified_phrases:
+                        phrase_diagnostics.append(
+                            RenderedPhraseDiagnostic(
+                                contract.path,
+                                "original HTML placement cannot be verified for a required phrase",
+                            )
+                        )
+                    missing_rendered_phrases = set(misses) - rendered_matches - unverified_phrases
             except (
                 support.RenderedPhrasePrerequisiteError,
                 support.RenderedPhraseEvidenceError,
@@ -8854,7 +9893,13 @@ def validate_contracts(
                     )
                 )
 
-        for anchor in section_failures(text, contract.required_sections, included_modules):
+        for anchor in section_failures(
+            text,
+            contract.required_sections,
+            included_modules,
+            required_text=loaded_required_text,
+            original_row_offset=original_row_offset,
+        ):
             waiver = find_waiver(waivers, contract.path, anchor)
             if waiver is not None:
                 applied_waivers.append(waiver)
@@ -8877,6 +9922,7 @@ def validate_contracts(
                 continue
 
             obligation_text = read_instruction_file(repo_root, obligation.path)
+            observe_claude_digest(obligation.path, obligation_text)
             if obligation_text is None:
                 authorized_removal = authorized_removal_for(
                     protected_decisions,
@@ -8935,7 +9981,9 @@ def validate_contracts(
                 reference_obligation.target_modules, included_modules
             ):
                 continue
-            if read_instruction_file(repo_root, reference_obligation.path) is None:
+            reference_text = read_instruction_file(repo_root, reference_obligation.path)
+            observed = observe_claude_digest(reference_obligation.path, reference_text)
+            if reference_text is None:
                 removal = authorized_removal_for(protected_decisions, reference_obligation.path)
                 if removal is not None:
                     if removal.path not in authorized_removal_paths:
@@ -8945,9 +9993,14 @@ def validate_contracts(
                     missing_files.append(MissingFile(path=reference_obligation.path))
                     missing_file_paths.add(reference_obligation.path)
                 continue
-            reference_findings = protected_guide_reference_findings(
-                repo_root=repo_root, obligation=reference_obligation
-            )
+            if observed:
+                reference_findings = _protected_guide_reference_findings_from_text(
+                    reference_obligation, reference_text
+                )
+            else:
+                reference_findings = protected_guide_reference_findings(
+                    repo_root=repo_root, obligation=reference_obligation
+                )
             if not reference_findings:
                 continue
             reference_waiver = find_protected_guide_waiver(

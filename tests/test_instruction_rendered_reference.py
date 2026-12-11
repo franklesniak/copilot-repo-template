@@ -860,6 +860,567 @@ def test_reference_rejects_inconsistent_source_rows(
     observe_reference("case_verified", render_count=0, diagnostic=diagnostic)
 
 
+@pytest.mark.parametrize(
+    ("source", "selected", "original", "found"),
+    [
+        (
+            b"\xef\xbb\xbf---\r\nkey: caf\xc3\xa9\r\n---\r\n\r\n[garden notes](v).\r\n",
+            b"\n\n\n\n[garden notes](v).\r\n",
+            b"\xef\xbb\xbf   \r\n          \r\n   \r\n\r\n[garden notes](v).\r\n",
+            True,
+        ),
+        (
+            b"---\xc2\xa0\n\n[ref garden notes]: /old\n\nCut ---\n\nVisit [Map][ref garden notes].\n",
+            b"\n\n\n\n\n\nVisit [Map][ref garden notes].\n",
+            b"---\xc2\xa0\n\n[ref garden notes]: /old\n\nCut ---\n\nVisit [Map][ref garden notes].\n",
+            False,
+        ),
+        (
+            b"---\nkey: note\n---\n\n[winter notes](v).\n",
+            b"\n\n\n\n[winter notes](v).\n",
+            None,
+            False,
+        ),
+    ],
+)
+def test_reference_claude_loaded_phrase_preserves_original_geometry(
+    core: Any,
+    monkeypatch: Any,
+    tmp_path: Path,
+    source: bytes,
+    selected: bytes,
+    original: bytes | None,
+    found: bool,
+) -> None:
+    """Check the actual validator, with only the selected native view rendered."""
+    (tmp_path / "CLAUDE.md").write_bytes(source)
+    contracts = (core.InstructionContract("CLAUDE.md", (), (), (PHRASE,)),)
+    native_runtime = core.support.load_rendered_phrase_runtime
+    native_open = core.support.open_rendered_native_tree
+    native_render = core.support.render_native_unit_text
+    reads: list[bytes] = []
+    renders: list[bytes] = []
+
+    def open_tree(runtime: Any, access: Any, raw: bytes) -> Any:
+        observe_reference("native_parse", bytes=len(raw))
+        reads.append(raw)
+        return native_open(runtime, access, raw)
+
+    def render(tree: Any, *args: Any, **kwargs: Any) -> Any:
+        observe_reference("native_render", units=len(args[0]))
+        renders.append(tree.source_bytes)
+        return native_render(tree, *args, **kwargs)
+
+    monkeypatch.setattr(
+        core.support,
+        "load_rendered_phrase_runtime",
+        lambda: installed_reference_runtime(core.support, native_runtime),
+    )
+    monkeypatch.setattr(core.support, "open_rendered_native_tree", open_tree)
+    monkeypatch.setattr(core.support, "render_native_unit_text", render)
+    report = core.validate_contracts(
+        mode="standalone", repo_root=tmp_path, contracts=contracts, required_phrase_mode="rendered"
+    )
+    assert reads == ([selected] if original is None else [selected, original])
+    assert renders == [selected]
+    assert not report.rendered_phrase_diagnostics and not report.raw_html_findings
+    assert [(item.anchor_type, item.anchor) for item in report.missing_anchors] == (
+        [] if found else [("phrase", PHRASE)]
+    )
+    assert report.warnings.count("Claude frontmatter was removed from 'CLAUDE.md'.") == 1
+    observe_reference("case_verified", render_count=1, found=found)
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n", "\r"])
+@pytest.mark.parametrize(
+    ("bom", "body"),
+    [
+        ("", "## Stable\n\nGarden instructions."),
+        ("\ufeff", "## Stable\n\nGarden <!-- note --> instructions."),
+        ("\ufeff", "## Stable\n\n- Orchard\n  - Volunteer notes"),
+        ("", "<textarea></textarea>\n\n## Stable"),
+    ],
+)
+def test_claude_anchor_origin_reuse_matches_fresh_classification(
+    core: Any, ending: str, bom: str, body: str
+) -> None:
+    """Preserve heading and phrase views when reusing verified original and selected rows."""
+    header = "---\u00a0\n\nArchive notes\n\nCut ---\n\n"
+    if ending == "\r":
+        header = "---\u00a0\n\nArchive notes\rOther record\n\nCut ---\r\n\r\n"
+    else:
+        header = header.replace("\n", ending)
+    source = bom + header + (body + "\n").replace("\n", ending)
+    loaded = core.support.prepare_claude_import_source(source)
+    assert loaded.frontmatter_end is not None
+    consumed = source.removeprefix("\ufeff")[: loaded.frontmatter_end]
+    row_offset = consumed.count("\r") - consumed.count("\r\n")
+    original = source.replace("\r\n", "\n").replace("\r", "\n")
+    original_origins = core.capture_reusable_anchor_origins(source)
+    selected_origins = core.capture_reusable_anchor_origins(loaded.text)
+    assert original_origins is not None and selected_origins is not None
+    expected = core.required_anchor_inputs(
+        loaded.text, original=original, original_row_offset=row_offset
+    )
+    actual = core.required_anchor_inputs(
+        loaded.text,
+        original=original,
+        original_row_offset=row_offset,
+        captured_original=original_origins,
+        captured_selected=selected_origins,
+    )
+    assert actual == expected
+
+
+def test_claude_rendered_phrase_miss_requires_selected_native_view(
+    core: Any, monkeypatch: Any, tmp_path: Path
+) -> None:
+    """Bypassing only the selected renderer changes only its required-phrase result."""
+    source = "---\u00a0\n\n[garden notes](garden.md)\n\nCut ---\n\n## Stable\n"
+    (tmp_path / "CLAUDE.md").write_bytes(source.encode("utf-8"))
+    sibling = "## Required sibling"
+    contracts = (core.InstructionContract("CLAUDE.md", (), ("## Stable", sibling), (PHRASE,)),)
+    native_runtime = core.support.load_rendered_phrase_runtime
+    monkeypatch.setattr(
+        core.support,
+        "load_rendered_phrase_runtime",
+        lambda: installed_reference_runtime(core.support, native_runtime),
+    )
+    assert PHRASE not in core.required_anchor_inputs(source)[1]
+
+    def validate() -> Any:
+        return core.validate_contracts(
+            mode="standalone",
+            repo_root=tmp_path,
+            contracts=contracts,
+            required_phrase_mode="rendered",
+        )
+
+    observed = validate()
+    assert [(item.anchor_type, item.anchor) for item in observed.missing_anchors] == [
+        ("heading", sibling),
+        ("phrase", PHRASE),
+    ]
+    assert not observed.rendered_phrase_diagnostics
+
+    def original_view_only(
+        runtime: Any,
+        access: Any,
+        text: str,
+        _loaded: Any,
+        phrases: tuple[str, ...],
+        *,
+        maximum_comparison_bytes: int,
+        **_captured: Any,
+    ) -> tuple[frozenset[str], frozenset[str]]:
+        projected, header_rows = core.rendered_phrase_source(text)
+        origins = core.read_policy_source_origins(text, excluded_header_lines=header_rows)
+        with core.support.open_rendered_native_tree(runtime, access, projected) as tree:
+            units = core.verified_rendered_policy_units(tree, origins)
+            matches = core.match_verified_rendered_phrases(
+                tree, origins, units, phrases, "", maximum_comparison_bytes=maximum_comparison_bytes
+            )
+        return frozenset(matches), frozenset()
+
+    monkeypatch.setattr(core, "match_claude_rendered_phrases", original_view_only)
+    bypassed = validate()
+    assert bypassed.has_failures
+    assert [(item.anchor_type, item.anchor) for item in bypassed.missing_anchors] == [
+        ("heading", sibling)
+    ]
+    assert bypassed.warnings == observed.warnings
+    assert bypassed.raw_html_findings == observed.raw_html_findings
+    assert bypassed.applied_waivers == observed.applied_waivers
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "AssertionError",
+        "AttributeError",
+        "MemoryError",
+        "RuntimeError",
+        "TypeError",
+        "ValueError",
+        "node-limit",
+        "byte-limit",
+        "no-budget",
+    ],
+)
+def test_original_nested_reference_fragment_failure_is_local(
+    core: Any, monkeypatch: Any, fault: str
+) -> None:
+    """A failed fragment cannot contribute proof and its work is charged once."""
+    runtime = installed_reference_runtime(core.support, core.support.load_rendered_phrase_runtime)
+    fragment = "<p>Garden <em>notes</em>.</p>"
+    projection_calls: list[int] = []
+    parser_calls: list[int] = []
+
+    def project(*_args: Any) -> tuple[str, int, dict[int, Any]]:
+        projection_calls.append(1)
+        return fragment, 0, {}
+
+    production_parse = core.support.parse_rendered_html_fragment
+
+    def parse(parser: Any, source: str, *, maximum_nodes: int) -> Any:
+        parser_calls.append(maximum_nodes)
+        assert source == fragment
+        if fault == "node-limit":
+            return production_parse(parser, source, maximum_nodes=1)
+        failure = {
+            "AssertionError": AssertionError,
+            "AttributeError": AttributeError,
+            "MemoryError": MemoryError,
+            "RuntimeError": RuntimeError,
+            "TypeError": TypeError,
+            "ValueError": ValueError,
+        }[fault]
+        raise failure("Injected fixture failure")
+
+    monkeypatch.setattr(core, "project_original_nested_anchors", project)
+    monkeypatch.setattr(core.support, "parse_rendered_html_fragment", parse)
+    budget = {"no-budget": 0, "byte-limit": len(fragment) - 1}.get(fault, len(fragment))
+    proof, cost = core.prove_original_nested_reference_visibility(
+        runtime, None, 1, {2}, {}, remaining_bytes=budget
+    )
+    assert proof is None
+    assert cost == (0 if fault == "no-budget" else len(fragment))
+    assert len(projection_calls) == int(fault != "no-budget")
+    assert len(parser_calls) == int(fault not in {"no-budget", "byte-limit"})
+
+
+@pytest.mark.parametrize("has_visible_reference", [False, True])
+def test_reference_claude_loaded_footnote_keeps_original_visibility(
+    core: Any,
+    monkeypatch: Any,
+    tmp_path: Path,
+    has_visible_reference: bool,
+) -> None:
+    """The removed opener cannot make an originally hidden reference eligible."""
+    first = "A <span hidden>before---Note.[^n]</span>."
+    extra = "\n\nSeparately visible.[^n]" if has_visible_reference else ""
+    source = f"---\u00a0\n\n{first}{extra}\n\n[^n]: Visit [garden notes](v).\n"
+    (tmp_path / "CLAUDE.md").write_bytes(source.encode("utf-8"))
+    contracts = (core.InstructionContract("CLAUDE.md", (), (), (PHRASE,)),)
+    native_runtime = core.support.load_rendered_phrase_runtime
+    native_render = core.support.render_native_unit_text
+    rendered: list[bytes] = []
+
+    def render(tree: Any, *args: Any, **kwargs: Any) -> Any:
+        observe_reference("native_render", units=len(args[0]))
+        rendered.append(tree.source_bytes)
+        return native_render(tree, *args, **kwargs)
+
+    monkeypatch.setattr(
+        core.support,
+        "load_rendered_phrase_runtime",
+        lambda: installed_reference_runtime(core.support, native_runtime),
+    )
+    monkeypatch.setattr(core.support, "render_native_unit_text", render)
+    report = core.validate_contracts(
+        mode="standalone", repo_root=tmp_path, contracts=contracts, required_phrase_mode="rendered"
+    )
+    assert rendered == [
+        f"\n\nNote.[^n]</span>.{extra}\n\n[^n]: Visit [garden notes](v).\n".encode()
+    ]
+    assert not report.rendered_phrase_diagnostics
+    assert [(item.anchor_type, item.anchor) for item in report.missing_anchors] == (
+        [] if has_visible_reference else [("phrase", PHRASE)]
+    )
+    assert [(row.line, row.column) for row in report.raw_html_findings] == [
+        (3, 3),
+        (3, first.index("</span>") + 1),
+    ]
+    observe_reference("case_verified", render_count=1, found=has_visible_reference)
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n"], ids=["lf", "crlf"])
+@pytest.mark.parametrize("blank", ["", " \t"], ids=["empty-row", "whitespace-row"])
+def test_reference_claude_loaded_phrase_accepts_equivalent_rendered_link_label(
+    core: Any, monkeypatch: Any, tmp_path: Path, ending: str, blank: str
+) -> None:
+    """Keep the rendered phrase when both views retain the same Markdown body."""
+    support = core.support
+    runtime = installed_reference_runtime(support, support.load_rendered_phrase_runtime)
+    monkeypatch.setattr(support, "load_rendered_phrase_runtime", lambda: runtime)
+    document = "Keep the [garden notes <https://example.com>](guide.md)." + ending
+    metadata = ending.join(("---", "title: Orchard", "---", blank, ""))
+    contract = core.InstructionContract("CLAUDE.md", (), (), (PHRASE,))
+    warning = "Claude frontmatter was removed from 'CLAUDE.md'."
+    for prefix in ("", metadata):
+        (tmp_path / "CLAUDE.md").write_bytes((prefix + document).encode("utf-8"))
+        report = core.validate_contracts(
+            mode="standalone",
+            repo_root=tmp_path,
+            contracts=(contract,),
+            required_phrase_mode="rendered",
+        )
+        assert not report.missing_anchors
+        assert not report.rendered_phrase_diagnostics
+        assert not report.raw_html_findings
+        assert report.warnings.count(warning) == bool(prefix)
+
+
+def test_reference_claude_loaded_table_ignores_projected_metadata(
+    core: Any,
+    monkeypatch: Any,
+    tmp_path: Path,
+) -> None:
+    """Projected metadata cannot change body structure or erase an independent miss."""
+    source = (
+        "---\n\na: |\n  <table hidden>\n\n...\n\nCut ---\n\n"
+        "## [Heading marker](v)\n\n"
+        "- Visit [List marker](v) here.[^edge]\n\n"
+        "| Field | Value |\n| --- | --- |\n| A | [Cell marker](v) |\n\n"
+        "After [Tail marker](v).\n\n"
+        "[^edge]: [Foot marker](v).\n"
+    )
+    (tmp_path / "CLAUDE.md").write_bytes(source.encode("utf-8"))
+    contracts = (
+        core.InstructionContract(
+            "CLAUDE.md", (), (), ("List marker", "Missing rule", "Tail marker")
+        ),
+    )
+    native_runtime = core.support.load_rendered_phrase_runtime
+    native_render = core.support.render_native_unit_text
+    render_count = 0
+
+    def render(tree: Any, *args: Any, **kwargs: Any) -> Any:
+        nonlocal render_count
+        render_count += 1
+        observe_reference("native_render", units=len(args[0]))
+        return native_render(tree, *args, **kwargs)
+
+    monkeypatch.setattr(
+        core.support,
+        "load_rendered_phrase_runtime",
+        lambda: installed_reference_runtime(core.support, native_runtime),
+    )
+    monkeypatch.setattr(core.support, "render_native_unit_text", render)
+    report = core.validate_contracts(
+        mode="standalone", repo_root=tmp_path, contracts=contracts, required_phrase_mode="rendered"
+    )
+    assert render_count == 1 and not report.raw_html_findings
+    assert [(item.anchor_type, item.anchor) for item in report.missing_anchors] == [
+        ("phrase", "Missing rule"),
+    ]
+    assert not report.rendered_phrase_diagnostics
+    observe_reference("case_verified", render_count=1)
+
+
+@pytest.mark.parametrize(
+    ("link", "suffix", "unverified"),
+    [
+        ("[map ---A[^n]](v)", "", False),
+        ("[map ---A[^n] and more.[^n]](v)", "", False),
+        ("[map *before---A[^n] after*](v).", "", True),
+        ("[map *before---A[^n] after*](v).", "\n\nSeparately visible.[^n]", False),
+    ],
+)
+def test_reference_claude_preserves_repaired_original_footnotes(
+    core: Any,
+    monkeypatch: Any,
+    tmp_path: Path,
+    link: str,
+    suffix: str,
+    unverified: bool,
+) -> None:
+    """Original nested anchors require verified ownership or a separate visible path."""
+    source = f"---\u00a0\n\n{link}{suffix}\n\n[^n]: Visit [garden notes](v).\n"
+    (tmp_path / "CLAUDE.md").write_bytes(source.encode("utf-8"))
+    contracts = (core.InstructionContract("CLAUDE.md", (), (), (PHRASE,)),)
+    native_runtime = core.support.load_rendered_phrase_runtime
+    native_render = core.support.render_native_unit_text
+    renders: list[bytes] = []
+
+    def render(tree: Any, *args: Any, **kwargs: Any) -> Any:
+        renders.append(tree.source_bytes)
+        observe_reference("native_render", units=len(args[0]))
+        return native_render(tree, *args, **kwargs)
+
+    monkeypatch.setattr(
+        core.support,
+        "load_rendered_phrase_runtime",
+        lambda: installed_reference_runtime(core.support, native_runtime),
+    )
+    monkeypatch.setattr(core.support, "render_native_unit_text", render)
+    report = core.validate_contracts(
+        mode="standalone", repo_root=tmp_path, contracts=contracts, required_phrase_mode="rendered"
+    )
+    selected = "\n\n" + source.split("---", 2)[-1]
+    assert renders == [selected.encode("utf-8")]
+    assert not report.missing_anchors and not report.raw_html_findings
+    assert bool(report.rendered_phrase_diagnostics) is unverified
+    assert report.has_failures is unverified
+    if unverified:
+        (diagnostic,) = report.rendered_phrase_diagnostics
+        assert "original HTML placement cannot be verified" in diagnostic.message
+    observe_reference("case_verified", render_count=1, unverified=unverified)
+
+
+@pytest.mark.parametrize("plain", [False, True])
+@pytest.mark.parametrize("corrupt_capture", [False, True])
+def test_reference_claude_reuses_rows_and_preserves_structural_fast_path(
+    core: Any,
+    monkeypatch: Any,
+    tmp_path: Path,
+    plain: bool,
+    corrupt_capture: bool,
+) -> None:
+    """A failed optional row capture affects only a phrase that needs rendering."""
+    body = "Visit garden notes." if plain else "Visit [garden notes](v)."
+    source = f"---\u00a0\n\nCut ---\r\n\r\n{body}\r\n"
+    selected = f"\n\n\n\n{body}\r\n"
+    (tmp_path / "CLAUDE.md").write_bytes(source.encode("utf-8"))
+    contracts = (core.InstructionContract("CLAUDE.md", (), (), (PHRASE,)),)
+    native_runtime = core.support.load_rendered_phrase_runtime
+    native_open = core.support.open_rendered_native_tree
+    native_render = core.support.render_native_unit_text
+    read = core.read_policy_source_origins
+    origins: list[str] = []
+    opened: list[bytes] = []
+    renders: list[bytes] = []
+
+    def capture(text: str) -> Any:
+        origins.append(text)
+        if corrupt_capture and text == selected:
+            raise core.InstructionContractValidationError("inconsistent selected rows")
+        return read(text)
+
+    def open_tree(runtime: Any, access: Any, raw: bytes) -> Any:
+        opened.append(raw)
+        observe_reference("native_parse", bytes=len(raw))
+        return native_open(runtime, access, raw)
+
+    def render(tree: Any, *args: Any, **kwargs: Any) -> Any:
+        renders.append(tree.source_bytes)
+        observe_reference("native_render", units=len(args[0]))
+        return native_render(tree, *args, **kwargs)
+
+    monkeypatch.setattr(
+        core.support,
+        "load_rendered_phrase_runtime",
+        lambda: installed_reference_runtime(core.support, native_runtime),
+    )
+    monkeypatch.setattr(core, "read_policy_source_origins", capture)
+    monkeypatch.setattr(core.support, "open_rendered_native_tree", open_tree)
+    monkeypatch.setattr(core.support, "render_native_unit_text", render)
+    report = core.validate_contracts(
+        mode="standalone", repo_root=tmp_path, contracts=contracts, required_phrase_mode="rendered"
+    )
+    assert origins == [selected, source, *([selected] if corrupt_capture and not plain else [])]
+    assert not report.missing_anchors and not report.raw_html_findings
+    if plain or corrupt_capture:
+        assert not opened and not renders
+    else:
+        assert opened == [selected.encode(), source.encode()]
+        assert renders == [selected.encode()]
+    assert bool(report.rendered_phrase_diagnostics) is (corrupt_capture and not plain)
+    if corrupt_capture and not plain:
+        (diagnostic,) = report.rendered_phrase_diagnostics
+        assert "inconsistent selected rows" in diagnostic.message
+    observe_reference("case_verified", render_count=len(renders), corrupt=corrupt_capture)
+
+
+def test_reference_claude_original_preflight_keeps_diagnostic_precedence(
+    core: Any,
+    monkeypatch: Any,
+    tmp_path: Path,
+) -> None:
+    """An optional selected-capture failure must not replace the original error."""
+    source = (
+        "---\nkey: note\n...\n\n<textarea>\n</textarea>\n\nCut ---\n\nVisit [garden notes](v).\n"
+    )
+    (tmp_path / "CLAUDE.md").write_bytes(source.encode("utf-8"))
+    native_runtime = core.support.load_rendered_phrase_runtime
+    selected = core.support.prepare_claude_import_source(source).text
+    read = core.read_policy_source_origins
+
+    def capture(text: str, *, excluded_header_lines: int = 0) -> Any:
+        if text == selected:
+            raise core.InstructionContractValidationError("inconsistent selected rows")
+        return read(text, excluded_header_lines=excluded_header_lines)
+
+    def unexpected_parse(*_args: Any, **_kwargs: Any) -> None:
+        pytest.fail("Neither view should parse after the original source check fails")
+
+    monkeypatch.setattr(
+        core.support,
+        "load_rendered_phrase_runtime",
+        lambda: installed_reference_runtime(core.support, native_runtime),
+    )
+    monkeypatch.setattr(core, "read_policy_source_origins", capture)
+    monkeypatch.setattr(core.support, "open_rendered_native_tree", unexpected_parse)
+    report = core.validate_contracts(
+        mode="standalone",
+        repo_root=tmp_path,
+        contracts=(core.InstructionContract("CLAUDE.md", (), (), (PHRASE,)),),
+        required_phrase_mode="rendered",
+    )
+    assert not report.missing_anchors
+    assert report.raw_html_findings
+    (diagnostic,) = report.rendered_phrase_diagnostics
+    assert "original source uses an ambiguous HTML block boundary" in diagnostic.message
+    assert "inconsistent selected rows" not in diagnostic.message
+    observe_reference("case_verified", render_count=0, diagnostic=diagnostic.message)
+
+
+@pytest.mark.parametrize(
+    ("opener", "metadata_closed", "unverified"),
+    [
+        ("<article>", True, False),
+        ('<div title="x">', True, False),
+        ('<table title="x">', True, False),
+        ('<table title="x">', False, True),
+    ],
+)
+def test_reference_claude_keeps_independent_miss_with_original_html(
+    core: Any,
+    monkeypatch: Any,
+    tmp_path: Path,
+    capsys: Any,
+    opener: str,
+    metadata_closed: bool,
+    unverified: bool,
+) -> None:
+    """A settled selected miss survives an unrelated original placement diagnostic."""
+    separator = "...\n\n" if metadata_closed else ""
+    source = f"---\n\na: |\n  {opener}\n\n{separator}Cut ---\n\nVisit [garden notes](v).\n"
+    (tmp_path / "CLAUDE.md").write_bytes(source.encode("utf-8"))
+    native_runtime = core.support.load_rendered_phrase_runtime
+    monkeypatch.setattr(
+        core.support,
+        "load_rendered_phrase_runtime",
+        lambda: installed_reference_runtime(core.support, native_runtime),
+    )
+    report = core.validate_contracts(
+        mode="standalone",
+        repo_root=tmp_path,
+        contracts=(core.InstructionContract("CLAUDE.md", (), (), (PHRASE, "missing rule")),),
+        required_phrase_mode="rendered",
+    )
+    assert bool(report.raw_html_findings) is not metadata_closed
+    assert report.has_failures
+    assert [(item.anchor_type, item.anchor) for item in report.missing_anchors] == [
+        ("phrase", "missing rule"),
+    ]
+    assert bool(report.rendered_phrase_diagnostics) is unverified
+    if unverified:
+        (diagnostic,) = report.rendered_phrase_diagnostics
+        assert "original HTML placement cannot be verified" in diagnostic.message
+    core.print_report(report)
+    lines = capsys.readouterr().out.splitlines()
+    position = next(
+        index for index, line in enumerate(lines) if "missing required phrase: missing rule" in line
+    )
+    assert lines[position + 1] == (
+        "  A required phrase counts in the structural input or in both live source rows "
+        "and rendered text within one eligible content unit with trusted source positions; "
+        "hidden metadata and excluded rows do not count."
+    )
+    observe_reference("case_verified", unverified=unverified)
+
+
 def test_reference_excludes_inapplicable_file_before_loading(
     core: Any,
     monkeypatch: Any,
