@@ -269,8 +269,8 @@ def test_github_document_title_replaces_nul_before_comparing_readings() -> None:
 def test_list_margin_only_row_does_not_bridge_definition_and_inline_link(
     monkeypatch: MonkeyPatch, marker: str
 ) -> None:
-    text = f"[B]: z.md\n{marker}\n  [A](a.md)"
-    expected = ((1, "z.md"), (3, "a.md"))
+    text = f"[B]: z.md\n{marker}\n  [A](a.md)\n\n[Other](other.md)"
+    expected = ((1, "z.md"), (3, "a.md"), (5, "other.md"))
     assert scan_reading(text, github=False) == expected
     assert scan_reading(text, github=True) == expected
 
@@ -281,9 +281,22 @@ def test_list_margin_only_row_does_not_bridge_definition_and_inline_link(
         readings.add(github)
         return extract(*args, github=github, **kwargs)
 
+    candidate_spans: list[tuple[int, ...]] = []
+    candidates = core.iter_markdown_span_targets
+
+    def observe_candidates(
+        span: list[tuple[int, str]], *args: Any, github: bool = False, **kwargs: Any
+    ) -> Any:
+        if github:
+            candidate_spans.append(tuple(row for row, _ in span))
+        return candidates(span, *args, github=github, **kwargs)
+
     monkeypatch.setattr(core, "markdown_span_link_occurrences", observed)
+    monkeypatch.setattr(core, "iter_markdown_span_targets", observe_candidates)
     assert core.markdown_link_targets_from_text(text) == expected
     assert readings == {False}
+    (changed_span,) = candidate_spans
+    assert changed_span[-1] == 3
 
 
 def test_inline_comparison_uses_each_reading_span_boundaries(monkeypatch: MonkeyPatch) -> None:
@@ -448,14 +461,14 @@ def test_reads_alternate_only_for_an_observed_difference(
 def test_reuses_material_refusals_at_both_scales(monkeypatch: MonkeyPatch) -> None:
     evaluate = core.markdown_component_tail
     scan_component = core.markdown_link_component
-    extract = core.markdown_span_link_occurrences
+    candidates = core.iter_markdown_span_targets
     cached_tail = core.MarkdownSpanWork.tail
     work_counts: Counter[tuple[int, str, bool, bool, int]] = Counter()
     refusals: set[tuple[int, str, bool, bool, int]] = set()
     reuse: dict[tuple[int, str, bool, bool, int], set[int]] = {}
     active_opening: list[int] = []
     active_line: list[int] = []
-    extraction_readings: set[bool] = set()
+    candidate_readings: set[bool] = set()
 
     def observed_evaluation(text: str, end: int, *, reference: bool, github: bool) -> int | None:
         key = (active_line[-1], text, reference, github, end)
@@ -494,17 +507,17 @@ def test_reuses_material_refusals_at_both_scales(monkeypatch: MonkeyPatch) -> No
     monkeypatch.setattr(core, "markdown_component_tail", observed_evaluation)
     monkeypatch.setattr(core, "markdown_link_component", observed_component)
 
-    def observed_extraction(*args: Any, github: bool = False, **kwargs: Any) -> Any:
-        extraction_readings.add(github)
-        return extract(*args, github=github, **kwargs)
+    def observe_candidates(*args: Any, github: bool = False, **kwargs: Any) -> Any:
+        candidate_readings.add(github)
+        return candidates(*args, github=github, **kwargs)
 
-    monkeypatch.setattr(core, "markdown_span_link_occurrences", observed_extraction)
+    monkeypatch.setattr(core, "iter_markdown_span_targets", observe_candidates)
 
     def scan(text: str, tail: Callable[..., int | None]) -> int:
         work_counts.clear()
         refusals.clear()
         reuse.clear()
-        extraction_readings.clear()
+        candidate_readings.clear()
         monkeypatch.setattr(core.MarkdownSpanWork, "tail", tail)
         assert core.markdown_link_targets_from_text(text) == ((1, "one.md"),)
         return work_counts.total()
@@ -518,10 +531,10 @@ def test_reuses_material_refusals_at_both_scales(monkeypatch: MonkeyPatch) -> No
         witness = "[Entry](" * count + "name.md ordinary text"
         ordinary = "[Read](one.md)\n\n" + witness
         assert scan(ordinary, observed_tail) <= 12
-        assert extraction_readings == {False}
+        assert candidate_readings == {False}
         alternate = r'[Read](one.md "Caption\")'
         assert scan(alternate, observed_tail) <= 12
-        assert extraction_readings == {False, True}
+        assert candidate_readings == {False, True}
         text = alternate + "\n\n" + witness
         normal = scan(text, observed_tail)
         witnessed = {
