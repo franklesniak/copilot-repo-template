@@ -47,7 +47,7 @@ def scan_reading(text: str, *, github: bool) -> tuple[tuple[int, str], ...]:
 
 
 def test_destination_ends_match_independent_grammar() -> None:
-    # This PR proposes this fixed sequence for the issue's 66,429-case suite.
+    # The owner approved this fixed sequence for the issue's 66,429-case suite.
     alphabet = ("a", " ", "\r", "\n", "\\", "(", ")", "<", ">")
     count = 0
     sequence = sha256()

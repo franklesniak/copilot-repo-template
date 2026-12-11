@@ -10375,8 +10375,14 @@ def validate_contracts(
                 reference_obligation.target_modules, included_modules
             ):
                 continue
-            reference_text = read_instruction_file(repo_root, reference_obligation.path)
-            observed = observe_claude_digest(reference_obligation.path, reference_text)
+            preserve_newlines = reference_obligation.reference_kind == "markdown-relative-link"
+            reference_text = read_instruction_file(
+                repo_root, reference_obligation.path, preserve_newlines=preserve_newlines
+            )
+            observed_text = reference_text
+            if preserve_newlines and observed_text is not None:
+                observed_text = observed_text.replace("\r\n", "\n").replace("\r", "\n")
+            observed = observe_claude_digest(reference_obligation.path, observed_text)
             if reference_text is None:
                 removal = authorized_removal_for(protected_decisions, reference_obligation.path)
                 if removal is not None:

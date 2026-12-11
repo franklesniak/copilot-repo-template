@@ -8148,6 +8148,55 @@ def test_claude_digest_covers_protected_guide_obligations(
     assert read_modes == ([True] if has_required_contract else []) + [False, False]
 
 
+@pytest.mark.parametrize("ending", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
+def test_observed_claude_markdown_reference_keeps_raw_target(
+    monkeypatch: Any, tmp_path: Path, ending: str
+) -> None:
+    """Keep raw targets from the observed read without changing the normalized digest."""
+    from hashlib import sha256
+
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    core = importlib.import_module("instruction_contract_core")
+    path = "CLAUDE.md"
+    target = f"guide.md#orchard\\{ending}notes"
+    text = f"# Review notes{ending}{ending}[Orchard](<{target}>){ending}"
+    (tmp_path / path).write_bytes(text.encode("utf-8"))
+    obligation = core.ProtectedGuideReferenceObligation(
+        key="orchard-reference",
+        path=path,
+        reference_kind="markdown-relative-link",
+        target_modules=("orchard",),
+        target_path="guide.md",
+        tokens=(),
+    )
+    observations: dict[str, str | None] = {path: None}
+    read_repository_text = core.read_repository_text
+    read_modes: list[bool] = []
+
+    def record_read(source: Path, root: Path, **kwargs: Any) -> str:
+        if source.name == path:
+            read_modes.append(bool(kwargs.get("preserve_newlines", False)))
+        result: str = read_repository_text(source, root, **kwargs)
+        return result
+
+    monkeypatch.setattr(core, "read_repository_text", record_read)
+    report = core.validate_contracts(
+        mode="standalone",
+        repo_root=tmp_path,
+        contracts=(),
+        included_modules=set(),
+        protected_guide_reference_obligations=(obligation,),
+        observed_claude_digests=observations,
+    )
+    findings = report.stale_protected_guide_references
+    assert [(item.line_number, item.target) for item in findings] == [(3, target)]
+    assert read_modes == [True]
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    assert observations == {path: sha256(normalized.encode("utf-8")).hexdigest()}
+    direct = core.protected_guide_reference_findings(repo_root=tmp_path, obligation=obligation)
+    assert findings == direct
+
+
 def test_claude_observations_reject_an_unstable_read(monkeypatch: Any, tmp_path: Path) -> None:
     """Report an inconsistent source rather than returning a mixed report."""
     monkeypatch.syspath_prepend(str(CORE_PATH.parent))
