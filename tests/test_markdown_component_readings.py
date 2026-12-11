@@ -318,6 +318,91 @@ def test_inline_comparison_uses_each_reading_span_boundaries(monkeypatch: Monkey
     assert core.markdown_link_targets_from_text(text) == expected
 
 
+@pytest.mark.parametrize("include_inline", [False, True], ids=["definitions-only", "with-inline"])
+def test_definition_layout_uses_its_own_physical_span(
+    monkeypatch: MonkeyPatch, include_inline: bool
+) -> None:
+    text = "[First]: first.md\n[Later]:\nlater.md"
+    expected: tuple[tuple[int, str], ...] = ((1, "first.md"), (2, "later.md"))
+    if include_inline:
+        text += "\n\n[Other](other.md)"
+        expected += ((5, "other.md"),)
+    get_spans = core.markdown_live_link_spans
+
+    def split_common_definition(
+        *args: Any, lazy_lines: set[int] | None = None, **kwargs: Any
+    ) -> list[list[tuple[int, str]]]:
+        spans = get_spans(*args, lazy_lines=lazy_lines, **kwargs)
+        if lazy_lines is not None:
+            return spans
+        return [
+            part
+            for span in spans
+            for part in ([span[:2], span[2:]] if span[0][0] == 1 and len(span) > 2 else [span])
+        ]
+
+    monkeypatch.setattr(core, "markdown_live_link_spans", split_common_definition)
+    common = scan_reading(text, github=False)
+    assert common == (expected[0], *expected[2:])
+    assert scan_reading(text, github=True) == expected
+    assert core.markdown_link_targets_from_text(text) == expected
+
+
+@pytest.mark.parametrize("common_accepts", [True, False], ids=["common-accepts", "common-refuses"])
+def test_definition_comparison_visits_shared_final_span(
+    monkeypatch: MonkeyPatch, common_accepts: bool
+) -> None:
+    work = core.MarkdownComponentWork()
+    component = core.markdown_link_component
+    alternate_openings: list[int] = []
+
+    def observe_component(
+        text: str, opening: int, *args: Any, github: bool = False, **kwargs: Any
+    ) -> Any:
+        if github:
+            alternate_openings.append(opening)
+        if opening == 0 and github == common_accepts:
+            return None
+        return component(text, opening, *args, github=github, **kwargs)
+
+    monkeypatch.setattr(core, "markdown_link_component", observe_component)
+    observed = core.markdown_span_link_occurrences(
+        [(4, "[Guide]: guide.md"), (5, "[Usage](usage.md)")],
+        {"guide"},
+        {4},
+        work=work,
+        compare_readings=True,
+    )
+    expected = [(4, 0, True, "guide.md")] if common_accepts else []
+    assert observed == [*expected, (5, 0, False, "usage.md")]
+    assert work.definition_differs
+    assert alternate_openings == [0]
+
+
+def test_embedded_definition_checks_use_each_reading_index(monkeypatch: MonkeyPatch) -> None:
+    ends = core.markdown_reference_definition_ends
+
+    def observed_index(*args: Any, github: bool = False, **kwargs: Any) -> Any:
+        return ends(*args, github=True, **kwargs) if github else {}
+
+    monkeypatch.setattr(core, "markdown_reference_definition_ends", observed_index)
+    text = "description: |\n  [Guide]: guide.md\n"
+    context = core.support.EMBEDDED_MARKDOWN_FENCE_CONTEXT
+    assert core.markdown_link_targets_from_text(text, fence_context=context) == ((2, "guide.md"),)
+
+
+def test_quote_and_list_use_each_reading_layout() -> None:
+    text = "> [Names]: names.md\n[Usage](usage.md)\n-\nFollow-up.\n\n[Other](other.md)"
+    expected = ((1, "names.md"), (2, "usage.md"), (6, "other.md"))
+    partitions = []
+    for github in (False, True):
+        spans = core.markdown_link_spans(text, core.MARKDOWN_FENCE_CONTEXT, github=github)
+        partitions.append([[line for line, _ in span] for span in spans])
+        assert scan_reading(text, github=github) == expected
+    assert partitions == [[[1, 2, 3, 4], [6]], [[1, 2], [4], [6]]]
+    assert core.markdown_link_targets_from_text(text) == expected
+
+
 @pytest.mark.parametrize(
     ("text", "line"),
     [
@@ -675,7 +760,7 @@ def test_inline_comparison_stops_at_first_difference(monkeypatch: MonkeyPatch) -
     [
         (
             "markdown_link_targets_from_text",
-            "if not work.inline_differs and not work.definition_differs:",
+            "if not work.needs_alternate_reading:",
             "if False:",
             "[Guide](one.md)",
             ((1, "one.md"),),
@@ -715,8 +800,8 @@ def test_inline_comparison_stops_at_first_difference(monkeypatch: MonkeyPatch) -
         ),
         (
             "markdown_link_candidates",
-            "if compare_inline and work is not None and not work.inline_differs:",
-            "if False:",
+            "work.inline_differs = component != alternate",
+            "work.inline_differs = False",
             r'[Guide](one.md "Caption\")',
             ((1, "one.md"),),
             [False, True],
@@ -759,9 +844,20 @@ def test_each_component_rule_has_an_independent_failure_control(
     expected: tuple[tuple[int, str], ...],
     expected_readings: list[bool],
 ) -> None:
+    controls_definition_index = function in {
+        "markdown_reference_definition_ends",
+        "markdown_link_spans",
+    }
+
     def require_expected_readings_and_occurrences(module: Any) -> None:
         readings: list[bool] = []
         scan_spans = module.markdown_link_spans
+        if controls_definition_index:
+            # The final-span comparison can independently retain the same
+            # occurrence. Observe the indexing path on its own.
+            index_work = module.MarkdownComponentWork()
+            scan_spans(text, module.MARKDOWN_FENCE_CONTEXT, work=index_work)
+            assert index_work.definition_differs, "preliminary definition disagreement"
 
         def observed_spans(*args: Any, github: bool = False, **kwargs: Any) -> Any:
             readings.append(github)
@@ -785,11 +881,11 @@ def test_each_component_rule_has_an_independent_failure_control(
     control = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, spec.name, control)
     spec.loader.exec_module(control)
-    violated_check = (
-        "selected extraction readings"
-        if expected_readings == [False]
-        else "accepted target inventory"
-    )
+    violated_check = "accepted target inventory"
+    if controls_definition_index:
+        violated_check = "preliminary definition disagreement"
+    elif expected_readings == [False]:
+        violated_check = "selected extraction readings"
     with pytest.raises(AssertionError, match=violated_check):
         require_expected_readings_and_occurrences(control)
 
