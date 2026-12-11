@@ -22,7 +22,7 @@ from dataclasses import field as dataclass_field
 from functools import cached_property
 from html import unescape
 from html.entities import html5
-from itertools import groupby, pairwise
+from itertools import groupby, pairwise, zip_longest
 from pathlib import Path
 from string import punctuation
 from typing import Any, Literal, NoReturn, cast, overload
@@ -8003,6 +8003,17 @@ def markdown_reference_definition_ends(
     return ends
 
 
+@dataclass(frozen=True)
+class MarkdownLinkLayout:
+    """Hold the alternate span and reference inputs prepared for one document."""
+
+    source: str
+    fence_context: str
+    spans: list[list[tuple[int, str]]]
+    reference_labels: set[str]
+    definition_lines: set[int]
+
+
 def markdown_link_spans(
     text: str,
     fence_context: str,
@@ -8011,9 +8022,24 @@ def markdown_link_spans(
     *,
     github: bool = False,
     work: MarkdownComponentWork | None = None,
+    compare_inline_layout: bool = False,
 ) -> list[list[tuple[int, str]]]:
     """Locate contextual definitions while removing literal blocks from link spans."""
+    if (
+        github
+        and work is not None
+        and (prepared := work.alternate_layout) is not None
+        and prepared.source == text
+        and prepared.fence_context == fence_context
+    ):
+        if reference_labels is not None:
+            reference_labels.update(prepared.reference_labels)
+        if definition_lines is not None:
+            definition_lines.update(prepared.definition_lines)
+        return prepared.spans
+
     plain_markdown = fence_context == MARKDOWN_FENCE_CONTEXT
+    compare_inline_layout = compare_inline_layout and not github and plain_markdown and "](" in text
     content_columns: dict[int, int] = {}
     footnote_blocks: dict[int, bool] = {}
     allow_ordered = (
@@ -8023,6 +8049,21 @@ def markdown_link_spans(
     )
     lazy_lines: set[int] = set()
     comparison_spans = None
+    initial_columns: dict[int, int] | None = None
+    literal_lines: set[int] = set()
+
+    def live_spans_for(
+        masked_rows: set[int], columns: dict[int, int], *, github_layout: bool
+    ) -> list[list[tuple[int, str]]]:
+        return markdown_live_link_spans(
+            text,
+            fence_context,
+            masked_rows,
+            content_columns=columns,
+            footnote_block_rows=footnote_blocks,
+            lazy_lines=lazy_lines if github_layout else None,
+        )
+
     if plain_markdown:
         indented_lines: set[int] = set()
         literal_lines = markdown_indented_code_lines(
@@ -8033,25 +8074,19 @@ def markdown_link_spans(
             footnote_block_rows=footnote_blocks,
             allow_ordered=allow_ordered,
         )
-        spans = markdown_live_link_spans(
-            text,
-            fence_context,
+        spans = live_spans_for(
             literal_lines if github else literal_lines - indented_lines,
-            content_columns=content_columns,
-            lazy_lines=lazy_lines if github else None,
-            footnote_block_rows=footnote_blocks,
+            content_columns,
+            github_layout=github,
         )
         # Keep the CommonMark inventory and compare definitions without letting
         # earlier literal text consume a GitHub-only definition.
         if not github and work is not None and indented_lines and "]:" in text:
-            comparison_spans = markdown_live_link_spans(
-                text,
-                fence_context,
-                literal_lines,
-                content_columns=content_columns,
-                lazy_lines=lazy_lines,
-                footnote_block_rows=footnote_blocks,
-            )
+            comparison_spans = live_spans_for(literal_lines, content_columns, github_layout=True)
+        if compare_inline_layout:
+            # The CommonMark masking pass updates its columns. GitHub uses
+            # the original paragraph-prefix view for both span passes.
+            initial_columns = content_columns.copy()
     else:
         spans = markdown_live_link_spans(text, fence_context, set())
     definition_ends = markdown_reference_definition_ends(spans, github=github, work=work)
@@ -8072,6 +8107,9 @@ def markdown_link_spans(
     else:
         code_lines = set()
         active_definitions.update(definition_ends)
+    alternate_ends: dict[int, int] | None = None
+    alternate_definitions: set[int] = set()
+    alternate_code_lines: set[int] | None = None
     if work is not None and not github:
         differing_starts = work.definition_differences
         if differing_starts & active_definitions:
@@ -8084,8 +8122,7 @@ def markdown_link_spans(
                 work=work,
             )
             if plain_markdown:
-                alternate_definitions: set[int] = set()
-                markdown_indented_code_lines(
+                alternate_code_lines = markdown_indented_code_lines(
                     text,
                     alternate_ends,
                     active_definitions=alternate_definitions,
@@ -8100,20 +8137,63 @@ def markdown_link_spans(
                     definition_ends[start] != alternate_ends[start] for start in active_definitions
                 )
             )
+    labels = (
+        markdown_definition_labels(spans, active_definitions)
+        if active_definitions and (reference_labels is not None or initial_columns is not None)
+        else set()
+    )
     if reference_labels is not None:
-        reference_labels.update(markdown_definition_labels(spans, active_definitions))
+        reference_labels.update(labels)
     if definition_lines is not None:
         definition_lines.update(active_definitions)
     if not plain_markdown:
         return spans
-    return markdown_live_link_spans(
-        text,
-        fence_context,
-        code_lines,
-        content_columns=content_columns,
-        footnote_block_rows=footnote_blocks,
-        lazy_lines=lazy_lines if github else None,
+    live_spans = live_spans_for(code_lines, content_columns, github_layout=github)
+    if initial_columns is None or work is None or work.definition_differs:
+        return live_spans
+
+    # Comparing two tails in the same CommonMark span cannot detect a
+    # component that belongs to a different GitHub span.
+    alternate_source = comparison_spans
+    if alternate_source is None and "]:" in text:
+        alternate_source = live_spans_for(literal_lines, initial_columns, github_layout=True)
+    if alternate_source is None:
+        alternate_source = spans
+    if alternate_ends is None or comparison_spans is None:
+        alternate_ends = (
+            markdown_reference_definition_ends(alternate_source, github=True, work=work)
+            if "]:" in text
+            else {}
+        )
+        alternate_code_lines = None
+    if alternate_ends == definition_ends:
+        alternate_code_lines = code_lines
+        alternate_definitions = active_definitions
+    elif alternate_code_lines is None:
+        alternate_definitions = set()
+        alternate_code_lines = markdown_indented_code_lines(
+            text,
+            alternate_ends,
+            active_definitions=alternate_definitions,
+            allow_ordered=allow_ordered,
+        )
+
+    alternate_spans = live_spans_for(alternate_code_lines, initial_columns, github_layout=True)
+    alternate_labels = (
+        markdown_definition_labels(alternate_source, alternate_definitions)
+        if alternate_definitions
+        else set()
     )
+    if (
+        alternate_definitions != active_definitions
+        or alternate_labels != labels
+        or [span for span in alternate_spans if any("[" in row for _, row in span)]
+        != [span for span in live_spans if any("[" in row for _, row in span)]
+    ):
+        work.alternate_layout = MarkdownLinkLayout(
+            text, fence_context, alternate_spans, alternate_labels, alternate_definitions
+        )
+    return live_spans
 
 
 def markdown_live_link_spans(
@@ -9258,6 +9338,7 @@ class MarkdownComponentWork:
     inline_differs: bool = False
     definition_differs: bool = False
     definition_differences: set[int] = dataclass_field(default_factory=set)
+    alternate_layout: MarkdownLinkLayout | None = None
     spans: dict[tuple[int, str], MarkdownSpanWork] = dataclass_field(default_factory=dict)
 
     def for_span(self, text: str, first_line: int) -> MarkdownSpanWork:
@@ -9807,21 +9888,10 @@ def find_raw_html(path: str, source: str) -> tuple[RawHtmlFinding, ...]:
     return tuple(sorted(findings, key=lambda finding: (finding.line, finding.column)))
 
 
-def markdown_span_link_targets(
-    span: list[tuple[int, str]],
-    reference_labels: set[str] | None = None,
-    definition_lines: set[int] | None = None,
-) -> list[tuple[int, str]]:
-    """Extract the supported link surface from one contiguous live text span."""
-    return [
-        (line, target)
-        for line, _, _, target in markdown_span_link_occurrences(
-            span, reference_labels, definition_lines
-        )
-    ]
+type MarkdownLinkOccurrence = tuple[int, int, bool, str]
 
 
-def markdown_span_link_occurrences(
+def iter_markdown_span_targets(
     span: list[tuple[int, str]],
     reference_labels: set[str] | None,
     definition_lines: set[int] | None,
@@ -9831,11 +9901,11 @@ def markdown_span_link_occurrences(
     compare_inline: bool = False,
     source_lines: list[str] | None = None,
     line_endings: list[str] | None = None,
-) -> list[tuple[int, int, bool, str]]:
-    """Keep the physical source occurrence until both readings are combined."""
+) -> Iterator[MarkdownLinkOccurrence]:
+    """Yield candidates in physical source coordinates for extraction or comparison."""
     text = "\n".join(line for _, line in span)
     if "[" not in text:
-        return []
+        return
     starts: list[int] = []
     offset = 0
     for _, line in span:
@@ -9861,7 +9931,6 @@ def markdown_span_link_occurrences(
         compare_inline=compare_inline,
         definition_openings=definition_openings,
     )
-    targets: list[tuple[int, int, bool, str]] = []
     consumed_until = 0
     for opening, end, target_start, target_end in sorted(candidates):
         if opening < consumed_until:
@@ -9889,9 +9958,34 @@ def markdown_span_link_occurrences(
                 )
                 + pieces[-1]
             )
-        targets.append((line_number, column, is_definition, target))
+        yield line_number, column, is_definition, target
         consumed_until = end
-    return targets
+
+
+def markdown_span_link_occurrences(
+    span: list[tuple[int, str]],
+    reference_labels: set[str] | None,
+    definition_lines: set[int] | None,
+    *,
+    github: bool = False,
+    work: MarkdownComponentWork | None = None,
+    compare_inline: bool = False,
+    source_lines: list[str] | None = None,
+    line_endings: list[str] | None = None,
+) -> list[MarkdownLinkOccurrence]:
+    """Collect the source occurrences for a selected reading."""
+    return list(
+        iter_markdown_span_targets(
+            span,
+            reference_labels,
+            definition_lines,
+            github=github,
+            work=work,
+            compare_inline=compare_inline,
+            source_lines=source_lines,
+            line_endings=line_endings,
+        )
+    )
 
 
 def markdown_link_targets_from_text(
@@ -9902,26 +9996,84 @@ def markdown_link_targets_from_text(
     source_lines = markdown_lines(text)
     line_endings = re.findall(r"\r\n|\r|\n", text)
 
-    def read(*, github: bool) -> list[tuple[int, int, bool, str]]:
+    alternate_probe: dict[
+        int, tuple[list[MarkdownLinkOccurrence], Iterator[MarkdownLinkOccurrence]]
+    ] = {}
+
+    def read(*, github: bool) -> list[MarkdownLinkOccurrence]:
         reference_labels: set[str] = set()
         definition_lines: set[int] = set()
         spans = markdown_link_spans(
-            text, fence_context, reference_labels, definition_lines, github=github, work=work
+            text,
+            fence_context,
+            reference_labels,
+            definition_lines,
+            github=github,
+            work=work,
+            compare_inline_layout=not github,
         )
-        return [
-            target
-            for span in spans
-            for target in markdown_span_link_occurrences(
-                span,
-                reference_labels,
-                definition_lines,
-                github=github,
-                work=work,
-                compare_inline=not github,
-                source_lines=source_lines,
-                line_endings=line_endings,
+        alternate = None if github else work.alternate_layout
+        shared: set[int] = set()
+        if (
+            alternate is not None
+            and alternate.reference_labels == reference_labels
+            and alternate.definition_lines == definition_lines
+        ):
+            alternate_by_row = {span[0][0]: span for span in alternate.spans}
+            shared = {span[0][0] for span in spans if alternate_by_row.get(span[0][0]) == span}
+        results = []
+        for span in spans:
+            row = span[0][0]
+            if github and row in alternate_probe:
+                targets, remaining = alternate_probe[row]
+                targets.extend(remaining)
+            else:
+                targets = markdown_span_link_occurrences(
+                    span,
+                    reference_labels,
+                    definition_lines,
+                    github=github,
+                    work=work,
+                    compare_inline=not github and (alternate is None or row in shared),
+                    source_lines=source_lines,
+                    line_endings=line_endings,
+                )
+            results.append(targets)
+
+        if alternate is not None and not work.inline_differs:
+            # Compare only changed span inputs. A harmless change in layout
+            # should not start a second full extraction.
+            def probe(layout: MarkdownLinkLayout) -> Iterator[MarkdownLinkOccurrence]:
+                for span in layout.spans:
+                    first_row = span[0][0]
+                    if first_row in shared or not any("[" in row for _, row in span):
+                        continue
+                    remaining = iter_markdown_span_targets(
+                        span,
+                        layout.reference_labels,
+                        layout.definition_lines,
+                        github=True,
+                        work=work,
+                        source_lines=source_lines,
+                        line_endings=line_endings,
+                    )
+                    prefix: list[MarkdownLinkOccurrence] = []
+                    alternate_probe[first_row] = (prefix, remaining)
+                    for target in remaining:
+                        prefix.append(target)
+                        yield target
+
+            original_targets = (
+                target
+                for span, targets in zip(spans, results, strict=True)
+                if span[0][0] not in shared
+                for target in targets
             )
-        ]
+            work.inline_differs = any(
+                original != candidate
+                for original, candidate in zip_longest(original_targets, probe(alternate))
+            )
+        return [target for targets in results for target in targets]
 
     common = read(github=False)
     if not work.inline_differs and not work.definition_differs:

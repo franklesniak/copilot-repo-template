@@ -286,6 +286,25 @@ def test_list_margin_only_row_does_not_bridge_definition_and_inline_link(
     assert readings == {False}
 
 
+def test_inline_comparison_uses_each_reading_span_boundaries(monkeypatch: MonkeyPatch) -> None:
+    text = "[First](\nfirst.md)\n[Second](\nsecond.md)\n[Again](second.md)\n\n[Last](last.md)"
+    read_layout = core.markdown_live_link_spans
+
+    def split_first_common_span(
+        *args: Any, lazy_lines: set[int] | None = None, **kwargs: Any
+    ) -> list[list[tuple[int, str]]]:
+        spans = read_layout(*args, lazy_lines=lazy_lines, **kwargs)
+        if lazy_lines is None:
+            return [[row] for span in spans for row in span]
+        return spans
+
+    monkeypatch.setattr(core, "markdown_live_link_spans", split_first_common_span)
+    expected = ((1, "first.md"), (3, "second.md"), (5, "second.md"), (7, "last.md"))
+    assert scan_reading(text, github=False) == expected[2:]
+    assert scan_reading(text, github=True) == expected
+    assert core.markdown_link_targets_from_text(text) == expected
+
+
 @pytest.mark.parametrize(
     ("text", "line"),
     [
