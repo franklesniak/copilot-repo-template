@@ -3074,6 +3074,310 @@ def test_canonical_host_clause_oracle_detects_removed_catalog_ownership(
 BLOCK_ORDER_TABLE = "| State | Action |\n| --- | --- |\n| Pending | Wait |"
 
 
+@pytest.mark.parametrize(
+    ("following", "paragraphs"),
+    [([], []), (["", "Follow-up."], ["Follow-up."]), (["## Next"], [])],
+    ids=["section-end", "blank", "heading"],
+)
+def test_required_policy_table_accepts_explicit_boundary(
+    anchor_validator: Any, following: list[str], paragraphs: list[str]
+) -> None:
+    observed, tables = anchor_validator.parse_policy_body(
+        BLOCK_ORDER_TABLE.splitlines() + following
+    )
+    assert observed == paragraphs
+    assert tables == [anchor_validator.RequiredTable(("State", "Action"), (("Pending", "Wait"),))]
+
+
+@pytest.mark.parametrize("following", ["Follow-up.", "- Follow-up."], ids=["paragraph", "list"])
+def test_required_policy_table_rejects_unseparated_clause(
+    anchor_validator: Any, following: str
+) -> None:
+    blocks: list[Any] = []
+    with pytest.raises(
+        anchor_validator.InstructionContractValidationError, match="A policy table must end"
+    ):
+        anchor_validator.parse_policy_body(
+            ["Before.", "", *BLOCK_ORDER_TABLE.splitlines(), following], blocks=blocks
+        )
+    assert blocks == [("paragraph", "Before.")]
+
+
+@pytest.mark.parametrize(
+    ("extra_row", "message"),
+    [
+        ("| Complete | Stop", "Malformed policy table row"),
+        ("| Pending | Stop |", "Malformed or duplicate policy table"),
+    ],
+    ids=["malformed", "duplicate"],
+)
+def test_required_policy_table_boundary_keeps_row_validation(
+    anchor_validator: Any, extra_row: str, message: str
+) -> None:
+    with pytest.raises(anchor_validator.InstructionContractValidationError, match=message):
+        anchor_validator.parse_policy_body([*BLOCK_ORDER_TABLE.splitlines(), extra_row, ""])
+
+
+@pytest.mark.parametrize("mode", ["upstream-template", "downstream"])
+@pytest.mark.parametrize(
+    ("separator", "following", "valid"),
+    [
+        ("", "", True),
+        ("\n\n", "Follow-up.", True),
+        ("\n", "## Next", True),
+        ("\n", "Follow-up.", False),
+        ("\n", "- Follow-up.", False),
+    ],
+    ids=["section-end", "blank", "heading", "paragraph", "list"],
+)
+def test_required_policy_table_boundary_in_contract_cli(
+    tmp_path: Path, mode: str, separator: str, following: str, valid: bool
+) -> None:
+    section: dict[str, Any] = {
+        "heading": "## Rules",
+        "next_heading": following if following.startswith("## ") else None,
+        "required_tables": [{"headers": ["State", "Action"], "rows": [["Pending", "Wait"]]}],
+    }
+    if following and section["next_heading"] is None:
+        section["required_paragraphs"] = [following]
+        section["required_block_order"] = ["table", "paragraph"]
+    _write_scoped_repo(
+        tmp_path, section, f"## Rules\n\n{BLOCK_ORDER_TABLE}{separator}{following}\n"
+    )
+    result = _run_validator(tmp_path, "--mode", mode)
+    assert result.returncode == (0 if valid else 1), result.stdout + result.stderr
+    table_failure = re.findall(
+        r"missing required section content: (section:## Rules:tables:[0-9a-f]{64})",
+        result.stdout,
+    )
+    assert len(table_failure) == (0 if valid else 1), result.stdout + result.stderr
+    if not valid:
+        found = f"section:## Rules:paragraph:{hashlib.sha256(following.encode()).hexdigest()}"
+        assert f"missing required section content: {found}" in result.stdout
+
+
+def test_required_policy_table_boundary_waiver_keeps_separate_section_failure(
+    tmp_path: Path,
+) -> None:
+    optional_module = "azure-devops-collaboration"
+    required = {
+        "heading": "## Rules",
+        "next_heading": "## Independent",
+        "requires_modules": [optional_module],
+        "required_paragraphs": ["Follow-up.", "Separate note."],
+        "required_tables": [{"headers": ["State", "Action"], "rows": [["Pending", "Wait"]]}],
+        "required_block_order": ["table", "paragraph", "paragraph"],
+    }
+    independent = {
+        "heading": "## Independent",
+        "next_heading": None,
+        "required_paragraphs": ["Keep the notes."],
+    }
+    contracts = _contracts()
+    contracts["instruction_contracts"][0]["required_sections"] = [required, independent]
+    _write_common_contract_repo(tmp_path, contracts)
+    _write_text(
+        tmp_path,
+        "CLAUDE.md",
+        f"## Rules\n\n{BLOCK_ORDER_TABLE}\nFollow-up.\n\nSeparate note.\n\n## Independent\n",
+    )
+    marker = ".template-sync/marker.yml"
+    modules = ["agent-instructions", optional_module]
+    _write_yaml(tmp_path, marker, _marker(modules))
+    initial = _run_validator(tmp_path, "--mode", "downstream", "--require-marker")
+    assert initial.returncode == 1, initial.stdout + initial.stderr
+    table_diagnostic = re.search(
+        r"missing required section content: (section:## Rules:tables:[0-9a-f]{64})",
+        initial.stdout,
+    )
+    assert table_diagnostic is not None, initial.stdout + initial.stderr
+    anchor = table_diagnostic.group(1)
+    digest = hashlib.sha256(b"Keep the notes.").hexdigest()
+    separate = f"missing required section content: section:## Independent:paragraph:{digest}"
+    attached_digest = hashlib.sha256(b"Follow-up.").hexdigest()
+    attached = f"missing required section content: section:## Rules:paragraph:{attached_digest}"
+    assert attached in initial.stdout and separate in initial.stdout, (
+        initial.stdout + initial.stderr
+    )
+    waiver = {
+        "path": "CLAUDE.md",
+        "anchor": anchor,
+        "reason": "The fixture owner permits this exact table boundary.",
+        "authorization_basis": "Exact table inventory authorization.",
+    }
+    _write_yaml(tmp_path, marker, _marker(modules, waivers=[waiver]))
+    waived = _run_validator(tmp_path, "--mode", "downstream", "--require-marker")
+    assert waived.returncode == 1, waived.stdout + waived.stderr
+    assert attached in waived.stdout and separate in waived.stdout
+    credited = hashlib.sha256(b"Separate note.").hexdigest()
+    assert f"section:## Rules:paragraph:{credited}" not in waived.stdout
+    assert table_diagnostic.group() not in waived.stdout
+    assert "Instruction contract waivers applied:" in waived.stdout
+
+    upstream = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert upstream.returncode == 1 and separate in upstream.stdout, (
+        upstream.stdout + upstream.stderr
+    )
+    assert table_diagnostic.group() in upstream.stdout
+
+    different = anchor[:-1] + ("0" if anchor[-1] != "0" else "1")
+    _write_yaml(tmp_path, marker, _marker(modules, waivers=[{**waiver, "anchor": different}]))
+    mismatched = _run_validator(tmp_path, "--mode", "downstream", "--require-marker")
+    assert mismatched.returncode == 1 and separate in mismatched.stdout
+    assert table_diagnostic.group() in mismatched.stdout
+
+    _write_yaml(tmp_path, marker, _marker(["agent-instructions"]))
+    excluded = _run_validator(tmp_path, "--mode", "downstream", "--require-marker")
+    assert excluded.returncode == 1 and separate in excluded.stdout, (
+        excluded.stdout + excluded.stderr
+    )
+    assert table_diagnostic.group() not in excluded.stdout
+
+
+@pytest.mark.parametrize("malformed", [False, True], ids=["unexpected", "malformed"])
+def test_required_policy_table_boundary_preserves_other_table_identities(
+    anchor_validator: Any, malformed: bool
+) -> None:
+    required = anchor_validator.RequiredTable(("State", "Action"), (("Pending", "Wait"),))
+    other = anchor_validator.RequiredTable(("Day", "Note"), (("Monday", "Save"),))
+    second = ["| Day | Note |", "| --- | --- |", "| Monday | Save |"]
+    if malformed:
+        second[-1] = "| Monday | Save"
+    body = ["", *BLOCK_ORDER_TABLE.splitlines(), "", *second, "Follow-up."]
+    section = anchor_validator.RequiredSection(
+        heading="## Rules",
+        required_paragraphs=("Follow-up.",),
+        required_tables=(required,),
+        required_block_order=("table", "paragraph"),
+    )
+    expected = anchor_validator.serialized_policy_blocks(
+        [("table", required), ("paragraph", "Follow-up.")]
+    )
+    observed: dict[str, object]
+    if malformed:
+        observed = {"malformed": [line for line in body if line.startswith("|")], "body": body}
+    else:
+        observed = {
+            "parsed": [(required.headers, required.rows), (other.headers, other.rows)],
+            "blocks": anchor_validator.serialized_policy_blocks(
+                [("table", required), ("table", other), ("paragraph", "Follow-up.")]
+            ),
+        }
+    identity = anchor_validator.policy_inventory_digest(expected, observed)
+    assert anchor_validator.section_failures("\n".join(["## Rules", *body]), (section,)) == [
+        f"section:## Rules:tables:{identity}"
+    ]
+
+
+@pytest.mark.parametrize("attachment", ["Extra.", "- Extra."], ids=["prose", "list"])
+def test_required_policy_table_boundary_waiver_keeps_block_order(
+    tmp_path: Path, anchor_validator: Any, attachment: str
+) -> None:
+    table = anchor_validator.RequiredTable(("State", "Action"), (("Pending", "Wait"),))
+    expected = anchor_validator.serialized_policy_blocks(
+        [("table", table), ("paragraph", "Follow-up.")]
+    )
+    observed = anchor_validator.serialized_policy_blocks(
+        [("paragraph", "Follow-up."), ("table", table)]
+    )
+    body = ["", "Follow-up.", "", *BLOCK_ORDER_TABLE.splitlines(), attachment]
+    order_digest = anchor_validator.policy_inventory_digest(expected, observed)
+    table_digest = anchor_validator.policy_inventory_digest(
+        expected, {"malformed": BLOCK_ORDER_TABLE.splitlines(), "body": body}
+    )
+    table_anchor = f"section:## Rules:tables:{table_digest}"
+    order_anchor = f"section:## Rules:blocks:{order_digest}"
+    section = {
+        "heading": "## Rules",
+        "next_heading": None,
+        "required_paragraphs": ["Follow-up."],
+        "required_tables": [{"headers": ["State", "Action"], "rows": [["Pending", "Wait"]]}],
+        "required_block_order": ["table", "paragraph"],
+    }
+    _write_scoped_repo(tmp_path, section, "\n".join(["## Rules", *body]))
+    waiver = {
+        "path": "CLAUDE.md",
+        "anchor": table_anchor,
+        "reason": "The fixture owner accepts this one table boundary.",
+        "authorization_basis": "Exact unchanged table failure identity.",
+    }
+    _write_yaml(
+        tmp_path, ".template-sync/marker.yml", _marker(["agent-instructions"], waivers=[waiver])
+    )
+    downstream = _run_validator(tmp_path, "--mode", "downstream", "--require-marker")
+    assert downstream.returncode == 1, downstream.stdout + downstream.stderr
+    assert f"missing required section content: {order_anchor}" in downstream.stdout
+    assert f"missing required section content: {table_anchor}" not in downstream.stdout
+    assert "Instruction contract waivers applied:" in downstream.stdout
+
+    upstream = _run_validator(tmp_path, "--mode", "upstream-template")
+    assert upstream.returncode == 1, upstream.stdout + upstream.stderr
+    assert f"missing required section content: {table_anchor}" in upstream.stdout
+    assert f"missing required section content: {order_anchor}" in upstream.stdout
+
+
+def test_required_policy_table_order_recovery_ignores_attached_clause(
+    anchor_validator: Any,
+) -> None:
+    table = anchor_validator.RequiredTable(("State", "Action"), (("Pending", "Wait"),))
+    section = anchor_validator.RequiredSection(
+        heading="## Rules",
+        required_paragraphs=("Follow-up.",),
+        required_tables=(table,),
+        required_block_order=("paragraph", "table"),
+    )
+    failures = anchor_validator.section_failures(
+        f"## Rules\n\n{BLOCK_ORDER_TABLE}\nFollow-up.", (section,)
+    )
+    assert [failure.split(":")[2] for failure in failures] == ["paragraph", "tables"]
+
+
+@pytest.mark.parametrize(
+    ("parts", "expected_kinds"),
+    [
+        pytest.param(("attached", "paragraph", "second"), ["tables", "blocks"], id="late-order"),
+        pytest.param(("invalid", "paragraph", "attached"), ["tables"], id="malformed-first"),
+        pytest.param(
+            ("attached", "paragraph", "second", "invalid"), ["tables"], id="malformed-last"
+        ),
+        pytest.param(("paragraph", "nested-invalid"), ["tables"], id="malformed-attached"),
+        pytest.param(
+            ("paragraph", "nested-valid"), ["tables", "blocks"], id="valid-attached-order"
+        ),
+        pytest.param(("nested-valid", "paragraph"), ["tables"], id="valid-but-attached"),
+        pytest.param(("clean", "second", "paragraph"), [], id="explicit-separators"),
+    ],
+)
+def test_required_policy_table_boundary_order_keeps_independent_evidence(
+    anchor_validator: Any, parts: tuple[str, ...], expected_kinds: list[str]
+) -> None:
+    first = anchor_validator.RequiredTable(("State", "Action"), (("Pending", "Wait"),))
+    second = anchor_validator.RequiredTable(("State", "Action"), (("Complete", "Stop"),))
+    second_table = "| State | Action |\n| --- | --- |\n| Complete | Stop |"
+    malformed = second_table.removesuffix("|")
+    source_parts = {
+        "clean": BLOCK_ORDER_TABLE,
+        "attached": f"{BLOCK_ORDER_TABLE}\nExtra.",
+        "nested-invalid": f"{BLOCK_ORDER_TABLE}\nExtra.\n{malformed}",
+        "nested-valid": f"{BLOCK_ORDER_TABLE}\nExtra.\n{second_table}",
+        "second": second_table,
+        "invalid": malformed,
+        "paragraph": "Follow-up.",
+    }
+    expected_tables = (first, second)
+    if parts[0] in {"invalid", "nested-invalid", "nested-valid"}:
+        expected_tables = (second, first)
+    section = anchor_validator.RequiredSection(
+        heading="## Rules",
+        required_paragraphs=("Follow-up.",),
+        required_tables=expected_tables,
+        required_block_order=("table", "table", "paragraph"),
+    )
+    source = "\n\n".join(["## Rules", *(source_parts[part] for part in parts)])
+    failures = anchor_validator.section_failures(source, (section,))
+    assert [failure.split(":")[2] for failure in failures] == expected_kinds
+
+
 @pytest.mark.parametrize("mode", ["upstream-template", "downstream"])
 @pytest.mark.parametrize("change", ["intact", "cross-paragraph", "swap-tables"])
 def test_multiple_tables_preserve_interleaved_order(tmp_path: Path, mode: str, change: str) -> None:

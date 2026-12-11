@@ -6900,16 +6900,88 @@ def section_boundary_failure(
     return None
 
 
+def policy_table_end(lines: list[str], start: int) -> int:
+    """Return the end of a contiguous run of leading-pipe rows."""
+    index = start
+    while index < len(lines) and lines[index].startswith("|"):
+        index += 1
+    return index
+
+
+def parse_policy_table(rows: list[str]) -> RequiredTable:
+    """Decode one strict table, independently of its surrounding policy blocks."""
+    cells: list[tuple[str, ...]] = []
+    for row in rows:
+        if not row.endswith("|") or "\\|" in row:
+            raise InstructionContractValidationError("Malformed policy table row.")
+        row_cells = tuple(cell.strip(" \t") for cell in row[1:-1].split("|"))
+        if any(POLICY_CELL_PATTERN.fullmatch(cell) is None for cell in row_cells):
+            raise InstructionContractValidationError("Noncanonical observed policy cell.")
+        cells.append(row_cells)
+    if (
+        len(cells) < 3
+        or len(cells[0]) < 2
+        or any(len(row) != len(cells[0]) for row in cells)
+        or any(not re.fullmatch(r":?-{3,}:?", cell) for cell in cells[1])
+        or any(not cell for row in (cells[0], *cells[2:]) for cell in row)
+        or len({row[0] for row in cells[2:]}) != len(cells[2:])
+    ):
+        raise InstructionContractValidationError("Malformed or duplicate policy table.")
+    return RequiredTable(cells[0], tuple(cells[2:]))
+
+
+def is_policy_table_boundary(line: str) -> bool:
+    """Identify the operative rows that end a strict policy table."""
+    return not line or is_policy_heading(line)
+
+
+def policy_evidence_lines(
+    body: list[str], required_tables: Collection[RequiredTable]
+) -> tuple[list[str], list[str] | None]:
+    """Separate clause evidence and optionally retain tables for order recovery."""
+    lines = body.copy()
+    order_lines: list[str] | None = None
+    start = 0
+    while start < len(body):
+        if not body[start].startswith("|"):
+            start += 1
+            continue
+        end = policy_table_end(body, start)
+        lines[start:end] = [""] * (end - start)
+        if required_tables and end < len(body) and not is_policy_table_boundary(body[end]):
+            try:
+                table = parse_policy_table(body[start:end])
+            except InstructionContractValidationError:
+                # The strict inventory pass reports any legacy row error.
+                table = None
+            if table in required_tables:
+                # Content attached to an exact required table is not a separate
+                # clause. Resume ordinary diagnostics after a real separator.
+                attachment_start = end
+                while end < len(body) and not is_policy_table_boundary(body[end]):
+                    end += 1
+                if order_lines is None:
+                    order_lines = body.copy()
+                blanks = [""] * (end - attachment_start)
+                order_lines[attachment_start:end] = blanks
+                lines[attachment_start:end] = blanks
+        start = end
+    return lines, order_lines
+
+
 def parse_policy_body(
     lines: list[str],
     *,
     blocks: list[PolicyBlock] | None = None,
     hard_breaks: list[str] | None = None,
+    tables_requiring_boundary: Collection[RequiredTable] | None = None,
 ) -> tuple[list[str], list[RequiredTable]]:
     """Parse full paragraph/list-item clauses and strict, unescaped pipe tables.
 
     Inline pipes and multiline table cells are outside this policy subset.
-    Malformed tables raise rather than quietly dropping decision rows.
+    Malformed tables raise rather than quietly dropping decision rows. The
+    source reader supplies operative rows. Required tables end at an empty
+    operative row, a following heading, or the end of the section.
     """
     paragraphs: list[str] = []
     tables: list[RequiredTable] = []
@@ -6940,26 +7012,17 @@ def parse_policy_body(
         if boundary and paragraph:
             finish_paragraph()
         if line.startswith("|"):
-            cells: list[tuple[str, ...]] = []
-            while index < len(lines) and lines[index].startswith("|"):
-                row = lines[index]
-                if not row.endswith("|") or "\\|" in row:
-                    raise InstructionContractValidationError("Malformed policy table row.")
-                row_cells = tuple(cell.strip(" \t") for cell in row[1:-1].split("|"))
-                if any(POLICY_CELL_PATTERN.fullmatch(cell) is None for cell in row_cells):
-                    raise InstructionContractValidationError("Noncanonical observed policy cell.")
-                cells.append(row_cells)
-                index += 1
+            end = policy_table_end(lines, index)
+            table = parse_policy_table(lines[index:end])
             if (
-                len(cells) < 3
-                or len(cells[0]) < 2
-                or any(len(row) != len(cells[0]) for row in cells)
-                or any(not re.fullmatch(r":?-{3,}:?", cell) for cell in cells[1])
-                or any(not cell for row in (cells[0], *cells[2:]) for cell in row)
-                or len({row[0] for row in cells[2:]}) != len(cells[2:])
+                end < len(lines)
+                and not is_policy_table_boundary(lines[end])
+                and (tables_requiring_boundary is None or table in tables_requiring_boundary)
             ):
-                raise InstructionContractValidationError("Malformed or duplicate policy table.")
-            table = RequiredTable(cells[0], tuple(cells[2:]))
+                raise InstructionContractValidationError(
+                    "A policy table must end before a blank line, a heading, or the end of the section."
+                )
+            index = end
             tables.append(table)
             if blocks is not None:
                 blocks.append(("table", table))
@@ -7298,11 +7361,9 @@ def section_failures(
                     break
                 end = min(table.stop, len(body))
                 body[table.start : end] = [""] * (end - table.start)
+        paragraph_lines, order_lines = policy_evidence_lines(body, section.required_tables)
         hard_breaks: list[str] = []
-        paragraphs, _ = parse_policy_body(
-            ["" if line.startswith("|") else line for line in body],
-            hard_breaks=hard_breaks,
-        )
+        paragraphs, _ = parse_policy_body(paragraph_lines, hard_breaks=hard_breaks)
         if hard_breaks:
             identity = policy_inventory_digest(
                 serialized_policy_blocks(expected_blocks), hard_breaks
@@ -7312,7 +7373,9 @@ def section_failures(
         observed_blocks: list[PolicyBlock] = []
         observed_tables: object
         try:
-            _, tables = parse_policy_body(body, blocks=observed_blocks)
+            _, tables = parse_policy_body(
+                body, blocks=observed_blocks, tables_requiring_boundary=section.required_tables
+            )
         except InstructionContractValidationError:
             malformed = True
             tables = []
@@ -7320,6 +7383,18 @@ def section_failures(
                 "malformed": [line for line in body if line.startswith("|")],
                 "body": body,
             }
+            observed_blocks.clear()
+            if order_lines is not None and section.required_paragraphs:
+                try:
+                    # Validate the original pipe rows without crediting attached text.
+                    parse_policy_body(body, tables_requiring_boundary=())
+                    parse_policy_body(
+                        order_lines,
+                        blocks=observed_blocks,
+                        tables_requiring_boundary=section.required_tables,
+                    )
+                except InstructionContractValidationError:
+                    observed_blocks.clear()
         else:
             observed_tables = {
                 "parsed": [(table.headers, table.rows) for table in tables],
@@ -7362,7 +7437,7 @@ def section_failures(
             failures.append(f"{prefix}:paragraphs:{identity}")
         if malformed or tables != list(section.required_tables):
             failures.append(table_anchor)
-        if section.required_paragraphs and section.required_tables and not malformed:
+        if section.required_paragraphs and section.required_tables and observed_blocks:
             expected_ranks = {block: offset for offset, block in enumerate(expected_blocks)}
             observed_ranks = [
                 expected_ranks[block] for block in observed_blocks if block in expected_ranks

@@ -335,6 +335,155 @@ def test_roster_shape_in_standalone_without_sync_support(
         assert "Read every configured perspective." in invalid.stdout
 
 
+POLICY_TABLE = "| State | Action |\n| --- | --- |\n| Ready | Save |"
+
+
+def _standalone_policy_table_profile(
+    root: Path, *, following_paragraph: str | None, following_section: bool
+) -> dict[str, Any]:
+    """Deploy the standalone validator with a required table and adjacent policy clauses."""
+    document = profile(root)
+    rules: dict[str, Any] = {
+        "heading": "## Rules",
+        "next_heading": "## Review" if following_section else None,
+        "required_tables": [{"headers": ["State", "Action"], "rows": [["Ready", "Save"]]}],
+    }
+    if following_paragraph is not None:
+        rules["required_paragraphs"] = [following_paragraph]
+        rules["required_block_order"] = ["table", "paragraph"]
+    sections = [rules]
+    if following_section:
+        sections.append(
+            {
+                "heading": "## Review",
+                "next_heading": None,
+                "required_paragraphs": ["Review the copy."],
+            }
+        )
+    catalog = {
+        "instruction_contracts": [
+            {
+                "path": "AGENTS.md",
+                "requires_modules": ["agent-instructions"],
+                "required_sections": sections,
+            }
+        ]
+    }
+    write(root, ".github/instruction-contracts.yml", yaml.safe_dump(catalog))
+    return document
+
+
+@pytest.mark.parametrize(
+    ("suffix", "following_paragraph", "following_section"),
+    [
+        pytest.param("\n\nKeep a copy.\n", "Keep a copy.", False, id="blank"),
+        pytest.param("", None, False, id="end-of-section"),
+        pytest.param("\n## Review\n\nReview the copy.\n", None, True, id="heading"),
+    ],
+)
+def test_standalone_policy_table_boundary_accepts_explicit_endings(
+    tmp_path: Path, suffix: str, following_paragraph: str | None, following_section: bool
+) -> None:
+    """The installed validator accepts a blank, EOF, or a following heading."""
+    _standalone_policy_table_profile(
+        tmp_path, following_paragraph=following_paragraph, following_section=following_section
+    )
+    write(tmp_path, "AGENTS.md", f"## Rules\n\n{POLICY_TABLE}{suffix}")
+    result = run(tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Mode: standalone" in result.stdout
+    assert "Missing required anchors:" not in result.stdout
+
+
+def test_standalone_policy_table_boundary_exception_keeps_block_order(tmp_path: Path) -> None:
+    document = _standalone_policy_table_profile(
+        tmp_path, following_paragraph="Keep a copy.", following_section=False
+    )
+    source = f"## Rules\n\nKeep a copy.\n\n{POLICY_TABLE}\nExtra.\n"
+    write(tmp_path, "AGENTS.md", source)
+    rejected = run(tmp_path)
+    assert rejected.returncode == 1, rejected.stdout + rejected.stderr
+    prefix = "  - AGENTS.md: missing required section content: section:## Rules:"
+    table = re.search(rf"^{re.escape(prefix)}tables:[0-9a-f]{{64}}$", rejected.stdout, re.MULTILINE)
+    order = re.search(rf"^{re.escape(prefix)}blocks:[0-9a-f]{{64}}$", rejected.stdout, re.MULTILINE)
+    assert table is not None and order is not None, rejected.stdout
+    table_anchor = table.group().removeprefix("  - AGENTS.md: missing required section content: ")
+    document["exceptions"] = [
+        {
+            "path": "AGENTS.md",
+            "anchor": table_anchor,
+            "content_sha256": hashlib.sha256(source.encode("utf-8")).hexdigest(),
+            "reason": "Owner accepts this one table ending in the fixture.",
+            "authorization_basis": "Exact unchanged table failure identity.",
+        }
+    ]
+    write(tmp_path, ".github/instruction-profile.yml", yaml.safe_dump(document))
+    waived = run(tmp_path)
+    assert waived.returncode == 1, waived.stdout + waived.stderr
+    lines = waived.stdout.splitlines()
+    assert f"Applied local exception: AGENTS.md: {table_anchor}" in lines
+    assert table.group() not in lines
+    assert order.group() in lines
+
+
+@pytest.mark.parametrize("paragraph", ["Keep a copy.", "- Keep a copy."], ids=["prose", "list"])
+def test_standalone_policy_table_boundary_exception_is_exact(
+    tmp_path: Path, paragraph: str
+) -> None:
+    """A table exception leaves the adjacent clause and separate section failures."""
+    document = _standalone_policy_table_profile(
+        tmp_path, following_paragraph=paragraph, following_section=True
+    )
+    source = f"## Rules\n\n{POLICY_TABLE}\n{paragraph}\n\n## Review\n"
+    write(tmp_path, "AGENTS.md", source)
+    rejected = run(tmp_path)
+    assert rejected.returncode == 1, rejected.stdout + rejected.stderr
+    missing_prefix = "  - AGENTS.md: missing required section content: "
+    table = re.search(
+        rf"^{re.escape(missing_prefix)}(section:## Rules:tables:[0-9a-f]{{64}})$",
+        rejected.stdout,
+        re.MULTILINE,
+    )
+    assert table is not None, rejected.stdout
+    table_anchor = table.group(1)
+    adjacent_digest = hashlib.sha256(paragraph.encode("utf-8")).hexdigest()
+    adjacent_failure = f"{missing_prefix}section:## Rules:paragraph:{adjacent_digest}"
+    review_digest = hashlib.sha256(b"Review the copy.").hexdigest()
+    independent_failure = f"{missing_prefix}section:## Review:paragraph:{review_digest}"
+    rejected_lines = rejected.stdout.splitlines()
+    assert adjacent_failure in rejected_lines, rejected.stdout
+    assert independent_failure in rejected_lines, rejected.stdout
+
+    declaration = {
+        "path": "AGENTS.md",
+        "anchor": table_anchor,
+        "content_sha256": hashlib.sha256(source.encode("utf-8")).hexdigest(),
+        "reason": "Owner accepts this table ending in the fixture.",
+        "authorization_basis": "Fixture owner declaration for this table failure.",
+    }
+    document["exceptions"] = [declaration]
+    write(tmp_path, ".github/instruction-profile.yml", yaml.safe_dump(document))
+    waived = run(tmp_path)
+    assert waived.returncode == 1, waived.stdout + waived.stderr
+    report_lines = waived.stdout.splitlines()
+    assert f"Applied local exception: AGENTS.md: {table_anchor}" in report_lines
+    assert f"{missing_prefix}{table_anchor}" not in report_lines
+    assert adjacent_failure in report_lines, waived.stdout
+    assert independent_failure in report_lines, waived.stdout
+
+    different_digest = hashlib.sha256(b"Different fixture content.").hexdigest()
+    for different_declaration in (
+        {**declaration, "anchor": f"section:## Rules:tables:{different_digest}"},
+        {**declaration, "content_sha256": different_digest},
+    ):
+        document["exceptions"] = [different_declaration]
+        write(tmp_path, ".github/instruction-profile.yml", yaml.safe_dump(document))
+        mismatch = run(tmp_path)
+        assert mismatch.returncode == 1, mismatch.stdout + mismatch.stderr
+        assert "Exception does not match a current failure and exact content" in mismatch.stderr
+        assert "Applied local exception:" not in mismatch.stdout
+
+
 def test_required_phrase_mode_report_uses_only_the_canonical_profile(tmp_path: Path) -> None:
     """Dependency provisioning can read the mode before installing optional packages."""
     profile(tmp_path)
