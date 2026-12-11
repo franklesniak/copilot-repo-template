@@ -6896,6 +6896,15 @@ def test_materialized_markdown_ci_closes_source_regression_prerequisites(
 
     assert (target / "pyproject.toml").is_file() is python_retained
     assert (target / "tests/test_materialize_downstream_adoption.py").is_file() is support_retained
+
+    for component_test_path in (
+        "tests/test_markdown_component_readings.py",
+        "tests/markdown_destination_oracle.py",
+    ):
+        assert (target / component_test_path).is_file() is (python_retained and support_retained)
+    if profile == "python-only":
+        collection = run_downstream_pytest_gate(target, "--collect-only", "-q")
+        assert collection.returncode == 0, collection.stdout + collection.stderr
     if support_retained:
         setup_condition = " ".join(by_name["Setup Python"]["if"].split())
         generated_condition = " ".join(
@@ -7322,6 +7331,86 @@ def test_upstream_style_guide_provenance_update_is_owner_selective(
     repeated = run_materialize(source, target, "--decisions-file", "decisions.yml")
     assert repeated.returncode == 0, repeated.stdout + repeated.stderr
     assert snapshot_fixture_files(target) == before_noop
+
+
+@pytest.mark.upstream_template_only
+@pytest.mark.slow
+def test_protected_local_roster_survives_two_source_revisions(tmp_path: Path) -> None:
+    """Initial TAKE and two explicit SKIP decisions use independent protected paths."""
+    roster = ".github/decision-making-stakeholders.md"
+    process = ".github/decision-making-process.md"
+    source = tmp_path / "source"
+    source.mkdir()
+    copy_tracked_worktree(source)
+    copy_template_file(source, roster)
+    copy_template_file(source, process)
+    revision = commit_fixture_template(source)
+    target = tmp_path / "target"
+    target.mkdir()
+    modules = ("agent-instructions", "template-sync-support")
+    protected_take = protected_take_decisions_for_modules(modules)
+    assert {roster, process} <= {item["path"] for item in protected_take}
+
+    def save_decisions(current_revision: str, selections: list[dict[str, str]]) -> None:
+        write_yaml(
+            target / "decisions.yml",
+            marker_document(
+                list(modules),
+                last_reviewed_template_commit=current_revision,
+                protected_file_decisions=selections,
+            ),
+        )
+
+    save_decisions(revision, protected_take)
+    adopted = run_materialize(source, target, "--decisions-file", "decisions.yml")
+    assert adopted.returncode == 0, adopted.stdout + adopted.stderr
+    assert (target / roster).read_bytes() == (source / roster).read_bytes()
+    assert not (target / ".github/instruction-profile.yml").exists()
+    assert not (target / ".github/scripts/validate_instruction_profile.py").exists()
+
+    local = read_file(target / roster)
+    local = local.replace(
+        "## Stakeholders\n", "## Stakeholders\n\n### Local contributors\n", 1
+    ).replace("New developer or first-time contributor", "Contributeur débutant", 1)
+    customized = local.replace("\n", "\r\n").encode("utf-8")
+    (target / roster).write_bytes(customized)
+    protected_skip = [
+        (
+            {
+                "path": roster,
+                "decision": "SKIP",
+                "reason": "Fixture owner preserves the same reviewed local roster.",
+            }
+            if item["path"] == roster
+            else item
+        )
+        for item in protected_take
+    ]
+    previous_default = (
+        "Intended outcomes, value, continuity and understandable cost/consequence tradeoffs"
+    )
+    for stage in ("B", "C"):
+        rows = read_file(source / roster)
+        assert rows.count(previous_default) == 1
+        changed_default = f"{previous_default} {stage}"
+        write_file(source / roster, rows.replace(previous_default, changed_default, 1))
+        previous_default = changed_default
+        write_file(source / process, read_file(source / process) + f"\n<!-- revision {stage} -->\n")
+        prior_revision = revision
+        revision = commit_fixture_template(source)
+        assert revision != prior_revision
+        save_decisions(revision, protected_skip)
+        preserved = run_materialize(source, target, "--decisions-file", "decisions.yml")
+        assert preserved.returncode == 0, preserved.stdout + preserved.stderr
+        assert (target / roster).read_bytes() == customized
+        assert (target / process).read_bytes() == (source / process).read_bytes()
+        marker = as_mapping(load_yaml(target / ".template-sync/marker.yml"), "marker")
+        selected = as_mapping(marker["template_sync"], "template sync selection")
+        assert selected["last_reviewed_template_commit"] == revision
+        assert any(
+            item["path"] == roster and item["decision"] == "SKIP"
+            for item in selected["protected_file_decisions"]
+        )
 
 
 @pytest.mark.upstream_template_only

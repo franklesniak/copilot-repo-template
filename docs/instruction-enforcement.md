@@ -5,11 +5,13 @@
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-09-23
+- **Last Updated:** 2026-12-09
 - **Scope:** Optional static instruction checks, applicability, local declarations, and migration.
 - **Related:** [Repository instructions](../.github/copilot-instructions.md)
 
 Select `agent-instructions` and `instruction-enforcement` to retain the checker, protected local profile and reviewed catalog. Select each desired agent module explicitly: `agent-copilot`, `agent-codex`, `agent-claude`, `agent-cursor`, `agent-gemini`, or `agent-hermes`. The language modules independently control their instruction contracts. Selecting only `agent-instructions` retains shared guidance; omitting enforcement is an explicit **policy-only** choice without the standalone validation runtime.
+
+The [owner request contract](../.github/copilot-instructions.md#owner-decisions-and-authorization-requests) applies wherever the shared instructions are retained. With enforcement selected, marker and standalone modes check the approved clauses, sections, and retained platform references. Use actual decision and review records to verify plausible evidence, authority, and the answers an owner supplied.
 
 | Selected modules | Execution route |
 | --- | --- |
@@ -55,7 +57,87 @@ When an ordinary link label contains another live link, the inner link wins: `[o
 
 Before comparing a destination with a catalog path, the checker decodes Markdown punctuation escapes and valid character references in one pass. For example, `target\.md` and `target&#46;md` both compare as `target.md`. Replacements are not decoded again, and ordinary URL percent decoding follows afterward. Reports and exception anchors keep the exact original destination spelling; equivalent rendered paths do not share an exception automatically.
 
+## Claude import reports
+
+The validator reads each applicable cataloged `CLAUDE.md` as strict UTF-8 and checks its active import references without opening the referenced files. The inclusive 1 MiB input limit counts bytes before decoding. A larger file fails validation before parsing.
+
+The legacy pass retains its findings and their original target spelling. A second pass models the Markdown traversal measured in Claude Code 2.1.268. Marked 15.0.6 with GFM disabled matched the selected loader on the tested inputs. The historical comparison used Marked 15.0.3.
+
+The second pass adds findings only on lines with no legacy report. Recheck a line after fixing its legacy findings to see any remaining loader-only targets. Reports give one-based original source lines without columns. CRLF advances one line and a bare CR does not advance the reported line. Recognized frontmatter is removed from the second pass's view while preserving the original LF count. The legacy pass still reads those original rows. Corrected legacy parsing and the additional loader pass can surface findings in files that previously passed validation.
+
+The validator gives the second pass up to 64 nested levels and 16,777,216 weighted work units per file across block and inline traversal. These allowances apply independently of the input byte limit. Charges measure UTF-16 source units, indexed spans, or operations, depending on the traversal step. Document structure affects the work spent within the same file size. A file within the byte limit can still exhaust the parser allowance during inline work. At either Markdown parsing limit the validator gives an advisory warning with the affected path and the limit reason. The fallback then looks for import candidates on each original LF-delimited row. It applies the same target and exact-command filter as the second pass without interpreting Markdown structure or removing frontmatter. The fallback can report references inside literal examples and can miss loader-only candidates that depend on Markdown token boundaries.
+
+## Raw HTML in checked instruction files
+
+Both marker and standalone validation check the original Markdown in each
+present, applicable instruction-contract file. This includes files that require
+only headings or phrases. The check uses the pinned cmark-gfm authoring grammar
+and runs in both phrase modes without importing the optional renderer.
+
+Markdown formatting, ordinary less-than text, escaped markup, and literal code
+examples remain available. Qualifying HTML comments may contain editorial or
+template markers. Other raw HTML and malformed HTML comments produce an error
+with the original file, physical line, one-based character column, and a short
+preview. Use ordinary Markdown for visible formatting or place illustrative
+HTML in a code span or fenced code block. Repair a malformed comment before
+rechecking the file.
+
+An anchor waiver or a standalone exception cannot clear an authoring finding.
+A rendered phrase hit cannot clear it either. The report preserves the
+independent heading, phrase and section outcomes.
+
+The authoring check excludes a complete leading metadata block. It gives the closing three hyphens priority and accepts a closing three-dot line when the hyphen closure is absent. The rendered fallback excludes the same block and preserves the original body coordinates. The structural path keeps its existing reader and phrase results.
+
+This template update adds the file-wide authoring check in both phrase modes. An existing file can pass its required anchors and still produce an authoring finding. Run the validator after the upgrade with the retained profile and its matching marker context. The validator rejects contradictory profile and marker selections.
+
+## Optional rendered phrases
+
+The repository selects required-phrase matching in the protected `.github/instruction-profile.yml` for both marker and standalone profiles. Omission selects `structural`. To opt in, add this top-level field to your existing version 1 profile.
+
+```yaml
+required_phrase_mode: rendered
+```
+
+The field accepts the exact strings `structural` and `rendered`. Upgrade the profile schema, validators, and runner setup together before adding the field. Older readers reject even an explicit `structural` value because their schema does not declare the field. Materialization preserves an existing explicit local selection through migration.
+
+Rendered mode first checks the optional runtime. Each applicable phrase that passes the structural check remains satisfied. For other phrases, the checker compares the exact literal in the eligible original source and rendered text of the same content unit. For example, `[garden notes](garden.md)` can satisfy `garden notes` in rendered mode. A matching phrase found only in a link title fails. Required-heading and required-section checks still use their own inputs. Ambiguous source positions and unavailable prerequisites produce explicit validation errors.
+
+The renderer checks the HTML byte size before parsing. The validator counts HTML nodes before construction and checks the retained tree again before matching phrases. The construction allowance includes three internal nodes for the pinned fragment parser. Exceeding either node limit produces a rendered-evidence error.
+
+### Install the optional runtime
+
+Use CPython 3.14 for the rendered route. Install the existing validator dependencies and these pinned packages in the interpreter that runs validation. The checker verifies cmarkgfm 2025.10.22, its loaded native cmark-gfm 0.29.0.gfm.13, and html5lib 1.1.
+
+```text
+python -m pip install cmarkgfm==2025.10.22 html5lib==1.1
+python .github/scripts/validate_instruction_profile.py
+```
+
+Pre-commit isolates its hook environments. In `.pre-commit-config.yaml`, set `language_version: python3.14` on the existing `validate-instruction-profile` hook and append `cmarkgfm==2025.10.22` and `html5lib==1.1` to its `additional_dependencies`. Apply the same additions to the retained `validate-instruction-contracts-upstream` and `validate-instruction-contracts-downstream` hooks when sync support is present. Use the configured hook after updating those entries.
+
+```text
+pre-commit run validate-instruction-profile --all-files
+```
+
+The dedicated GitHub Actions and Azure Pipelines routes read the validated profile on CPython 3.14. They install the two additional packages for `rendered` and then run the same validator. The data checks and aggregate pre-commit gate use the repository's hook configuration. Keep the Azure Data CI Python version at 3.14 when enabling rendered hooks there. Install the same pins in the interpreter used for direct downstream validation or migration when it reads a rendered profile.
+
+### Verify the reference comparisons
+
+Template maintainers can run the designated comparison suite from the upstream checkout on CPython 3.14 with pytest, the normal validation dependencies, and the two pinned reference packages installed.
+
+```text
+python -m tests.instruction_rendered_reference --evidence ../rendered-reference-evidence.json
+```
+
+The suite checks the test definitions, actual collection, and each required test's setup, call, teardown, and recorded evidence. It fails if a required case is missing or skipped. Evidence includes the checked revision and file digests, parser identities, executed command, platform, and outcomes. The dependency-free tests run separately from this command.
+
+The evidence records the Git commit, committed tree, whether the checkout was dirty, and which standard streams were attached to a terminal. The recorder observes registered contexts that reach its helper. Pre-registration and unobserved lookups are outside its evidence. A cached lookup records cache state at the time of access. The child controls record their own reached attempts with child process identities. The parent records the invocation and observed exit and output. Preserve this attribution when comparing runs, and keep platform or hosted coverage pending until observed.
+
 ## Local exceptions and migration
+
+Retained instructions use the [shared decision process](../.github/decision-making-process.md) and [configured stakeholder needs](../.github/decision-making-stakeholders.md). Both enforcement modes check the roster's required headings and live tables. The table rule covers the Stakeholders section and its lower-level groups. Each live table needs data and exact `ID`, `Stakeholder`, and `What they need` headers. Required cells need values and IDs must be unique across groups. Adopters can add local groups, rows, and columns.
+
+An explicit roster `SKIP` selects the existing valid file. The materializer checks this selection before writing in marker, standalone, and policy-only adoption. When enforcement is selected, the effective catalog for that mode must retain the roster checks. Review the actual selection when carrying forward a local catalog. Policy-only operation keeps the decision and reading rules without an installed enforcement profile or checker.
 
 Each standalone exception names one exact `path`, one exact reported `anchor`, the file's `content_sha256`, a `reason`, and an `authorization_basis` declaration. The content digest is SHA-256 over strict UTF-8 text with CRLF/CR normalized to LF. `file:absent` uses the literal digest `absent`. Paths cannot name directories or traversal. An unrelated content edit invalidates the declaration; one exception cannot excuse another file or anchor. Active Claude imports and tracked local memory remain failures and cannot be excepted.
 
@@ -73,6 +155,6 @@ Newly migrated waivers follow the file selection: protected files use their expl
 
 Existing standalone exceptions retain their original content hashes; changing the selected content does not silently renew them. Migration rejects an applicable retained exception before writing the profile when its original hash or failure anchor does not match the selected content. For example, `TAKE` of a changed guide requires review of its old exception even when the same anchor still fails. Review or remove the incompatible declaration explicitly, then rerun materialization. Declarations for excluded module scopes still retire into the recorded source decisions.
 
-Repeated materialization preserves identical content and surfaces changed protected local profiles through ordinary protected-file reconciliation. Later module removal uses the same reviewed cleanup: remove the owned runtime, schemas, hooks, host routes and references together. A legacy selection that predates per-agent modules must explicitly select the agents to retain before cleanup; no agent deletion should be inferred from the new taxonomy.
+Repeated materialization preserves identical content and surfaces changed protected local profiles through ordinary protected-file reconciliation. Later module removal uses the same reviewed cleanup: remove the owned runtime, schemas, hooks, host routes and references together. When the repository retains `.template-sync/marker.yml` after the change, make the applicable marker record updates in the same change. Apply the protected-file rule to each protected file that the cleanup changes or removes. Follow the local Template Sync Marker Records subsection when available. Otherwise, use the [upstream subsection](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/copilot-instructions.md#template-sync-marker-records). If the marker after the change has a `last_reviewed_template_commit` that contains the subsection, replace `HEAD` in the link with that commit. A legacy selection that predates per-agent modules must explicitly select the agents to retain before cleanup; no agent deletion should be inferred from the new taxonomy.
 
 The standalone catalog is seeded from the reviewed template obligations. Template maintainers update that seed with the marker catalog and test their equality. Downstream owners control their retained protected profile/catalog; weakening that catalog is a governance change requiring explicit authorization.
