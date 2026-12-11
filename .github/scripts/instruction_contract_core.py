@@ -6935,11 +6935,12 @@ def is_policy_table_boundary(line: str) -> bool:
     return not line or is_policy_heading(line)
 
 
-def policy_paragraph_lines(
+def policy_evidence_lines(
     body: list[str], required_tables: Collection[RequiredTable]
-) -> list[str]:
-    """Keep independent clause evidence when the table inventory fails."""
+) -> tuple[list[str], list[str] | None]:
+    """Separate clause evidence and optionally retain tables for order recovery."""
     lines = body.copy()
+    order_lines: list[str] | None = None
     start = 0
     while start < len(body):
         if not body[start].startswith("|"):
@@ -6956,11 +6957,16 @@ def policy_paragraph_lines(
             if table in required_tables:
                 # Content attached to an exact required table is not a separate
                 # clause. Resume ordinary diagnostics after a real separator.
+                attachment_start = end
                 while end < len(body) and not is_policy_table_boundary(body[end]):
-                    lines[end] = ""
                     end += 1
+                if order_lines is None:
+                    order_lines = body.copy()
+                blanks = [""] * (end - attachment_start)
+                order_lines[attachment_start:end] = blanks
+                lines[attachment_start:end] = blanks
         start = end
-    return lines
+    return lines, order_lines
 
 
 def parse_policy_body(
@@ -6973,8 +6979,9 @@ def parse_policy_body(
     """Parse full paragraph/list-item clauses and strict, unescaped pipe tables.
 
     Inline pipes and multiline table cells are outside this policy subset.
-    Malformed tables raise rather than quietly dropping decision rows. Required
-    tables end at a blank line, a following heading, or the end of the section.
+    Malformed tables raise rather than quietly dropping decision rows. The
+    source reader supplies operative rows. Required tables end at an empty
+    operative row, a following heading, or the end of the section.
     """
     paragraphs: list[str] = []
     tables: list[RequiredTable] = []
@@ -7354,11 +7361,9 @@ def section_failures(
                     break
                 end = min(table.stop, len(body))
                 body[table.start : end] = [""] * (end - table.start)
+        paragraph_lines, order_lines = policy_evidence_lines(body, section.required_tables)
         hard_breaks: list[str] = []
-        paragraphs, _ = parse_policy_body(
-            policy_paragraph_lines(body, section.required_tables),
-            hard_breaks=hard_breaks,
-        )
+        paragraphs, _ = parse_policy_body(paragraph_lines, hard_breaks=hard_breaks)
         if hard_breaks:
             identity = policy_inventory_digest(
                 serialized_policy_blocks(expected_blocks), hard_breaks
@@ -7378,6 +7383,18 @@ def section_failures(
                 "malformed": [line for line in body if line.startswith("|")],
                 "body": body,
             }
+            observed_blocks.clear()
+            if order_lines is not None and section.required_paragraphs:
+                try:
+                    # Validate the original pipe rows without crediting attached text.
+                    parse_policy_body(body, tables_requiring_boundary=())
+                    parse_policy_body(
+                        order_lines,
+                        blocks=observed_blocks,
+                        tables_requiring_boundary=section.required_tables,
+                    )
+                except InstructionContractValidationError:
+                    observed_blocks.clear()
         else:
             observed_tables = {
                 "parsed": [(table.headers, table.rows) for table in tables],
@@ -7420,7 +7437,7 @@ def section_failures(
             failures.append(f"{prefix}:paragraphs:{identity}")
         if malformed or tables != list(section.required_tables):
             failures.append(table_anchor)
-        if section.required_paragraphs and section.required_tables and not malformed:
+        if section.required_paragraphs and section.required_tables and observed_blocks:
             expected_ranks = {block: offset for offset, block in enumerate(expected_blocks)}
             observed_ranks = [
                 expected_ranks[block] for block in observed_blocks if block in expected_ranks

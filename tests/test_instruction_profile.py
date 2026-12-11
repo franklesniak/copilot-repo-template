@@ -395,6 +395,37 @@ def test_standalone_policy_table_boundary_accepts_explicit_endings(
     assert "Missing required anchors:" not in result.stdout
 
 
+def test_standalone_policy_table_boundary_exception_keeps_block_order(tmp_path: Path) -> None:
+    document = _standalone_policy_table_profile(
+        tmp_path, following_paragraph="Keep a copy.", following_section=False
+    )
+    source = f"## Rules\n\nKeep a copy.\n\n{POLICY_TABLE}\nExtra.\n"
+    write(tmp_path, "AGENTS.md", source)
+    rejected = run(tmp_path)
+    assert rejected.returncode == 1, rejected.stdout + rejected.stderr
+    prefix = "  - AGENTS.md: missing required section content: section:## Rules:"
+    table = re.search(rf"^{re.escape(prefix)}tables:[0-9a-f]{{64}}$", rejected.stdout, re.MULTILINE)
+    order = re.search(rf"^{re.escape(prefix)}blocks:[0-9a-f]{{64}}$", rejected.stdout, re.MULTILINE)
+    assert table is not None and order is not None, rejected.stdout
+    table_anchor = table.group().removeprefix("  - AGENTS.md: missing required section content: ")
+    document["exceptions"] = [
+        {
+            "path": "AGENTS.md",
+            "anchor": table_anchor,
+            "content_sha256": hashlib.sha256(source.encode("utf-8")).hexdigest(),
+            "reason": "Owner accepts this one table ending in the fixture.",
+            "authorization_basis": "Exact unchanged table failure identity.",
+        }
+    ]
+    write(tmp_path, ".github/instruction-profile.yml", yaml.safe_dump(document))
+    waived = run(tmp_path)
+    assert waived.returncode == 1, waived.stdout + waived.stderr
+    lines = waived.stdout.splitlines()
+    assert f"Applied local exception: AGENTS.md: {table_anchor}" in lines
+    assert table.group() not in lines
+    assert order.group() in lines
+
+
 @pytest.mark.parametrize("paragraph", ["Keep a copy.", "- Keep a copy."], ids=["prose", "list"])
 def test_standalone_policy_table_boundary_exception_is_exact(
     tmp_path: Path, paragraph: str
