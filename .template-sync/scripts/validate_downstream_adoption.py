@@ -90,6 +90,7 @@ class DownstreamAdoptionReport:
     deferred_items: tuple[str, ...]
     protected_decisions: tuple[str, ...]
     commands_considered: tuple[ValidationCommand, ...]
+    rendered_phrase_explanation_after: int | None = None
 
     @property
     def has_failures(self) -> bool:
@@ -320,8 +321,8 @@ def instruction_contract_report_items(
     marker_schema_path: Path,
     manifest_path: Path,
     manifest_schema_path: Path,
-) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
-    """Run downstream instruction-contract validation and return report items."""
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], int | None]:
+    """Return downstream contract findings and any explanation position."""
     manifest_modules = validate_instruction_contracts.load_manifest_modules(
         manifest_path,
         manifest_schema_path,
@@ -359,6 +360,9 @@ def instruction_contract_report_items(
         protected_decisions=protected_decisions,
         waivers=waivers,
         protected_guide_waivers=protected_guide_waivers,
+        required_phrase_mode=validate_instruction_contracts.marker_required_phrase_mode(
+            validate_instruction_contracts.load_marker_instruction_profile(repo_root), "downstream"
+        ),
     )
 
     failures: list[str] = []
@@ -372,6 +376,15 @@ def instruction_contract_report_items(
             "Required downstream instruction contract anchor is missing: "
             f"{missing_anchor.path}: {missing_anchor.anchor_type}: {missing_anchor.anchor}"
         )
+    explanation_after = None
+    if report.required_phrase_mode == "rendered" and any(
+        anchor.anchor_type == "phrase" for anchor in report.missing_anchors
+    ):
+        explanation_after = len(failures)
+    for diagnostic in report.rendered_phrase_diagnostics:
+        location = f"{diagnostic.path}: " if diagnostic.path is not None else ""
+        failures.append(f"{location}{diagnostic.message}")
+    failures.extend(finding.render() for finding in report.raw_html_findings)
     for stale_section in report.stale_protected_guide_sections:
         failures.append(
             "Protected guide section requires owner review for excluded module(s): "
@@ -409,7 +422,7 @@ def instruction_contract_report_items(
             f"reason: {protected_guide_waiver.reason})"
         )
 
-    return tuple(failures), tuple(report.warnings), tuple(waiver_items)
+    return tuple(failures), tuple(report.warnings), tuple(waiver_items), explanation_after
 
 
 def retained_relation(
@@ -823,8 +836,14 @@ def build_report(
     deferred.extend(deferred_items(deferred_candidates))
     protected_decisions.extend(protected_decision_items(parsed_protected_decisions))
 
+    rendered_phrase_explanation_after = None
     try:
-        contract_failures, contract_warnings, contract_waivers = instruction_contract_report_items(
+        (
+            contract_failures,
+            contract_warnings,
+            contract_waivers,
+            explanation_after,
+        ) = instruction_contract_report_items(
             repo_root=repo_root,
             contracts_path=contracts_path,
             contracts_schema_path=contracts_schema_path,
@@ -833,6 +852,8 @@ def build_report(
             manifest_path=manifest_path,
             manifest_schema_path=manifest_schema_path,
         )
+        if explanation_after is not None:
+            rendered_phrase_explanation_after = len(failures) + explanation_after
         failures.extend(contract_failures)
         warnings.extend(contract_warnings)
         waivers.extend(contract_waivers)
@@ -896,18 +917,27 @@ def build_report(
         deferred_items=tuple(deferred),
         protected_decisions=tuple(protected_decisions),
         commands_considered=commands,
+        rendered_phrase_explanation_after=rendered_phrase_explanation_after,
     )
 
 
-def print_named_section(name: str, items: Iterable[str], *, empty_text: str = "None.") -> None:
+def print_named_section(
+    name: str,
+    items: Iterable[str],
+    *,
+    empty_text: str = "None.",
+    note: tuple[int, str] | None = None,
+) -> None:
     """Print one bullet-list report section."""
     print(f"\n{name}:")
     rendered_items = tuple(items)
     if not rendered_items:
         print(f"  {empty_text}")
         return
-    for item in rendered_items:
+    for position, item in enumerate(rendered_items, start=1):
         print(f"  - {item}")
+        if note is not None and position == note[0]:
+            print(f"  {note[1]}")
 
 
 def print_report(report: DownstreamAdoptionReport) -> None:
@@ -919,7 +949,15 @@ def print_report(report: DownstreamAdoptionReport) -> None:
     else:
         print("Downstream adoption validation passed.")
 
-    print_named_section("Failures", report.failures)
+    phrase_note = (
+        (
+            report.rendered_phrase_explanation_after,
+            instruction_contract_core.RENDERED_REQUIRED_PHRASE_EXPLANATION,
+        )
+        if report.rendered_phrase_explanation_after is not None
+        else None
+    )
+    print_named_section("Failures", report.failures, note=phrase_note)
     print_named_section("Warnings", report.warnings)
     print_named_section("Waivers", report.waivers)
     print_named_section("Deferred items", report.deferred_items)
@@ -951,7 +989,8 @@ def main(argv: list[str] | None = None) -> int:
 
         if not marker_path.exists():
             marker_relative_path = validate_marker.repository_relative_path(marker_path, repo_root)
-            if args.require_marker:
+            profile = validate_instruction_contracts.load_marker_instruction_profile(repo_root)
+            if args.require_marker or (profile is not None and profile["context"] == "downstream"):
                 raise DownstreamAdoptionValidationError(
                     f"Marker is required but was not found at {marker_relative_path}."
                 )
@@ -971,7 +1010,11 @@ def main(argv: list[str] | None = None) -> int:
             contracts_schema_path=contracts_schema_path,
             require_marker=args.require_marker,
         )
-    except (validate_marker.MarkerValidationError, DownstreamAdoptionValidationError) as error:
+    except (
+        validate_marker.MarkerValidationError,
+        validate_instruction_contracts.InstructionContractValidationError,
+        DownstreamAdoptionValidationError,
+    ) as error:
         fail(str(error))
 
     print_report(report)

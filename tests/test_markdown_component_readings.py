@@ -183,6 +183,21 @@ def test_keeps_exact_occurrences_from_both_readings(
     assert core.markdown_link_targets_from_text(text) == combined
 
 
+def test_same_physical_line_preserves_order_and_duplicate_targets() -> None:
+    text = (
+        "Heading\n\n> [GitHub](first\x7f.md) [Shared](same.md) [Again](same.md) "
+        r'[Common](last.md "Caption\\") then "suffix"'
+    )
+    shared = ((3, "same.md"), (3, "same.md"))
+    assert scan_reading(text, github=False) == (*shared, (3, "last.md"))
+    assert scan_reading(text, github=True) == ((3, "first\x7f.md"), *shared)
+    assert core.markdown_link_targets_from_text(text) == (
+        (3, "first\x7f.md"),
+        *shared,
+        (3, "last.md"),
+    )
+
+
 @pytest.mark.parametrize(
     ("prefix", "indent", "kept_indent"),
     [
