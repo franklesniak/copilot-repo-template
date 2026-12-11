@@ -22,6 +22,10 @@ DEFAULT_STATE_SAMPLE_LIMIT = 8
 BOOTSTRAP_STATE_SCHEMA_VERSION = 1
 BOOTSTRAP_STATE_BEGIN = "<!-- first-adoption-bootstrap-state: begin v1"
 BOOTSTRAP_STATE_END = "first-adoption-bootstrap-state: end -->"
+_BOOTSTRAP_STATE_BEGIN_LINE = re.compile(
+    rf"^[ \t]*{re.escape(BOOTSTRAP_STATE_BEGIN)}", re.MULTILINE
+)
+_NON_WHITESPACE = re.compile(r"\S")
 PRIVACY_KEY = "privacy.private_context_quarantine"
 PRIVACY_CATEGORY = "privacy_review"
 PRIVACY_QUESTION = "Has the maintainer reviewed the intended public artifacts for private context?"
@@ -199,18 +203,18 @@ def _is_utc_timestamp(value: object) -> bool:
     return second < 60
 
 
-def privacy_checkpoint(state: dict[str, Any] | None) -> dict[str, object]:
-    """Return one validated privacy decision without normalizing any generic records."""
+def recorded_privacy_checkpoint(state: dict[str, Any] | None) -> dict[str, object] | None:
+    """Return a validated stored decision, or None when no privacy decision is recorded."""
     if isinstance(state, _DecodedStateObject) and state.has_duplicate_privacy_lists:
         raise PrivacyCheckpointError()
     raw_records = [] if state is None else state.get("decisions", [])
     if not isinstance(raw_records, list):
         if _is_privacy_record(raw_records):
             raise PrivacyCheckpointError()
-        return default_privacy_checkpoint()
+        return None
     matches = [record for record in raw_records if _is_privacy_record(record)]
     if not matches:
-        return default_privacy_checkpoint()
+        return None
     if len(matches) != 1:
         raise PrivacyCheckpointError()
     record = cast(dict[str, object], matches[0])
@@ -240,24 +244,30 @@ def privacy_checkpoint(state: dict[str, Any] | None) -> dict[str, object]:
     return dict(record)
 
 
-def _reject_later_privacy_blocks(text: str, marker: int) -> None:
-    """Keep the first owned block authoritative and reject a later privacy decision."""
+def _non_whitespace_offset(text: str, offset: int) -> int:
+    match = _NON_WHITESPACE.search(text, offset)
+    return len(text) if match is None else match.start()
 
+
+def privacy_checkpoint(state: dict[str, Any] | None) -> dict[str, object]:
+    """Return the recorded privacy decision or the default for the generating views."""
+    return recorded_privacy_checkpoint(state) or default_privacy_checkpoint()
+
+
+def _reject_later_privacy_blocks(text: str, after: int) -> None:
+    """Keep the first owned block authoritative and reject a later privacy decision."""
     decoder = json.JSONDecoder(object_pairs_hook=_DecodedStateObject)
-    while marker != -1:
-        line_end = text.find("\n", marker + 1)
+    for marker in _BOOTSTRAP_STATE_BEGIN_LINE.finditer(text, after):
+        line_end = text.find("\n", marker.end())
         if line_end == -1:
             return
-        marker = text.find(f"\n{BOOTSTRAP_STATE_BEGIN}", line_end)
-        limit = marker + 1 if marker != -1 else len(text)
-        payload = text[line_end + 1 : limit].lstrip()
         try:
-            block, end = decoder.raw_decode(payload)
+            block, end = decoder.raw_decode(text, _non_whitespace_offset(text, line_end + 1))
         except ValueError, RecursionError:
             continue
         if (
             isinstance(block, _DecodedStateObject)
-            and payload[end:].lstrip().startswith(BOOTSTRAP_STATE_END)
+            and text.startswith(BOOTSTRAP_STATE_END, _non_whitespace_offset(text, end))
             and (
                 block.has_duplicate_privacy_lists
                 or _contains_privacy_record(block.get("decisions"))
@@ -274,26 +284,30 @@ def find_bootstrap_state(text: str) -> ExistingBootstrapState:
     line_end = text.find("\n", begin)
     if line_end == -1:
         raise BootstrapStateError("Bootstrap state block begin marker is incomplete.")
-    json_start = line_end + 1
-    # The last end marker in this block can follow a marker literal in an ordinary answer.
-    next_line_marker = text.find(f"\n{BOOTSTRAP_STATE_BEGIN}", json_start)
-    block_limit = next_line_marker + 1 if next_line_marker != -1 else len(text)
-    end = text.rfind(BOOTSTRAP_STATE_END, json_start, block_limit)
-    if end == -1:
+    json_start = _non_whitespace_offset(text, line_end + 1)
+    if text.find(BOOTSTRAP_STATE_END, json_start) == -1:
         raise BootstrapStateError("Bootstrap state block end marker is missing.")
+    decoder = json.JSONDecoder(object_pairs_hook=_DecodedStateObject)
     try:
-        parsed = json.loads(text[json_start:end].strip(), object_pairs_hook=_DecodedStateObject)
+        parsed, json_end = decoder.raw_decode(text, json_start)
     except json.JSONDecodeError as error:
         raise BootstrapStateError(f"Bootstrap state block is not valid JSON: {error}") from error
+    end = _non_whitespace_offset(text, json_end)
+    if not text.startswith(BOOTSTRAP_STATE_END, end):
+        if text.find(BOOTSTRAP_STATE_END, end) == -1:
+            raise BootstrapStateError("Bootstrap state block end marker is missing.")
+        raise BootstrapStateError(
+            "Bootstrap state block is not valid JSON: unexpected content before the end marker."
+        )
     if not isinstance(parsed, dict):
         raise BootstrapStateError("Bootstrap state block must contain a JSON object.")
     state = cast(dict[str, Any], parsed)
-    privacy_checkpoint(state)
+    recorded_privacy_checkpoint(state)
     if state.get("schema_version") != BOOTSTRAP_STATE_SCHEMA_VERSION:
         raise BootstrapStateError("Unsupported bootstrap state schema_version.")
-    if next_line_marker != -1:
-        _reject_later_privacy_blocks(text, next_line_marker)
-    return ExistingBootstrapState(state=state, start=begin, end=end + len(BOOTSTRAP_STATE_END))
+    block_end = end + len(BOOTSTRAP_STATE_END)
+    _reject_later_privacy_blocks(text, block_end)
+    return ExistingBootstrapState(state=state, start=begin, end=block_end)
 
 
 def format_privacy_checkpoint(state: dict[str, Any] | None) -> str:

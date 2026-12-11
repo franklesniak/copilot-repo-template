@@ -6,6 +6,7 @@ import importlib
 import json
 import subprocess
 import sys
+import textwrap
 from pathlib import Path
 from typing import Any, cast
 
@@ -75,16 +76,19 @@ def test_privacy_state_rejects_duplicates_before_last_value_can_win() -> None:
 
 
 @pytest.mark.parametrize("has_prior_privacy_block", (False, True))
+@pytest.mark.parametrize("indentation", ("", "  ", "\t"))
 def test_privacy_state_rejects_a_valid_record_in_a_later_block(
-    has_prior_privacy_block: bool,
+    has_prior_privacy_block: bool, indentation: str
 ) -> None:
     """A later privacy record cannot replace or duplicate the primary decision."""
     record = first_adoption_state.default_privacy_checkpoint()
     first_decisions = [record] if has_prior_privacy_block else []
     input_text = (
         _privacy_input(json.dumps(first_decisions))
-        + _privacy_input(json.dumps([{"key": "custom.intervening.choice"}]))
-        + _privacy_input(json.dumps([record]))
+        + textwrap.indent(
+            _privacy_input(json.dumps([{"key": "custom.intervening.choice"}])), "    "
+        )
+        + textwrap.indent(_privacy_input(json.dumps([record])), indentation)
         + f"Maintainer prose mentions `{first_adoption_state.BOOTSTRAP_STATE_END}`.\n"
     )
 
@@ -111,6 +115,38 @@ def test_privacy_state_ignores_unrelated_later_blocks_and_marker_literals() -> N
     assert parsed.state["decisions"] == [record, legacy]
     assert parsed.start == len(prefix)
     assert parsed.end == len(prefix) + len(primary.rstrip("\n"))
+
+
+@pytest.mark.parametrize("later_prefix", ("    ", "\t", "> "))
+def test_privacy_state_preserves_its_boundaries_before_later_examples(
+    later_prefix: str,
+) -> None:
+    """Preserve exact offsets in a legacy checklist containing illustrated state."""
+    begin = first_adoption_state.BOOTSTRAP_STATE_BEGIN
+    end = first_adoption_state.BOOTSTRAP_STATE_END
+    record = {"key": "custom.choice", "notes": f"An ordinary example uses {begin} and {end}."}
+    primary = _privacy_input(json.dumps([record]))
+    later = _privacy_input(json.dumps([{"key": "custom.illustrated.choice"}]))
+    prefix = "# Maintainer notes\n\n"
+    suffix = textwrap.indent(later, later_prefix) + f"Copied closing text: {end}\n"
+    checklist = prefix + primary + "\n" + suffix
+
+    parsed = first_adoption_state.find_bootstrap_state(checklist)
+
+    assert parsed.state["decisions"] == [record]
+    assert checklist[parsed.start : parsed.end] == primary.rstrip("\n")
+    assert checklist[: parsed.start] == prefix
+    assert checklist[parsed.end :] == "\n\n" + suffix
+
+
+def test_privacy_state_rejects_stray_text_before_closing_marker() -> None:
+    """Require the real closer immediately after the primary JSON object."""
+    begin = first_adoption_state.BOOTSTRAP_STATE_BEGIN
+    end = first_adoption_state.BOOTSTRAP_STATE_END
+    checklist = f'{begin}\n{{"schema_version":1,"decisions":[]}}\nUnexpected text\n{end}\n'
+
+    with pytest.raises(first_adoption_state.BootstrapStateError, match="unexpected content"):
+        first_adoption_state.find_bootstrap_state(checklist)
 
 
 def test_privacy_state_preserves_generic_extensions() -> None:

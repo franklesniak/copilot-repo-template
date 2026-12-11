@@ -920,8 +920,96 @@ def test_summary_reports_clean_adoption_without_unresolved_decisions(tmp_path: P
         in result.stdout
     )
     assert "No unchecked items in machine-interpretable checklist sections." in result.stdout
+    assert "- First-adoption privacy review: unrecorded." in result.stdout
     assert "python .template-sync/scripts/run_first_adoption_checks.py" in result.stdout
     assert 'pytest tests/ -m "not slow" -v --cov --cov-report=term-missing' not in result.stdout
+
+
+@pytest.mark.parametrize(
+    "status",
+    (
+        "not_yet_asked",
+        "asked_and_deferred",
+        "unavailable_manual_review_required",
+        "resolved",
+    ),
+)
+def test_summary_reports_recorded_privacy_decision(tmp_path: Path, status: str) -> None:
+    """Use authoritative state even when a visible checkbox says otherwise."""
+    _init_repo(tmp_path)
+    _write_yaml(
+        tmp_path,
+        ".template-sync/marker.yml",
+        _marker(
+            ["agent-instructions", "baseline"],
+            last_reviewed_template_commit=None,
+            protected_decisions=[
+                {
+                    "path": ".github/copilot-instructions.md",
+                    "decision": "MERGE",
+                    "adoption_mode": "minimal-preservation",
+                    "authorization_basis": "Maintainer approved guide preservation.",
+                    "authorized_scope": ".github/copilot-instructions.md only.",
+                }
+            ],
+        ),
+    )
+    state = cast(Any, importlib.import_module("first_adoption_state"))
+    record = state.default_privacy_checkpoint()
+    record["status"] = status
+    if status == "resolved":
+        record.update(answer="reviewed", dependent_file_status="reviewed")
+    raw_state = json.dumps({"schema_version": 1, "decisions": [record]})
+    checklist = (
+        "# Repository Initialization Checklist\n\n"
+        "## Unresolved Settings\n\n"
+        "- [x] Other settings reviewed.\n\n"
+        "## First-Adoption Privacy Review\n\n"
+        "- [x] Fictional checklist reminder used for testing.\n\n"
+        f"{state.BOOTSTRAP_STATE_BEGIN}\n{raw_state}\n{state.BOOTSTRAP_STATE_END}\n"
+    )
+    _write_text(tmp_path, "_TODO-repo-init.md", checklist)
+    path = tmp_path / "_TODO-repo-init.md"
+    original = path.read_bytes()
+
+    results = {mode: _run_generator(tmp_path, mode) for mode in ("--summary", "--ledger-only")}
+    summary = results["--summary"]
+    ledger = results["--ledger-only"]
+
+    assert summary.returncode == 0, summary.stderr
+    assert ledger.returncode == 0, ledger.stderr
+    expected_open = "No" if status == "resolved" else "Yes"
+    assert (
+        "- Unresolved maintainer decisions remain in available machine-readable state: "
+        f"{expected_open}."
+    ) in summary.stdout
+    expected_status = f"`{status}`. {state.PRIVACY_STATUS_TEXT[status]}"
+    assert f"- First-adoption privacy review: {expected_status}" in summary.stdout
+    assert f"- Status: {expected_status}" in ledger.stdout
+    assert "Fictional checklist reminder used for testing." not in summary.stdout
+    assert path.read_bytes() == original
+
+
+def test_summary_fails_closed_for_an_invalid_recorded_privacy_decision(tmp_path: Path) -> None:
+    """Reject a malformed record before rendering an adoption summary."""
+    _init_repo(tmp_path)
+    state = cast(Any, importlib.import_module("first_adoption_state"))
+    record = state.default_privacy_checkpoint()
+    record["notes"] = "Fictional note outside the closed record fields."
+    payload = json.dumps({"schema_version": 1, "decisions": [record]})
+    _write_text(
+        tmp_path,
+        "_TODO-repo-init.md",
+        "# Repository Initialization Checklist\n\n"
+        f"{state.BOOTSTRAP_STATE_BEGIN}\n{payload}\n{state.BOOTSTRAP_STATE_END}\n",
+    )
+
+    result = _run_generator(tmp_path, "--summary")
+
+    assert result.returncode != 0
+    assert not result.stdout
+    assert "Invalid first-adoption privacy checkpoint." in result.stderr
+    assert record["notes"] not in result.stderr
 
 
 def test_summary_reports_deferred_overrides_and_documented_todo_items(

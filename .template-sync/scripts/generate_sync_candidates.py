@@ -24,12 +24,14 @@ if str(SCRIPT_DIR) not in sys.path:
 from first_adoption_state import (  # noqa: E402
     DEFAULT_ADOPTION_JOURNAL_PATH,
     PRIVACY_KEY,
+    PRIVACY_STATUS_TEXT,
     BootstrapStateError,
     FirstAdoptionState,
     find_bootstrap_state,
     format_first_adoption_state,
     format_privacy_checkpoint,
     inspect_first_adoption_state,
+    recorded_privacy_checkpoint,
 )
 from template_sync_materialization_helpers import (  # noqa: E402
     AGENT_INSTRUCTION_EXACT_PATHS,
@@ -369,6 +371,7 @@ class SummaryTodoState:
     exists: bool
     is_interpretable: bool
     unchecked_items: tuple[SummaryTodoItem, ...]
+    privacy_status: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1685,11 +1688,11 @@ def parse_todo_items(text: str) -> tuple[TodoItem, ...]:
 
 
 def load_summary_todo_state(todo_path: Path, repo_root: Path) -> SummaryTodoState:
-    """Load unchecked checklist items only from the documented TODO shape."""
+    """Load the validated privacy status and unchecked items in the documented TODO shape."""
     if not todo_path.exists():
         return SummaryTodoState(exists=False, is_interpretable=True, unchecked_items=())
     try:
-        lines = todo_path.read_text(encoding="utf-8").splitlines()
+        text = todo_path.read_text(encoding="utf-8")
     except OSError as error:
         todo_relative = repository_relative_path(todo_path, repo_root)
         error_summary = f"{type(error).__name__}: {error.strerror or 'I/O error'}"
@@ -1697,6 +1700,8 @@ def load_summary_todo_state(todo_path: Path, repo_root: Path) -> SummaryTodoStat
             f"Unable to read adoption checklist {todo_relative}: {error_summary}"
         ) from error
 
+    privacy = recorded_privacy_checkpoint(find_bootstrap_state(text).state)
+    lines = text.splitlines()
     first_content_line = next(
         (line.strip() for line in lines if line.strip()),
         None,
@@ -1738,6 +1743,7 @@ def load_summary_todo_state(todo_path: Path, repo_root: Path) -> SummaryTodoStat
         exists=True,
         is_interpretable=is_interpretable,
         unchecked_items=tuple(unchecked_items) if is_interpretable else (),
+        privacy_status=cast(str, privacy["status"]) if privacy is not None else None,
     )
 
 
@@ -4340,27 +4346,26 @@ def format_summary_unresolved_decisions(
                     ),
                 )
 
-    if unresolved:
-        return "\n".join(
-            [
-                (
-                    "- Unresolved maintainer decisions remain in available "
-                    "machine-readable state: Yes."
-                ),
-                *(f"- {item}" for item in unresolved),
-            ]
-        )
-
-    return "\n".join(
-        [
+    privacy_status = todo_state.privacy_status
+    if privacy_status is None:
+        privacy_summary = "unrecorded. Use `--ledger-only` for the detailed handoff."
+    else:
+        privacy_summary = f"`{privacy_status}`. {PRIVACY_STATUS_TEXT[privacy_status]}"
+    privacy_open = privacy_status is not None and privacy_status != "resolved"
+    if unresolved or privacy_open:
+        outcome = [
+            "- Unresolved maintainer decisions remain in available machine-readable state: Yes.",
+            *(f"- {item}" for item in unresolved),
+        ]
+    else:
+        outcome = [
             "- Unresolved maintainer decisions remain in available machine-readable state: No.",
             (
-                "- No unresolved decisions were found in marker data, protected-file "
-                "decisions, deferred protected candidates, local overrides, or "
-                "machine-interpretable TODO state."
+                "- No unresolved decisions were found in marker data, protected-file decisions, "
+                "deferred protected candidates, local overrides, or machine-interpretable TODO state."
             ),
         ]
-    )
+    return "\n".join([*outcome, f"- First-adoption privacy review: {privacy_summary}"])
 
 
 def summary_validation_commands(marker_data: MarkerData) -> tuple[str, ...]:
