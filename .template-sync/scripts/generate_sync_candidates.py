@@ -372,6 +372,7 @@ class SummaryTodoState:
     is_interpretable: bool
     unchecked_items: tuple[SummaryTodoItem, ...]
     privacy_status: str | None = None
+    first_adoption: bool = False
 
 
 @dataclass(frozen=True)
@@ -878,7 +879,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help=(
             "Emit only the generated adoption ledger and skip git range inspection. "
             "Use this for first-adoption or full-reconciliation review when a delta "
-            "candidate table is not available."
+            "candidate table is not available. Add --first-adoption for the privacy checkpoint."
         ),
     )
     ledger_mode_group.add_argument(
@@ -886,8 +887,13 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         action="store_true",
         help=(
             "Emit a concise deterministic template adoption summary for PR "
-            "descriptions and skip git range inspection."
+            "descriptions and skip git range inspection. Add --first-adoption for privacy status."
         ),
+    )
+    parser.add_argument(
+        "--first-adoption",
+        action="store_true",
+        help="Include the first-adoption privacy decision with --summary or --ledger-only.",
     )
     ledger_mode_group.add_argument(
         "--preflight",
@@ -1651,10 +1657,10 @@ def matching_todo_links(
     return ", ".join(links)
 
 
-def load_todo_text(todo_path: Path, repo_root: Path) -> str:
-    """Read the first-adoption checklist or return empty text when it is absent."""
+def load_todo_text(todo_path: Path, repo_root: Path) -> str | None:
+    """Read the first-adoption checklist or return None when it is absent."""
     if not todo_path.exists():
-        return ""
+        return None
     try:
         return todo_path.read_text(encoding="utf-8")
     except UnicodeError as error:
@@ -1687,20 +1693,19 @@ def parse_todo_items(text: str) -> tuple[TodoItem, ...]:
     return tuple(items)
 
 
-def load_summary_todo_state(todo_path: Path, repo_root: Path) -> SummaryTodoState:
-    """Load the validated privacy status and unchecked items in the documented TODO shape."""
-    if not todo_path.exists():
-        return SummaryTodoState(exists=False, is_interpretable=True, unchecked_items=())
-    try:
-        text = todo_path.read_text(encoding="utf-8")
-    except OSError as error:
-        todo_relative = repository_relative_path(todo_path, repo_root)
-        error_summary = f"{type(error).__name__}: {error.strerror or 'I/O error'}"
-        raise CandidateGenerationError(
-            f"Unable to read adoption checklist {todo_relative}: {error_summary}"
-        ) from error
+def load_summary_todo_state(
+    todo_path: Path, repo_root: Path, *, first_adoption: bool = False
+) -> SummaryTodoState:
+    """Load unchecked TODO items and the privacy record for an explicit first-adoption handoff."""
+    text = load_todo_text(todo_path, repo_root)
+    if text is None:
+        return SummaryTodoState(
+            exists=False, is_interpretable=True, unchecked_items=(), first_adoption=first_adoption
+        )
 
-    privacy = recorded_privacy_checkpoint(find_bootstrap_state(text).state)
+    privacy = (
+        recorded_privacy_checkpoint(find_bootstrap_state(text).state) if first_adoption else None
+    )
     lines = text.splitlines()
     first_content_line = next(
         (line.strip() for line in lines if line.strip()),
@@ -1730,11 +1735,14 @@ def load_summary_todo_state(todo_path: Path, repo_root: Path) -> SummaryTodoStat
         if task_match is None or task_match.group("status").lower() == "x":
             continue
 
+        item_text = task_match.group("text")
+        if f"`{PRIVACY_KEY}`" in item_text:
+            continue
         unchecked_items.append(
             SummaryTodoItem(
                 line_number=line_number,
                 section=current_section,
-                text=task_match.group("text"),
+                text=item_text,
             )
         )
 
@@ -1744,6 +1752,7 @@ def load_summary_todo_state(todo_path: Path, repo_root: Path) -> SummaryTodoStat
         is_interpretable=is_interpretable,
         unchecked_items=tuple(unchecked_items) if is_interpretable else (),
         privacy_status=cast(str, privacy["status"]) if privacy is not None else None,
+        first_adoption=first_adoption,
     )
 
 
@@ -4347,10 +4356,6 @@ def format_summary_unresolved_decisions(
                 )
 
     privacy_status = todo_state.privacy_status
-    if privacy_status is None:
-        privacy_summary = "unrecorded. Use `--ledger-only` for the detailed handoff."
-    else:
-        privacy_summary = f"`{privacy_status}`. {PRIVACY_STATUS_TEXT[privacy_status]}"
     privacy_open = privacy_status is not None and privacy_status != "resolved"
     if unresolved or privacy_open:
         outcome = [
@@ -4365,7 +4370,16 @@ def format_summary_unresolved_decisions(
                 "deferred protected candidates, local overrides, or machine-interpretable TODO state."
             ),
         ]
-    return "\n".join([*outcome, f"- First-adoption privacy review: {privacy_summary}"])
+    if todo_state.first_adoption:
+        if privacy_status is None:
+            privacy_summary = (
+                "unrecorded in structured state. Confirm the maintainer's current decision before "
+                "finalizing intended public artifacts."
+            )
+        else:
+            privacy_summary = f"`{privacy_status}`. {PRIVACY_STATUS_TEXT[privacy_status]}"
+        outcome.append(f"- First-adoption privacy review: {privacy_summary}")
+    return "\n".join(outcome)
 
 
 def summary_validation_commands(marker_data: MarkerData) -> tuple[str, ...]:
@@ -5248,6 +5262,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
     ledger_document: str | None = None
     try:
+        if args.first_adoption and not (args.summary or args.ledger_only):
+            raise CandidateGenerationError("--first-adoption requires --summary or --ledger-only.")
         if args.ledger_only and args.write_candidates is not None:
             raise CandidateGenerationError("--write-candidates cannot be used with --ledger-only.")
         if args.summary and args.write_candidates is not None:
@@ -5297,7 +5313,7 @@ def main(argv: list[str] | None = None) -> int:
                 marker_schema_path=marker_schema_path,
                 manifest_schema_path=manifest_schema_path,
             )
-            todo_text = load_todo_text(todo_path, repo_root)
+            todo_text = load_todo_text(todo_path, repo_root) or ""
             privacy_section = format_privacy_checkpoint(find_bootstrap_state(todo_text).state)
             todo_items = parse_todo_items(todo_text)
             ledger_rows = build_adoption_ledger_rows(
@@ -5366,7 +5382,9 @@ def main(argv: list[str] | None = None) -> int:
                     marker_schema_path=marker_schema_path,
                     manifest_schema_path=manifest_schema_path,
                 )
-            todo_state = load_summary_todo_state(todo_path, repo_root)
+            todo_state = load_summary_todo_state(
+                todo_path, repo_root, first_adoption=args.first_adoption
+            )
             summary_rows = build_adoption_ledger_rows(
                 marker_data=marker_data,
                 manifest_modules=manifest_modules,
@@ -5409,10 +5427,10 @@ def main(argv: list[str] | None = None) -> int:
             )
         ledger_document = None
         if args.ledger or args.ledger_only or write_ledger_path is not None:
-            todo_text = load_todo_text(todo_path, repo_root)
+            todo_text = load_todo_text(todo_path, repo_root) or ""
             ledger_privacy_section = (
                 format_privacy_checkpoint(find_bootstrap_state(todo_text).state)
-                if args.ledger_only
+                if args.first_adoption
                 else None
             )
             todo_items = parse_todo_items(todo_text)

@@ -826,6 +826,7 @@ def test_ledger_flag_appends_ledger_after_candidate_table(tmp_path: Path) -> Non
     _write_text(
         tmp_path,
         "_TODO-repo-init.md",
+        "- [ ] `privacy.private_context_quarantine` Review the fictional note.\n\n"
         "<!-- first-adoption-bootstrap-state: begin v1\n"
         '{"schema_version":1,"decisions":[{"key":"privacy.private_context_quarantine"}]}\n'
         "first-adoption-bootstrap-state: end -->\n",
@@ -845,6 +846,7 @@ def test_ledger_flag_appends_ledger_after_candidate_table(tmp_path: Path) -> Non
     assert "| README.md | Modified | requires all: baseline | Retained |" in result.stdout
     assert "# Template Adoption Ledger" in result.stdout
     assert "First-Adoption Privacy Review" not in result.stdout
+    assert "fictional note" not in result.stdout
     assert "First-Adoption Privacy Review" not in (tmp_path / "delta-ledger.md").read_text(
         encoding="utf-8"
     )
@@ -920,7 +922,7 @@ def test_summary_reports_clean_adoption_without_unresolved_decisions(tmp_path: P
         in result.stdout
     )
     assert "No unchecked items in machine-interpretable checklist sections." in result.stdout
-    assert "- First-adoption privacy review: unrecorded." in result.stdout
+    assert "First-adoption privacy review:" not in result.stdout
     assert "python .template-sync/scripts/run_first_adoption_checks.py" in result.stdout
     assert 'pytest tests/ -m "not slow" -v --cov --cov-report=term-missing' not in result.stdout
 
@@ -964,15 +966,17 @@ def test_summary_reports_recorded_privacy_decision(tmp_path: Path, status: str) 
         "# Repository Initialization Checklist\n\n"
         "## Unresolved Settings\n\n"
         "- [x] Other settings reviewed.\n\n"
-        "## First-Adoption Privacy Review\n\n"
-        "- [x] Fictional checklist reminder used for testing.\n\n"
+        "- [ ] `privacy.private_context_quarantine` Fictional checklist reminder used for testing.\n\n"
         f"{state.BOOTSTRAP_STATE_BEGIN}\n{raw_state}\n{state.BOOTSTRAP_STATE_END}\n"
     )
     _write_text(tmp_path, "_TODO-repo-init.md", checklist)
     path = tmp_path / "_TODO-repo-init.md"
     original = path.read_bytes()
 
-    results = {mode: _run_generator(tmp_path, mode) for mode in ("--summary", "--ledger-only")}
+    results = {
+        mode: _run_generator(tmp_path, mode, "--first-adoption")
+        for mode in ("--summary", "--ledger-only")
+    }
     summary = results["--summary"]
     ledger = results["--ledger-only"]
 
@@ -1004,12 +1008,83 @@ def test_summary_fails_closed_for_an_invalid_recorded_privacy_decision(tmp_path:
         f"{state.BOOTSTRAP_STATE_BEGIN}\n{payload}\n{state.BOOTSTRAP_STATE_END}\n",
     )
 
-    result = _run_generator(tmp_path, "--summary")
+    result = _run_generator(tmp_path, "--summary", "--first-adoption")
 
     assert result.returncode != 0
     assert not result.stdout
     assert "Invalid first-adoption privacy checkpoint." in result.stderr
     assert record["notes"] not in result.stderr
+
+
+@pytest.mark.parametrize("mode", ("--summary", "--ledger-only"))
+def test_generic_reports_skip_first_adoption_state(tmp_path: Path, mode: str) -> None:
+    """Routine reconciliation keeps manual TODOs and ignores reserved privacy state."""
+    _init_repo(tmp_path)
+    _write_text(
+        tmp_path,
+        "_TODO-repo-init.md",
+        "# Repository Initialization Checklist\n\n## Unresolved Settings\n\n"
+        "- [ ] Verify the repository label.\n"
+        "- [ ] `privacy.private_context_quarantine` Review the fictional note.\n\n"
+        "<!-- first-adoption-bootstrap-state: begin v1\n"
+        '{"schema_version":1,"decisions":[{"key":"privacy.private_context_quarantine"}]}\n'
+        "first-adoption-bootstrap-state: end -->\n",
+    )
+
+    result = _run_generator(tmp_path, mode)
+
+    assert result.returncode == 0, result.stderr
+    assert "Verify the repository label." in result.stdout
+    assert "fictional note" not in result.stdout
+    assert "First-adoption privacy review:" not in result.stdout
+    assert "## First-Adoption Privacy Review" not in result.stdout
+
+
+@pytest.mark.parametrize("flags", ((), ("--first-adoption",)))
+def test_summary_rejects_non_utf8_without_a_traceback(
+    tmp_path: Path, flags: tuple[str, ...]
+) -> None:
+    """Both summaries give the same stable guidance for unsupported bytes."""
+    _init_repo(tmp_path)
+    (tmp_path / "_TODO-repo-init.md").write_bytes(b"# Initialization\n\xff\n")
+
+    result = _run_generator(tmp_path, "--summary", *flags)
+
+    assert result.returncode == 1
+    assert not result.stdout
+    assert result.stderr.strip() == "ERROR: First-adoption checklist must use UTF-8."
+
+
+@pytest.mark.parametrize("present", (False, True))
+def test_first_adoption_summary_distinguishes_missing_and_empty_checklists(
+    tmp_path: Path, present: bool
+) -> None:
+    """An absent decision stays unrecorded in newly created or legacy checklists."""
+    _init_repo(tmp_path)
+    if present:
+        (tmp_path / "_TODO-repo-init.md").touch()
+
+    result = _run_generator(tmp_path, "--summary", "--first-adoption")
+
+    assert result.returncode == 0, result.stderr
+    expected = "found; not machine-interpretable" if present else "not found"
+    assert f"First-adoption checklist: `_TODO-repo-init.md` ({expected})" in result.stdout
+    assert "First-adoption privacy review: unrecorded in structured state." in result.stdout
+    assert "Confirm the maintainer's current decision" in result.stdout
+
+
+@pytest.mark.parametrize("flags", ((), ("--ledger",), ("--preflight",)))
+def test_first_adoption_modifier_requires_a_supported_mode(
+    tmp_path: Path, flags: tuple[str, ...]
+) -> None:
+    """Require an explicit report mode for the first-adoption modifier."""
+    _init_repo(tmp_path)
+
+    result = _run_generator(tmp_path, "--first-adoption", *flags)
+
+    assert result.returncode == 1
+    assert not result.stdout
+    assert result.stderr.strip() == "ERROR: --first-adoption requires --summary or --ledger-only."
 
 
 def test_summary_reports_deferred_overrides_and_documented_todo_items(

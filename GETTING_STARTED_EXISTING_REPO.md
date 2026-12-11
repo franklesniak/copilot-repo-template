@@ -220,7 +220,7 @@ When this is the first import of template content into an existing repository, c
 
 #### Review intended public artifacts for private context
 
-Bootstrap, read-only preflight, and the first-adoption ledger stop when the authoritative structured state block is malformed or has an unsupported schema version. Have the maintainer correct the state before rerunning the helper.
+Bootstrap, read-only preflight, and the first-adoption ledger and summary reports stop when the authoritative structured state block is malformed or has an unsupported schema version. Have the maintainer correct the state before rerunning the helper.
 
 Use this checkpoint for a new repository or the first import into an existing repository. You can do the review by hand without template helpers, language lint tools, or a scanner.
 
@@ -230,7 +230,7 @@ Use this checkpoint for a new repository or the first import into an existing re
 4. **Review the actual artifacts before final validation.** The maintainer checks the files and outputs in the form readers will see, including rendered text and generated drafts. A checked box, a claim that private inputs were never used, successful lint or path checks, and zero scan matches cannot establish this review. If material changes after review, have the maintainer review the affected additions or changes and make a fresh decision before completion.
 5. **Record the maintainer's decision in `_TODO-repo-init.md`.** Resolve the checkpoint only when private dependencies have been removed or safely replaced, the maintainer has reviewed the current artifacts, and no known private-context item remains. Only the maintainer makes this decision. An authorized agent may record it with attribution to the maintainer.
 
-Use the stable key `privacy.private_context_quarantine`. The bootstrap checklist, read-only preflight, and standalone adoption ledger display the same structured decision. If you use a manual checklist, add the item under **First-Adoption Privacy Review** from the example below. Record the maintainer's decision by updating its visible `State` value in `_TODO-repo-init.md`.
+Use the stable key `privacy.private_context_quarantine`. The bootstrap checklist, read-only preflight, and first-adoption ledger display the same structured decision. If you use a manual checklist, add the item under **First-Adoption Privacy Review** from the example below. Record the maintainer's decision by updating its visible `State` value in `_TODO-repo-init.md`.
 
 | State | When to use it |
 | --- | --- |
@@ -332,7 +332,7 @@ python .template-sync/scripts/materialize_downstream_adoption.py \
 
 This preservation path copies the existing source text byte for byte to root `LICENSE`, suppresses the template `LICENSE`, and records a `template_sync.local_overrides` `SKIP` decision for `LICENSE` when template-sync support is retained. It leaves the source in place and reports it for [separate manual review](OPTIONAL_CONFIGURATIONS.md#review-a-preserved-alternate-license-before-removal). If the downstream repository already has root `LICENSE`, use the ordinary same-path `template_sync.local_overrides` `SKIP` decision. Do not use the alternate-path flags in that case.
 
-For the first-adoption ledger with the privacy checkpoint, run `python .template-sync/scripts/generate_sync_candidates.py --ledger-only`. The ordinary `--ledger` view accompanies a template sync delta and omits this checkpoint. The same distinction applies when you add `--write-ledger PATH` to save a snapshot. Use separate repository-relative paths if you keep both snapshots, because a later write to the same path replaces the earlier snapshot. Use `--summary` for a concise adoption summary.
+Use generated review artifacts to focus source inspection around materialization. Run `python .template-sync/scripts/generate_sync_candidates.py --ledger-only --first-adoption` for the ledger with the privacy checkpoint. Replace `--ledger-only` with `--summary` for a concise first-adoption handoff. During routine sync, use `--ledger` with a candidate delta or `--ledger-only` for full reconciliation. Use `--summary` for a general handoff. To save a ledger snapshot, add `--write-ledger PATH`. Use separate repository-relative paths for separate snapshots because a later write to the same path replaces the earlier snapshot.
 
 Use the concrete `_TODO-repo-init.md` example in [GETTING_STARTED_NEW_REPO.md](GETTING_STARTED_NEW_REPO.md#first-adoption-preflight-checklist) and keep only the items that are unresolved for this repository. Discovery may inspect files and Git metadata first, but agents and maintainers MUST NOT invent contact emails, reporting channels, branch protection policy, CODEOWNERS identities, GHES hosts, label availability, GitHub repository settings, or adoption modes beyond the documented default.
 

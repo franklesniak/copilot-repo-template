@@ -180,7 +180,12 @@ def test_documented_privacy_checkbox_does_not_add_a_ledger_row(
         tmp_path, "_TODO-repo-init.md", f"# Repository Initialization Checklist\n\n{item}\n"
     )
 
-    assert bootstrap.sync_candidates.main(["--repo-root", str(tmp_path), "--ledger-only"]) == 0
+    assert (
+        bootstrap.sync_candidates.main(
+            ["--repo-root", str(tmp_path), "--ledger-only", "--first-adoption"]
+        )
+        == 0
+    )
     report = capsys.readouterr().out
     assert report.count(privacy.PRIVACY_KEY) == 1
     assert "Status: `not_yet_asked`." in report
@@ -257,7 +262,10 @@ def test_privacy_checkpoint_reuses_the_same_state_in_all_views(
     decisions = bootstrap.decision_by_key(bootstrap.find_existing_state(updated).state)
     assert decisions[privacy.PRIVACY_KEY] == record
 
-    for flags in (["--preflight"], ["--ledger-only", "--write-ledger", "ledger.md"]):
+    for flags in (
+        ["--preflight"],
+        ["--ledger-only", "--first-adoption", "--write-ledger", "ledger.md"],
+    ):
         assert bootstrap.sync_candidates.main(["--repo-root", str(tmp_path), *flags]) == 0
         report = capsys.readouterr().out
         assert report.count("## First-Adoption Privacy Review") == 1
@@ -300,8 +308,8 @@ def test_privacy_checkpoint_reuses_the_same_state_in_all_views(
         (True, ()),
         (True, ("--write", "--update-existing-todo-state")),
         (False, ("--preflight",)),
-        (False, ("--ledger-only",)),
-        (False, ("--ledger-only", "--write-ledger", "ledger.md")),
+        (False, ("--ledger-only", "--first-adoption")),
+        (False, ("--ledger-only", "--first-adoption", "--write-ledger", "ledger.md")),
     ),
 )
 def test_invalid_adoption_state_never_reaches_preview_or_write(

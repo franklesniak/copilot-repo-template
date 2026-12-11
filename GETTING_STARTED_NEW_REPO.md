@@ -653,7 +653,9 @@ Use `--update-existing-todo-state` only when you want the command to insert or r
 
 ### Review intended public artifacts for private context
 
-Bootstrap, read-only preflight, and the first-adoption ledger stop when the authoritative structured state block is malformed or has an unsupported schema version. Have the maintainer correct the state before rerunning the helper.
+Bootstrap, read-only preflight, and the first-adoption ledger and summary reports stop when the authoritative structured state block is malformed or has an unsupported schema version. Have the maintainer correct the state before rerunning the helper.
+
+For a separate first-adoption ledger, run `python .template-sync/scripts/generate_sync_candidates.py --ledger-only --first-adoption`. Replace `--ledger-only` with `--summary` for a concise first-adoption handoff.
 
 Identify the audience and everything you intend to share. Include selected existing content and new output, such as the README, code comments, tests, fixtures, contribution guidance, issue templates and drafts, and generated reports. Include examples, fenced text, and ignored files selected for sharing. Use the intended audience to set review scope independently of Git ignore rules and parser exclusions. If you will share the specification or checklist publicly during handoff, have the maintainer review that exact content before sharing it.
 

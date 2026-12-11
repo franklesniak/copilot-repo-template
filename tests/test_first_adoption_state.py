@@ -126,7 +126,12 @@ def test_privacy_state_preserves_its_boundaries_before_later_examples(
     end = first_adoption_state.BOOTSTRAP_STATE_END
     record = {"key": "custom.choice", "notes": f"An ordinary example uses {begin} and {end}."}
     primary = _privacy_input(json.dumps([record]))
-    later = _privacy_input(json.dumps([{"key": "custom.illustrated.choice"}]))
+    later_record = (
+        first_adoption_state.default_privacy_checkpoint()
+        if later_prefix == "> "
+        else {"key": "custom.illustrated.choice"}
+    )
+    later = _privacy_input(json.dumps([later_record]))
     prefix = "# Maintainer notes\n\n"
     suffix = textwrap.indent(later, later_prefix) + f"Copied closing text: {end}\n"
     checklist = prefix + primary + "\n" + suffix
