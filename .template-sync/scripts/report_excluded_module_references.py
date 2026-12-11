@@ -778,7 +778,7 @@ def extract_workflow_run_commands(lines: tuple[str, ...]) -> tuple[str, ...]:
 def link_targets_outside_fences(path: Path) -> tuple[tuple[int, str], ...]:
     """Return Markdown-style link targets outside fenced code blocks."""
     try:
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8", newline="")
     except OSError:
         return ()
 

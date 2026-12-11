@@ -413,6 +413,7 @@ REFERENCE_ONLY_INLINE_BLOCK_COUNTS = {
         ".github/pull_request_template.md": 1,
     },
     "template-sync-support-reference-only": {
+        ".github/copilot-instructions.md": 1,
         "README.md": 2,
         "CONTRIBUTING.md": 1,
     },
@@ -1192,7 +1193,7 @@ def _assert_fix_preview_boundary(workflow: dict[str, Any]) -> None:
     assert set(workflow["jobs"]) == {"fix-preview"}
     job = workflow["jobs"]["fix-preview"]
     assert job.get("permissions", {"contents": "read"}) == {"contents": "read"}
-    assert job["if"] == "github.actor == 'copilot-swe-agent[bot]'"
+    assert job["if"] == "github.actor == 'Copilot'"
     assert int(job["timeout-minutes"]) <= 30
     steps = job["steps"]
     checkouts = [step for step in steps if step.get("uses", "").startswith("actions/checkout@")]
@@ -1232,12 +1233,87 @@ def test_fix_preview_workflow_has_no_repository_write_authority() -> None:
     _assert_fix_preview_boundary(_fix_preview_document())
 
 
+def _fix_preview_routes_eligible_push(workflow: dict[str, Any], event: Mapping[str, str]) -> bool:
+    """Model the shipped equality after checking the fixed push fixture is eligible."""
+    assert event["event_name"] == "push"
+    assert workflow["on"] == {"push": {"branches": ["copilot/**"]}}
+    ref = event["ref"]
+    assert ref.startswith("refs/heads/")
+    branch = ref.removeprefix("refs/heads/")
+    assert fnmatch.fnmatchcase(branch, workflow["on"]["push"]["branches"][0])
+
+    condition = workflow["jobs"]["fix-preview"].get("if")
+    if condition is None:
+        return True
+    if not isinstance(condition, str):
+        raise TypeError("Fix-preview actor condition must be a string")
+    match = re.fullmatch(r"github\.actor == '([A-Za-z0-9_\-\[\]]+)'", condition)
+    if not match:
+        raise ValueError("Unsupported fix-preview actor condition")
+    return event["actor"].casefold() == match.group(1).casefold()
+
+
+# The June 14 run supplies a concrete eligible push and ref for every actor case.
+_FIX_PREVIEW_PUSH_EVENT = {
+    "event_name": "push",
+    "ref": "refs/heads/copilot/fix-powershell-tests-job",
+}
+
+
+@pytest.mark.parametrize(
+    ("actor", "triggering_actor", "git_author", "eligible"),
+    [
+        ("Copilot", "Copilot", "copilot-swe-agent[bot]", True),
+        ("copilot", "maintainer", "copilot-swe-agent[bot]", True),
+        ("COPILOT", "COPILOT", "copilot-swe-agent[bot]", True),
+        ("contributor", "Copilot", "copilot-swe-agent[bot]", False),
+        ("contributor", "contributor", "Example Author", False),
+        ("copilot-swe-agent", "copilot-swe-agent", "Example Author", False),
+        ("github-actions[bot]", "github-actions[bot]", "Example Author", False),
+        ("dependabot[bot]", "dependabot[bot]", "Example Author", False),
+    ],
+)
+def test_fix_preview_routes_eligible_push_by_original_actor(
+    actor: str, triggering_actor: str, git_author: str, eligible: bool
+) -> None:
+    """Select the original push actor independently of the Git author or rerun actor."""
+    workflow = _fix_preview_document()
+    event = {
+        **_FIX_PREVIEW_PUSH_EVENT,
+        "actor": actor,
+        "triggering_actor": triggering_actor,
+        "git_author": git_author,
+    }
+    assert _fix_preview_routes_eligible_push(workflow, event) is eligible
+
+
+def test_fix_preview_actor_oracle_distinguishes_changed_or_missing_guard() -> None:
+    """Check isolated actor guard variations while holding push eligibility fixed."""
+    workflow = _fix_preview_document()
+    job = workflow["jobs"]["fix-preview"]
+    copilot_push = {**_FIX_PREVIEW_PUSH_EVENT, "actor": "Copilot"}
+    contributor_push = {**_FIX_PREVIEW_PUSH_EVENT, "actor": "contributor"}
+    assert _fix_preview_routes_eligible_push(workflow, copilot_push)
+    assert not _fix_preview_routes_eligible_push(workflow, contributor_push)
+
+    job["if"] = "github.actor == 'copilot-swe-agent[bot]'"
+    assert not _fix_preview_routes_eligible_push(workflow, copilot_push)
+    del job["if"]
+    assert _fix_preview_routes_eligible_push(workflow, contributor_push)
+
+    job["if"] = "github.triggering_actor == 'Copilot'"
+    with pytest.raises(ValueError, match="Unsupported fix-preview actor condition"):
+        _fix_preview_routes_eligible_push(workflow, copilot_push)
+
+
 @pytest.mark.parametrize(
     "mutation", ["write", "job-write", "persist", "token", "push", "failure", "hook-exit"]
 )
 def test_fix_preview_boundary_oracle_detects_unsafe_mutations(mutation: str) -> None:
     """Removing a credential, branch-write, or failure-truth assertion is observable."""
     workflow = _fix_preview_document()
+    # Positive control: the unchanged workflow passes before any mutation.
+    _assert_fix_preview_boundary(workflow)
     job = workflow["jobs"]["fix-preview"]
     if mutation == "write":
         workflow["permissions"]["contents"] = "write"
