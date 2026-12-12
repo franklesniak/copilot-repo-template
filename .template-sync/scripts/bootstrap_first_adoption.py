@@ -315,6 +315,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "generate_sync_candidates.py --preflight."
         ),
     )
+    sync_candidates.add_github_settings_evidence_argument(parser)
     parser.add_argument(
         "--github-api-base",
         default=None,
@@ -627,11 +628,18 @@ def format_bootstrap_todo(
     discovery: sync_candidates.RepositoryDiscovery,
     marker_data: sync_candidates.MarkerData,
     state: dict[str, Any],
+    *,
+    github_settings_evidence: sync_candidates.JsonObject | None = None,
 ) -> str:
     """Return the proposed ``_TODO-repo-init.md`` with structured bootstrap state."""
     return "\n\n".join(
         [
-            sync_candidates.format_todo_starter(discovery, marker_data),
+            sync_candidates.format_todo_starter(
+                discovery,
+                marker_data,
+                bootstrap_state=state,
+                github_settings_evidence=github_settings_evidence,
+            ),
             first_adoption_state.format_privacy_checkpoint(state),
             bootstrap_contract_section(state),
         ]
@@ -1328,7 +1336,11 @@ def main(argv: list[str] | None = None, *, stdout: TextIO = sys.stdout) -> int:
     """Run the first-adoption bootstrap command."""
     args = parse_args(sys.argv[1:] if argv is None else argv)
     try:
-        if args.github_api_base is not None and not args.include_github_metadata:
+        if (
+            args.github_api_base is not None
+            and not args.include_github_metadata
+            and not args.github_settings_evidence_stdin
+        ):
             raise FirstAdoptionBootstrapError(
                 "--github-api-base can only be used with --include-github-metadata."
             )
@@ -1391,7 +1403,16 @@ def main(argv: list[str] | None = None, *, stdout: TextIO = sys.stdout) -> int:
             marker_data=inputs.marker_data,
         )
         merged_state = merge_bootstrap_state(default_state, existing_state.state)
-        todo_text = format_bootstrap_todo(inputs.discovery, inputs.marker_data, merged_state)
+        todo_text = format_bootstrap_todo(
+            inputs.discovery,
+            inputs.marker_data,
+            merged_state,
+            github_settings_evidence=(
+                sync_candidates.read_github_settings_evidence()
+                if args.github_settings_evidence_stdin
+                else None
+            ),
+        )
 
         journal_template_path = resolve_safe_repository_target_path(
             repo_root,

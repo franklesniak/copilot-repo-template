@@ -8,6 +8,7 @@ import json
 import shutil
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -416,6 +417,173 @@ def test_write_mode_creates_todo_and_journal_without_marker_by_default(tmp_path:
     assert "unchanged; existing checklist content was preserved" in second_output
     assert "unchanged; existing journal content was preserved" in second_output
     assert not (tmp_path / ".template-sync" / "marker.yml").exists()
+
+
+def test_new_github_checklist_preview_and_write_show_all_setting_fields(tmp_path: Path) -> None:
+    """Bootstrap uses the shared settings composer and writes only when requested."""
+    _init_fixture_repo(tmp_path)
+    _run_git(tmp_path, "remote", "add", "origin", "https://github.com/example/project.git")
+    todo_path = tmp_path / "_TODO-repo-init.md"
+
+    preview = _run_bootstrap(tmp_path, "--draft-marker", "never")
+    assert not todo_path.exists()
+    _run_bootstrap(tmp_path, "--write", "--draft-marker", "never")
+
+    todo = todo_path.read_text(encoding="utf-8")
+    settings = _section(todo, "Manual GitHub Settings")
+    assert settings in preview
+    assert settings.count("\n- [ ] ") == 5
+    assert settings.count("  - **Owner decision:**") == 5
+    assert settings.count("  - **Remote state verified:**") == 5
+    assert settings.count("  - **Manual action required:**") == 5
+    assert settings.count("  - **Official documentation URL checked:**") == 5
+    assert bootstrap.find_existing_state(todo).state is not None
+
+
+def test_bootstrap_preview_keeps_owner_discussions_choice_separate_from_remote_state(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """An owner choosing enablement leaves a live link pending on observed disablement."""
+    _init_fixture_repo(tmp_path)
+    _run_git(tmp_path, "remote", "add", "origin", "https://github.com/example/project.git")
+    state = bootstrap.default_bootstrap_state(
+        ledger_rows=(),
+        marker_data=bootstrap.sync_candidates.empty_marker_data(),
+    )
+    choice = next(row for row in state["decisions"] if row["key"] == "manual.github.discussions")
+    choice.update(
+        status=bootstrap.RESOLVED_STATUS,
+        answer="Enable Discussions and add its live link",
+        evidence="Maintainer choice 2026-06-03",
+        owner="Maintainer",
+        dependent_file_status="waiting for verification",
+    )
+    labels = next(row for row in state["decisions"] if row["key"] == "manual.github.labels")
+    labels.update(
+        status=bootstrap.DEFERRED_STATUS,
+        answer="Postpone triage label",
+        owner="Maintainer",
+        notes="After the first issue arrives",
+        dependent_file_status="issue template pending",
+    )
+    todo = tmp_path / "_TODO-repo-init.md"
+    old_text = "# Repository Initialization Checklist\n\nMaintainer note.\n\n"
+    old_text += bootstrap.bootstrap_contract_section(state)
+    todo.write_text(old_text, encoding="utf-8")
+    original = todo.read_bytes()
+    candidates = bootstrap.sync_candidates
+    original_discover = candidates.discover_repository_state
+
+    def discover_with_disabled_discussions(**kwargs: Any) -> Any:
+        assert kwargs["include_github_metadata"] is True
+        discovery = original_discover(**{**kwargs, "include_github_metadata": False})
+        observation = candidates.GitHubObservation(
+            setting="discussions",
+            value=False,
+            observed=True,
+            basis="rest",
+            source="repository metadata",
+            observed_at="2026-06-04T10:00:00Z",
+        )
+        metadata = candidates.GitHubMetadata(requested=True, observations=(observation,))
+        return replace(discovery, github_metadata=metadata)
+
+    monkeypatch.setattr(candidates, "discover_repository_state", discover_with_disabled_discussions)
+
+    preview = _run_bootstrap(tmp_path, "--include-github-metadata", "--draft-marker", "never")
+
+    settings = _section(preview, "Manual GitHub Settings")
+    discussions = settings.split("- [ ] GitHub Discussions decision", 1)[1].split(
+        "- [ ] Labels decision", 1
+    )[0]
+    assert (
+        "**Owner decision:** Recorded choice. `Enable Discussions and add its live link`"
+        in discussions
+    )
+    assert "**Remote state verified:** Discussions: `false` (disabled, observed)" in discussions
+    assert "`2026-06-04T10:00:00Z`" in discussions
+    assert "Keep that link pending until enablement is verified." in discussions
+    assert "Recorded dependent status: `waiting for verification`." in discussions
+    documentation = discussions.split("**Official documentation URL checked:**", 1)[1]
+    assert "Unchecked." in documentation
+    assert "2026-06-04" not in documentation
+    labels = settings.split("- [ ] Labels decision", 1)[1].split("- [ ] Default branch", 1)[0]
+    assert "Intentionally deferred. `Postpone triage label`" in labels
+    assert "The recorded deferral stays pending until its trigger." in labels
+    assert "`After the first issue arrives`" in labels
+    assert "`issue template pending`" in labels
+    assert todo.read_bytes() == original
+
+
+def test_bootstrap_supplied_evidence_is_written_only_into_new_visible_fields(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Explicit stdin populates the new proposal and leaves the existing state contract intact."""
+    _init_fixture_repo(tmp_path)
+    _run_git(tmp_path, "remote", "add", "origin", "https://github.com/example/project.git")
+    evidence = {
+        "host": "github.com",
+        "repository": "example/project",
+        "settings": {
+            "labels": {
+                "owner_decision": {"choice": "Postpone triage", "source": "Maintainer decision"},
+                "owner": "Maintainer",
+                "action": (
+                    "Review `triage` | backlog\nnext review\u2028later"
+                    "\n```\n- [ ] Example task\n  - **Owner decision:** Sample text"
+                ),
+                "trigger": "After first adoption",
+                "dependent_status": r'Issue template pending at C:\repo "example"',
+                "documentation_check": {
+                    "url": "https://docs.github.com/en/issues/using-labels-and-milestones-to-track-work/managing-labels",
+                    "checked_on": "2026-06-07",
+                },
+            },
+        },
+    }
+    todo = tmp_path / "_TODO-repo-init.md"
+    flags = ("--github-settings-evidence-stdin", "--draft-marker", "never")
+    baseline = _run_bootstrap(tmp_path, "--draft-marker", "never")
+    baseline_state = bootstrap.find_existing_state(baseline).state
+    assert baseline_state is not None
+    with io.TextIOWrapper(io.BytesIO(json.dumps(evidence).encode()), encoding="utf-8") as settings:
+        monkeypatch.setattr(sys, "stdin", settings)
+        preview = _run_bootstrap(tmp_path, *flags)
+    assert not todo.exists()
+
+    with io.TextIOWrapper(io.BytesIO(json.dumps(evidence).encode()), encoding="utf-8") as settings:
+        monkeypatch.setattr(sys, "stdin", settings)
+        _run_bootstrap(tmp_path, *flags, "--write")
+
+    content = todo.read_text(encoding="utf-8")
+    fields = _section(content, "Manual GitHub Settings")
+    assert fields in preview
+    assert fields.count("\n- [ ] ") == 5
+    action = next(line for line in fields.splitlines() if "Supplied action:" in line)
+    assert "Review `triage` | backlog\\nnext review\\u2028later" in action
+    assert "After first adoption" in action
+    assert r'Issue template pending at C:\repo "example"' in action
+    proposal = preview.split("## Proposed `_TODO-repo-init.md`", 1)[1].split(
+        "## Proposed `_ADOPTION-DIFFICULTIES.md`", 1
+    )[0]
+    assert proposal.count("\n```") == 2
+    assert "\n- [ ] Example task" not in proposal
+    assert "\n  - **Owner decision:** Sample text" not in proposal
+    items = bootstrap.sync_candidates.parse_todo_items(content)
+    assert all(item.text != "Example task" for item in items)
+    assert "2026-06-07" in fields
+    state = bootstrap.find_existing_state(content).state
+    assert state is not None
+    assert state == baseline_state
+
+    owner_notes = b"\nMaintainer-owned follow-up note.\n"
+    todo.write_bytes(todo.read_bytes() + owner_notes)
+    before = todo.read_bytes()
+    evidence["settings"]["labels"]["owner_decision"]["choice"] = "Use a different plan"
+    with io.TextIOWrapper(io.BytesIO(json.dumps(evidence).encode()), encoding="utf-8") as settings:
+        monkeypatch.setattr(sys, "stdin", settings)
+        _run_bootstrap(tmp_path, *flags, "--write", "--update-existing-todo-state")
+    assert todo.read_bytes() == before
 
 
 def test_existing_todo_state_update_preserves_free_form_notes(tmp_path: Path) -> None:
