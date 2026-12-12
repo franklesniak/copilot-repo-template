@@ -33,9 +33,10 @@ from template_sync_materialization_helpers import (  # noqa: E402
     write_repository_relative_file_bytes,
 )
 
-BOOTSTRAP_STATE_SCHEMA_VERSION = 1
-BOOTSTRAP_STATE_BEGIN = "<!-- first-adoption-bootstrap-state: begin v1"
-BOOTSTRAP_STATE_END = "first-adoption-bootstrap-state: end -->"
+BOOTSTRAP_STATE_SCHEMA_VERSION = first_adoption_state.BOOTSTRAP_STATE_SCHEMA_VERSION
+BOOTSTRAP_STATE_BEGIN = first_adoption_state.BOOTSTRAP_STATE_BEGIN
+BOOTSTRAP_STATE_END = first_adoption_state.BOOTSTRAP_STATE_END
+ExistingBootstrapState = first_adoption_state.ExistingBootstrapState
 DEFAULT_SOURCE_REPO = "https://github.com/franklesniak/copilot-repo-template.git"
 DEFAULT_ADOPTION_MODE = "minimal-preservation"
 RESOLVED_STATUS = "resolved"
@@ -171,15 +172,6 @@ QUESTION_KEY_PHRASES = (
 
 class FirstAdoptionBootstrapError(RuntimeError):
     """Raised when the bootstrap command cannot safely complete."""
-
-
-@dataclass(frozen=True)
-class ExistingBootstrapState:
-    """Parsed state-block details from an existing checklist."""
-
-    state: dict[str, Any] | None
-    start: int | None
-    end: int | None
 
 
 @dataclass(frozen=True)
@@ -348,45 +340,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def state_block_text(state: dict[str, Any]) -> str:
     """Return the hidden, machine-readable bootstrap state block."""
+    first_adoption_state.privacy_checkpoint(state)
     state_text = json.dumps(state, indent=2, sort_keys=True)
     return f"{BOOTSTRAP_STATE_BEGIN}\n{state_text}\n{BOOTSTRAP_STATE_END}"
 
 
 def find_existing_state(text: str) -> ExistingBootstrapState:
     """Return the parsed bootstrap-owned state block from ``text`` when present."""
-    begin_index = text.find(BOOTSTRAP_STATE_BEGIN)
-    if begin_index == -1:
-        return ExistingBootstrapState(state=None, start=None, end=None)
-
-    json_start = text.find("\n", begin_index)
-    if json_start == -1:
-        raise FirstAdoptionBootstrapError("Bootstrap state block begin marker is incomplete.")
-    json_start += 1
-    # Bound the end-marker search to the current block (up to the next begin marker, or
-    # end of text) and take the last end marker within it, so an end-marker string copied
-    # into a JSON value cannot truncate parsing early.
-    next_begin = text.find(BOOTSTRAP_STATE_BEGIN, json_start)
-    block_limit = next_begin if next_begin != -1 else len(text)
-    end_index = text.rfind(BOOTSTRAP_STATE_END, json_start, block_limit)
-    if end_index == -1:
-        raise FirstAdoptionBootstrapError("Bootstrap state block end marker is missing.")
-
-    raw_json = text[json_start:end_index].strip()
     try:
-        parsed = json.loads(raw_json)
-    except json.JSONDecodeError as error:
-        raise FirstAdoptionBootstrapError(
-            f"Bootstrap state block is not valid JSON: {error}"
-        ) from error
-    if not isinstance(parsed, dict):
-        raise FirstAdoptionBootstrapError("Bootstrap state block must contain a JSON object.")
-    parsed = cast(dict[str, Any], parsed)
-    if parsed.get("schema_version") != BOOTSTRAP_STATE_SCHEMA_VERSION:
-        raise FirstAdoptionBootstrapError(
-            f"Unsupported bootstrap state schema_version: {parsed.get('schema_version')!r}"
-        )
-    block_end = end_index + len(BOOTSTRAP_STATE_END)
-    return ExistingBootstrapState(state=parsed, start=begin_index, end=block_end)
+        return first_adoption_state.find_bootstrap_state(text)
+    except first_adoption_state.BootstrapStateError as error:
+        raise FirstAdoptionBootstrapError(str(error)) from error
 
 
 def normalize_decision(raw_decision: dict[str, Any]) -> dict[str, Any]:
@@ -434,6 +398,7 @@ def normalize_decision(raw_decision: dict[str, Any]) -> dict[str, Any]:
 
 def decision_by_key(state: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Return normalized decisions keyed by stable decision key."""
+    first_adoption_state.privacy_checkpoint(state)
     raw_decisions = state.get("decisions", [])
     if not isinstance(raw_decisions, list):
         raise FirstAdoptionBootstrapError("Bootstrap state decisions must be a list.")
@@ -538,6 +503,7 @@ def default_bootstrap_state(
             decision["dependent_file_status"] = "authorized"
         decisions.append(decision)
 
+    decisions.append(first_adoption_state.default_privacy_checkpoint())
     return {
         "schema_version": BOOTSTRAP_STATE_SCHEMA_VERSION,
         "state_owner": "bootstrap_first_adoption.py",
@@ -609,14 +575,25 @@ def merge_bootstrap_state(
 
 def replace_or_append_state_block(text: str, state: dict[str, Any]) -> str:
     """Insert or replace only the bootstrap-owned hidden state block."""
-    existing = find_existing_state(text)
-    block = state_block_text(state)
+    # The parser recognizes LF boundaries. Present lone CR as LF without changing offsets.
+    parser_text = re.sub(r"\r(?!\n)", "\n", text)
+    existing = find_existing_state(parser_text)
     if existing.start is None or existing.end is None:
-        # Trim only trailing newlines so rendering-significant trailing spaces in
-        # free-form notes survive; plain rstrip() would also strip those spaces.
-        body = text.rstrip("\n")
-        return f"{body}\n\n{bootstrap_contract_section(state)}\n"
-    return text[: existing.start] + block + text[existing.end :]
+        ending = re.search(r"\r\n|\n|\r", text)
+        newline = ending[0] if ending else "\n"
+        normalized = parser_text.replace("\r\n", "\n")
+        trailing_newlines = len(normalized) - len(normalized.rstrip("\n"))
+        separator = newline * max(0, 2 - trailing_newlines)
+        section = bootstrap_contract_section(state).replace("\n", newline)
+        return text + separator + section + newline
+
+    block = state_block_text(state)
+    if parser_text[existing.start : existing.end].replace("\r\n", "\n") == block:
+        return text
+    original_block = text[existing.start : existing.end]
+    ending = re.search(r"\r\n|\n|\r", original_block)
+    newline = ending[0] if ending else "\n"
+    return text[: existing.start] + block.replace("\n", newline) + text[existing.end :]
 
 
 def bootstrap_contract_section(state: dict[str, Any]) -> str:
@@ -655,6 +632,7 @@ def format_bootstrap_todo(
     return "\n\n".join(
         [
             sync_candidates.format_todo_starter(discovery, marker_data),
+            first_adoption_state.format_privacy_checkpoint(state),
             bootstrap_contract_section(state),
         ]
     )
@@ -678,6 +656,8 @@ def read_existing_todo_state(todo_path: Path) -> tuple[str | None, ExistingBoots
         )
     try:
         text = todo_path.read_text(encoding="utf-8")
+    except UnicodeError as error:
+        raise FirstAdoptionBootstrapError("First-adoption checklist must use UTF-8.") from error
     except OSError as error:
         raise FirstAdoptionBootstrapError(
             f"Unable to read {todo_path.name}: {os_error_summary(error)}"
@@ -697,6 +677,8 @@ def load_bootstrap_inputs(
     adoption_mode: str,
     include_github_metadata: bool,
     github_api_base: str | None,
+    existing_todo_text: str | None,
+    existing_state: ExistingBootstrapState,
 ) -> BootstrapInputs:
     """Load existing helper state for the bootstrap report."""
     marker_data, manifest_modules, mappings = sync_candidates.load_preflight_inputs(
@@ -706,7 +688,7 @@ def load_bootstrap_inputs(
         marker_schema_path=marker_schema_path,
         manifest_schema_path=manifest_schema_path,
     )
-    todo_items = sync_candidates.load_todo_items(todo_path, repo_root)
+    todo_items = sync_candidates.parse_todo_items(existing_todo_text or "")
     ledger_rows = sync_candidates.build_adoption_ledger_rows(
         marker_data=marker_data,
         manifest_modules=manifest_modules,
@@ -724,6 +706,7 @@ def load_bootstrap_inputs(
         marker_data=marker_data,
         rows=ledger_rows,
         default_adoption_mode=adoption_mode,
+        privacy_section=first_adoption_state.format_privacy_checkpoint(existing_state.state),
     )
     discovery = sync_candidates.discover_repository_state(
         repo_root=repo_root,
@@ -888,11 +871,11 @@ def write_todo_if_requested(
     if not update_existing_todo_state:
         return "unchanged; existing checklist content was preserved"
     try:
-        existing_text = todo_path.read_text(encoding="utf-8")
+        existing_text = todo_path.read_text(encoding="utf-8", newline="")
         updated_text = replace_or_append_state_block(existing_text, merged_state)
         if updated_text == existing_text:
             return "unchanged; structured state block was already current"
-        todo_path.write_text(updated_text, encoding="utf-8")
+        todo_path.write_text(updated_text, encoding="utf-8", newline="")
     except OSError as error:
         raise FirstAdoptionBootstrapError(
             f"Unable to update checklist {todo_relative}: {os_error_summary(error)}"
@@ -970,6 +953,8 @@ def active_and_resolved_decisions(
     active: list[dict[str, Any]] = []
     resolved: list[dict[str, Any]] = []
     for decision in decision_by_key(state).values():
+        if decision["key"] == first_adoption_state.PRIVACY_KEY:
+            continue
         if decision["status"] == RESOLVED_STATUS:
             resolved.append(decision)
         else:
@@ -1386,6 +1371,7 @@ def main(argv: list[str] | None = None, *, stdout: TextIO = sys.stdout) -> int:
             field_name="adoption journal path",
         )
 
+        existing_todo_text, existing_state = read_existing_todo_state(todo_path)
         inputs = load_bootstrap_inputs(
             repo_root=repo_root,
             marker_path=marker_path,
@@ -1397,8 +1383,9 @@ def main(argv: list[str] | None = None, *, stdout: TextIO = sys.stdout) -> int:
             adoption_mode=args.adoption_mode,
             include_github_metadata=args.include_github_metadata,
             github_api_base=args.github_api_base,
+            existing_todo_text=existing_todo_text,
+            existing_state=existing_state,
         )
-        existing_todo_text, existing_state = read_existing_todo_state(todo_path)
         default_state = default_bootstrap_state(
             ledger_rows=inputs.ledger_rows,
             marker_data=inputs.marker_data,
@@ -1471,6 +1458,7 @@ def main(argv: list[str] | None = None, *, stdout: TextIO = sys.stdout) -> int:
         )
     except (
         FirstAdoptionBootstrapError,
+        first_adoption_state.BootstrapStateError,
         TemplateSyncMaterializationError,
         sync_candidates.CandidateGenerationError,
         first_adoption_checks.FirstAdoptionCheckError,
