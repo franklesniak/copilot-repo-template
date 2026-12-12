@@ -39,7 +39,6 @@ from instruction_contract_support import (
     consume_blockquote_prefix,
     expand_markdown_tabs,
     footnote_fence_rows,
-    leading_policy_frontmatter_end,
     line_body,
     lines_outside_markdown_fences,
     markdown_lines,
@@ -1600,22 +1599,19 @@ def iter_policy_source(
     if capture_origins and not anchor_view:
         raise ValueError("Policy source origins require the anchor view.")
     original_lines = markdown_lines(text.removeprefix("\ufeff") if anchor_view else text)
-    if rendered_header_lines:
-        if not 0 < rendered_header_lines <= len(original_lines):
-            raise InstructionContractValidationError("Invalid rendered metadata row range.")
-        frontmatter_end = rendered_header_lines
-        # The renderer sees inert prefix rows. Use the same view for every
-        # source-state scan while retaining original text for evidence.
+    if not 0 <= rendered_header_lines <= len(original_lines):
+        raise InstructionContractValidationError("Invalid rendered metadata row range.")
+    frontmatter_end = rendered_header_lines or authoring_frontmatter_boundary(original_lines)[0]
+    if frontmatter_end:
+        # Supplemental scans must use the same inert prefix as the main scan.
+        # Keep the original rows for diagnostics and source positions.
         lines = [""] * frontmatter_end + original_lines[frontmatter_end:]
         physical = lines
     else:
         lines = original_lines
-        frontmatter_end = leading_policy_frontmatter_end(lines)
         # The anchor view and the supplemental scan each consume their own BOM.
         physical = markdown_lines(text) if anchor_view and text.startswith("\ufeff") else lines
-    allow_ordered = markdown_ordered_fence_guard(
-        physical, markdown_document=not rendered_header_lines
-    )
+    allow_ordered = markdown_ordered_fence_guard(physical, markdown_document=not frontmatter_end)
     footnote_outer: dict[int, tuple[support.FenceContainer, ...]] = {}
     footnote_prose: dict[int, support.FootnoteProse] = {}
     footnotes = set(
@@ -4442,8 +4438,13 @@ def match_verified_rendered_phrases(
 
 
 def operative_markdown_lines(text: str) -> list[str]:
-    """Return section rows from the reader shared by headings and structural phrases."""
-    return [row.value or "" for row in read_policy_source(text)]
+    """Return ordinary required-section rows with the authoring metadata boundary."""
+    header_lines = 0
+    if text.startswith("\ufeff"):
+        header_lines, _ = authoring_frontmatter_boundary(
+            support.iter_markdown_lines(text.removeprefix("\ufeff"))
+        )
+    return [row.value or "" for row in iter_policy_source(text, rendered_header_lines=header_lines)]
 
 
 def plain_phrase_heading(value: str) -> str:
