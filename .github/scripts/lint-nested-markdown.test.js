@@ -81,6 +81,35 @@ function makeIsolatedCliRepository(t, prefix) {
     return { executable, root };
 }
 
+function git(root, ...args) {
+    const result = spawnSync('git', args, {
+        cwd: root, encoding: 'utf8', timeout: 30000, env: linter.gitDiscoveryEnvironment()
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+}
+
+function initGitRepository(root) {
+    git(root, 'init', '--quiet', '--template=');
+    const excludesFile = writeFile(root, '.git/global-excludes', '');
+    git(root, 'config', '--local', 'core.excludesFile', excludesFile);
+}
+
+function runCli(isolated, args = [], cwd = isolated.root) {
+    const result = spawnSync(process.execPath, [isolated.executable, ...args], {
+        cwd,
+        encoding: 'utf8',
+        env: {
+            ...linter.gitDiscoveryEnvironment(),
+            GIT_CEILING_DIRECTORIES: path.dirname(isolated.root),
+            NODE_PATH: path.join(repoRoot, 'node_modules')
+        },
+        timeout: 30000
+    });
+    assert.ifError(result.error);
+    return result;
+}
+
 function isWithin(parent, candidate) {
     const relative = path.relative(parent, candidate);
     return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
@@ -169,7 +198,7 @@ test('direct execution reports dependency setup guidance when packages are unava
     assert.ifError(result.error);
     assert.equal(result.status, 1);
     assert.match(result.stderr, /npm ci --ignore-scripts/);
-    assert.match(result.stderr, /Cannot find module 'glob'/);
+    assert.match(result.stderr, /Cannot find module 'markdown-it'/);
 });
 
 test('JSONC configuration preserves comment-like text inside strings', (t) => {
@@ -185,6 +214,105 @@ test('JSONC configuration preserves comment-like text inside strings', (t) => {
     const config = linter.loadMarkdownlintConfig(root);
     assert.equal(config.MD013, false);
     assert.equal(config.example, 'https://example.test/path//kept');
+});
+
+test('CLI honors JSONC precedence, JSON fallback and default rules', (t) => {
+    const isolated = makeIsolatedCliRepository(t, 'nested-markdown-config-');
+    writeFile(isolated.root, 'input.md', nestedDocument(1, '# Heading.\n'));
+    const fallback = writeFile(isolated.root, '.markdownlint.json', '{"MD026": false}\n');
+    const preferred = writeFile(isolated.root, '.markdownlint.jsonc', '{ "MD026": true, } // Keep punctuation enabled.\n');
+
+    const preferredResult = runCli(isolated, ['input.md']);
+    assert.equal(preferredResult.status, 1, preferredResult.stdout + preferredResult.stderr);
+    assert.match(preferredResult.stdout, /MD026/);
+
+    fs.unlinkSync(preferred);
+    const fallbackResult = runCli(isolated, ['input.md']);
+    assert.equal(fallbackResult.status, 0, fallbackResult.stdout + fallbackResult.stderr);
+    assert.match(fallbackResult.stdout, /Total nested Markdown blocks found: 1/);
+
+    fs.unlinkSync(fallback);
+    const defaultResult = runCli(isolated, ['input.md']);
+    assert.equal(defaultResult.status, 1, defaultResult.stdout + defaultResult.stderr);
+    assert.match(defaultResult.stdout, /MD026/);
+    writeFile(isolated.root, 'input.md', nestedDocument(1, '# Heading\n'));
+    assert.equal(runCli(isolated, ['input.md']).status, 0);
+});
+
+test('CLI preserves a single leading UTF-8 BOM in selected config handling', (t) => {
+    const isolated = makeIsolatedCliRepository(t, 'nested-markdown-config-bom-');
+    writeFile(isolated.root, 'input.md', nestedDocument(1, '# Heading.\n'));
+    writeFile(isolated.root, '.markdownlint.json', '{"MD026": true}\n');
+    const preferred = writeFile(
+        isolated.root, '.markdownlint.jsonc', '\uFEFF{ "MD026": false, } // Disable punctuation.\n'
+    );
+
+    const accepted = runCli(isolated, ['input.md']);
+    assert.equal(accepted.status, 0, accepted.stdout + accepted.stderr);
+    assert.match(accepted.stdout, /Total nested Markdown blocks found: 1/);
+
+    for (const invalidConfig of ['\uFEFF\uFEFF{"MD026": false}\n', '\uFEFF{"MD026": false} unexpected\n']) {
+        fs.writeFileSync(preferred, invalidConfig);
+        const rejected = runCli(isolated, ['input.md']);
+        assert.equal(rejected.status, 1, rejected.stdout + rejected.stderr);
+        assert.match(rejected.stderr, /Could not parse config file/);
+        assert.ok(rejected.stderr.includes(preferred), rejected.stderr);
+        assert.doesNotMatch(rejected.stdout, /Linting 1 specified file/);
+    }
+});
+
+test('CLI fails when the preferred config cannot be read even if fallback is valid', (t) => {
+    const isolated = makeIsolatedCliRepository(t, 'nested-markdown-unreadable-config-');
+    writeFile(isolated.root, 'input.md', nestedDocument(1, '# Heading\n'));
+    writeFile(isolated.root, '.markdownlint.json', '{}\n');
+    const preferred = path.join(isolated.root, '.markdownlint.jsonc');
+    fs.mkdirSync(preferred);
+
+    const result = runCli(isolated, ['input.md']);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stderr, /Could not read config file/);
+    assert.ok(result.stderr.includes(preferred), result.stderr);
+    assert.doesNotMatch(result.stdout, /Linting 1 specified file/);
+});
+
+test('CLI fails when the selected config contains syntax errors', (t) => {
+    const isolated = makeIsolatedCliRepository(t, 'nested-markdown-malformed-config-');
+    writeFile(isolated.root, 'input.md', nestedDocument(1, '# Heading\n'));
+    const fallback = writeFile(isolated.root, '.markdownlint.json', '{}\n');
+    const preferred = writeFile(isolated.root, '.markdownlint.jsonc', '{ "default": false } unexpected\n');
+
+    const preferredResult = runCli(isolated, ['input.md']);
+    assert.equal(preferredResult.status, 1, preferredResult.stdout + preferredResult.stderr);
+    assert.match(preferredResult.stderr, /Could not parse config file/);
+    assert.ok(preferredResult.stderr.includes(preferred), preferredResult.stderr);
+    assert.doesNotMatch(preferredResult.stdout, /Linting 1 specified file/);
+
+    fs.writeFileSync(preferred, '// The selected configuration has no object.\n');
+    const commentsOnlyResult = runCli(isolated, ['input.md']);
+    assert.equal(commentsOnlyResult.status, 1, commentsOnlyResult.stdout + commentsOnlyResult.stderr);
+    assert.match(commentsOnlyResult.stderr, /Could not parse config file/);
+    assert.ok(commentsOnlyResult.stderr.includes(preferred), commentsOnlyResult.stderr);
+
+    fs.unlinkSync(preferred);
+    fs.writeFileSync(fallback, '{ "default": }\n');
+    const fallbackResult = runCli(isolated, ['input.md']);
+    assert.equal(fallbackResult.status, 1, fallbackResult.stdout + fallbackResult.stderr);
+    assert.match(fallbackResult.stderr, /Could not parse config file/);
+    assert.ok(fallbackResult.stderr.includes(fallback), fallbackResult.stderr);
+});
+
+test('CLI requires a Git work tree only for automatic discovery', (t) => {
+    const isolated = makeIsolatedCliRepository(t, 'nested-markdown-without-git-');
+    writeFile(isolated.root, 'input.md', nestedDocument(1, '# Heading\n'));
+
+    const noGit = runCli(isolated);
+    assert.equal(noGit.status, 1, noGit.stdout + noGit.stderr);
+    assert.match(noGit.stderr, /Could not discover Markdown files in/);
+    assert.ok(noGit.stderr.includes(isolated.root), noGit.stderr);
+
+    const explicit = runCli(isolated, ['input.md']);
+    assert.equal(explicit.status, 0, explicit.stdout + explicit.stderr);
+    assert.match(explicit.stdout, /Total nested Markdown blocks found: 1/);
 });
 
 test('recursive extraction preserves nested Markdown fence depth', () => {
@@ -405,8 +533,73 @@ test('executable exits nonzero for a deterministic EACCES read failure', (t) => 
     assert.match(result.stderr, /synthetic access denied/);
 });
 
+test('CLI discovery applies Git ignore rules to untracked Markdown and retains tracked Markdown', (t) => {
+    const isolated = makeIsolatedCliRepository(t, 'nested-markdown-git-');
+    initGitRepository(isolated.root);
+    writeFile(isolated.root, '.gitignore', 'tracked.md\nignored with spaces.md\n*.skip.md\n!keep.skip.md\n');
+    writeFile(isolated.root, 'docs/.gitignore', 'local-ignore.mdc\n');
+    writeFile(isolated.root, '.git/info/exclude', 'local-exclude.md\n');
+    writeFile(isolated.root, '.git/global-excludes', 'global-exclude.md\n');
+    const included = ['tracked.md', 'docs/untracked with spaces.mdc', 'keep.skip.md'];
+    for (const filename of included) {
+        writeFile(isolated.root, filename, nestedDocument(1, '# Heading\n'));
+    }
+    const deleted = writeFile(isolated.root, 'deleted.md', nestedDocument(1, '# Heading.\n'));
+    git(isolated.root, 'add', '--force', '--', 'tracked.md', 'deleted.md');
+    fs.unlinkSync(deleted);
+
+    const ignored = [
+        'ignored with spaces.md',
+        'untracked.skip.md',
+        'docs/local-ignore.mdc',
+        'local-exclude.md',
+        'global-exclude.md'
+    ];
+    for (const filename of ignored) {
+        writeFile(isolated.root, filename, nestedDocument(1, '# Heading.\n'));
+    }
+
+    const result = runCli(isolated, [], path.join(isolated.root, 'docs'));
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /Found 3 Markdown file\(s\) to scan/);
+    assert.match(result.stdout, /Total nested Markdown blocks found: 3/);
+    for (const filename of included) {
+        assert.ok(result.stdout.includes(path.normalize(filename)), result.stdout);
+    }
+    for (const filename of ignored) {
+        assert.ok(!result.stdout.includes(path.normalize(filename)), result.stdout);
+    }
+
+    const explicitResult = runCli(isolated, [path.join('..', 'ignored with spaces.md')], path.join(isolated.root, 'docs'));
+    assert.equal(explicitResult.status, 1, explicitResult.stdout + explicitResult.stderr);
+    assert.match(explicitResult.stdout, /Linting 1 specified file/);
+    assert.match(explicitResult.stdout, /ignored with spaces\.md/);
+    assert.match(explicitResult.stdout, /MD026/);
+    assert.doesNotMatch(explicitResult.stdout, /tracked\.md|keep\.skip\.md/);
+});
+
+test('CLI discovery preserves literal newlines in Git filenames', { skip: process.platform === 'win32' }, (t) => {
+    const isolated = makeIsolatedCliRepository(t, 'nested-markdown-newlines-');
+    initGitRepository(isolated.root);
+    const filename = 'docs/line\nbreak.md';
+    const input = writeFile(isolated.root, filename, nestedDocument(1, '# Heading\n'));
+    git(isolated.root, 'add', '--', filename);
+
+    const result = runCli(isolated);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /Found 1 Markdown file\(s\) to scan/);
+    assert.ok(result.stdout.includes(filename), result.stdout);
+
+    fs.writeFileSync(input, nestedDocument(1, '# Heading.\n'));
+    const explicitResult = runCli(isolated, [filename]);
+    assert.equal(explicitResult.status, 1, explicitResult.stdout + explicitResult.stderr);
+    assert.ok(explicitResult.stdout.includes(filename), explicitResult.stdout);
+    assert.match(explicitResult.stdout, /MD026/);
+});
+
 test('discovery includes hidden Markdown and mdc while pruning irrelevant trees', async (t) => {
     const root = makeTempDir(t);
+    initGitRepository(root);
     const included = [
         'README.md',
         'docs/visible.mdc',
@@ -429,6 +622,12 @@ test('discovery includes hidden Markdown and mdc while pruning irrelevant trees'
         '__pycache__/root.md',
         'nested/__pycache__/nested.md'
     ];
+    if (process.platform === 'win32' || process.platform === 'darwin') {
+        included.push('docs/uppercase.MD');
+        excluded.push('NODE_MODULES/uppercase.MD');
+    } else {
+        excluded.push('docs/uppercase.MD');
+    }
     for (const file of [...included, ...excluded]) writeFile(root, file, '# Fixture\n');
     const discovered = await linter.findMarkdownFiles(root);
     assert.deepEqual(relativePaths(root, discovered), included.sort());
@@ -439,6 +638,7 @@ test('actual discovery does not follow a directory link outside the root', async
     const root = path.join(parent, 'repository');
     const outside = path.join(parent, 'outside');
     writeFile(root, 'visible.md', '# Visible\n');
+    initGitRepository(root);
     writeFile(outside, 'escaped.md', '# Outside\n');
     const linkError = tryDirectoryLink(outside, path.join(root, 'linked'));
     if (linkError) {
@@ -449,11 +649,35 @@ test('actual discovery does not follow a directory link outside the root', async
     assert.deepEqual(relativePaths(root, discovered), ['visible.md']);
 });
 
+test('CLI discovery skips tracked input behind a directory link, and explicit input is rejected', (t) => {
+    const isolated = makeIsolatedCliRepository(t, 'nested-markdown-tracked-link-');
+    const outside = makeTempDir(t);
+    initGitRepository(isolated.root);
+    const input = writeFile(isolated.root, 'Linked/escaped.md', '# Tracked\n');
+    git(isolated.root, 'add', '--', 'Linked/escaped.md');
+    fs.unlinkSync(input);
+    const link = path.join(isolated.root, 'Linked');
+    fs.rmdirSync(link);
+    writeFile(outside, 'escaped.md', '# Outside\n');
+    const linkError = tryDirectoryLink(outside, link);
+    if (linkError) {
+        t.skip('Directory links are unavailable: ' + linkError.code);
+        return;
+    }
+    const result = runCli(isolated);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /Found 0 Markdown file\(s\) to scan/);
+    const explicitResult = runCli(isolated, [path.join('Linked', 'escaped.md')]);
+    assert.equal(explicitResult.status, 1, explicitResult.stdout + explicitResult.stderr);
+    assert.match(explicitResult.stderr, /outside the repository/);
+});
+
 test('actual discovery rejects a leaf symbolic link when supported', async (t) => {
     const parent = makeTempDir(t);
     const root = path.join(parent, 'repository');
     const outside = writeFile(parent, 'outside.md', '# Outside\n');
     fs.mkdirSync(root);
+    initGitRepository(root);
     const link = path.join(root, 'linked.md');
     try {
         fs.symlinkSync(outside, link, 'file');
@@ -469,25 +693,106 @@ test('actual discovery rejects a leaf symbolic link when supported', async (t) =
 
 test('every injected discovery result passes through the input boundary', async () => {
     const root = path.resolve('projected-discovery-root');
-    const candidate = path.join(root, 'linked.mdc');
-    let captured;
-    const globFunction = async (pattern, options) => {
-        captured = { pattern, options };
-        return [candidate];
+    const commands = [];
+    const gitCommand = async (command, args, options) => {
+        assert.equal(command, 'git');
+        assert.equal(options.cwd, root);
+        commands.push(args);
+        if (args[0] === '--version') {
+            return { stdout: Buffer.from('git version 2.56.1\n') };
+        }
+        if (args[2] === 'config') {
+            return { stdout: Buffer.from('false\0') };
+        }
+        return { stdout: Buffer.from('linked.mdc\0') };
     };
     const fileSystem = {
-        lstatSync: () => ({ isFile: () => true, isSymbolicLink: () => true }),
+        lstatSync: () => ({ isFile: () => true, isDirectory: () => false, isSymbolicLink: () => true }),
         realpathSync: (target) => path.resolve(target)
     };
     await assert.rejects(
-        linter.findMarkdownFiles(root, globFunction, fileSystem),
+        linter.findMarkdownFiles(root, gitCommand, fileSystem),
         /non-symlink regular file/
     );
-    assert.equal(captured.pattern, '**/*.{md,mdc}');
-    assert.equal(captured.options.dot, true);
-    assert.equal(captured.options.follow, false);
-    assert.equal(captured.options.nodir, true);
-    assert.equal(captured.options.absolute, true);
+    assert.deepEqual(commands.map((args) => args.slice(0, 8)), [
+        ['--version'],
+        ['-c', 'core.fsmonitor=false', 'config', '-z', '--get', 'core.fsmonitor'],
+        ['-c', 'core.fsmonitor=false', 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--']
+    ]);
+});
+
+test('Git discovery uses its own worktree and pathspec settings', async () => {
+    const keep = {
+        PATH: 'fixture Git path',
+        GIT_CONFIG_GLOBAL: 'fixture global config',
+        GIT_CONFIG_SYSTEM: 'fixture system config',
+        GIT_CONFIG_NOSYSTEM: '1'
+    };
+    const directoryKey = process.platform === 'win32' ? 'Git_Dir' : 'GIT_DIR';
+    const environment = {
+        ...keep,
+        [directoryKey]: 'fixture repository override',
+        GIT_WORK_TREE: 'fixture worktree override',
+        GIT_INDEX_FILE: 'fixture index override',
+        GIT_CONFIG_COUNT: '1',
+        GIT_CONFIG_KEY_0: 'core.excludesFile',
+        GIT_CONFIG_VALUE_0: 'fixture invocation config',
+        GIT_LITERAL_PATHSPECS: '1',
+        GIT_GLOB_PATHSPECS: '1',
+        GIT_NOGLOB_PATHSPECS: '1',
+        GIT_ICASE_PATHSPECS: '1'
+    };
+    const original = { ...environment };
+    const commands = [];
+    const gitCommand = async (command, args, options) => {
+        assert.equal(command, 'git');
+        assert.equal(options.cwd, repoRoot);
+        assert.deepEqual(options.env, keep);
+        commands.push(args);
+        if (args[0] === '--version') {
+            return { stdout: Buffer.from('git version 2.56.1\n') };
+        }
+        return { stdout: Buffer.from(args[2] === 'config' ? 'false\0' : '') };
+    };
+    assert.deepEqual(await linter.findMarkdownFiles(repoRoot, gitCommand, fs, environment), []);
+    assert.equal(commands.length, 3);
+    assert.deepEqual(environment, original);
+});
+
+test('older Git discovery stops before the index when its fsmonitor override is unconfirmed', async () => {
+    const commands = [];
+    const gitCommand = async (_command, args) => {
+        commands.push(args);
+        return { stdout: Buffer.from(args[0] === '--version' ? 'git version 2.34.1\n' : '') };
+    };
+    await assert.rejects(
+        linter.findMarkdownFiles(repoRoot, gitCommand),
+        /did not confirm the command-scoped fsmonitor setting/
+    );
+    assert.deepEqual(commands, [
+        ['--version'],
+        ['-c', 'core.fsmonitor=', 'config', '-z', '--get', 'core.fsmonitor']
+    ]);
+});
+
+test('older Git discovery uses the confirmed empty fsmonitor override for its index read', async () => {
+    const commands = [];
+    const gitCommand = async (_command, args) => {
+        commands.push(args);
+        if (args[0] === '--version') {
+            return { stdout: Buffer.from('git version 2.34.1\n') };
+        }
+        if (args[2] === 'config') {
+            return { stdout: Buffer.from('\0') };
+        }
+        return { stdout: Buffer.alloc(0) };
+    };
+    assert.deepEqual(await linter.findMarkdownFiles(repoRoot, gitCommand), []);
+    assert.deepEqual(commands.map((args) => args.slice(0, 8)), [
+        ['--version'],
+        ['-c', 'core.fsmonitor=', 'config', '-z', '--get', 'core.fsmonitor'],
+        ['-c', 'core.fsmonitor=', 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--']
+    ]);
 });
 
 test('read-failure mutant restoring the swallowed result is detected', (t) => {
@@ -566,8 +871,9 @@ test('containment-guard removal mutant is detected independently', (t) => {
 
 test('hidden-file discovery mutant is detected independently', (t) => {
     const root = makeTempDir(t);
+    initGitRepository(root);
     writeFile(root, '.github/instructions/hidden.md', '# Hidden\n');
-    const mutant = createMutant(t, 'dot: true', 'dot: false', 'hidden-discovery');
+    const mutant = createMutant(t, "'node_modules', '.git'", "'node_modules', '.git', '.github'", 'hidden-discovery');
     const script = [
         "const assert = require('assert/strict');",
         "const path = require('path');",
@@ -581,8 +887,9 @@ test('hidden-file discovery mutant is detected independently', (t) => {
 
 test('mdc discovery mutant is detected independently', (t) => {
     const root = makeTempDir(t);
+    initGitRepository(root);
     writeFile(root, 'rules/example.mdc', '# Rule\n');
-    const mutant = createMutant(t, "'**/*.{md,mdc}'", "'**/*.md'", 'mdc-discovery');
+    const mutant = createMutant(t, "'*.md', '*.mdc'", "'*.md'", 'mdc-discovery');
     const script = [
         "const assert = require('assert/strict');",
         "const path = require('path');",
@@ -594,15 +901,17 @@ test('mdc discovery mutant is detected independently', (t) => {
     assertMutantDetected(runMutant(mutant, script, [root]), 'mdc discovery');
 });
 
-test('Git exclusion mutant is detected independently', (t) => {
+test('Git ignore-rule mutant is detected independently', (t) => {
     const root = makeTempDir(t);
-    writeFile(root, '.git/ignored.md', '# Ignored\n');
+    initGitRepository(root);
+    writeFile(root, '.gitignore', 'ignored.md\n');
+    writeFile(root, 'ignored.md', '# Ignored\n');
     writeFile(root, 'visible.md', '# Visible\n');
     const mutant = createMutant(
         t,
-        /\s*'\.git\/\*\*',\s*'\*\*\/\.git\/\*\*',/,
+        "'--exclude-standard', ",
         '',
-        'git-exclusion'
+        'git-ignore'
     );
     const script = [
         "const assert = require('assert/strict');",
@@ -613,25 +922,5 @@ test('Git exclusion mutant is detected independently', (t) => {
         "  assert.deepEqual(relative.sort(), ['visible.md']);",
         '}).catch((error) => { console.error(error); process.exitCode = 1; });'
     ].join('\n');
-    assertMutantDetected(runMutant(mutant, script, [root]), 'Git exclusion');
-});
-
-test('no-follow option mutant is detected independently', (t) => {
-    const mutant = createMutant(t, 'follow: false', 'follow: true', 'no-follow');
-    const script = [
-        "const assert = require('assert/strict');",
-        "const path = require('path');",
-        'const subject = require(process.argv[1]);',
-        "const root = path.resolve('root');",
-        'const globFunction = async (pattern, options) => {',
-        "  assert.equal(pattern, '**/*.{md,mdc}');",
-        "  assert.equal(options.follow, false, 'Discovery must not follow directory links.');",
-        '  return [];',
-        '};',
-        'subject.findMarkdownFiles(root, globFunction).catch((error) => {',
-        '  console.error(error);',
-        '  process.exitCode = 1;',
-        '});'
-    ].join('\n');
-    assertMutantDetected(runMutant(mutant, script), 'no-follow option');
+    assertMutantDetected(runMutant(mutant, script, [root]), 'Git ignore rules');
 });
