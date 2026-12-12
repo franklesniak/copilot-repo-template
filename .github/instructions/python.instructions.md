@@ -7,13 +7,13 @@ description: "Python coding standards:  portability-first by default, modern-adv
 
 # Python Writing Style
 
-**Version:** 1.11.20261209.0
+**Version:** 1.11.20261212.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-09
+- **Last Updated:** 2026-12-12
 - **Scope:** Defines Python coding standards for all Python files in this repository, including modules, scripts, tests, and tooling. Covers style, structure, error handling, testing, and documentation requirements.
 - **Related:** [Repository Copilot Instructions](../copilot-instructions.md)
 
@@ -547,6 +547,7 @@ When a test or test helper isolates an external tool's configuration by setting 
 - **SHOULD** avoid quadratic algorithms in obvious hot paths (parsers, matchers, large loops).
 - **MUST** validate untrusted input at boundaries; **MUST NOT** use `eval`.
 - **MUST** escape serialized output appropriately for its output context before embedding it into markup, templates, or generated documents. For example, `json.dumps()` output embedded in an inline HTML `<script>` block **MUST** escape `</` sequences (for example, `<\/`) so user-controlled data cannot terminate the script tag and enable XSS. Use framework-provided escaping utilities when available.
+- When code cleans up the text around a change it made, the cleanup **MUST** change only the lines that the change joined. For blank-line cleanup after inline-block removal, check the blank lines directly before and after the removed block. It **MUST NOT** shorten blank runs elsewhere or those that touch only one side. They can be content that the cleanup does not model, such as a YAML block scalar, a quoted or plain multiline YAML scalar, trailing blank lines of a keep scalar (`|+`), an indented code block, a raw `<pre>` block, or a heredoc. A linter's acceptance or rejection does not authorize changing retained text. For example, apply this rule when markdownlint MD012 accepts an indented example and when yamllint `empty-lines` rejects a run in a block scalar. Pass the change locations to the cleanup, for example as character offsets, and count them in the text that the cleanup reads, including a leading byte order mark that it writes again. Tests **SHOULD** put a blank run elsewhere and directly beside the change on one side only in each file type the cleanup handles, and verify that both remain.
 
 ### Regular Expressions
 
