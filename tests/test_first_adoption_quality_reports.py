@@ -3536,6 +3536,22 @@ def _render_npm_dependency_evidence(repo_root: Path, *options: str) -> str:
     return output.getvalue()
 
 
+@pytest.mark.parametrize("path_form", ("backslash", "absolute", "traversal"))
+def test_npm_evidence_reports_safe_path_requirements(tmp_path: Path, path_form: str) -> None:
+    """Report the accepted spelling and containment rule without echoing the path."""
+    _write_npm_evidence_fixture(tmp_path, state="unavailable", exit_status=None, report=None)
+    paths = {
+        "backslash": r"evidence\private-npm.json",
+        "absolute": (tmp_path / "private-npm.json").as_posix(),
+        "traversal": "../private-npm.json",
+    }
+    report = _render_npm_dependency_evidence(tmp_path, "--audit-evidence", paths[path_form])
+
+    assert "Use a repository-relative path with forward slashes for npm evidence." in report
+    assert "The file must stay inside the repository." in report
+    assert "private-npm.json" not in report
+
+
 @pytest.mark.parametrize(
     ("report", "expected"),
     (
@@ -6411,9 +6427,13 @@ def test_npm_checklist_reports_only_matching_actual_followups(
     args = quality_reports.parse_args(
         ["--repo-root", str(tmp_path), "npm-dependencies", *evidence_args, "--verify-checklist"]
     )
-    output = io.StringIO()
-    assert quality_reports.run_report(args, stdout=output) == int(expected_count != 2)
-    report = output.getvalue()
+    encoded = io.BytesIO()
+    with io.TextIOWrapper(encoded, encoding="cp932", errors="strict") as output:
+        assert quality_reports.run_report(args, stdout=output) == int(expected_count != 2)
+        output.flush()
+        report = encoded.getvalue().decode("cp932")
+    assert report.count("  Recorded - ") == expected_count
+    assert report.count("  Outstanding - ") == 2 - expected_count
     assert f"{expected_count} of 2 known paths recorded." in report
     assert "Audit unavailable. Coverage unknown." in report
     assert "Obtain a usable, dated npm audit capture" not in report

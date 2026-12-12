@@ -2712,7 +2712,10 @@ def read_npm_evidence_json(repo_root: Path, evidence_path: str) -> object:
     try:
         resolved = resolve_repo_path(repo_root, evidence_path)
     except FirstAdoptionQualityError as error:
-        raise FirstAdoptionQualityError("npm evidence must stay inside the repository.") from error
+        raise FirstAdoptionQualityError(
+            "Use a repository-relative path with forward slashes for npm evidence. "
+            "The file must stay inside the repository."
+        ) from error
     if not is_present_regular_file(repo_root / evidence_path):
         raise FirstAdoptionQualityError("Expected a regular file for npm evidence.")
     try:
@@ -3446,7 +3449,7 @@ def verify_npm_checklist(
         return 1
     for item, recorded in zip(known, matches, strict=True):
         status = "Recorded" if recorded else "Outstanding"
-        print(f"  {status} — {item.splitlines()[0][6:]}", file=stdout)
+        print(f"  {status} - {item.splitlines()[0][6:]}", file=stdout)
     print(f"{sum(matches)} of {len(known)} known paths recorded.", file=stdout)
     return int(unbound_evidence or not all(matches))
 
