@@ -100,8 +100,8 @@ TERRAFORM_SHARED_SURFACE_TOKENS = {
         'tflint_version: "v0.51.1"',
     ),
     ".azuredevops/pipelines/precommit.yml": (
-        "Install Terraform and TFLint",
-        'TERRAFORM_VERSION: "1.14.4"',
+        "template: templates/install-terraform.yml",
+        "Install TFLint",
         'TFLINT_VERSION: "v0.51.1"',
         "github.com/terraform-linters/tflint",
     ),
@@ -2318,6 +2318,7 @@ def test_template_manifest_maps_azure_pipelines_to_ci_host_and_stack_modules() -
         ".azuredevops/pipelines/powershell-ci.yml": ("powershell", "azure-pipelines"),
         ".azuredevops/pipelines/python-ci.yml": ("python", "azure-pipelines"),
         ".azuredevops/pipelines/terraform-ci.yml": ("terraform", "azure-pipelines"),
+        ".azuredevops/pipelines/templates/install-terraform.yml": ("terraform", "azure-pipelines"),
         ".azuredevops/pipelines/data-ci.yml": (
             "baseline",
             "azure-pipelines",
@@ -2841,6 +2842,47 @@ def test_non_terraform_sync_leaves_shared_surfaces_as_valid_yaml() -> None:
             f"{relative_path}: stripped YAML must load as a mapping, "
             f"got {type(parsed).__name__}"
         )
+
+
+def test_azure_terraform_installer_is_shared_and_retained_with_its_callers() -> None:
+    """The shared step uses one release pin and requires both caller modules."""
+    template = ".azuredevops/pipelines/templates/install-terraform.yml"
+    template_include = {"template": "templates/install-terraform.yml"}
+    mapping = _path_mapping_by_pattern()[template]
+    assert _relation_modules(mapping, "requires_all") == ("terraform", "azure-pipelines")
+    assert _relation_modules(mapping, "requires_any") == ()
+    assert _path_mapping_matches_modules(mapping, {"azure-pipelines", "terraform"})
+    assert not _path_mapping_matches_modules(mapping, {"azure-pipelines", "baseline"})
+    assert not _path_mapping_matches_modules(mapping, {"terraform", "github-actions"})
+    assert template not in AZURE_PIPELINE_YAML_PATHS
+
+    aggregate = ".azuredevops/pipelines/precommit.yml"
+    dedicated = ".azuredevops/pipelines/terraform-ci.yml"
+    for path in (aggregate, dedicated):
+        data = yaml.safe_load((REPO_ROOT / path).read_text(encoding="utf-8"))
+        steps = data["steps"]
+        assert steps.count(template_include) == 1
+        tflint_step = next(
+            step for step in steps if step.get("displayName", "").startswith("Install TFLint")
+        )
+        assert steps.index(tflint_step) < steps.index(template_include)
+        assert "github.com/terraform-linters/tflint" in tflint_step["bash"]
+    stripped = yaml.safe_load(_strip_terraform_only_inline_blocks(aggregate))
+    assert template_include not in stripped["steps"]
+    aggregate_source = (REPO_ROOT / aggregate).read_text(encoding="utf-8")
+    dedicated_source = (REPO_ROOT / dedicated).read_text(encoding="utf-8")
+    assert 'TFLINT_VERSION: "v0.51.1"' in aggregate_source
+    assert 'tflintVersion: "v0.51.1"' in dedicated_source
+    assert "apt.releases.hashicorp.com" not in aggregate_source + dedicated_source
+    step_document = yaml.safe_load((REPO_ROOT / template).read_text(encoding="utf-8"))
+    assert set(step_document) == {"steps"}
+    installer, verify_path = step_document["steps"]
+    install_script = installer["bash"]
+    assert install_script.index("sha256sum --check") < install_script.index("unzip -p")
+    assert install_script.index('"$terraform_path" version') < install_script.index(
+        "task.prependpath"
+    )
+    assert verify_path["env"] == {"VERIFIED_TERRAFORM_PATH": "$(verifiedTerraformPath)"}
 
 
 def test_terraform_sync_retains_terraform_tooling_in_shared_surfaces() -> None:
