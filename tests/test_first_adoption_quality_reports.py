@@ -29,6 +29,40 @@ if str(SCRIPT_DIR) not in sys.path:
 quality_reports = cast(Any, importlib.import_module("first_adoption_quality_reports"))
 
 
+def _patch_report_child(
+    monkeypatch: Any,
+    executable: str,
+    *,
+    stdout: bytes,
+    stderr: bytes = b"",
+    status: int = 0,
+) -> None:
+    """Substitute a synthetic child while retaining the real byte-capture path."""
+    run_capture_bytes = quality_reports._run_capture_bytes
+    child = (
+        "import sys; "
+        "sys.stdout.buffer.write(bytes.fromhex(sys.argv[1])); "
+        "sys.stderr.buffer.write(bytes.fromhex(sys.argv[2])); "
+        "sys.exit(int(sys.argv[3]))"
+    )
+
+    def run_child(
+        command: Sequence[str],
+        repo_root: Path,
+        *,
+        env: Mapping[str, str] | None = None,
+        input: str | None = None,
+    ) -> subprocess.CompletedProcess[bytes]:
+        if command[0] == executable:
+            command = (sys.executable, "-c", child, stdout.hex(), stderr.hex(), str(status))
+        return cast(
+            subprocess.CompletedProcess[bytes],
+            run_capture_bytes(command, repo_root, env=env, input=input),
+        )
+
+    monkeypatch.setattr(quality_reports, "_run_capture_bytes", run_child)
+
+
 def _run_git(repo_root: Path, *args: str) -> str:
     """Run a Git command in a fixture repository and return stdout."""
     result = subprocess.run(
@@ -411,12 +445,124 @@ def test_markdownlint_report_reports_missing_npm_without_silent_skip(
     assert "npm was not found" in report.message
 
 
+def test_capture_renders_diagnostics_and_preserves_native_stdin(tmp_path: Path) -> None:
+    """A real child preserves stream roles, status, and the prior stdin wire format."""
+    child = (
+        "import sys; print(sys.stdin.buffer.read().hex(), flush=True); "
+        "sys.stdout.buffer.write(bytes.fromhex(sys.argv[1])); "
+        "sys.stderr.buffer.write(bytes.fromhex(sys.argv[2])); sys.exit(7)"
+    )
+    stdin = "café\nsecond\r\nthird\rfourth"
+    diagnostic = bytes((0x84, 0x94, 0x81))
+    stdout = "entrée ".encode() + diagnostic + b"\r\nnext\rlast"
+    stderr = b"avant " + diagnostic + " après\r\n".encode()
+    result = quality_reports.run_capture(
+        (sys.executable, "-c", child, stdout.hex(), stderr.hex()), tmp_path, input=stdin
+    )
+
+    expected_stdin = (
+        b"caf\xc3\xa9\r\nsecond\r\r\nthird\rfourth"
+        if sys.platform == "win32"
+        else b"caf\xc3\xa9\nsecond\r\nthird\rfourth"
+    )
+    assert result.returncode == 7
+    visible = r"\x84\x94\x81"
+    assert result.stdout == f"{expected_stdin.hex()}\nentrée {visible}\nnext\nlast"
+    assert result.stderr == f"avant {visible} après\n"
+
+
+def test_capture_reports_missing_child(tmp_path: Path) -> None:
+    """A process launch failure remains a controlled report error."""
+    missing = str(tmp_path / "missing-report-child")
+    with pytest.raises(quality_reports.FirstAdoptionQualityError, match="Unable to run"):
+        quality_reports.run_capture((missing,), tmp_path)
+
+
+def test_markdownlint_default_capture_keeps_valid_findings(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """The default parser separates valid findings from mixed child output."""
+    package = '{"scripts":{"lint:md":"markdownlint-cli2 ."}}\n'
+    _write_text(tmp_path, "package.json", package)
+    monkeypatch.setattr(quality_reports, "npm_executable", lambda: "synthetic-markdownlint")
+    _patch_report_child(
+        monkeypatch,
+        "synthetic-markdownlint",
+        stdout="docs/café.md:1 MD013/line-length First finding\r\n".encode(),
+        stderr=(
+            b"Unmatched tool output\r\n"
+            b"docs/ignored.md:2 MD013/line-length Damaged line \xff\r"
+            b"docs/guide.md:3 MD032/blanks-around-lists Second finding\n"
+        ),
+        status=3,
+    )
+
+    report = quality_reports.build_markdownlint_report(tmp_path)
+
+    assert report.return_code == 3
+    assert [(finding.path, finding.rule) for finding in report.findings] == [
+        ("docs/café.md", "MD013/line-length"),
+        ("docs/guide.md", "MD032/blanks-around-lists"),
+    ]
+    assert report.changed_files == ()
+    assert (tmp_path / "package.json").read_text(encoding="utf-8") == package
+
+
+def test_git_capture_preserves_machine_record_bytes(tmp_path: Path, monkeypatch: Any) -> None:
+    """Non-ASCII paths and embedded newlines retain their machine record identity."""
+    record = "docs/café\r\nnotes.md\0docs/second.md\0"
+    raw_record = record.encode("utf-8")
+    _patch_report_child(monkeypatch, "git", stdout=raw_record, stderr=b"diagnostic \xff")
+
+    args = ("ls-files", "-z")
+    assert quality_reports.git_capture_bytes(tmp_path, args) == raw_record
+    assert quality_reports.git_capture(tmp_path, args) == record
+
+
+def test_git_text_capture_rejects_non_utf8_records(tmp_path: Path, monkeypatch: Any) -> None:
+    """Malformed input fails before the machine record reaches a text consumer."""
+    _patch_report_child(monkeypatch, "git", stdout=b"notes/\xff.md\0")
+    with pytest.raises(
+        quality_reports.FirstAdoptionQualityError, match="not valid UTF-8"
+    ) as caught:
+        quality_reports.git_capture(tmp_path, ("ls-files", "-z"))
+    assert isinstance(caught.value.__cause__, UnicodeDecodeError)
+
+
+@pytest.mark.parametrize("stream", ["stderr", "stdout"])
+def test_git_capture_preserves_failed_child_diagnostics(
+    tmp_path: Path, monkeypatch: Any, stream: str
+) -> None:
+    """A failed command prefers stderr and accepts stdout as its diagnostic fallback."""
+    diagnostic = b"child diagnostic \x84"
+    stdout = diagnostic if stream == "stdout" else b"secondary diagnostic"
+    stderr = diagnostic if stream == "stderr" else b""
+    _patch_report_child(monkeypatch, "git", stdout=stdout, stderr=stderr, status=1)
+    with pytest.raises(quality_reports.FirstAdoptionQualityError) as caught:
+        quality_reports.git_capture_bytes(tmp_path, ("ls-files", "-z"))
+    assert str(caught.value) == r"Unable to inspect repository with git: child diagnostic \x84"
+
+
+def test_git_capture_reports_launch_failure(tmp_path: Path, monkeypatch: Any) -> None:
+    """An unavailable Git child reaches the existing domain error boundary."""
+
+    def unavailable(*args: object, **kwargs: object) -> None:
+        raise FileNotFoundError("synthetic Git launcher unavailable")
+
+    monkeypatch.setattr(quality_reports.subprocess, "run", unavailable)
+    with pytest.raises(quality_reports.FirstAdoptionQualityError, match="Unable to run.*git"):
+        quality_reports.git_capture_bytes(tmp_path, ("ls-files", "-z"))
+
+
 def test_markdownlint_output_parser_records_rule_and_file_counts() -> None:
     """Markdownlint text output is parsed into reportable findings."""
     output = "\n".join(
         [
             "README.md:10:81 MD013/line-length Line length [Expected: 80]",
             "docs/guide.md:3 MD032/blanks-around-lists Lists should be surrounded by blank lines",
+            "docs/café.md:3:17 error MD047/single-trailing-newline Missing final newline",
+            "notes.md:12 warning MD013/line-length Line length",
+            "ignored.md:1 info MD013/line-length Unrecognized tool text",
             "",
         ]
     )
@@ -426,8 +572,15 @@ def test_markdownlint_output_parser_records_rule_and_file_counts() -> None:
     assert [finding.rule for finding in findings] == [
         "MD013/line-length",
         "MD032/blanks-around-lists",
+        "MD047/single-trailing-newline",
+        "MD013/line-length",
     ]
-    assert [finding.path for finding in findings] == ["README.md", "docs/guide.md"]
+    assert [finding.path for finding in findings] == [
+        "README.md",
+        "docs/guide.md",
+        "docs/café.md",
+        "notes.md",
+    ]
 
 
 def test_markdownlint_fixer_reports_changed_files(
@@ -1030,6 +1183,112 @@ def test_powershell_report_unsafe_candidates_take_precedence_over_unavailable_ga
     assert "Unsafe candidate: src/sample.ps1" in stdout.getvalue()
 
 
+def test_powershell_default_capture_parses_utf8_with_undecodable_stderr(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Valid JSON survives unrelated diagnostics and preserves literal escape text."""
+    _init_repo(tmp_path)
+    _write_text(tmp_path, "src/sample.ps1", "Write-Output 'sample'\n")
+    _write_powershell_report_prerequisites(tmp_path)
+    monkeypatch.setattr(quality_reports, "powershell_executable", lambda: "synthetic-powershell")
+    escaped_looking_text = "café " + r"\x84"
+    gate = _gate_payload()
+    gate["SummaryLines"] = [escaped_looking_text]
+    payload = json.dumps(
+        {"Gate": gate, "Candidates": _candidate_summary(tmp_path)}, ensure_ascii=False
+    )
+    _patch_report_child(
+        monkeypatch,
+        "synthetic-powershell",
+        stdout=payload.encode("utf-8"),
+        stderr=b"independent diagnostic \xff",
+    )
+
+    report = quality_reports.build_powershell_report(tmp_path)
+
+    assert report.available is True
+    assert report.summary_lines == (escaped_looking_text,)
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    [
+        pytest.param(b"\xff", id="invalid-leading-byte"),
+        pytest.param(b"\x80", id="orphan-continuation"),
+        pytest.param(b"\xe2\x82", id="truncated-sequence"),
+        pytest.param(b"sample \xc3", id="trailing-lead"),
+        *(
+            pytest.param(
+                b'{"message":"' + bytes((0x5C,)) * count + bytes((0x84,)) + b'"}',
+                id=f"json-with-{count}-preceding-backslashes",
+            )
+            for count in range(4)
+        ),
+    ],
+)
+def test_powershell_default_capture_rejects_invalid_utf8_before_parsing(
+    tmp_path: Path, monkeypatch: Any, stdout: bytes
+) -> None:
+    """Malformed encoding reaches the report error before any JSON parsing."""
+    _init_repo(tmp_path)
+    _write_text(tmp_path, "src/sample.ps1", "Write-Output 'sample'\n")
+    _write_powershell_report_prerequisites(tmp_path)
+    monkeypatch.setattr(quality_reports, "powershell_executable", lambda: "synthetic-powershell")
+    _patch_report_child(
+        monkeypatch,
+        "synthetic-powershell",
+        stdout=stdout,
+        stderr="diagnostic café ".encode() + b"\xff\r\nsecond line",
+    )
+
+    def unexpected_parse(*args: object, **kwargs: object) -> None:
+        pytest.fail("Malformed UTF-8 reached the JSON parser")
+
+    monkeypatch.setattr(quality_reports.json, "loads", unexpected_parse)
+    with pytest.raises(quality_reports.FirstAdoptionQualityError, match="not valid UTF-8") as error:
+        quality_reports.build_powershell_report(tmp_path)
+
+    assert r"diagnostic café \xff\nsecond line" in str(error.value)
+    assert isinstance(error.value.__cause__, UnicodeDecodeError)
+
+
+@pytest.mark.parametrize(
+    ("stdout", "status", "error_message"),
+    [
+        (b"{", 0, "non-JSON"),
+        (b"\xef\xbb\xbf{}", 0, "non-JSON"),
+        (b"\xff", 2, r"failed before structured output.*independent diagnostic \\xff"),
+        (b"", 1, r"failed before structured output.*independent diagnostic \\xff"),
+    ],
+    ids=["malformed-json", "utf8-bom", "failed-child-invalid-stdout", "failed-child-empty-stdout"],
+)
+def test_powershell_default_capture_preserves_report_errors(
+    tmp_path: Path,
+    monkeypatch: Any,
+    stdout: bytes,
+    status: int,
+    error_message: str,
+) -> None:
+    """JSON syntax, BOM handling, and failed-child diagnostics remain distinct."""
+    _init_repo(tmp_path)
+    _write_text(tmp_path, "src/sample.ps1", "Write-Output 'sample'\n")
+    _write_powershell_report_prerequisites(tmp_path)
+    monkeypatch.setattr(quality_reports, "powershell_executable", lambda: "synthetic-powershell")
+    _patch_report_child(
+        monkeypatch,
+        "synthetic-powershell",
+        stdout=stdout,
+        stderr=b"independent diagnostic \xff",
+        status=status,
+    )
+
+    with pytest.raises(quality_reports.FirstAdoptionQualityError, match=error_message) as error:
+        quality_reports.build_powershell_report(tmp_path)
+
+    expected_cause = UnicodeDecodeError if status == 2 else json.JSONDecodeError
+    assert isinstance(error.value.__cause__, expected_cause)
+
+
 def test_powershell_report_non_json_stdout_is_fatal(
     tmp_path: Path,
     monkeypatch: Any,
@@ -1048,7 +1307,7 @@ def test_powershell_report_non_json_stdout_is_fatal(
         input: str | None = None,
     ) -> subprocess.CompletedProcess[str]:
         del env, input, repo_root
-        return subprocess.CompletedProcess(command, 0, stdout="not json", stderr="")
+        return subprocess.CompletedProcess(command, 0, stdout="not json")
 
     with pytest.raises(quality_reports.FirstAdoptionQualityError, match="non-JSON"):
         quality_reports.build_powershell_report(tmp_path, runner=fake_runner)
