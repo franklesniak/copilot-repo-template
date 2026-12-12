@@ -1786,6 +1786,12 @@ def azure_security_product_note(azure_context: AzureDevOpsContext) -> str:
     return f"\n{note}\n" if note else ""
 
 
+AZURE_SECURITY_REPORTING_WARNING = (
+    "**Please do NOT report security vulnerabilities through public Azure Boards "
+    "work items, Azure Repos pull request comments, or other public project surfaces.**"
+)
+
+
 def build_azure_devops_security_reporting_section(context: ReplacementContext) -> str:
     """Build SECURITY.md reporting guidance for Azure DevOps Services adoption."""
     assert context.azure_devops is not None
@@ -1813,9 +1819,7 @@ def build_azure_devops_security_reporting_section(context: ReplacementContext) -
         )
     return (
         f"## Reporting a Vulnerability\n\n"
-        f"**Please do NOT report security vulnerabilities through public Azure Boards "
-        f"work items, Azure Repos pull request comments, or other public project "
-        f"surfaces.**\n\n"
+        f"{AZURE_SECURITY_REPORTING_WARNING}\n\n"
         f"Azure DevOps Services project: "
         f"[{azure_context.project}]({azure_context.project_url})\n\n"
         f"{intake_text}"
@@ -1931,22 +1935,25 @@ def replace_contributing_questions_block(
         "3. Open a new issue with a clear description of the problem.\n"
     )
     azure_context = context.azure_devops
-    replacement = CONTRIBUTING_QUESTIONS_HEADING + (
+    azure_prefix = CONTRIBUTING_QUESTIONS_HEADING + (
         "\n\nIf you have questions or encounter issues:\n\n"
         f"1. Review the Azure DevOps Services project: "
         f"[{azure_context.project}]({azure_context.project_url}).\n"
         "2. Review the retained documentation in `.github/instructions/`.\n"
-        f"3. Follow the Azure Boards intake policy: {azure_context.boards_policy}.\n"
+        "3. Follow the Azure Boards intake policy: "
     )
+    replacement = f"{azure_prefix}{azure_context.boards_policy}.\n"
     if match_owned_markdown_rows(text, start, replacement) is not None:
         return text, 0
-    end = match_owned_markdown_rows(text, start, template)
-    if end is None:
-        raise PlaceholderError(
-            "CONTRIBUTING.md: cannot verify owned Questions or Issues? text for Azure rendering."
-        )
-    result, _ = splice_owned_markdown(text, start, end, offsets[row], replacement)
-    return result, 1
+    previous_policies = (f"{azure_prefix}{policy}.\n" for policy in AZURE_DEVOPS_BOARDS_POLICIES)
+    for owned in (template, *previous_policies):
+        end = match_owned_markdown_rows(text, start, owned)
+        if end is not None:
+            result, _ = splice_owned_markdown(text, start, end, offsets[row], replacement)
+            return result, 1
+    raise PlaceholderError(
+        "CONTRIBUTING.md: cannot verify owned Questions or Issues? text for Azure rendering."
+    )
 
 
 def build_security_reporting_section(context: ReplacementContext) -> str:
@@ -2292,6 +2299,7 @@ def _read_headings(
     *,
     conserve_inline_tags: bool = False,
     top_level_only: bool = False,
+    through_row: int | None = None,
 ) -> set[tuple[int, int]]:
     positions: set[tuple[int, int]] = set()
     container: _Container | None = None
@@ -2302,7 +2310,9 @@ def _read_headings(
     table_delimiter_row = 0
     skipping_nested = False
 
-    for row, line in enumerate(lines, start=1):
+    # Leave the next physical row available to the table lookahead.
+    relevant_rows = lines if through_row is None else lines[:through_row]
+    for row, line in enumerate(relevant_rows, start=1):
         if row == 1 and reading.cmark:
             line = line.removeprefix("\ufeff")
         line = line.expandtabs(4)
@@ -2550,16 +2560,18 @@ def match_owned_markdown_rows(text: str, start: int, template: str) -> int | Non
 
 
 def reporting_heading_inventory(
-    lines: list[str],
+    lines: list[str], *, through_row: int | None = None
 ) -> tuple[set[tuple[int, int]], set[tuple[int, int]], set[tuple[int, int]]]:
     """Return agreed live headings, all live headings, and optional earlier stops."""
-    readings = [_read_headings(lines, reading) for reading in _READINGS]
+    readings = [_read_headings(lines, reading, through_row=through_row) for reading in _READINGS]
     agreed = set.intersection(*readings)
     live = set().union(*readings)
     boundaries = live.copy()
     for reading in _READINGS:
         try:
-            boundaries.update(_read_headings(lines, reading, conserve_inline_tags=True))
+            boundaries.update(
+                _read_headings(lines, reading, conserve_inline_tags=True, through_row=through_row)
+            )
         except UncertainMarkdown:
             # Early stops are optional. All actual readings were already checked.
             continue
@@ -2572,6 +2584,8 @@ def reporting_contains_owned_fragment(
 ) -> bool:
     """Block whole-section replacement when known owned text is still recognizable."""
     source_rows = {row.strip(" \t") for row in _physical_lines(body)}
+    if AZURE_SECURITY_REPORTING_WARNING in source_rows:
+        return True
     for candidate in known_bodies:
         candidate_rows = [
             row.strip(" \t") for row in _physical_lines(candidate) if row.strip(" \t")
@@ -2626,7 +2640,7 @@ def replace_security_reporting_section(
             end is not None
             and all(offsets[row - 1] < end for row in literal_rows[1:])
             and all(
-                (first_row, 2) in _read_headings(lines[:first_row], reading)
+                (first_row, 2) in _read_headings(lines, reading, through_row=first_row)
                 for reading in _READINGS
             )
         ):
@@ -2636,7 +2650,15 @@ def replace_security_reporting_section(
                 text, first_start, end, offsets[first_row], replacement
             )
             return updated, span, False
-        agreed, live, boundaries = reporting_heading_inventory(lines)
+        last_relevant_row = literal_rows[-1]
+        if context.has_explicit_reporting_selection:
+            # Keep every possible duplicate start and end marker in the parse.
+            last_relevant_row = max(
+                (row for row, source in enumerate(lines, 1) if source == end_heading),
+                default=last_relevant_row,
+            )
+            last_relevant_row = max(last_relevant_row, literal_rows[-1])
+        agreed, live, boundaries = reporting_heading_inventory(lines, through_row=last_relevant_row)
     except UncertainMarkdown as error:
         raise PlaceholderError(
             f"SECURITY.md: cannot prove the reporting section boundary ({error})."
@@ -2682,7 +2704,9 @@ def replace_security_reporting_section(
         owned_end = offsets[end_row - 1]
         if reporting_contains_owned_fragment(text[next_row:owned_end], known_bodies):
             raise PlaceholderError(
-                "SECURITY.md: the reporting text contains known material without a proven end."
+                "SECURITY.md: the reporting text contains known material without a proven end. "
+                "Compare with the previous generated text and keep any local edits when restoring "
+                "the managed block, or update the reporting instructions manually."
             )
         replacement += "\n"
         if end_row == start_row + 1:
@@ -2842,31 +2866,36 @@ def chooser_yaml_key(key: Any, yaml_module: Any) -> str:
 
 def chooser_unknown_fields(entry: Any, yaml_module: Any) -> tuple[str, ...]:
     """Find unowned field paths for a managed entry that cannot be replaced."""
-    pending: list[tuple[str, Any, frozenset[int]]] = [("", entry, frozenset())]
+    pending: list[tuple[str, Any]] = [("", entry)]
     fields: list[str] = []
+    expanded: set[int] = set()
     while pending:
-        path, node, parents = pending.pop()
-        if id(node) in parents:
+        path, node = pending.pop()
+        if id(node) in expanded:
+            # The reference still has a source path. Its shared fields are
+            # enumerated at the first occurrence of the collection.
+            fields.append(path)
             continue
-        ancestors = parents | {id(node)}
+        if isinstance(node, (yaml_module.MappingNode, yaml_module.SequenceNode)):
+            expanded.add(id(node))
         if isinstance(node, yaml_module.MappingNode):
             for key, value in node.value:
                 name = chooser_yaml_key(key, yaml_module)
                 field_path = f"{path}.{name}" if path else name
                 if path or name not in {"name", "url", "about"}:
                     fields.append(field_path)
-                pending.append((field_path, value, ancestors))
+                pending.append((field_path, value))
         elif isinstance(node, yaml_module.SequenceNode):
             for index, value in enumerate(node.value):
-                pending.append((f"{path}[{index}]", value, ancestors))
+                pending.append((f"{path}[{index}]", value))
     return tuple(sorted(set(fields)))
 
 
-def config_contact_list(text: str, source: Sequence[str]) -> ConfigContactList | None:
-    """Describe the chooser list, using PyYAML source positions for complex syntax."""
+def config_contact_list(text: str, source: Sequence[str]) -> tuple[bool, ConfigContactList | None]:
+    """Return whether contact_links is declared and any verified writable rows."""
     flat, layout = flat_config_contact_list(source)
     if flat:
-        return layout
+        return layout is not None, layout
     try:
         yaml_module = importlib.import_module("yaml")
     except ImportError as error:
@@ -2877,8 +2906,12 @@ def config_contact_list(text: str, source: Sequence[str]) -> ConfigContactList |
         document = yaml_module.compose(text, Loader=yaml_module.SafeLoader)
     except yaml_module.YAMLError as error:
         raise PlaceholderError(f"{ISSUE_CHOOSER_CONFIG}: invalid YAML ({error}).") from error
+    except RecursionError as error:
+        raise PlaceholderError(
+            f"{ISSUE_CHOOSER_CONFIG}: cannot read a deeply nested chooser."
+        ) from error
     if not isinstance(document, yaml_module.MappingNode):
-        return None
+        return False, None
     contact_fields = [
         (key, value)
         for key, value in document.value
@@ -2891,7 +2924,7 @@ def config_contact_list(text: str, source: Sequence[str]) -> ConfigContactList |
             f"{ISSUE_CHOOSER_CONFIG}: found multiple top-level contact_links keys."
         )
     if not contact_fields:
-        return None
+        return False, None
     key, links = contact_fields[0]
     header_row = key.end_mark.line
     implicit_empty_list = (
@@ -2911,9 +2944,14 @@ def config_contact_list(text: str, source: Sequence[str]) -> ConfigContactList |
     if not implicit_empty_list and (
         not isinstance(links, yaml_module.SequenceNode) or not links.value
     ):
-        return None
+        return True, None
     marker_indices = {document.start_mark.index, links.start_mark.index}
-    events = tuple(yaml_module.parse(text, Loader=yaml_module.SafeLoader))
+    try:
+        events = tuple(yaml_module.parse(text, Loader=yaml_module.SafeLoader))
+    except RecursionError as error:
+        raise PlaceholderError(
+            f"{ISSUE_CHOOSER_CONFIG}: cannot read a deeply nested chooser."
+        ) from error
     shared_anchors = {
         event.anchor
         for event in events
@@ -2935,7 +2973,7 @@ def config_contact_list(text: str, source: Sequence[str]) -> ConfigContactList |
             not source[end].strip() or source[end].lstrip(" ").startswith("#")
         ):
             end += 1
-        return ConfigContactList(first, end, {}, ())
+        return True, ConfigContactList(first, end, {}, ())
     if links.flow_style or links.start_mark.column != 2:
         raise PlaceholderError(
             f"{ISSUE_CHOOSER_CONFIG}: managed contact links require a block list indented two spaces."
@@ -2995,7 +3033,7 @@ def config_contact_list(text: str, source: Sequence[str]) -> ConfigContactList |
         for entry in entries
         if source[entry.start_mark.line] in discussions_rows
     }
-    return ConfigContactList(first, end, fields_by_row, identities, multiline, unknown_fields)
+    return True, ConfigContactList(first, end, fields_by_row, identities, multiline, unknown_fields)
 
 
 def check_selected_chooser_security_link(
@@ -3072,7 +3110,7 @@ def replace_config_security_block(
     if not possible and not context.security_reporting_mode_selected:
         return text, 0
 
-    layout = config_contact_list(text, source)
+    _, layout = config_contact_list(text, source)
     if layout is None:
         if context.security_reporting_mode_selected:
             check_selected_chooser_security_link(layout, context, set())
@@ -3717,7 +3755,7 @@ def build_bug_report_label_block(context: ReplacementContext) -> str:
 
     lines = [
         BUG_LABEL_HEADER,
-        "# Template-sync issue-label policy: " + policy,
+        BUG_LABEL_POLICY_PREFIX + policy,
     ]
     if policy == "existing":
         lines.append("# These labels are expected to exist before this template is used.")
@@ -3743,6 +3781,9 @@ def build_bug_report_label_block(context: ReplacementContext) -> str:
 
 
 BUG_LABEL_HEADER = "# CUSTOMIZE: Update these labels to match your repository's label taxonomy."
+BUG_LABEL_POLICY_PREFIX = "# Template-sync issue-label policy: "
+BUG_LABEL_FINGERPRINT_PREFIX = "# Template-sync issue-label block SHA-256: "
+BUG_LABEL_DYNAMIC_POLICIES = frozenset({"custom", "create-manual-follow-up"})
 BUG_LABEL_STOCK = (
     BUG_LABEL_HEADER + "\n"
     "# Ensure these labels exist in your repository or create them before using this template.\n"
@@ -3755,6 +3796,13 @@ BUG_LABEL_STOCK = (
     "  - bug\n"
     "  # - triage  # ACTION ITEM: Uncomment after creating the `triage` label in your repository"
 )
+
+
+def fingerprint_bug_report_label_block(block: str) -> str:
+    """Record the generated label block's exact logical rows for later changes."""
+    header, policy, body = block.split("\n", 2)
+    digest = sha256(block.encode("utf-8")).hexdigest()
+    return f"{header}\n{policy}\n{BUG_LABEL_FINGERPRINT_PREFIX}{digest}\n{body}"
 
 
 def replace_bug_report_label_block(text: str, context: ReplacementContext) -> tuple[str, int]:
@@ -3775,6 +3823,20 @@ def replace_bug_report_label_block(text: str, context: ReplacementContext) -> tu
     labels_start = labels.start if labels else None
     label_fields = [field for path, field in fields.items() if path[0] == "labels"]
     variants = [BUG_LABEL_STOCK]
+    fingerprint_row = start + 2
+    if (
+        labels is not None
+        and labels.start > fingerprint_row
+        and source[labels.start] == "labels:"
+        and source[start + 1].removeprefix(BUG_LABEL_POLICY_PREFIX) in BUG_LABEL_DYNAMIC_POLICIES
+        and source[start + 1].startswith(BUG_LABEL_POLICY_PREFIX)
+        and source[fingerprint_row].startswith(BUG_LABEL_FINGERPRINT_PREFIX)
+    ):
+        stop = max(field.start for field in label_fields) + 1
+        block = "\n".join(source[start:fingerprint_row] + source[fingerprint_row + 1 : stop])
+        fingerprinted = fingerprint_bug_report_label_block(block)
+        if fingerprinted.splitlines() == source[start:stop]:
+            variants.append(fingerprinted)
     for policy in ISSUE_LABEL_POLICIES:
         if policy == "custom" and not context.issue_labels:
             continue
@@ -3818,6 +3880,8 @@ def replace_bug_report_label_block(text: str, context: ReplacementContext) -> tu
             replacement = bug_form_source_variants(build_bug_report_label_block(context), context)[
                 -1
             ].removesuffix("\n")
+            if context.issue_label_policy in BUG_LABEL_DYNAMIC_POLICIES:
+                replacement = fingerprint_bug_report_label_block(replacement)
             replacement_rows = replacement.splitlines()
             if rows == replacement_rows:
                 return text, 0
@@ -3843,7 +3907,8 @@ def replace_bug_report_label_block(text: str, context: ReplacementContext) -> tu
     )
     raise PlaceholderError(
         f"{BUG_FORM}: cannot verify ownership of the issue-label block and YAML fields "
-        f"{', '.join(names) or 'labels'}. Compare with the stock form or the previous policy output."
+        f"{', '.join(names) or 'labels'}. Compare with the stock form or previous policy output; "
+        "keep any local edits when restoring the managed block, or update the labels manually."
     )
 
 
@@ -4035,7 +4100,7 @@ def config_managed_token_rows(text: str, context: ReplacementContext) -> set[int
     if not stock_token_rows.intersection(source):
         return owned
 
-    layout = config_contact_list(text, source)
+    _, layout = config_contact_list(text, source)
     if layout is None:
         return owned
     for row in range(layout.first_row, layout.end_row):
@@ -4190,11 +4255,8 @@ def replace_config_discussions_block(
     lines = text.splitlines(keepends=True)
     source = [line.rstrip("\r\n") for line in lines]
     headings = (CONFIG_DISCUSSIONS_TITLE, "  # DISCUSSIONS LINK CONFIGURATION")
-    layout = (
-        config_contact_list(text, source)
-        if any(heading in source for heading in headings)
-        else None
-    )
+    has_heading = any(heading in source for heading in headings)
+    declared, layout = config_contact_list(text, source) if has_heading else (False, None)
     starts = (
         [
             row
@@ -4208,9 +4270,10 @@ def replace_config_discussions_block(
         else []
     )
     if not starts or layout is None:
-        LOGGER.warning(
-            "%s: required Discussions contact-link section was not found.", ISSUE_CHOOSER_CONFIG
-        )
+        warning = "%s: required Discussions contact-link section was not found."
+        if declared and layout is None:
+            warning = "%s: cannot verify the Discussions contact-link section inside a writable contact_links list."
+        LOGGER.warning(warning, ISSUE_CHOOSER_CONFIG)
         return text, 0
     if len(starts) != 1:
         raise PlaceholderError(f"{ISSUE_CHOOSER_CONFIG}: multiple Discussions section headers.")
@@ -4243,10 +4306,10 @@ def replace_config_discussions_block(
 
     line_ending = lines[start][len(source[start]) :] or "\n"
     replacement = config_link_source_variants(build_config_discussions_block(context), context)[-1]
-    if not lines[notes_end - 1].endswith(("\r", "\n")):
-        replacement = replacement.removesuffix("\n")
     lines[start:notes_end] = [replacement.replace("\n", line_ending)]
     result = "".join(lines)
+    if not text.endswith(("\r", "\n")):
+        result = result.removesuffix(line_ending)
     return result, int(result != text)
 
 
