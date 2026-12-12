@@ -3587,7 +3587,7 @@ def test_source_review_update_failure_preserves_prior_bytes(
 
 
 def test_source_review_interrupt_after_replacement_preserves_prior_bytes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: Any
 ) -> None:
     """An interrupted publication keeps recovery evidence until verification succeeds."""
     state = importlib.import_module("source_review_state")
