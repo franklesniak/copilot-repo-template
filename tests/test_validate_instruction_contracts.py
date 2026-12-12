@@ -5674,6 +5674,10 @@ def test_leading_frontmatter_is_inert_for_all_required_checks(
         ("---\ntitle: Notes\n...\n\n", "---\n", None, False),
         ("---\ntitle: Notes\n...\n---\n\n", "", 4, True),
         ("---\n", "---\n", None, False),
+        ("---\ntitle: Notes\n---\n\n", "\n---\n", 3, True),
+        ("---\ntitle: Notes\n...\n\n", "\n...\n", 3, True),
+        ("---\ntitle: Notes\n... \n\n", "", 0, True),
+        ("---\ntitle: Notes\n...\n\n", "\n--- \n", 3, True),
         ("---\ntitle: Notes\n\n", "", 0, True),
     ],
     ids=[
@@ -5683,6 +5687,10 @@ def test_leading_frontmatter_is_inert_for_all_required_checks(
         "canonical-later",
         "canonical-after",
         "canonical-in",
+        "repeated-canonical",
+        "repeated-alternate",
+        "inexact-alternate",
+        "inexact-canonical",
         "incomplete",
     ],
 )
@@ -14497,22 +14505,38 @@ def test_claude_loaded_required_anchor_views(tmp_path: Path, mode: str) -> None:
 
 
 @pytest.mark.parametrize("bom", ["", "\ufeff"])
-@pytest.mark.parametrize("alternate", ["", "...\n"])
+@pytest.mark.parametrize(
+    ("alternate", "closer"),
+    [("", "---"), ("...\n", "---"), ("", "...")],
+    ids=["canonical", "canonical-after-alternate", "alternate-only"],
+)
 def test_claude_loaded_required_views_keep_github_hidden_rows_excluded(
-    tmp_path: Path, bom: str, alternate: str
+    tmp_path: Path, bom: str, alternate: str, closer: str
 ) -> None:
     """An earlier Claude closer leaves the original GitHub frontmatter boundary in force."""
     source = bom + "---\nkey: earlier---\n" + alternate + "\n"
-    source += CLAUDE_REQUIRED_FIXTURE + "\n---\n"
+    source += CLAUDE_REQUIRED_FIXTURE + f"\n{closer}\n"
     _write_claude_loaded_scope(tmp_path, source)
     result = _run_validator(tmp_path, "--mode", "downstream")
     assert result.returncode == 1, result.stdout + result.stderr
-    assert CLAUDE_REMOVAL_WARNING in result.stdout
+    assert result.stdout.splitlines().count(CLAUDE_REMOVAL_WARNING) == 1
     assert "CLAUDE.md: missing required heading: # Fixture" in result.stdout
     assert "CLAUDE.md: missing required phrase: Keep the selected rule." in result.stdout
     assert (
         "CLAUDE.md: missing required section content: section:## Review decisions" in result.stdout
     )
+
+
+@pytest.mark.parametrize("bom", ["", "\ufeff"], ids=["plain", "bom"])
+def test_claude_loaded_required_views_keep_body_after_alternate_closer(
+    tmp_path: Path, bom: str
+) -> None:
+    """An alternate-only authoring closer leaves the original body aligned after loading."""
+    source = bom + "---\nkey: earlier---\n...\n\n" + CLAUDE_REQUIRED_FIXTURE
+    _write_claude_loaded_scope(tmp_path, source)
+    result = _run_validator(tmp_path, "--mode", "downstream")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.splitlines().count(CLAUDE_REMOVAL_WARNING) == 1
 
 
 @pytest.mark.parametrize(
