@@ -1740,7 +1740,7 @@ Edit `.pre-commit-config.yaml` to remove Python-specific hooks. Delete or commen
 ```yaml
 # Remove or comment out these sections:
 #  - repo: https://github.com/psf/black
-#    rev: 26.5.1
+#    rev: 26.10.1
 #    hooks:
 #      - id: black
 #        args: [--line-length=100]
