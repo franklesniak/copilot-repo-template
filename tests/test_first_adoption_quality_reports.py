@@ -2,22 +2,28 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import importlib
 import io
 import json
+import re
 import shutil
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
-from dataclasses import replace
+from dataclasses import asdict, replace
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import MagicMock
 
 from tests._pytest_compat import pytest
+
+if TYPE_CHECKING:
+    from pytest import CaptureFixture
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT_PATH = REPO_ROOT / ".template-sync" / "scripts" / "first_adoption_quality_reports.py"
@@ -1706,7 +1712,7 @@ def test_path_reference_cli_can_fail_on_findings(tmp_path: Path) -> None:
     assert "path-reference.case-mismatch" in stdout.getvalue()
 
 
-def _copy_installed_host_report(root: Path) -> Path:
+def _copy_installed_quality_report(root: Path) -> Path:
     """Copy the support-owned report and its actual installed import closure."""
     for relative in (
         ".template-sync/scripts/first_adoption_quality_reports.py",
@@ -1770,7 +1776,7 @@ def test_installed_host_report_uses_unambiguous_marker(
     tmp_path: Path, marker: str | None, exit_code: int, message: str
 ) -> None:
     """Direct installed CLI reports follow-ups only from unambiguous input."""
-    script = _copy_installed_host_report(tmp_path / "installed")
+    script = _copy_installed_quality_report(tmp_path / "installed")
     target = tmp_path / "target"
     target.mkdir()
     if marker is not None:
@@ -1809,7 +1815,7 @@ def test_host_report_preserves_marker_parser_cause(tmp_path: Path, marker: str) 
 
 def test_host_report_old_wrapper_fails_exact_shape_diagnostic(tmp_path: Path) -> None:
     """A fixed diagnostic oracle catches restoration of the misleading wrapper."""
-    script = _copy_installed_host_report(tmp_path / "installed")
+    script = _copy_installed_quality_report(tmp_path / "installed")
     source = script.read_text(encoding="utf-8")
     translation = "raise FirstAdoptionQualityError(str(error)) from error"
     assert source.count(translation) == 1
@@ -1841,7 +1847,7 @@ def test_host_report_duplicate_guard_removal_restores_false_no_tasks(
 ) -> None:
     """An independent fixed expected-error oracle detects parser guard removal."""
     installed = tmp_path / "installed"
-    script = _copy_installed_host_report(installed)
+    script = _copy_installed_quality_report(installed)
     support = installed / ".github/scripts/instruction_contract_support.py"
     source = support.read_text(encoding="utf-8")
     guard = "InstructionProfileSafeLoader if instruction_profile else UniqueKeySafeLoader"
@@ -3389,3 +3395,3164 @@ def test_vendored_terraform_prior_refresh_requires_an_exact_archived_transition(
         action[record][field] = original
     assert (root / TERRAFORM_GUIDE_PATH).read_bytes() == source
     assert (root / VENDORED_ORIGIN_PATH).read_bytes() == origin
+
+
+def _write_npm_evidence_fixture(
+    repo_root: Path, *, state: str, exit_status: int | None, report: object
+) -> None:
+    """Write a scope-bound npm capture and matching retained profile."""
+
+    _write_text(
+        repo_root, ".template-sync/marker.yml", "template_sync:\n  included_modules: [markdown]\n"
+    )
+    dependencies = {"example-cli": "1.0.0", "glob": "13.0.6"}
+    manifest = json.dumps({"devDependencies": dependencies}).encode()
+    lock = json.dumps(
+        {
+            "lockfileVersion": 3,
+            "packages": {
+                "": {"devDependencies": dependencies},
+                "node_modules/example-cli": {
+                    "version": "1.0.0",
+                    "dependencies": {"example-parser": "1.0.0", "glob": "10.5.0"},
+                },
+                "node_modules/example-cli/node_modules/example-parser": {"version": "1.0.0"},
+                "node_modules/example-cli/node_modules/glob": {
+                    "version": "10.5.0",
+                    "deprecated": "Example package deprecation declaration.",
+                },
+                "node_modules/glob": {"version": "13.0.6"},
+            },
+        }
+    ).encode()
+    _write_bytes(repo_root, "package.json", manifest)
+    _write_bytes(repo_root, "package-lock.json", lock)
+    capture = {
+        "observed_date": "2026-12-04",
+        "dependency_scope": ["prod", "dev"],
+        "node_version": "v26.14.0",
+        "npm_version": "11.7.0",
+        "manifest_sha256": hashlib.sha256(manifest).hexdigest(),
+        "lock_sha256": hashlib.sha256(lock).hexdigest(),
+        "threshold": "moderate",
+        "capture_state": state,
+        "exit_status": exit_status,
+        "report": report,
+    }
+    _write_text(repo_root, "npm-evidence.json", json.dumps(capture))
+
+
+@pytest.mark.parametrize(
+    ("missing_helper", "expected_error"),
+    (
+        (None, None),
+        ("first_adoption_state.py", "Install the first-adoption state helper"),
+        ("first_adoption_checklist.py", "Install the first-adoption checklist helper"),
+    ),
+)
+def test_installed_npm_preview_keeps_a_cold_checkout_unchanged(
+    tmp_path: Path, monkeypatch: Any, missing_helper: str | None, expected_error: str | None
+) -> None:
+    """Report a preview or an installation error without changing the checkout."""
+
+    root = tmp_path / "installed"
+    script = _copy_installed_quality_report(root)
+    for helper in (
+        "first_adoption_checklist.py",
+        "first_adoption_npm_evidence.py",
+        "first_adoption_state.py",
+    ):
+        if helper != missing_helper:
+            shutil.copyfile(SCRIPT_DIR / helper, script.parent / helper)
+    _write_npm_evidence_fixture(root, state="unavailable", exit_status=None, report=None)
+    monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
+    monkeypatch.delenv("PYTHONPYCACHEPREFIX", raising=False)
+
+    before = {
+        path.relative_to(root): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in root.rglob("*")
+        if path.is_file()
+    }
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-X",
+            "utf8",
+            str(script),
+            "--repo-root",
+            str(root),
+            "npm-dependencies",
+            "--checklist-preview",
+        ],
+        cwd=root,
+        capture_output=True,
+        encoding="utf-8",
+        check=False,
+    )
+    if expected_error is None:
+        assert result.returncode == 0, result.stderr
+        assert "Proposed follow-ups" in result.stdout
+    else:
+        assert result.returncode == 1
+        assert expected_error in result.stderr
+        assert "Traceback" not in result.stderr
+        assert "Proposed follow-ups" not in result.stdout
+    after = {
+        path.relative_to(root): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in root.rglob("*")
+        if path.is_file()
+    }
+    assert after == before
+
+
+def test_npm_report_propagates_an_unrelated_missing_module(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Keep an unrelated import failure distinct from the known setup errors."""
+    missing = ModuleNotFoundError(name="unrelated_adoption_extension")
+
+    def fail_import(*_args: object, **_kwargs: object) -> None:
+        raise missing
+
+    monkeypatch.setattr(quality_reports, "run_npm_dependency_evidence", fail_import)
+    args = quality_reports.parse_args(["--repo-root", str(tmp_path), "npm-dependencies"])
+
+    with pytest.raises(ModuleNotFoundError) as caught:
+        quality_reports.run_report(args, stdout=io.StringIO())
+
+    assert caught.value is missing
+
+
+def _npm_audit_payload(severity: str | None) -> dict[str, object]:
+    """Return a small npm v2 fixture with an optional reported package."""
+
+    counts: dict[str, int] = dict.fromkeys(("info", "low", "moderate", "high", "critical"), 0)
+    counts["total"] = int(severity is not None)
+    findings: dict[str, object] = {}
+    if severity is not None:
+        counts[severity] = 1
+        findings["example-parser"] = {
+            "name": "example-parser",
+            "severity": severity,
+            "nodes": ["node_modules/example-cli/node_modules/example-parser"],
+            "via": ["example-dependency"],
+        }
+    return {
+        "auditReportVersion": 2,
+        "vulnerabilities": findings,
+        "metadata": {"vulnerabilities": counts},
+    }
+
+
+@pytest.mark.parametrize("observed_date", ("20261204", "2099-12-31"))
+def test_npm_audit_rejects_noncanonical_and_future_dates(
+    tmp_path: Path, observed_date: str
+) -> None:
+    _write_npm_evidence_fixture(
+        tmp_path, state="captured", exit_status=0, report=_npm_audit_payload(None)
+    )
+    capture = tmp_path / "npm-evidence.json"
+    evidence = json.loads(capture.read_text(encoding="utf-8"))
+    evidence["observed_date"] = observed_date
+    _write_text(tmp_path, "npm-evidence.json", json.dumps(evidence))
+    report = _render_npm_dependency_evidence(tmp_path, "--audit-evidence", "npm-evidence.json")
+    assert "requires an ISO observed_date no later than today" in report
+    assert "Audit coverage unknown" in report
+
+
+def _render_npm_dependency_evidence(repo_root: Path, *options: str) -> str:
+    """Run the public read-only npm evidence command in the fixture."""
+
+    args = quality_reports.parse_args(["--repo-root", str(repo_root), "npm-dependencies", *options])
+    output = io.StringIO()
+    assert quality_reports.run_report(args, stdout=output) == 0
+    return output.getvalue()
+
+
+@pytest.mark.parametrize("path_form", ("backslash", "absolute", "traversal"))
+def test_npm_evidence_reports_safe_path_requirements(tmp_path: Path, path_form: str) -> None:
+    """Report the accepted spelling and containment rule without echoing the path."""
+    _write_npm_evidence_fixture(tmp_path, state="unavailable", exit_status=None, report=None)
+    paths = {
+        "backslash": r"evidence\private-npm.json",
+        "absolute": (tmp_path / "private-npm.json").as_posix(),
+        "traversal": "../private-npm.json",
+    }
+    report = _render_npm_dependency_evidence(tmp_path, "--audit-evidence", paths[path_form])
+
+    assert "Use a repository-relative path with forward slashes for npm evidence." in report
+    assert "The file must stay inside the repository." in report
+    assert "private-npm.json" not in report
+
+
+@pytest.mark.parametrize(
+    ("report", "expected"),
+    (
+        (_npm_audit_payload("moderate"), "Usable audit report for the recorded scope."),
+        ({"error": {"code": "ELOCAL", "summary": "private fixture detail"}}, "Coverage unknown."),
+    ),
+)
+def test_npm_dependency_evidence_separates_same_exit_status(
+    tmp_path: Path, report: object, expected: str
+) -> None:
+    """A nonzero audit return preserves usable evidence or unknown coverage."""
+
+    _write_npm_evidence_fixture(tmp_path, state="captured", exit_status=1, report=report)
+    baseline = {path.name: path.read_bytes() for path in tmp_path.iterdir() if path.is_file()}
+    output = _render_npm_dependency_evidence(tmp_path, "--audit-evidence", "npm-evidence.json")
+
+    assert expected in output
+    assert "npm audit exit status 1" in output
+    assert "Configured severity threshold moderate" in output
+    assert "Dependency scope prod, dev" in output
+    assert "private fixture detail" not in output
+    assert baseline == {
+        path.name: path.read_bytes() for path in tmp_path.iterdir() if path.is_file()
+    }
+    if expected.startswith("Usable"):
+        assert "moderate 1" in output
+        assert "example-parser (moderate), advisory IDs unavailable" in output
+        assert "node_modules/example-cli/node_modules/example-parser" in output
+    else:
+        assert "Reported findings" not in output
+
+
+@pytest.mark.parametrize(
+    ("expectation_case", "expected"),
+    (
+        ("matching", "expected"),
+        ("none-expected", "unexpected"),
+        ("different-advisory", "unexpected"),
+        ("missing", "undetermined"),
+        ("different-scope", "undetermined"),
+        ("different-lock", "undetermined"),
+        ("invalid-entry", "undetermined"),
+        ("unverified-audit-location", "undetermined"),
+    ),
+)
+def test_npm_dependency_evidence_qualifies_moderate_expectedness(
+    tmp_path: Path, expectation_case: str, expected: str
+) -> None:
+    """A documented expectation classifies findings only within its scope."""
+
+    location = "node_modules/example-cli/node_modules/example-parser"
+    audit_payload = _npm_audit_payload("moderate")
+    if expectation_case == "unverified-audit-location":
+        audit_payload["vulnerabilities"] = {
+            "example-parser": {
+                "name": "example-parser",
+                "severity": "moderate",
+                "nodes": ["node_modules/example-parser"],
+                "via": ["example-dependency"],
+            }
+        }
+    _write_npm_evidence_fixture(tmp_path, state="captured", exit_status=1, report=audit_payload)
+    capture = json.loads((tmp_path / "npm-evidence.json").read_text(encoding="utf-8"))
+    expectation_rows = [
+        {
+            "package": "example-parser",
+            "locations": ["../example-parser" if expectation_case == "invalid-entry" else location],
+            "advisory_ids": ["12345"] if expectation_case == "different-advisory" else [],
+        }
+    ]
+    expectation = {
+        "manifest_sha256": capture["manifest_sha256"],
+        "lock_sha256": (
+            "0" * 64 if expectation_case == "different-lock" else capture["lock_sha256"]
+        ),
+        "dependency_scope": ["dev"] if expectation_case == "different-scope" else ["dev", "prod"],
+        "expected_moderate": [] if expectation_case == "none-expected" else expectation_rows,
+    }
+    options = ["--audit-evidence", "npm-evidence.json"]
+    if expectation_case != "missing":
+        _write_text(tmp_path, "npm-expectation.json", json.dumps(expectation))
+        options += ["--audit-expectation", "npm-expectation.json"]
+
+    before = {path.name: path.read_bytes() for path in tmp_path.iterdir() if path.is_file()}
+    output = _render_npm_dependency_evidence(tmp_path, *options)
+    after = {path.name: path.read_bytes() for path in tmp_path.iterdir() if path.is_file()}
+
+    assert f"Moderate expectedness {expected}." in output
+    assert ("Documented moderate expectation" in output) == (expected != "undetermined")
+    assert "Dependency scope prod, dev" in output
+    assert "Configured severity threshold moderate" in output
+    assert "npm audit exit status 1" in output
+    assert "moderate 1" in output
+    assert "example-parser (moderate), advisory IDs unavailable" in output
+    assert before == after
+
+
+@pytest.mark.parametrize("severity", (None, "low"))
+def test_npm_dependency_evidence_preserves_counts_below_threshold(
+    tmp_path: Path, severity: str | None
+) -> None:
+    """The recorded threshold leaves the reported findings intact."""
+
+    _write_npm_evidence_fixture(
+        tmp_path, state="captured", exit_status=0, report=_npm_audit_payload(severity)
+    )
+    output = _render_npm_dependency_evidence(tmp_path, "--audit-evidence", "npm-evidence.json")
+
+    assert "Usable audit report for the recorded scope." in output
+    assert "Configured severity threshold moderate" in output
+    assert f"low {int(severity == 'low')}" in output
+    assert f"total {int(severity == 'low')}" in output
+
+
+@pytest.mark.parametrize(("severity", "exit_status"), (("moderate", 0), (None, 1)))
+def test_npm_audit_threshold_rejects_conflicting_exit_status(
+    tmp_path: Path, severity: str | None, exit_status: int
+) -> None:
+    """Keep captured counts and status visible while conflicting coverage stays unknown."""
+
+    _write_npm_evidence_fixture(
+        tmp_path, state="captured", exit_status=exit_status, report=_npm_audit_payload(severity)
+    )
+    output = _render_npm_dependency_evidence(
+        tmp_path, "--audit-evidence", "npm-evidence.json", "--checklist-preview"
+    )
+    assert f"npm audit exit status {exit_status}" in output
+    assert f"moderate {int(severity == 'moderate')}" in output
+    assert "disagrees with the findings at the configured threshold." in output
+    assert "Audit coverage remains unknown." in output
+    assert "Usable audit report for the recorded scope." not in output
+
+
+@pytest.mark.parametrize(
+    ("missing_kind", "nested_group"),
+    (("dev", None), ("optional", "optionalDependencies"), ("peer", "peerDependencies")),
+)
+def test_npm_audit_keeps_narrow_capture_separate_from_adoption_coverage(
+    tmp_path: Path, missing_kind: str, nested_group: str | None
+) -> None:
+    """A usable zero for a narrower scope cannot establish complete adoption coverage."""
+
+    _write_npm_evidence_fixture(
+        tmp_path, state="captured", exit_status=0, report=_npm_audit_payload(None)
+    )
+    audit_path = tmp_path / "npm-evidence.json"
+    audit = json.loads(audit_path.read_text(encoding="utf-8"))
+    lock_path = tmp_path / "package-lock.json"
+    if nested_group is None:
+        audit["dependency_scope"] = ["prod"]
+    else:
+        lock = json.loads(lock_path.read_bytes())
+        lock["packages"]["node_modules/example-cli"][nested_group] = {"fixture-extra": "1.0.0"}
+        lock["packages"]["node_modules/fixture-extra"] = {"version": "1.0.0"}
+        written = json.dumps(lock).encode()
+        lock_path.write_bytes(written)
+        audit["lock_sha256"] = hashlib.sha256(written).hexdigest()
+    audit_path.write_text(json.dumps(audit), encoding="utf-8")
+
+    report = _render_npm_dependency_evidence(
+        tmp_path, "--audit-evidence", "npm-evidence.json", "--checklist-preview"
+    )
+    assert "Usable audit report for the recorded scope." in report
+    assert "total 0" in report
+    assert f"Dependency kinds absent from the audit scope: {missing_kind}." in report
+    assert "Adoption audit coverage remains unknown." in report
+    assert "- [ ] Obtain a usable, dated npm audit capture" in report
+
+
+def test_npm_verify_checklist_fails_when_the_dependency_inventory_is_unavailable(
+    tmp_path: Path,
+) -> None:
+    """An unsupported lock keeps path verification undetermined and exits nonzero."""
+
+    _write_npm_evidence_fixture(tmp_path, state="unavailable", exit_status=None, report=None)
+    _write_text(tmp_path, "package-lock.json", '{"lockfileVersion":2,"packages":{}}')
+    initial = b"# Repository Initialization Checklist\n\n## Unresolved Settings\n\nNotes."
+    _write_bytes(tmp_path, "_TODO-repo-init.md", initial)
+    args = quality_reports.parse_args(
+        ["--repo-root", str(tmp_path), "npm-dependencies", "--verify-checklist"]
+    )
+    stdout = io.StringIO()
+    assert quality_reports.run_report(args, stdout=stdout) == 1
+    assert "The lock inventory is unavailable." in stdout.getvalue()
+    assert (tmp_path / "_TODO-repo-init.md").read_bytes() == initial
+
+
+def test_npm_dependency_report_keeps_saved_evidence_when_lock_read_fails(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """A local input access failure preserves saved observations and their limits."""
+
+    _write_npm_evidence_fixture(
+        tmp_path, state="captured", exit_status=1, report=_npm_audit_payload("moderate")
+    )
+    _write_npm_advisory_fixture(tmp_path)
+    lock = tmp_path / "package-lock.json"
+    original = Path.read_bytes
+
+    def read_bytes(path: Path) -> bytes:
+        if path == lock.resolve():
+            raise PermissionError(13, "Permission denied")
+        return original(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    output = _render_npm_dependency_evidence(
+        tmp_path,
+        "--audit-evidence",
+        "npm-evidence.json",
+        "--advisory-evidence",
+        "advisory-evidence.json",
+        "--checklist-preview",
+    )
+    assert "Unable to read package-lock.json" in output
+    assert "reported findings" in output.lower()
+    assert "npm audit exit status 1" in output
+    assert "Separate" in output
+    assert "Current path applicability remains undetermined." in output
+    assert "Audit coverage remains unknown." in output
+
+
+@pytest.mark.parametrize("state", ("unavailable", "skipped"))
+def test_npm_dependency_evidence_preserves_unrun_state(tmp_path: Path, state: str) -> None:
+    """Unrun captures keep their distinct state and unknown coverage."""
+
+    _write_npm_evidence_fixture(tmp_path, state=state, exit_status=None, report=None)
+    capture_path = tmp_path / "npm-evidence.json"
+    capture = json.loads(capture_path.read_text(encoding="utf-8"))
+    capture["npm_version"] = None
+    capture_path.write_text(json.dumps(capture), encoding="utf-8")
+    output = _render_npm_dependency_evidence(tmp_path, "--audit-evidence", "npm-evidence.json")
+
+    assert f"Audit {state}. Coverage unknown." in output
+    assert "npm unavailable" in output
+    assert "npm audit exit status" not in output
+
+
+def test_npm_dependency_evidence_does_not_apply_old_lock(tmp_path: Path) -> None:
+    """A usable capture remains attributable when the checked-in lock changes."""
+
+    _write_npm_evidence_fixture(
+        tmp_path, state="captured", exit_status=1, report=_npm_audit_payload("moderate")
+    )
+    _write_text(tmp_path, "package-lock.json", '{"lockfileVersion": 3, "packages": {"": {}}}')
+    output = _render_npm_dependency_evidence(tmp_path, "--audit-evidence", "npm-evidence.json")
+
+    assert "Audit capture is for different npm inputs. Current coverage unknown." in output
+    assert "moderate 1" in output
+
+
+def test_npm_dependency_evidence_requires_identified_applicability(tmp_path: Path) -> None:
+    """The tool distinguishes an omitted feature from an unidentified profile."""
+
+    assert "Applicability undetermined." in _render_npm_dependency_evidence(tmp_path)
+    _write_text(
+        tmp_path, ".template-sync/marker.yml", "template_sync:\n  included_modules: [yaml]\n"
+    )
+    assert "Nonapplicable." in _render_npm_dependency_evidence(tmp_path)
+    _write_text(
+        tmp_path, ".template-sync/marker.yml", "template_sync:\n  included_modules: [markdown]\n"
+    )
+    assert "Audit coverage unknown." in _render_npm_dependency_evidence(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("flag", "exit_code"), (("--checklist-preview", 0), ("--verify-checklist", 1))
+)
+def test_npm_checklist_reports_an_undecodable_marker_as_undetermined(
+    tmp_path: Path, flag: str, exit_code: int
+) -> None:
+    _write_npm_evidence_fixture(tmp_path, state="unavailable", exit_status=None, report=None)
+    _write_bytes(tmp_path, ".template-sync/marker.yml", b"\xff")
+    args = quality_reports.parse_args(["--repo-root", str(tmp_path), "npm-dependencies", flag])
+    output = io.StringIO()
+
+    assert quality_reports.run_report(args, stdout=output) == exit_code
+    assert "Applicability undetermined" in output.getvalue()
+    assert (tmp_path / ".template-sync/marker.yml").read_bytes() == b"\xff"
+
+
+def test_npm_dependency_evidence_rejects_inconsistent_bucket_count(tmp_path: Path) -> None:
+    """Mismatched reported counts leave the audit evidence unverified."""
+
+    report = _npm_audit_payload("moderate")
+    report["metadata"] = {
+        "vulnerabilities": {
+            "info": 0,
+            "low": 0,
+            "moderate": 0,
+            "high": 1,
+            "critical": 0,
+            "total": 1,
+        }
+    }
+    _write_npm_evidence_fixture(tmp_path, state="captured", exit_status=1, report=report)
+    output = _render_npm_dependency_evidence(tmp_path, "--audit-evidence", "npm-evidence.json")
+
+    assert "npm audit exit status 1" in output
+    assert "Coverage unknown." in output
+    assert "Reported findings" not in output
+
+
+@pytest.mark.parametrize("capture_state", ("captured", "unavailable", "skipped"))
+def test_npm_dependency_evidence_keeps_nested_deprecation(
+    tmp_path: Path, capture_state: str
+) -> None:
+    """A nested declaration keeps its own path under clean or unknown audit coverage."""
+
+    captured = capture_state == "captured"
+    _write_npm_evidence_fixture(
+        tmp_path,
+        state=capture_state,
+        exit_status=0 if captured else None,
+        report=_npm_audit_payload(None) if captured else None,
+    )
+    output = _render_npm_dependency_evidence(tmp_path, "--audit-evidence", "npm-evidence.json")
+    inventory = output.split("Resolved npm paths from the local lockfile", 1)[1].split(
+        "Observation date", 1
+    )[0]
+
+    nested = inventory.split("glob@10.5.0 at node_modules/example-cli/node_modules/glob", 1)[1]
+    nested, direct = nested.split("glob@13.0.6 at node_modules/glob", 1)
+    assert "Path example-cli > glob" in nested
+    assert "marks this instance deprecated." in nested
+    assert "marks this instance deprecated." not in direct
+    if captured:
+        assert "Reported findings info 0, low 0, moderate 0, high 0, critical 0, total 0" in output
+    else:
+        assert f"Audit {capture_state}. Coverage unknown." in output
+
+
+def test_npm_dependency_evidence_retains_unmatched_audit_path(tmp_path: Path) -> None:
+    """A usable payload is kept when its path fails the current-scope check."""
+
+    report = _npm_audit_payload("moderate")
+    report["vulnerabilities"] = {
+        "example-parser": {
+            "name": "example-parser",
+            "severity": "moderate",
+            "nodes": ["node_modules/example-parser"],
+            "via": ["example-dependency"],
+        }
+    }
+    _write_npm_evidence_fixture(tmp_path, state="captured", exit_status=1, report=report)
+    output = _render_npm_dependency_evidence(tmp_path, "--audit-evidence", "npm-evidence.json")
+
+    assert "Audit locations could not be verified in the current lock. Coverage unknown." in output
+    assert "npm audit exit status 1" in output
+    assert "moderate 1" in output
+
+
+@pytest.mark.parametrize(
+    ("source", "problem"),
+    (
+        ("audit", "unreadable"),
+        ("audit", "different-lock"),
+        ("audit", "unbound-location"),
+        ("audit", "rejected-report"),
+        ("advisory", "unreadable"),
+        ("advisory", "different-lock"),
+        ("advisory", "unbound-location"),
+    ),
+)
+def test_npm_checklist_verification_keeps_unbound_evidence_undetermined(
+    tmp_path: Path, source: str, problem: str
+) -> None:
+    _write_npm_evidence_fixture(
+        tmp_path, state="captured", exit_status=1, report=_npm_audit_payload("moderate")
+    )
+    lock_path = tmp_path / "package-lock.json"
+    lock = json.loads(lock_path.read_bytes())
+    lock["packages"]["node_modules/example-cli/node_modules/glob"].pop("deprecated")
+    written = json.dumps(lock).encode()
+    lock_path.write_bytes(written)
+    if source == "audit":
+        path = tmp_path / "npm-evidence.json"
+        evidence = json.loads(path.read_text(encoding="utf-8"))
+        evidence["lock_sha256"] = hashlib.sha256(written).hexdigest()
+        if problem == "unbound-location":
+            evidence["report"]["vulnerabilities"]["example-parser"]["nodes"] = [
+                "node_modules/example-parser"
+            ]
+        elif problem == "rejected-report":
+            evidence["report"]["metadata"]["vulnerabilities"]["total"] += 1
+    else:
+        _write_npm_advisory_fixture(tmp_path)
+        path = tmp_path / "advisory-evidence.json"
+        evidence = json.loads(path.read_text(encoding="utf-8"))
+        if problem == "unbound-location":
+            evidence["observations"][0]["location"] = "node_modules/example-parser"
+    if problem == "different-lock":
+        evidence["lock_sha256"] = "0" * 64
+    _write_text(tmp_path, path.name, "{" if problem == "unreadable" else json.dumps(evidence))
+    args = quality_reports.parse_args(
+        [
+            "--repo-root",
+            str(tmp_path),
+            "npm-dependencies",
+            f"--{source}-evidence",
+            path.name,
+            "--verify-checklist",
+        ]
+    )
+    output = io.StringIO()
+    assert quality_reports.run_report(args, stdout=output) == 1
+    assert "Dependency path verification is undetermined for supplied evidence" in output.getvalue()
+    assert "no known paths to compare" not in output.getvalue()
+
+
+def _write_npm_advisory_fixture(
+    repo_root: Path,
+    *,
+    source_url: str = "https://advisories.example.invalid/items/fixture",
+    version: str = "1.0.0",
+    stale: bool = False,
+) -> None:
+    """Write a separately dated observation for an ordinary nested package."""
+
+    evidence = {
+        "manifest_sha256": hashlib.sha256((repo_root / "package.json").read_bytes()).hexdigest(),
+        "lock_sha256": (
+            "0" * 64
+            if stale
+            else hashlib.sha256((repo_root / "package-lock.json").read_bytes()).hexdigest()
+        ),
+        "observations": [
+            {
+                "observed_date": "2026-12-03",
+                "package": "example-parser",
+                "version": version,
+                "location": "node_modules/example-cli/node_modules/example-parser",
+                "severity": "moderate",
+                "advisory_id": None,
+                "source_url": source_url,
+            }
+        ],
+    }
+    _write_text(repo_root, "advisory-evidence.json", json.dumps(evidence))
+
+
+def test_npm_dependency_evidence_keeps_audit_zero_and_independent_finding(tmp_path: Path) -> None:
+    """A zero audit and independently recorded path both remain attributable."""
+
+    _write_npm_evidence_fixture(
+        tmp_path, state="captured", exit_status=0, report=_npm_audit_payload(None)
+    )
+    _write_npm_advisory_fixture(tmp_path)
+    output = _render_npm_dependency_evidence(
+        tmp_path,
+        "--audit-evidence",
+        "npm-evidence.json",
+        "--advisory-evidence",
+        "advisory-evidence.json",
+    )
+    independent, audit = output.split("Observation date 2026-12-04", 1)
+    independent = independent.split("Separately recorded npm advisory observations", 1)[1]
+    assert (
+        "example-parser@1.0.0 at node_modules/example-cli/node_modules/example-parser (moderate)"
+        in independent
+    )
+    assert "Observed 2026-12-03 at https://advisories.example.invalid/items/fixture" in independent
+    assert "Advisory ID unavailable" in independent
+    assert "Path example-cli > example-parser" in independent
+    assert "This finding remains open on the current lock." in independent
+    assert "Reported findings info 0, low 0, moderate 0, high 0, critical 0, total 0" in audit
+    assert "Separate findings on this lock remain open." in audit
+
+
+def test_npm_dependency_evidence_keeps_observation_when_audit_is_unavailable(
+    tmp_path: Path,
+) -> None:
+    """A separately observed path remains visible without a usable audit."""
+
+    _write_npm_evidence_fixture(tmp_path, state="unavailable", exit_status=None, report=None)
+    _write_npm_advisory_fixture(tmp_path)
+    output = _render_npm_dependency_evidence(
+        tmp_path,
+        "--audit-evidence",
+        "npm-evidence.json",
+        "--advisory-evidence",
+        "advisory-evidence.json",
+    )
+    assert "This finding remains open on the current lock." in output
+    assert "Audit unavailable. Coverage unknown." in output
+
+
+@pytest.mark.parametrize(("version", "stale"), (("1.0.0", True), ("2.0.0", False)))
+def test_npm_dependency_evidence_does_not_rebind_observation(
+    tmp_path: Path, version: str, stale: bool
+) -> None:
+    """Historical observations keep their original lock and package version."""
+
+    _write_npm_evidence_fixture(tmp_path, state="unavailable", exit_status=None, report=None)
+    _write_npm_advisory_fixture(tmp_path, version=version, stale=stale)
+    output = _render_npm_dependency_evidence(
+        tmp_path, "--advisory-evidence", "advisory-evidence.json"
+    )
+    assert f"example-parser@{version}" in output
+    assert "Current path applicability remains undetermined." in output
+    assert "This finding remains open on the current lock." not in output
+
+
+def test_npm_dependency_evidence_preserves_lock_when_observation_is_invalid(tmp_path: Path) -> None:
+    """An unusable separate capture leaves checked-in deprecation visible."""
+
+    _write_npm_evidence_fixture(tmp_path, state="unavailable", exit_status=None, report=None)
+    _write_npm_advisory_fixture(
+        tmp_path, source_url="http://advisories.example.invalid/items/fixture"
+    )
+    output = _render_npm_dependency_evidence(
+        tmp_path, "--advisory-evidence", "advisory-evidence.json"
+    )
+    assert "Unable to read the separate npm advisory observations." in output
+    assert "marks this instance deprecated." in output
+    assert "http://advisories.example.invalid" not in output
+
+
+@pytest.mark.parametrize("audit_result", ("zero", "low", "failed", "unavailable", "skipped"))
+def test_npm_dependency_checklist_routes_each_known_path(tmp_path: Path, audit_result: str) -> None:
+    """Audit uncertainty and independently documented paths keep separate items."""
+
+    known_audit = audit_result in {"zero", "low"}
+    captured = known_audit or audit_result == "failed"
+    report = None
+    if known_audit:
+        report = _npm_audit_payload("low" if audit_result == "low" else None)
+    elif captured:
+        report = {"error": {"code": "ELOCAL"}}
+    _write_npm_evidence_fixture(
+        tmp_path,
+        state="captured" if captured else audit_result,
+        exit_status=(0 if known_audit else 1) if captured else None,
+        report=report,
+    )
+    _write_npm_advisory_fixture(tmp_path)
+    checklist_bytes = b"# Owner notes\r\n\r\nPreserve these bytes  \n"
+    _write_bytes(tmp_path, "_TODO-repo-init.md", checklist_bytes)
+    output = _render_npm_dependency_evidence(
+        tmp_path,
+        "--audit-evidence",
+        "npm-evidence.json",
+        "--advisory-evidence",
+        "advisory-evidence.json",
+        "--checklist-preview",
+    )
+
+    preview = output.split("Proposed follow-ups for `_TODO-repo-init.md`", 1)[1]
+    advisory = (
+        "- [ ] Review `example-parser@1.0.0` at "
+        "`node_modules/example-cli/node_modules/example-parser`"
+        " via `example-cli > example-parser`."
+    )
+    deprecation = (
+        "- [ ] Review `glob@10.5.0` at `node_modules/example-cli/node_modules/glob`"
+        " via `example-cli > glob`."
+    )
+    assert preview.count(advisory) == preview.count(deprecation) == 1
+    assert "glob@13.0.6" not in preview
+    assert "Separate advisory observation on 2026-12-03" in preview
+    assert "reported moderate, advisory ID unavailable." in preview
+    assert "This install location has a deprecation declaration." in preview
+    assert preview.count("Owner disposition pending.") == 2
+    assert preview.count("Lock SHA-256") == 2
+    assert "Known dependency paths shown in this preview: 2." in preview
+    assert ("- [ ] Obtain a usable, dated npm audit capture" in preview) == (not known_audit)
+    assert ("Audit coverage remains unknown." in preview) == (not known_audit)
+    assert ("reported low, advisory IDs unavailable (prod, dev)" in preview) == (
+        audit_result == "low"
+    )
+    assert (tmp_path / "_TODO-repo-init.md").read_bytes() == checklist_bytes
+
+
+def test_npm_dependency_checklist_only_previews_for_a_retained_profile(tmp_path: Path) -> None:
+    """Omitted or unidentified applicability creates no follow-up item."""
+
+    _write_text(tmp_path, ".template-sync/marker.yml", "template_sync:\n  included_modules: []\n")
+    omitted = _render_npm_dependency_evidence(tmp_path, "--checklist-preview")
+    assert "Nonapplicable." in omitted
+    assert "- [ ] " not in omitted
+    _write_text(tmp_path, ".template-sync/marker.yml", "template_sync: {}\n")
+    unknown = _render_npm_dependency_evidence(tmp_path, "--checklist-preview")
+    assert "Applicability undetermined." in unknown
+    assert "- [ ] " not in unknown
+
+
+def test_npm_checklist_plan_binds_exact_item_and_preserves_surrounding_bytes(
+    tmp_path: Path,
+) -> None:
+    """Public plan and pure byte projection bind the same rendered unchecked item."""
+
+    _write_npm_evidence_fixture(
+        tmp_path, state="captured", exit_status=0, report=_npm_audit_payload(None)
+    )
+    before_heading = (
+        b"\xef\xbb\xbf# Repository Initialization Checklist\r\n\r\n"
+        b"```md\n## Unresolved Settings\n```\n"
+        b"<!--\r\n## Unresolved Settings\r\n-->\n"
+        b"\n## Unresolved Settings\r\n"
+    )
+    owner_text = b"\r\n- [x] Owner answered  \n\n## Resolution Evidence\r\nOwner text"
+    baseline = before_heading + owner_text
+    _write_bytes(tmp_path, "_TODO-repo-init.md", baseline)
+    audit = ["--audit-evidence", "npm-evidence.json"]
+    preview = _render_npm_dependency_evidence(tmp_path, *audit, "--checklist-preview")
+    match = re.search(
+        r"Item SHA-256 `([0-9a-f]{64})`\n(.+?)(?=\nKnown dependency)", preview, re.DOTALL
+    )
+    assert match is not None
+    item_sha256, item = match.groups()
+    assert hashlib.sha256(item.encode()).hexdigest() == item_sha256
+
+    plan = _render_npm_dependency_evidence(tmp_path, *audit, "--plan-checklist-item", item_sha256)
+    scope = json.loads(plan.split("Checklist change scope\n", maxsplit=1)[1])
+    expected = before_heading + b"\r\n" + item.replace("\n", "\r\n").encode() + b"\r\n" + owner_text
+    assert scope == {
+        "item_sha256": item_sha256,
+        "repository_root": str(tmp_path.resolve()),
+        "destination": "_TODO-repo-init.md",
+        "baseline_sha256": hashlib.sha256(baseline).hexdigest(),
+        "expected_sha256": hashlib.sha256(expected).hexdigest(),
+        "mechanism": "first-adoption-checklist-insert",
+        "lock_inspected_on": datetime.now(UTC).date().isoformat(),
+    }
+    assert (tmp_path / "_TODO-repo-init.md").read_bytes() == baseline
+    with pytest.raises(quality_reports.FirstAdoptionQualityError, match="identify one current"):
+        _render_npm_dependency_evidence(tmp_path, *audit, "--plan-checklist-item", "0" * 64)
+
+    _write_bytes(tmp_path, "_TODO-repo-init.md", expected)
+    repeated = _render_npm_dependency_evidence(
+        tmp_path, *audit, "--plan-checklist-item", item_sha256
+    )
+    assert "The exact item is already present in the checklist." in repeated
+    assert (tmp_path / "_TODO-repo-init.md").read_bytes() == expected
+
+
+@pytest.mark.parametrize(
+    ("suffix", "message"),
+    (
+        (b"\n## Unresolved Settings\n", "one visible Unresolved Settings heading"),
+        (
+            b"\n## Other notes\n\n## Unresolved Settings <!-- updated -->\n",
+            "one visible Unresolved Settings heading",
+        ),
+        (b"\n- [x] Example follow-up\n", "different details or status"),
+        (b"\n- [ ] Example follow-up\n  - Different evidence\n", "different details or status"),
+    ),
+)
+def test_npm_checklist_plan_refuses_ambiguous_owner_content(
+    tmp_path: Path, suffix: bytes, message: str
+) -> None:
+    """Planning preserves existing answers and ambiguous section layouts."""
+
+    checklist = importlib.import_module("first_adoption_checklist")
+    baseline = b"# Repository Initialization Checklist\n\n## Unresolved Settings\n" + suffix
+    _write_bytes(tmp_path, "_TODO-repo-init.md", baseline)
+    with pytest.raises(quality_reports.TemplateSyncMaterializationError, match=message):
+        checklist.plan_checklist_change(tmp_path, "- [ ] Example follow-up\n  - Evidence")
+    assert (tmp_path / "_TODO-repo-init.md").read_bytes() == baseline
+
+
+def test_npm_checklist_plan_refuses_an_insertion_hidden_by_a_heading_comment(
+    tmp_path: Path,
+) -> None:
+    checklist = importlib.import_module("first_adoption_checklist")
+    baseline = (
+        b"# Repository Initialization Checklist\n\n"
+        b"## Unresolved Settings <!-- Owner's note\n"
+        b"The checklist keeps these instructions. -->\n"
+    )
+    _write_bytes(tmp_path, "_TODO-repo-init.md", baseline)
+    with pytest.raises(
+        quality_reports.TemplateSyncMaterializationError, match="ambiguous multiline inline comment"
+    ):
+        checklist.plan_checklist_change(tmp_path, "- [ ] Example follow-up\n  - Evidence")
+    assert (tmp_path / "_TODO-repo-init.md").read_bytes() == baseline
+
+
+def test_npm_checklist_keeps_heading_after_an_indented_inline_comment(tmp_path: Path) -> None:
+    """An inline continuation cannot hide the next section from checklist matching."""
+
+    checklist = importlib.import_module("first_adoption_checklist")
+    item = "- [ ] Example follow-up\n  - Evidence"
+    baseline = (
+        "# Repository Initialization Checklist\n\n"
+        "## Unresolved Settings\n"
+        "A paragraph continues.\n"
+        "    <!-- unclosed\n\n"
+        "## Next Section\n"
+        "-->\n\n" + item + "\n"
+    ).encode()
+    target = tmp_path / "_TODO-repo-init.md"
+    target.write_bytes(baseline)
+    assert checklist.recorded_checklist_items(tmp_path, (item,)) == (False,)
+    change = checklist.plan_checklist_change(tmp_path, item)
+    heading = b"## Unresolved Settings\n"
+    expected = baseline.replace(heading, heading + f"\n{item}\n\n".encode(), 1)
+    assert change.expected == expected
+    assert target.read_bytes() == baseline
+    target.write_bytes(expected)
+    assert checklist.recorded_checklist_items(tmp_path, (item,)) == (True,)
+    assert checklist.plan_checklist_change(tmp_path, item).expected == expected
+
+
+@pytest.mark.parametrize(
+    ("opening", "closing"),
+    (
+        ("<PRE class='example'>", "</PRE>"),
+        ("<textarea>", "</textarea>"),
+        ("<pre\f>", ""),
+        ("<pre\v>", ""),
+        ("<DIV class=x", "</div>"),
+        ("</div>", ""),
+        ("<example-tag>", "</example-tag>"),
+        ("<?example", "?>"),
+        ("<!DOCTYPE", ">"),
+        ("<![CDATA[", "]]>"),
+        ("- <pre>", "</pre>"),
+        ("> <pre>", "> </pre>"),
+    ),
+)
+def test_npm_checklist_rejects_raw_html_block_layouts(
+    tmp_path: Path, opening: str, closing: str
+) -> None:
+    """A raw block cannot supply a task or change a checklist section boundary."""
+
+    checklist = importlib.import_module("first_adoption_checklist")
+    item = "- [ ] Example follow-up\n  - Evidence"
+    baseline = (
+        "# Repository Initialization Checklist\n\n"
+        "## Unresolved Settings\n\n"
+        f"{opening}\n{item}\n## Example heading\n{closing}\n\n"
+        "## Final Section\n"
+    ).encode()
+    target = tmp_path / "_TODO-repo-init.md"
+    target.write_bytes(baseline)
+
+    with pytest.raises(quality_reports.TemplateSyncMaterializationError, match="raw HTML"):
+        checklist.recorded_checklist_items(tmp_path, (item,))
+    with pytest.raises(quality_reports.TemplateSyncMaterializationError, match="raw HTML"):
+        checklist.plan_checklist_change(tmp_path, item)
+    assert target.read_bytes() == baseline
+
+
+@pytest.mark.parametrize(
+    "example",
+    (
+        "```markdown\n<pre>\n```",
+        "    <pre>",
+        "`<pre>`",
+        "<!--\n<pre>\n-->",
+        "<https://example.invalid/>",
+        "<owner@example.invalid>",
+        "<a/b@example.invalid>",
+        "1. Step\n\n    ```markdown\n    <div>\n    ```",
+        "> <!-- owner note\n> details\n> -->",
+        "Use \\<!-- in a visible example.",
+        "-\n\n  <!-- a document comment\n  -->",
+        "*\t*\t*\n  ```html\n  <pre>\n  ```",
+        "1. First item\n2. ```html\n   <pre>\n   ```",
+        "> Note\n2. Ordinary second item",
+        "1. First\nlazy text\n3. Another ordinary item",
+        "-     ```\n\n  ```html\n  <pre>\n  ```",
+        "-     <!--\n\n  ```html\n  <pre>\n  ```",
+        pytest.param(
+            "1. First\nlazy text\n3. Step\nmore lazy\n   <!-- Example note\n   -->",
+            id="balanced-comment-after-lazy-numbered-item",
+        ),
+        pytest.param(
+            "[info]: /about\n2. Step\n   ```\n\n   Example text\n   ```",
+            id="balanced-fence-after-reference-definition",
+        ),
+    ),
+)
+def test_npm_checklist_retains_rows_after_literal_html_or_autolinks(
+    tmp_path: Path, example: str
+) -> None:
+    checklist = importlib.import_module("first_adoption_checklist")
+    item = "- [ ] Example follow-up\n  - Evidence"
+    baseline = (
+        "# Repository Initialization Checklist\n\n"
+        f"## Unresolved Settings\n\n{example}\n\n{item}\n"
+    ).encode()
+    target = tmp_path / "_TODO-repo-init.md"
+    target.write_bytes(baseline)
+
+    assert checklist.recorded_checklist_items(tmp_path, (item,)) == (True,)
+    assert checklist.plan_checklist_change(tmp_path, item).expected == baseline
+    assert target.read_bytes() == baseline
+
+
+@pytest.mark.parametrize(
+    ("example", "diagnostic"),
+    (
+        ("Note <!-- open\n<pre>\n-->\n", "ambiguous multiline inline comment"),
+        ("Note <!-- open\n```\n-->\n", "ambiguous multiline inline comment"),
+        ("- Step\n      <!-- open\n## Next Section\n-->\n", "ambiguous multiline inline comment"),
+        ("-\n  <!-- open\n## Next Section\n-->\n", "empty list marker"),
+        ("- Step\n-\n  <!-- open\n## Next Section\n-->\n", "empty list marker"),
+        ("-\n  ```\n## Next Section\n```\n", "empty list marker"),
+        ("-\n  Note\n  <!-- open\n## Next Section\n-->\n", "empty list marker"),
+        pytest.param(
+            "[info]: /about\n2. Step\n   ```\n",
+            "ambiguous ordered list",
+            id="reference-definition-before-fence",
+        ),
+        pytest.param(
+            "[info]: /about\n2. Step\n   ```\n\nExample text\n   ```\n",
+            "ambiguous ordered list",
+            id="reference-definition-before-fence-with-dedented-text",
+        ),
+        pytest.param(
+            "> Quote\nlazy paragraph continuation\n2. ```\n   ```\n",
+            "ambiguous ordered list",
+            id="marker-line-fence-after-lazy-quote-continuation",
+        ),
+        pytest.param(
+            "[info]: /about\n2. Step\n   <!-- note\n## Next Section\n-->\n",
+            "ambiguous ordered list",
+            id="reference-definition-before-comment",
+        ),
+        pytest.param(
+            '[info]: /about\n"title"\n2. Step\n   <!-- note\n## Next Section\n-->\n',
+            "ambiguous ordered list",
+            id="reference-definition-with-title",
+        ),
+        pytest.param(
+            "| a | b |\n| - | - |\n2. Step\n   <!-- note\n## Next Section\n-->\n",
+            "unresolved checklist item ambiguous",
+            id="table-border-before-comment",
+        ),
+        pytest.param(
+            "| Name |\n| --- |\n2. Step\n   <!-- note\n## Next Section\n-->\n",
+            "unresolved checklist item ambiguous",
+            id="one-column-table-border-before-comment",
+        ),
+        pytest.param(
+            "## Other Settings\n\n[info]: /about\n2. Step\n   ```\n\n"
+            "## Unresolved Settings\n\n   ```\n",
+            "ambiguous ordered list",
+            id="possible-duplicate-heading-beyond-blank-line",
+        ),
+    ),
+)
+def test_npm_checklist_rejects_ambiguous_block_boundaries(
+    tmp_path: Path, example: str, diagnostic: str
+) -> None:
+    checklist = importlib.import_module("first_adoption_checklist")
+    item = "- [ ] Example follow-up\n  - Evidence"
+    header = "# Repository Initialization Checklist\n\n## Unresolved Settings\n\n"
+    baseline = f"{header}{example}\n{item}\n".encode()
+    target = tmp_path / "_TODO-repo-init.md"
+    target.write_bytes(baseline)
+
+    with pytest.raises(checklist.ChecklistStructureError, match=diagnostic):
+        checklist.recorded_checklist_items(tmp_path, (item,))
+    with pytest.raises(checklist.ChecklistStructureError, match=diagnostic):
+        checklist.plan_checklist_change(tmp_path, item)
+    assert target.read_bytes() == baseline
+
+
+@pytest.mark.parametrize(
+    "example",
+    (
+        "* * *\n  ```\n",
+        "- - -\n  <!-- document comment\n",
+        "Plain paragraph\n2. Continuation\n   ```\n",
+        "Plain paragraph\n2. ```\n   ```\n",
+        "Plain paragraph\n[info]: /about\n2. Step\n   ```\n",
+        "Plain paragraph\n+\n2. Step\n   ```\n",
+        pytest.param(
+            "1. First\nlazy text\n3. Step\n   <!-- note\n## Next Section\n-->\n",
+            id="numbered-sibling-after-lazy-continuation",
+        ),
+        pytest.param(
+            "1. First\nlazy text\n3. Step\nmore lazy\n   <!-- note\n## Next Section\n-->\n",
+            id="numbered-sibling-between-lazy-continuations",
+        ),
+        "=\n2. Step\n   ```\n",
+        "-\n2. Step\n   <!-- note\n## Next Section\n-->\n",
+        "-\n2. Step\n   ```\n## Next Section\n```\n",
+        "1.\n2. Step\n   <!-- note\n## Next Section\n-->\n",
+        "> Note\n2. Step\n   <!-- note\n## Next Section\n-->\n",
+        "-     code\n  ```\n## Next Section\n```\n",
+        "-     code\n  <!-- note\n## Next Section\n-->\n",
+        pytest.param(
+            "- Outer\n  -     code\n  <!-- note\n## Next Section\n-->\n",
+            id="nested-wide-list-padding",
+        ),
+        pytest.param(
+            "- Step\nlazy\n  <!-- note\n## Next Section\n-->\n",
+            id="bullet-with-lazy-continuation",
+        ),
+        pytest.param(
+            "- Step\n[info]: /about\n  <!-- note\n## Next Section\n-->\n",
+            id="bullet-with-reference-shaped-lazy-continuation",
+        ),
+        pytest.param(
+            "Plain paragraph\n    <!-- note -->\n2. Step\n   ```\n",
+            id="inline-comment-continuing-paragraph",
+        ),
+        pytest.param(
+            "- ```\n  code\n  ```\n  <!-- note\n## Next Section\n-->\n",
+            id="marker-line-fence",
+        ),
+    ),
+)
+def test_npm_checklist_does_not_count_a_row_hidden_by_document_markup(
+    tmp_path: Path, example: str
+) -> None:
+    checklist = importlib.import_module("first_adoption_checklist")
+    item = "- [ ] Example follow-up\n  - Evidence"
+    header = b"# Repository Initialization Checklist\n\n## Unresolved Settings\n"
+    original_body = f"\n{example}\n{item}\n".encode()
+    baseline = header + original_body
+    target = tmp_path / "_TODO-repo-init.md"
+    target.write_bytes(baseline)
+
+    assert checklist.recorded_checklist_items(tmp_path, (item,)) == (False,)
+    change = checklist.plan_checklist_change(tmp_path, item)
+    assert change.baseline == baseline
+    assert change.expected == header + f"\n{item}\n".encode() + original_body
+    assert target.read_bytes() == baseline
+
+    target.write_bytes(change.expected)
+    assert checklist.recorded_checklist_items(tmp_path, (item,)) == (True,)
+    assert checklist.plan_checklist_change(tmp_path, item).expected == change.expected
+    assert target.read_bytes() == change.expected
+
+
+@pytest.mark.parametrize(
+    ("owner_text", "recorded"),
+    (
+        pytest.param("- First\n2. Step\n  <!-- note", False, id="dedented-numbered-sibling"),
+        pytest.param("- Step\nlazy\n2. More\n  <!-- note", False, id="sibling-after-lazy-text"),
+        pytest.param("- Step\n-\n\n  <!-- document comment", False, id="empty-sibling"),
+        pytest.param("9. Ninth\n10. Tenth\n   <!-- note", False, id="wider-sibling"),
+        pytest.param(
+            "1. First\n2. Second\n3. Third\n   ```bash\n   # note\n   ```",
+            True,
+            id="fence-in-third-item",
+        ),
+        pytest.param(
+            "8. Eighth\n9. Ninth\n10. Tenth\n    ```bash\n    # note\n    ```",
+            True,
+            id="fence-in-tenth-item",
+        ),
+        pytest.param("- ### Topic\nlazy\n  <!-- note", False, id="dedent-after-item-heading"),
+        pytest.param(
+            "- ### Topic\nlazy\n  <!-- note\n## Next Section\n-->\n",
+            True,
+            id="document-comment-hides-next-heading",
+        ),
+        pytest.param(
+            "20. Text\n    ### Heading\nlazy\n    <!-- note", True, id="wide-item-heading"
+        ),
+        pytest.param(
+            "- Step\n      <!-- a -->\nlazy\n  <!-- note\n## Next Section\n-->\n",
+            False,
+            id="indented-inline-comment-in-item",
+        ),
+        pytest.param(
+            "[info]: /about\n    <!-- note -->\n2. Step\n   ```", None, id="definition-before-fence"
+        ),
+        pytest.param("- | a |\n  | - |\nlazy\n  <!-- note", None, id="nested-table-before-comment"),
+        pytest.param(
+            "- | a |\n  | - |\n  | b |\nlazy\n  <!-- note",
+            None,
+            id="nested-table-with-body-before-comment",
+        ),
+        pytest.param("- | a |\n  | - |\nlazy", True, id="nested-table-before-ordinary-row"),
+        pytest.param(
+            "- Step\n===\n  <!-- note\n## Next Section\n-->\n", False, id="dedented-equals"
+        ),
+        pytest.param(
+            "- Step\n--\n  <!-- note\n## Next Section\n-->\n", False, id="dedented-dashes"
+        ),
+        pytest.param("- Step\n---\n  <!-- note\n## Next Section\n-->\n", True, id="thematic-break"),
+        pytest.param("- Parent\n  ## Inner topic", True, id="nested-atx-heading"),
+        pytest.param("- Parent\n  ## Unresolved Settings", True, id="nested-target-heading"),
+        pytest.param("- Parent\n  Child topic\n  ----------", True, id="nested-setext-heading"),
+        pytest.param("- Topic\n  ===\nlazy\n  <!-- note", False, id="item-equals-underline"),
+        pytest.param("- Topic\n  --\nlazy\n  <!-- note", False, id="item-dash-underline"),
+        pytest.param("- Topic\n    ---\nlazy\n  <!-- note", False, id="item-indented-underline"),
+        pytest.param(
+            "- Outer\n  > - Inner\n  >   more\n  >   ===\nlazy\n  <!-- note",
+            False,
+            id="quoted-item-owns-underline",
+        ),
+        pytest.param(
+            "- Outer\n  > - Inner\n  >   more\n  > ===\nlazy\n  <!-- note",
+            True,
+            id="quote-alone-does-not-own-underline",
+        ),
+        pytest.param(
+            "- Topic\n  ===\nlazy\n  <!-- note\n## Next Section\n-->\n",
+            True,
+            id="comment-after-item-underline-hides-heading",
+        ),
+        pytest.param("10. Text\n    ---\nNext topic\n---", False, id="wide-item-then-root-setext"),
+        pytest.param(
+            "- Outer\n  - Inner\n  ===\nlazy\n  <!-- note", True, id="underline-outside-inner-item"
+        ),
+        pytest.param(
+            "- Outer\n  - Inner\n    ===\nlazy\n  <!-- note",
+            False,
+            id="underline-inside-inner-item",
+        ),
+        pytest.param(
+            "- Outer\n  > Topic\n  ===\nlazy\n  <!-- note", True, id="underline-outside-quote"
+        ),
+        pytest.param(
+            "- Outer\n  > Topic\n  > ===\nlazy\n  <!-- note", False, id="underline-inside-quote"
+        ),
+        pytest.param("> Notes\nNext section\n---", True, id="setext-after-lazy-quote-text"),
+        pytest.param("> Notes\n>\nNext topic\n---", False, id="heading-after-quoted-blank"),
+        pytest.param(
+            "- Step\n  > q\n  >\nlazy\n  <!-- note", False, id="document-comment-after-quoted-blank"
+        ),
+        pytest.param("> a\n>\n> ===\nlazy\n---", True, id="new-paragraph-after-quoted-blank"),
+        pytest.param(
+            "- A\n  2. B\n  ===\nlazy\n  <!-- note", False, id="noninterrupting-item-with-comment"
+        ),
+        pytest.param(
+            "- A\n  2. B\n  ===\nNext topic\n---", False, id="noninterrupting-item-before-heading"
+        ),
+        pytest.param(
+            "- A\n  01. B\n  ===\nlazy\n  <!-- note", None, id="padded-marker-interruption"
+        ),
+        pytest.param(
+            "- A\n  - B\n\n    C\n  ===\nlazy\n  <!-- note",
+            True,
+            id="nested-paragraph-after-blank-before-comment",
+        ),
+        pytest.param(
+            "- A\n  - B\n\n    C\n  ===\nlazy\n---",
+            True,
+            id="nested-paragraph-after-blank-before-heading",
+        ),
+        pytest.param("[documentation]: /docs\n---", True, id="rule-after-reference-definition"),
+        pytest.param(
+            "[info]: /about\nNext topic\n---", False, id="setext-after-reference-definition"
+        ),
+        pytest.param("[note]: see the docs\n---", False, id="setext-with-malformed-reference"),
+        pytest.param(
+            "[info]: <space containing destination>\n---", True, id="rule-after-angle-destination"
+        ),
+        pytest.param('[info]: /about "Title"\n---', True, id="rule-after-reference-title"),
+        pytest.param(
+            '[info]: /about\n"Title"\n---', True, id="rule-after-multiline-reference-title"
+        ),
+        pytest.param("[info]:\n/about\n---", True, id="rule-after-multiline-reference-destination"),
+        pytest.param("[ ]: /url\n---", False, id="reference-label-cannot-be-blank"),
+        pytest.param("[a[b]: /url\n---", False, id="reference-label-unescaped-bracket"),
+        pytest.param("[a\\[b]: /url\n---", True, id="reference-label-escaped-bracket"),
+        pytest.param("[a]: /x>y\n---", True, id="bare-reference-destination-closing-angle"),
+        pytest.param("[a]: /x<y\n---", True, id="bare-reference-destination-opening-angle"),
+        pytest.param(
+            "[info]: /about\n    indented\n---", None, id="indented-block-after-reference"
+        ),
+        pytest.param("Next topic\n    continuation\n---", False, id="multiline-document-setext"),
+        pytest.param("<https://example.invalid>\n---", False, id="setext-autolink"),
+        pytest.param("#topic\n---", False, id="setext-inline-hash"),
+        pytest.param("| a |\n---", None, id="root-one-column-table-or-setext"),
+        pytest.param("| a |\n| - |\nNext topic\n---", None, id="root-table-body-or-setext"),
+        pytest.param("| a |\n| - |\n===\n---", None, id="root-table-equals-body"),
+        pytest.param("| a |\n| - |\n[x]: /y\nNext\n---", None, id="root-table-reference-body"),
+        pytest.param("| a |\n| - |\n--\n---", None, id="root-table-short-dashes-body"),
+        pytest.param("| a |\n| - |\n    indented\n---", None, id="indented-block-after-table"),
+        pytest.param("| a |\n| - |\n## Other section", False, id="ordinary-heading-after-table"),
+        pytest.param("| a | b |\n---", False, id="two-column-header-and-one-delimiter"),
+        pytest.param(
+            "| a |\n| - | - |\nNext topic\n---", False, id="one-column-header-and-two-delimiters"
+        ),
+        pytest.param(
+            "- Step\nA <!-- c -->\nmore\n  <!-- note", True, id="lazy-text-before-block-comment"
+        ),
+        pytest.param("- Step\nA <!-- c -->\nmore\n---", True, id="lazy-text-before-thematic-break"),
+        pytest.param("<!-- note\n-->## Next Section", True, id="heading-on-comment-closer"),
+        pytest.param("<!-- note\n-->## Unresolved Settings", True, id="target-on-comment-closer"),
+        pytest.param(
+            "- A\n  - B\n  ---\n    C\n  ===\nlazy\n  <!-- note",
+            False,
+            id="rule-closes-inner-before-comment",
+        ),
+        pytest.param(
+            "- A\n  - B\n  ---\n    C\n  ===\nNext topic\n---",
+            False,
+            id="rule-closes-inner-before-heading",
+        ),
+        pytest.param(
+            "- A\n  - B\n  ```\n  x\n  ```\n    C\n  ===\nlazy\n  <!-- note",
+            False,
+            id="fence-closes-inner",
+        ),
+        pytest.param(
+            "- A\n  2. # B\n  ===\nlazy\n  <!-- note",
+            False,
+            id="noninterrupting-marker-heading",
+        ),
+        pytest.param(
+            "- A\n  2. ---\n  ===\nNext topic\n---",
+            False,
+            id="noninterrupting-marker-rule",
+        ),
+        pytest.param(
+            "> A\n> 2. # B\n> ===\nlazy\n---",
+            False,
+            id="noninterrupting-marker-in-quote",
+        ),
+        pytest.param(
+            "- A\n  2. ```\n  ===\nlazy\n  <!-- note",
+            False,
+            id="noninterrupting-marker-fence",
+        ),
+        pytest.param(
+            "- A\n  01. B\n  ===\nlazy\n  <!-- note\n\n- | a |\n  | - |\nlazy\n  <!-- note",
+            None,
+            id="independent-table-and-order-rules",
+        ),
+        pytest.param(
+            "[info]: /about\n    <!-- note -->\n---",
+            None,
+            id="indented-comment-after-reference-then-rule",
+        ),
+        pytest.param(
+            "- A\n  *\n  ===\nlazy\n  <!-- note",
+            False,
+            id="noninterrupting-empty-bullet",
+        ),
+        pytest.param(
+            "- A\n  1.\n  ===\nlazy\n  <!-- note",
+            False,
+            id="noninterrupting-empty-number",
+        ),
+        pytest.param(
+            "- A\n  - B\n\n      C\nlazy\n  <!-- note",
+            True,
+            id="nested-prose-six-columns",
+        ),
+        pytest.param(
+            "- A\n  - B\n\n        C\nlazy\n  <!-- note",
+            False,
+            id="nested-indented-code-eight-columns",
+        ),
+        pytest.param(
+            "- A\n  - B\n    - C\n\n      D\nNext\n---",
+            True,
+            id="three-level-loose-list",
+        ),
+        pytest.param(
+            "> a\nlazy\n> ===\nmore\n---",
+            False,
+            id="quoted-heading-after-lazy",
+        ),
+        pytest.param(
+            "> a\n\nlazy\n> ===\nmore\n---",
+            True,
+            id="quoted-line-after-real-blank",
+        ),
+        pytest.param(
+            "plain\n> ===\nmore\n---",
+            True,
+            id="new-quote-with-underline-shaped-text",
+        ),
+        pytest.param(
+            "[a]: /x\\ y\n---",
+            False,
+            id="reference-backslash-space",
+        ),
+        pytest.param(
+            "[a]: /x\\\n---",
+            True,
+            id="reference-trailing-backslash",
+        ),
+        pytest.param(
+            "> [r]: /u\n> ===\nlazy\n---",
+            True,
+            id="reference-in-quote",
+        ),
+        pytest.param(
+            "> > A\n> B\n> ===\nlazy\n---",
+            True,
+            id="nested-quote-lazy",
+        ),
+        pytest.param(
+            "> - A\n> B\n> ===\nlazy\n---",
+            True,
+            id="quoted-list-lazy",
+        ),
+        pytest.param(
+            "10. A\n    - B\n    ---\n      C\n    ===\nNext topic\n---",
+            False,
+            id="wide-item-rule",
+        ),
+        pytest.param(
+            "- A\n  - B\n    - C\n    ---\n      D\n    ===\nlazy\n  <!-- note",
+            False,
+            id="three-level-list-rule",
+        ),
+        pytest.param(
+            "> [r]: /u\nlazy\n---",
+            None,
+            id="quoted-definition-before-dedent",
+        ),
+        pytest.param(
+            "- [r]: /u\nlazy\n---",
+            None,
+            id="list-definition-before-dedent",
+        ),
+        pytest.param(
+            "- [r]: /u\n      <!-- c -->\n  ===\nlazy\n  <!-- note",
+            None,
+            id="list-definition-before-indented-comment",
+        ),
+        pytest.param(
+            "- A\n  * \n  ===\nlazy\n  <!-- note",
+            False,
+            id="whitespace-only-bullet",
+        ),
+        pytest.param(
+            "- A\n  1. \n  ===\nlazy\n  <!-- note",
+            False,
+            id="whitespace-only-ordered-marker",
+        ),
+        pytest.param(
+            "- A\n  ===\n      code\n  ===\nlazy\n  <!-- note",
+            True,
+            id="indented-code-after-item-setext",
+        ),
+        pytest.param(
+            "> ---\n>     x\n> ===\nlazy\n---",
+            True,
+            id="indented-code-after-quoted-rule",
+        ),
+        pytest.param(
+            "- [r]: /u\nfresh note",
+            True,
+            id="control-definition-dedent-prose",
+        ),
+        pytest.param(
+            "- [r]: /u\n## Other",
+            False,
+            id="control-definition-dedent-heading",
+        ),
+        pytest.param(
+            "> [r]: /u\n\nlazy\n---",
+            False,
+            id="control-definition-after-real-blank",
+        ),
+        pytest.param(
+            "> [r]: /u\nlazy\n---\n\n## Other",
+            False,
+            id="control-definition-disagreement-outside-section",
+        ),
+        pytest.param(
+            "- A\n  *\t\n  ===\nlazy\n  <!-- note",
+            False,
+            id="control-blank-tab-bullet",
+        ),
+        pytest.param(
+            "- A\n  - \n  ===\nlazy\n  <!-- note",
+            True,
+            id="control-spaced-dash-is-setext",
+        ),
+        pytest.param(
+            "- A\n  ===\n     code\n  ===\nlazy\n  <!-- note",
+            False,
+            id="control-three-columns-after-item-setext",
+        ),
+        pytest.param(
+            "[info]: /about(\n---",
+            None,
+            id="root-reference-invalid-unbalanced-destination",
+        ),
+        pytest.param(
+            "[info]: /about((\n---",
+            None,
+            id="gfm-two-open-delimiters",
+        ),
+        pytest.param(
+            "[info]: /about(a\\)\n---",
+            None,
+            id="gfm-escaped-close-leaves-depth",
+        ),
+        pytest.param(
+            '[info]: /about( "Title"\n---',
+            None,
+            id="gfm-inline-title-with-open-destination",
+        ),
+        pytest.param(
+            "[info]:\n/about(\n---",
+            None,
+            id="gfm-continuation-destination",
+        ),
+        pytest.param(
+            "> [info]: /about(\n> ===\nlazy\n---",
+            None,
+            id="gfm-quoted-open-destination",
+        ),
+        pytest.param(
+            "- [info]: /about(\n  ===\nlazy\n---",
+            None,
+            id="gfm-list-open-destination",
+        ),
+        pytest.param(
+            "[info]: /about)\n---",
+            False,
+            id="gfm-unmatched-close-control",
+        ),
+        pytest.param(
+            "[info]: /about)(\n---",
+            False,
+            id="gfm-close-before-open-control",
+        ),
+        pytest.param(
+            "[info]: /about(a)\n---",
+            True,
+            id="gfm-balanced-control",
+        ),
+        pytest.param(
+            "[info]: /about\\(\n---",
+            True,
+            id="gfm-escaped-opener-control",
+        ),
+        pytest.param(
+            "[info]: </about(>\n---",
+            True,
+            id="gfm-angle-destination-control",
+        ),
+        pytest.param(
+            "[info]: /about( extra\n---",
+            False,
+            id="gfm-extraneous-trailing-control",
+        ),
+        pytest.param(
+            "[info]: /about(",
+            True,
+            id="gfm-unchanged-item-without-underline",
+        ),
+        pytest.param(
+            "[info]: /about(\n---\n\n## Other",
+            False,
+            id="gfm-irrelevant-disagreement-before-heading",
+        ),
+        pytest.param(
+            "[info]: /about(\n---\n\nNext topic\n---",
+            False,
+            id="gfm-irrelevant-disagreement-before-setext",
+        ),
+        pytest.param(
+            "| a |\n| - |\nNext topic\n---\n\n> [r]: /u\nlazy\n---",
+            None,
+            id="gfm-table-before-quoted-reference",
+        ),
+        pytest.param(
+            "> [r]: /u\nlazy\n---\n\n| a |\n| - |\nNext topic\n---",
+            None,
+            id="gfm-quoted-reference-before-table",
+        ),
+        pytest.param(
+            "| a |\n| - |\nNext topic\n---\n\n[info]: /about(\n---",
+            None,
+            id="gfm-table-before-open-destination",
+        ),
+        pytest.param(
+            "[info]: /about(\n---\n\n| a |\n| - |\nNext topic\n---",
+            None,
+            id="gfm-open-destination-before-table",
+        ),
+        pytest.param(
+            "| a |\n| - |\nNext topic\n---\n\n> [r]: /u\nlazy\n---\n\n## Other",
+            False,
+            id="gfm-table-reference-before-unambiguous-heading",
+        ),
+        pytest.param(
+            "[info]: /about((((((((((((((((((((((((((((((((\n---",
+            None,
+            id="gfm-open-depth-32",
+        ),
+        pytest.param(
+            "[info]: /about(((((((((((((((((((((((((((((((((\n---",
+            False,
+            id="gfm-open-depth-33",
+        ),
+        pytest.param(
+            "[info]: /about(((((((((((((((((((((((((((((((())))))))))))))))))))))))))))))))\n---",
+            True,
+            id="gfm-balanced-depth-32",
+        ),
+        pytest.param(
+            "[info]: /about((((((((((((((((((((((((((((((((()))))))))))))))))))))))))))))))))\n---",
+            None,
+            id="gfm-balanced-depth-33",
+        ),
+        pytest.param(
+            "[info]: /about((((((((((((((((((((((((((((((((()))))))))))))))))))))))))))))))))\n---\n\n## Other",
+            False,
+            id="gfm-balanced-depth-before-later-heading",
+        ),
+        pytest.param(
+            "> > A\nlazy\n> B\n> ===\nmore\n---",
+            True,
+            id="fable-owner-two-quotes",
+        ),
+        pytest.param(
+            "> - A\nlazy\n> B\n> ===\nmore\n---",
+            True,
+            id="fable-owner-quote-list",
+        ),
+        pytest.param(
+            "> > [r]: /u\n> B\n> ===\nmore\n---",
+            None,
+            id="fable-owner-reference",
+        ),
+        pytest.param(
+            "10. A\n    - B\n    ---\nNext topic\n---",
+            False,
+            id="fable-rule-wide-list",
+        ),
+        pytest.param(
+            "- A\n  - B\n    - C\n    ---\nNext topic\n---",
+            False,
+            id="fable-rule-deep-list",
+        ),
+        pytest.param(
+            "10. A\n    - B\n    * * *\nNext topic\n---",
+            False,
+            id="fable-rule-spaced-wide",
+        ),
+        pytest.param(
+            "> > A\nlazy\n> * * *\nmore\n---",
+            False,
+            id="fable-rule-partial-quote",
+        ),
+        pytest.param(
+            "10. [r]: /u\n    ---\nNext\n---",
+            None,
+            id="fable-rule-wide-reference",
+        ),
+        pytest.param(
+            "- [r]: /u\n  ---\nNext\n---",
+            None,
+            id="fable-rule-simple-reference",
+        ),
+        pytest.param(
+            "10. [r]: /u\n    ***\nNext\n---",
+            False,
+            id="fable-rule-reference-asterisks",
+        ),
+        pytest.param(
+            "10. [r]: /u\n\n    ---\nNext\n---",
+            False,
+            id="fable-rule-reference-blank-line",
+        ),
+        pytest.param(
+            "[r]: /u\n---\nNext\n---",
+            False,
+            id="fable-rule-document-reference",
+        ),
+        pytest.param(
+            "- [r]: /u\n  -\nNext\n---",
+            None,
+            id="fable-rule-reference-short-dash",
+        ),
+        pytest.param(
+            "- [r]: /u\n  2. x\n  ===\nlazy\n  <!-- note",
+            None,
+            id="fable-list-contained-second-item",
+        ),
+        pytest.param(
+            "- [r]: /u\n  * \n  ===\nlazy\n  <!-- note",
+            None,
+            id="fable-list-contained-empty-marker",
+        ),
+        pytest.param(
+            "[r]: /u\n2. x\n===",
+            None,
+            id="fable-list-document-second-item",
+        ),
+        pytest.param(
+            "> [r]: /u\n> 2. x\n> ===\nlazy\n---",
+            None,
+            id="fable-list-quoted-second-item",
+        ),
+        pytest.param(
+            "- [r]: /u\n  1. x\n  ===\nlazy\n  <!-- note",
+            True,
+            id="fable-list-contained-first-item",
+        ),
+        pytest.param(
+            "- [r]: /u\n\n  2. x\n  ===\nlazy\n  <!-- note",
+            True,
+            id="fable-list-blank-line",
+        ),
+        pytest.param(
+            "[r]: /u\n2. x",
+            True,
+            id="fable-list-no-later-boundary",
+        ),
+        pytest.param(
+            "[r]: /u\n2. x\n## Other",
+            False,
+            id="fable-list-later-heading",
+        ),
+        pytest.param(
+            "[r]: /u\n---\n---",
+            None,
+            id="r16-root-ref-three-dash",
+        ),
+        pytest.param(
+            "[r]: /u\n---\n===",
+            None,
+            id="r16-root-ref-three-equals",
+        ),
+        pytest.param(
+            "[r]: /u\n---\n2. x\n===",
+            None,
+            id="r16-root-ref-three-ordered-equals",
+        ),
+        pytest.param(
+            "[r]: /u\n-\n===",
+            None,
+            id="r16-root-ref-empty-dash-equals",
+        ),
+        pytest.param(
+            "[r]: /u\n-\n---",
+            None,
+            id="r16-root-ref-empty-dash-three",
+        ),
+        pytest.param(
+            "[r]: /u\n2.\n===",
+            None,
+            id="r16-root-ref-empty-number",
+        ),
+        pytest.param(
+            "[r]: /u\n* \n===",
+            None,
+            id="r16-root-ref-empty-star",
+        ),
+        pytest.param(
+            "Topic\n:-\n===",
+            None,
+            id="r16-unpiped-left",
+        ),
+        pytest.param(
+            "Topic\n|-\nNext\n---",
+            None,
+            id="r16-unpiped-prefix-pipe",
+        ),
+        pytest.param(
+            "Topic\n-:\n===",
+            None,
+            id="r16-unpiped-right",
+        ),
+        pytest.param(
+            "Topic\n:-:\n===",
+            None,
+            id="r16-unpiped-centered",
+        ),
+        pytest.param(
+            "Topic\n:--\n===",
+            None,
+            id="r16-unpiped-short-lead",
+        ),
+        pytest.param(
+            "Topic\n-| \n===",
+            None,
+            id="r16-unpiped-trailing-pipe",
+        ),
+        pytest.param(
+            "Topic\n| - |\n===",
+            None,
+            id="r16-unpiped-spaced-outer-pipes",
+        ),
+        pytest.param(
+            "A paragraph line\nTopic\n:-\n===",
+            None,
+            id="r16-unpiped-prior-paragraph-text",
+        ),
+        pytest.param(
+            "Topic\n-\n===",
+            False,
+            id="r16-unpiped-setext-single",
+        ),
+        pytest.param(
+            "Topic\n---",
+            False,
+            id="r16-unpiped-setext-triple",
+        ),
+        pytest.param(
+            "Topic\n:--x\n===",
+            False,
+            id="r16-unpiped-malformed-tail",
+        ),
+        pytest.param(
+            "Topic\n: -\n===",
+            False,
+            id="r16-unpiped-alignment-space",
+        ),
+        pytest.param(
+            "Topic\n    :-\n===",
+            False,
+            id="r16-unpiped-indent-four",
+        ),
+        pytest.param(
+            "Topic\n| - | - |\n===",
+            False,
+            id="r16-unpiped-column-mismatch",
+        ),
+        pytest.param(
+            "[r]: /u\n---",
+            True,
+            id="r16-root-ref-dash-no-boundary",
+        ),
+        pytest.param(
+            "[r]: /u\n-",
+            True,
+            id="r16-root-ref-empty-no-boundary",
+        ),
+        pytest.param(
+            "Topic\n:-",
+            True,
+            id="r16-unpiped-table-no-boundary",
+        ),
+        pytest.param(
+            "[r]: /u\n---\n---\n\n## Other",
+            False,
+            id="r16-root-ref-three-dash-consensus",
+        ),
+        pytest.param(
+            "[r]: /u\n-\n===\n\n## Other",
+            False,
+            id="r16-root-ref-empty-dash-equals-consensus",
+        ),
+        pytest.param(
+            "Topic\n:-\n===\n\n## Other",
+            False,
+            id="r16-unpiped-left-consensus",
+        ),
+        pytest.param(
+            "Topic\n|-\nNext\n---\n\n## Other",
+            False,
+            id="r16-unpiped-prefix-pipe-consensus",
+        ),
+        pytest.param(
+            "[r]: /u\n:-\n===",
+            None,
+            id="r17-reference-plain-header",
+        ),
+        pytest.param(
+            "[a|b]: /u\n:-|-\n===",
+            None,
+            id="r17-reference-piped-header",
+        ),
+        pytest.param(
+            "[a\\|b]: /u\n:-|-\n===",
+            False,
+            id="r17-reference-escaped-pipe",
+        ),
+        pytest.param(
+            "[r]:\n/u\n:-\n===",
+            None,
+            id="r17-reference-destination-line",
+        ),
+        pytest.param(
+            '[r]: /u\n"Title"\n:-\n===',
+            None,
+            id="r17-reference-title-line",
+        ),
+        pytest.param(
+            "[r]:\n/a|b\n:-|-\n===",
+            None,
+            id="r17-reference-piped-destination-line",
+        ),
+        pytest.param(
+            '[r]: /u\n"Head | value"\n:-|-\n===',
+            None,
+            id="r17-reference-piped-title-line",
+        ),
+        pytest.param(
+            '[a|b]: /u\n"Title"\n:-|-\n===',
+            False,
+            id="r17-reference-last-line-width-mismatch",
+        ),
+        pytest.param(
+            '[r]: /u\n"plain\nHead | value"\n:-|-\n===',
+            None,
+            id="r17-reference-multiline-title-last-row",
+        ),
+        pytest.param(
+            "[r]: /u\n\n:-\n===",
+            False,
+            id="r17-reference-before-blank-delimiter",
+        ),
+        pytest.param(
+            "[r]: /u\n: -\n===",
+            False,
+            id="r17-reference-before-malformed-delimiter",
+        ),
+        pytest.param(
+            "[r]: /u\n:-\n===\n\n## Other",
+            False,
+            id="r17-reference-plain-consensus",
+        ),
+        pytest.param(
+            "- [r]: /u\n  :-\n  ===\nlazy\n---",
+            False,
+            id="r17-reference-contained",
+        ),
+        pytest.param(
+            "> [r]: /u\n> :-\n> ===\nlazy\n---",
+            False,
+            id="r17-reference-quoted",
+        ),
+        pytest.param(
+            "text\n    Topic\n:-\n===",
+            None,
+            id="r17-continued-header",
+        ),
+        pytest.param(
+            "text\n    | Topic |\n| - |\n===",
+            None,
+            id="r17-continued-piped-header",
+        ),
+        pytest.param(
+            "text\n\tTopic\n:-\n===",
+            None,
+            id="r17-tab-continuation",
+        ),
+        pytest.param(
+            "text\n\n    Topic\n:-\n===",
+            False,
+            id="r17-true-indented-code",
+        ),
+        pytest.param(
+            "text\n    Topic\n\n:-\n===",
+            False,
+            id="r17-blank-before-delimiter",
+        ),
+        pytest.param(
+            "text\n    Topic\n:-\n===\n\n## Other",
+            False,
+            id="r17-continued-header-consensus",
+        ),
+        pytest.param(
+            "- text\n      Topic\n  :-\n  ===\nlazy\n---",
+            False,
+            id="r17-owned-header-continuation",
+        ),
+        pytest.param(
+            "Topic\n\u00a0\n===",
+            False,
+            id="r17-nbsp",
+        ),
+        pytest.param(
+            "Topic\n\f\n===",
+            False,
+            id="r17-form-feed",
+        ),
+        pytest.param(
+            "Topic\n\u000b\n===",
+            False,
+            id="r17-vertical-tab",
+        ),
+        pytest.param(
+            "Topic\n\u0085\n===",
+            False,
+            id="r17-next-line-space",
+        ),
+        pytest.param(
+            "Topic\n\u2003\n===",
+            False,
+            id="r17-em-space",
+        ),
+        pytest.param(
+            "Topic\n\u2028\n===",
+            False,
+            id="r17-unicode-line-separator",
+        ),
+        pytest.param(
+            "Topic\n \n===",
+            True,
+            id="r17-ascii-space",
+        ),
+        pytest.param(
+            "Topic\n\t\n===",
+            True,
+            id="r17-ascii-tab",
+        ),
+        pytest.param("[r]:\n:-\nTopic\n===", None, id="r18-reference-destination-delimiter"),
+        pytest.param("[a|b]:\n:-|-\nTopic\n===", None, id="r18-piped-destination-delimiter"),
+        pytest.param(
+            '[r]: /u\n"a\n:-\nb"\nTopic\n===',
+            None,
+            id="r18-reference-title-delimiter",
+        ),
+        pytest.param(
+            '[r]: /u\n"a | b\n:-|-\nc"\nTopic\n===',
+            None,
+            id="r18-piped-title-delimiter",
+        ),
+        pytest.param(
+            "[r]: /u\n    Topic\n:-\n===",
+            None,
+            id="r18-indented-header-after-reference",
+        ),
+        pytest.param(
+            "[r]: /u\n\n    Topic\n:-\n===",
+            False,
+            id="r18-blank-before-indented-header",
+        ),
+        pytest.param("| a |\n| - |\n\u00a0\n===", None, id="r18-table-nbsp"),
+        pytest.param("| a |\n| - |\n\u0085\n===", None, id="r18-table-nel"),
+        pytest.param("- > Topic\n  > :-\nlazy\n---", None, id="r18-list-quote-header"),
+        pytest.param("- > [r]: /u\n  > :-\nlazy\n---", None, id="r18-list-quote-reference"),
+        pytest.param("- > | A |\n  > | - |\nlazy\n---", None, id="r18-list-quote-piped"),
+        pytest.param("- > Topic\n  :-\nlazy\n---", True, id="r18-delimiter-outside-quote"),
+        pytest.param(
+            "> - | A |\n>   :-|-\nlazy\n---",
+            None,
+            id="r18-quote-parent-table-before-list",
+        ),
+        pytest.param(
+            "- - | A |\n    :-|-\nlazy\n---",
+            None,
+            id="r18-list-parent-table-before-list",
+        ),
+        pytest.param(
+            '[r]: /u\n"a\n\u00a0\nb"\n===',
+            True,
+            id="r19-reference-title-non-ascii-text",
+        ),
+        pytest.param("[r]:\u00a0\nTopic\n===", False, id="r19-reference-non-ascii-destination"),
+        pytest.param(
+            "> > | A |\n> :-|-\nlazy\n---",
+            None,
+            id="r19-partial-quote-owner-table",
+        ),
+        pytest.param(
+            "- > | A |\n    :-|-\nlazy\n---",
+            None,
+            id="r19-list-parent-table-before-quote",
+        ),
+        pytest.param('[r]: /u\n"a\n## Other\nb"', False, id="r19-title-atx-boundary"),
+        pytest.param('[r]: /u\n"a\n---\nb"', False, id="r19-title-thematic-boundary"),
+        pytest.param(
+            "> | A |\n> ---\n> row\nlazy\n---",
+            None,
+            id="r19-quoted-dash-delimiter",
+        ),
+        pytest.param(
+            '[r]: /u\n"a\n--\nb"\n===',
+            None,
+            id="r19-title-dash-disagreement",
+        ),
+        pytest.param(
+            '[r]: /u\n"a\n2. note\nb"\n===',
+            None,
+            id="r19-title-ordered-marker-disagreement",
+        ),
+        pytest.param(
+            '[r]: /u\n"a\n<z>\nb"\n===',
+            True,
+            id="r19-title-inline-tag-control",
+        ),
+        pytest.param(
+            '[r]: /u\n"a\n<?note?>\nb"\n===',
+            None,
+            id="r19-title-processing-instruction",
+        ),
+        pytest.param(
+            '[r]: /u\n"a\n<![CDATA[done]]>\nb"\n===',
+            None,
+            id="r19-title-cdata-block",
+        ),
+        pytest.param(
+            '[r]: /u\n"a\n<script>\nb"\n===',
+            None,
+            id="r19-title-raw-script-block",
+        ),
+        pytest.param(
+            '[r]: /u\n"a\n<!TEST>\nb"\n===',
+            None,
+            id="r19-title-html-declaration",
+        ),
+        pytest.param('[r]: /u\v"title"\n---', None, id="r19-gfm-vertical-tab-destination"),
+        pytest.param('[r]: /u\f"title"\n---', None, id="r19-gfm-form-feed-destination"),
+        pytest.param('[r]: /u\n"a\n<div>\nb"\n## Other', True, id="r20-title-block-tag"),
+        pytest.param('[r]: /u\n"a\n</DIV>\nb"\n## Other', True, id="r20-title-end-tag"),
+        pytest.param('[r]: /u\n"a\n<divx>\nb"\n## Other', False, id="r20-title-tag-prefix"),
+        pytest.param('[r]: /u\n"a\n    <div>\nb"\n## Other', False, id="r20-title-indented-tag"),
+        pytest.param('[r]: /u\n"a\n<search>\nb"\n## Other', None, id="r20-gfm-search-tag"),
+        pytest.param('[r]: /u\n"a\n<div\v>\nb"\n## Other', None, id="r20-tag-vertical-tab"),
+        pytest.param('[r]: /u\n"a\n<div\u00a0>\nb"\n## Other', None, id="r20-tag-nbsp"),
+        pytest.param('[r]: /u\n"a\n<!x>\nb"\n===', None, id="r20-title-lower-declaration"),
+        pytest.param(
+            '[r]: /u\n"a\n<!x>\nb"\n===\n\n## Other',
+            False,
+            id="r20-title-later-section",
+        ),
+        pytest.param("[r]:\n<z>\n---", True, id="r20-angle-destination-type-seven"),
+        pytest.param("[a\nb]: /u\n---", True, id="r20-wrapped-label"),
+        pytest.param("[a\\]\nb]: /u\n---", True, id="r20-wrapped-escaped-label"),
+        pytest.param("[a\\\nb]: /u\n---", True, id="r20-wrapped-after-backslash"),
+        pytest.param("[a\n\nb]: /u\n---", False, id="r20-blank-breaks-label"),
+        pytest.param("[a\n## Other\nb]: /u\n---", False, id="r20-heading-breaks-label"),
+        pytest.param("[\u00a0\n\u00a0]: /u\n---", None, id="r20-wrapped-nbsp-label"),
+        pytest.param("> [a\nb]: /u\nlazy\n---", None, id="r20-wrapped-lazy-quote-label"),
+        pytest.param(
+            "[" + "a" * 998 + "\nb]: /u\n---",
+            True,
+            id="r20-label-limit-excludes-line-feed",
+        ),
+        pytest.param(
+            "[" + "a" * 998 + "\nbc]: /u\n---",
+            None,
+            id="r20-label-limit-renderer-disagreement",
+        ),
+        pytest.param('[r]: /u\n"a\n<source>\nb"\n## Other', None, id="r21-gfm-source-title"),
+        pytest.param("[r]:\n<source>\n## Other", None, id="r21-gfm-source-destination"),
+        pytest.param("[a\n<source>\nb]: /u\n## Other", None, id="r21-gfm-source-label"),
+        pytest.param("[r]:\n<div>\n## Other", True, id="r21-shared-html-after-reference-start"),
+        pytest.param(
+            "[r]:\n<div\u00a0>\n## Other\n\n## Other",
+            False,
+            id="r21-html-destination-views-reconverge",
+        ),
+        pytest.param('[r]: /u\n"a\n<pre\v>\nb"\n---', None, id="r21-raw-tag-vertical-tab"),
+        pytest.param('[r]: /u\n"a\n<pre\u00a0>\nb"\n---', None, id="r21-raw-tag-nbsp"),
+        pytest.param('[r]: /u\n"a\n<pre/>\nb"\n===', True, id="r21-self-closing-raw-name-control"),
+        pytest.param("<div\u00a0>\n## Other", None, id="r21-root-html-nbsp"),
+        pytest.param("Topic\n<div\u00a0>\n## Other", None, id="r21-html-interrupts-paragraph"),
+        pytest.param("<z\u00a0>\n## Other", None, id="r21-custom-html-start"),
+        pytest.param("Topic\n<z\u00a0>\n## Other", False, id="r21-custom-html-inside-paragraph"),
+        pytest.param(
+            "[" + "a" * 997 + "\nb\nc]: /u\n---",
+            None,
+            id="r21-gfm-label-counts-line-feeds",
+        ),
+        pytest.param("[" + "\u00e9" * 500 + "]: /u\n---", True, id="r21-gfm-label-byte-limit"),
+        pytest.param(
+            "[" + "\u00e9" * 501 + "]: /u\n---",
+            None,
+            id="r21-gfm-multibyte-label-too-long",
+        ),
+        pytest.param(
+            "[" + "\U0001f642" * 500 + "]: /u\n---",
+            None,
+            id="r21-micromark-label-utf16-units",
+        ),
+        pytest.param(
+            "[" + "a" * 994 + "\n    b]: /u\n---",
+            True,
+            id="r21-micromark-label-continuation-fits",
+        ),
+        pytest.param(
+            "[" + "a" * 994 + "\n      b]: /u\n---",
+            None,
+            id="r21-micromark-label-counts-continuation-indent",
+        ),
+        pytest.param(
+            "[" + "a" * 998 + "\tb]: /u\n---",
+            None,
+            id="r21-micromark-label-counts-expanded-tab",
+        ),
+        pytest.param("- [a\n<div>\n## Other", True, id="html-exits-wrapped-list-label"),
+        pytest.param("> [a\n<div>\n## Other", True, id="html-exits-wrapped-quote-label"),
+        pytest.param("[r]: /u\n<z\u00a0>\n## Other", None, id="custom-html-after-reference"),
+        pytest.param(
+            "[r]: /u\n<z\u00a0>\n## Other\n\n## Later",
+            False,
+            id="custom-html-after-reference-views-rejoin",
+        ),
+        pytest.param("[r]: /u\n<z\u00a0?>\n## Other", False, id="malformed-custom-html-is-text"),
+        pytest.param(
+            '> [ref]: /help\n"title"\n<widget\u00a0>\n## Other',
+            None,
+            id="root-html-after-lazy-quote-title",
+        ),
+        pytest.param(
+            "- [ref]:\n/help\n<widget\u00a0>\n## Other",
+            None,
+            id="root-html-after-lazy-list-destination",
+        ),
+        pytest.param(
+            '> [ref]: /help "a\nreport"\n<widget\u00a0>\n## Other\n\n## Later',
+            False,
+            id="root-html-after-lazy-title-later-heading",
+        ),
+        pytest.param(
+            '> [ref]: /help\n"title"\n<widget\u00a0> Example text\n## Other',
+            False,
+            id="lazy-reference-followed-by-inline-tag",
+        ),
+        pytest.param(
+            '[ref]: /help\n<widget\u00a0aria-label="Example report" />\n## Other',
+            None,
+            id="custom-html-attributes-after-reference",
+        ),
+        pytest.param(
+            '[ref]: /help\n</widget\u2003title="Example report">\n## Other',
+            False,
+            id="custom-closing-tag-with-attribute-is-text",
+        ),
+    ),
+)
+def test_npm_checklist_rows_after_list_boundaries(
+    tmp_path: Path, owner_text: str, recorded: bool | None
+) -> None:
+    """Count and plan the same row according to its actual document section."""
+
+    checklist = importlib.import_module("first_adoption_checklist")
+    header = b"# Repository Initialization Checklist\n\n## Unresolved Settings\n"
+    item = "- [ ] Example adoption follow-up\n  - Example evidence"
+    suffix = f"\n{owner_text}\n\n{item}\n".encode()
+    baseline = header + suffix
+    target = tmp_path / "_TODO-repo-init.md"
+    target.write_bytes(baseline)
+
+    if recorded is None:
+        with pytest.raises(checklist.ChecklistStructureError):
+            checklist.recorded_checklist_items(tmp_path, (item,))
+        with pytest.raises(checklist.ChecklistStructureError):
+            checklist.plan_checklist_change(tmp_path, item)
+        assert target.read_bytes() == baseline
+        return
+
+    assert checklist.recorded_checklist_items(tmp_path, (item,)) == (recorded,)
+    change = checklist.plan_checklist_change(tmp_path, item)
+    assert change.baseline == target.read_bytes() == baseline
+    if recorded:
+        assert change.expected == baseline
+    else:
+        assert change.expected == header + f"\n{item}\n".encode() + suffix
+        target.write_bytes(change.expected)
+        assert checklist.recorded_checklist_items(tmp_path, (item,)) == (True,)
+        assert checklist.plan_checklist_change(tmp_path, item).expected == change.expected
+        assert target.read_bytes() == change.expected
+
+
+@pytest.mark.parametrize(
+    ("prefix", "continuation_prefix", "owner"),
+    [
+        ("", "", ()),
+        ("> ", "> ", (("quote", 1),)),
+        ("- ", "  ", (("list", 2),)),
+        ("> ", "", (("quote", 1),)),
+        ("10.    ", "", (("list", 7),)),
+    ],
+    ids=["document", "owned-quote", "owned-list", "lazy-quote", "lazy-list"],
+)
+@pytest.mark.parametrize("destination", ["===", "--", "---", "-", "#"])
+@pytest.mark.parametrize("columns", [3, 4])
+def test_next_line_reference_preserves_literal_destinations_and_block_boundaries(
+    prefix: str,
+    continuation_prefix: str,
+    owner: tuple[tuple[str, int], ...],
+    destination: str,
+    columns: int,
+) -> None:
+    """Resolve ordinary reference destinations without trimming their block context."""
+    checklist = importlib.import_module("first_adoption_checklist")
+    physical = (prefix + "[map]:", continuation_prefix + " " * columns + destination)
+    lazy = bool(prefix and not continuation_prefix)
+    for markdown_it, gfm in [(False, False), (True, False), (False, True)]:
+        if columns == 3:
+            is_destination = destination in ("===", "--") and (lazy or markdown_it)
+        else:
+            is_destination = not (
+                markdown_it and prefix == "10.    " and destination in ("---", "#")
+            )
+        expected = (1, "all") if is_destination else None
+        assert (
+            checklist._reference_block(
+                physical, 0, "[map]:", owner, {}, markdown_it_blocks=markdown_it, gfm_blocks=gfm
+            )
+            == expected
+        )
+
+
+@pytest.mark.parametrize("prefix", ["> ", "- "], ids=["quote", "list"])
+def test_lazy_reference_leaves_a_later_document_heading(prefix: str) -> None:
+    """A plain lazy reference destination is opaque in both source views."""
+    checklist = importlib.import_module("first_adoption_checklist")
+    document = f"{prefix}[map]:\n===\n\n## Garden path\n"
+    for markdown_it, gfm in [(False, False), (True, False), (False, True)]:
+        visible, _, sections, _ = checklist._visible_lines(
+            document, markdown_it_blocks=markdown_it, gfm_blocks=gfm
+        )
+        assert visible[:2] == (None, None)
+        assert sections == {3}
+
+
+def test_opaque_example_span_releases_previous_list_owner(monkeypatch: Any) -> None:
+    """Observe ownership at the separator after an opaque example block."""
+    checklist = importlib.import_module("first_adoption_checklist")
+    # Treat the plain example element as recognized by the alternate view.
+    # This keeps the test focused on parser state after the opaque span.
+    ordinary_html = checklist._RAW_HTML_BLOCK_START
+    example_tag = '<garden-card data-name="orchard">'
+    matcher = re.compile(r"(?!<garden-card )" + ordinary_html.pattern)
+    monkeypatch.setattr(checklist, "_RAW_HTML_BLOCK_START", matcher)
+    match_prefix = checklist._match_container_prefix
+    separator_owners: list[tuple[tuple[str, int], ...]] = []
+
+    def observe(line: str, owner: tuple[tuple[str, int], ...], **kwargs: Any) -> Any:
+        if line == "    ":
+            separator_owners.append(owner)
+        return match_prefix(line, owner, **kwargs)
+
+    monkeypatch.setattr(checklist, "_match_container_prefix", observe)
+    document = f"- [map]:\n/maps\n{example_tag}\nGarden notes.\n\t\n## A path\n"
+    visible, _, sections, compare = checklist._visible_lines(document, markdown_it_blocks=True)
+
+    assert compare
+    assert visible[2:4] == (None, None)
+    assert separator_owners == [()]
+    assert sections == {5}
+
+
+@pytest.mark.parametrize("underline", ["===", "--"])
+def test_document_reference_retains_setext_view_difference(underline: str) -> None:
+    """Keep both interpretations and converge at the next ordinary section."""
+    checklist = importlib.import_module("first_adoption_checklist")
+    document = f"[map]:\n{underline}\n\n## Garden path\n"
+    _, _, commonmark_sections, compare = checklist._visible_lines(document)
+    _, _, markdown_it_sections, _ = checklist._visible_lines(document, markdown_it_blocks=True)
+
+    assert compare is True
+    assert commonmark_sections == {0, 3}
+    assert markdown_it_sections == {3}
+
+
+@pytest.mark.parametrize(
+    "reference",
+    ["> [map]:\n/maps", '> [map]: /maps "Garden\npath"'],
+    ids=["destination-continuation", "title-continuation"],
+)
+def test_existing_checklist_row_survives_ordinary_reference_continuation(
+    tmp_path: Path, reference: str
+) -> None:
+    """A normal reference continuation leaves an existing item and its bytes intact."""
+    checklist = importlib.import_module("first_adoption_checklist")
+    item = "- [ ] Label the garden map\n  - Include the orchard path."
+    baseline = (
+        f"{checklist.CHECKLIST_TITLE}\n\n## Unresolved Settings\n\n{reference}\n\n{item}\n"
+    ).encode()
+    target = tmp_path / "_TODO-repo-init.md"
+    target.write_bytes(baseline)
+
+    assert checklist.recorded_checklist_items(tmp_path, (item,)) == (True,)
+    change = checklist.plan_checklist_change(tmp_path, item)
+    assert change.expected == change.baseline == target.read_bytes() == baseline
+
+
+def test_npm_checklist_reference_title_html_hides_unseparated_task_row(tmp_path: Path) -> None:
+    checklist = importlib.import_module("first_adoption_checklist")
+    item = "- [ ] Example adoption follow-up\n  - Example evidence"
+    header = b"# Repository Initialization Checklist\n\n## Unresolved Settings\n"
+    owner = f'\n[r]: /u\n"a\n<div>\nb"\n{item}\n'.encode()
+    baseline = header + owner
+    target = tmp_path / "_TODO-repo-init.md"
+    target.write_bytes(baseline)
+
+    assert checklist.recorded_checklist_items(tmp_path, (item,)) == (False,)
+    plan = checklist.plan_checklist_change(tmp_path, item)
+    assert plan.baseline == target.read_bytes() == baseline
+    assert plan.expected == header + f"\n{item}\n".encode() + owner
+
+
+@pytest.mark.parametrize(
+    ("owner_text", "ambiguous"),
+    (
+        ("- [a\n<div>", False),
+        ("> [a\n<div>", False),
+        ("[r]: /u\n<z\u00a0>", True),
+        ("> [r]:\n/u\n<z\u00a0>", True),
+        ('- [r]: /u\n"title"\n<z\u00a0>', True),
+        ('> [r]: /u "a\ntitle"\n<z\u00a0>', True),
+    ),
+)
+def test_npm_checklist_html_after_reference_can_hide_adjacent_task(
+    tmp_path: Path, owner_text: str, ambiguous: bool
+) -> None:
+    checklist = importlib.import_module("first_adoption_checklist")
+    item = "- [ ] Example adoption follow-up\n  - Example evidence"
+    header = b"# Repository Initialization Checklist\n\n## Unresolved Settings\n"
+    suffix = f"\n{owner_text}\n{item}\n".encode()
+    baseline = header + suffix
+    target = tmp_path / "_TODO-repo-init.md"
+    target.write_bytes(baseline)
+
+    if ambiguous:
+        with pytest.raises(checklist.ChecklistStructureError, match="ambiguous"):
+            checklist.recorded_checklist_items(tmp_path, (item,))
+        with pytest.raises(checklist.ChecklistStructureError, match="ambiguous"):
+            checklist.plan_checklist_change(tmp_path, item)
+    else:
+        assert checklist.recorded_checklist_items(tmp_path, (item,)) == (False,)
+        plan = checklist.plan_checklist_change(tmp_path, item)
+        assert plan.expected == header + f"\n{item}\n".encode() + suffix
+    assert target.read_bytes() == baseline
+
+
+def test_npm_checklist_indented_code_followed_by_non_ascii_text(tmp_path: Path) -> None:
+    """Verify that a real heading closes the section and reject a splice that moves it."""
+    checklist = importlib.import_module("first_adoption_checklist")
+    item = "- [ ] Example adoption follow-up\n  - Example evidence"
+    baseline = (
+        "# Repository Initialization Checklist\n\n## Unresolved Settings\n\n"
+        f"    code\n\u00a0\n===\n\n{item}\n"
+    ).encode()
+    target = tmp_path / "_TODO-repo-init.md"
+    target.write_bytes(baseline)
+
+    assert checklist.recorded_checklist_items(tmp_path, (item,)) == (False,)
+    with pytest.raises(
+        checklist.TemplateSyncMaterializationError, match="plan would not create one visible"
+    ):
+        checklist.plan_checklist_change(tmp_path, item)
+    assert target.read_bytes() == baseline
+
+
+def test_npm_checklist_list_fence_ends_when_the_list_dedents(tmp_path: Path) -> None:
+    checklist = importlib.import_module("first_adoption_checklist")
+    item = "- [ ] Example follow-up\n  - Evidence"
+    baseline = (
+        "# Repository Initialization Checklist\n\n"
+        "## Unresolved Settings\n\n"
+        "- An example\n\n"
+        "  ```markdown\n"
+        "  Example without a closing fence\n"
+        "## Next Section\n\n"
+        f"{item}\n"
+    ).encode()
+    target = tmp_path / "_TODO-repo-init.md"
+    target.write_bytes(baseline)
+
+    assert checklist.recorded_checklist_items(tmp_path, (item,)) == (False,)
+    change = checklist.plan_checklist_change(tmp_path, item)
+    assert change.expected.index(item.encode()) < change.expected.index(b"## Next Section")
+    assert target.read_bytes() == baseline
+
+
+def test_npm_checklist_ignores_ambiguous_blocks_after_the_target_section(tmp_path: Path) -> None:
+    checklist = importlib.import_module("first_adoption_checklist")
+    item = "- [ ] Example follow-up\n  - Evidence"
+    baseline = (
+        "# Repository Initialization Checklist\n\n## Unresolved Settings\n\n"
+        f"{item}\n\n## Other notes\n\n"
+        "[info]: /about\n2. Example\n   ```sh\n   # Notes\n   ```\n"
+    ).encode()
+    target = tmp_path / "_TODO-repo-init.md"
+    target.write_bytes(baseline)
+    assert checklist.recorded_checklist_items(tmp_path, (item,)) == (True,)
+    assert checklist.plan_checklist_change(tmp_path, item).expected == baseline
+    assert target.read_bytes() == baseline
+
+
+@pytest.mark.parametrize("marker", ("-", "-  "))
+def test_npm_checklist_empty_list_does_not_end_a_later_document_comment(
+    tmp_path: Path, marker: str
+) -> None:
+    checklist = importlib.import_module("first_adoption_checklist")
+    item = "- [ ] Example follow-up\n  - Evidence"
+    baseline = (
+        "# Repository Initialization Checklist\n\n"
+        f"## Unresolved Settings\n\n{marker}\n\n  <!-- document comment\n{item}\n-->\n"
+    ).encode()
+    target = tmp_path / "_TODO-repo-init.md"
+    target.write_bytes(baseline)
+
+    assert checklist.recorded_checklist_items(tmp_path, (item,)) == (False,)
+    assert target.read_bytes() == baseline
+
+
+def test_npm_checklist_cli_refuses_a_raw_html_example(
+    tmp_path: Path, capsys: CaptureFixture[str]
+) -> None:
+    _write_npm_evidence_fixture(tmp_path, state="unavailable", exit_status=None, report=None)
+    audit_args = ["--audit-evidence", "npm-evidence.json"]
+    preview = _render_npm_dependency_evidence(tmp_path, *audit_args, "--checklist-preview")
+    matched = re.search(
+        r"Item SHA-256 `([0-9a-f]{64})`\n(- \[ \] [^\n]+(?:\n  - [^\n]+)*)", preview
+    )
+    assert matched is not None
+    item_sha256, item = matched.groups()
+    baseline = (
+        "# Repository Initialization Checklist\n\n"
+        f"## Unresolved Settings\n\n<pre>\n{item}\n</pre>\n"
+    ).encode()
+    target = tmp_path / "_TODO-repo-init.md"
+    target.write_bytes(baseline)
+    options = ["--repo-root", str(tmp_path), "npm-dependencies", *audit_args]
+
+    result = io.StringIO()
+    assert (
+        quality_reports.run_report(
+            quality_reports.parse_args([*options, "--verify-checklist"]), stdout=result
+        )
+        == 1
+    )
+    assert "The existing checklist could not be verified." in result.getvalue()
+    assert "raw HTML block" in result.getvalue()
+    assert "known paths recorded." not in result.getvalue()
+    with pytest.raises(SystemExit) as error:
+        quality_reports.main([*options, "--plan-checklist-item", item_sha256])
+    assert error.value.code == 1
+    assert "raw HTML block" in capsys.readouterr().err
+    assert target.read_bytes() == baseline
+
+
+def test_npm_checklist_plan_preserves_unterminated_heading_line(tmp_path: Path) -> None:
+    """Inserting into the last section preserves its existing bytes and EOF style."""
+
+    checklist = importlib.import_module("first_adoption_checklist")
+    baseline = b"# Repository Initialization Checklist\r\n\r\n## Unresolved Settings"
+    _write_bytes(tmp_path, "_TODO-repo-init.md", baseline)
+    change = checklist.plan_checklist_change(tmp_path, "- [ ] Example follow-up")
+    assert change.expected == baseline + b"\r\n\r\n- [ ] Example follow-up"
+    assert (tmp_path / "_TODO-repo-init.md").read_bytes() == baseline
+
+
+@pytest.fixture
+def checklist_change(tmp_path: Path) -> tuple[Any, Path, Any]:
+    """Plan an insertion into a disposable checklist with owner content."""
+    checklist = importlib.import_module("first_adoption_checklist")
+    target = tmp_path / "_TODO-repo-init.md"
+    target.write_bytes(
+        b"\xef\xbb\xbf# Repository Initialization Checklist\r\n\r\n"
+        b"## Unresolved Settings\r\n\r\n"
+        b"- [x] Owner answered  \n\n## Resolution Evidence\r\nOwner text"
+    )
+    change = checklist.plan_checklist_change(tmp_path, "- [ ] Example follow-up\n  - Evidence")
+    return checklist, target, change
+
+
+def _unexpected_checklist_write(_change: object) -> str:
+    """Fail a test if the writer runs when the existing file must be kept."""
+    raise AssertionError("The checklist writer must not run.")
+
+
+@pytest.mark.parametrize(
+    "grant_modification",
+    (
+        None,
+        "expected_sha256",
+        {"item_sha256": "0" * 64},
+        {"repository_root": "wrong-repository"},
+        {"destination": "other-checklist.md"},
+        {"baseline_sha256": "0" * 64},
+        {"expected_sha256": "0" * 64},
+        {"mechanism": "wrong-mechanism"},
+        {"unrecognized_field": True},
+    ),
+)
+def test_npm_checklist_write_requires_exact_authorization(
+    checklist_change: tuple[Any, Path, Any],
+    monkeypatch: Any,
+    grant_modification: dict[str, object] | str | None,
+) -> None:
+    """Missing or mismatched authorization prevents invoking the writer."""
+    checklist, target, change = checklist_change
+    monkeypatch.setattr(checklist, "_replace_checklist", _unexpected_checklist_write)
+    authorization = None
+    if grant_modification is not None:
+        authorization = asdict(change.scope)
+        if isinstance(grant_modification, str):
+            del authorization[grant_modification]
+        else:
+            authorization.update(grant_modification)
+
+    attempt = checklist.apply_checklist_change(change, authorization)
+
+    assert attempt.writer_status == "not_authorized"
+    assert attempt.scope == change.scope
+    assert attempt.writer_return is None
+    assert target.read_bytes() == change.baseline
+
+
+def test_npm_checklist_write_rechecks_the_approved_baseline(
+    checklist_change: tuple[Any, Path, Any], monkeypatch: Any
+) -> None:
+    """Owner edits made since planning prevent even an authorized write."""
+    checklist, target, change = checklist_change
+    owner_edit = change.baseline + b"\nAdditional owner notes.\n"
+    target.write_bytes(owner_edit)
+    monkeypatch.setattr(checklist, "_replace_checklist", _unexpected_checklist_write)
+
+    attempt = checklist.apply_checklist_change(change, asdict(change.scope))
+
+    assert attempt.writer_status == "stale"
+    assert attempt.writer_return is None
+    assert target.read_bytes() == owner_edit
+
+
+def test_npm_checklist_write_preserves_exact_surrounding_bytes(
+    checklist_change: tuple[Any, Path, Any], monkeypatch: Any
+) -> None:
+    """The authorized replacement can be verified by a separate exact byte read."""
+    checklist, target, change = checklist_change
+    expected = (
+        b"\xef\xbb\xbf# Repository Initialization Checklist\r\n\r\n"
+        b"## Unresolved Settings\r\n\r\n"
+        b"- [ ] Example follow-up\r\n  - Evidence\r\n\r\n"
+        b"- [x] Owner answered  \n\n## Resolution Evidence\r\nOwner text"
+    )
+
+    def unexpected_readback(_attempt: object) -> None:
+        raise AssertionError("Applying the change must not reconcile its own result.")
+
+    with monkeypatch.context() as isolated:
+        isolated.setattr(checklist, "reconcile_checklist_write", unexpected_readback)
+        attempt = checklist.apply_checklist_change(change, asdict(change.scope))
+
+    assert attempt.writer_status == "returned"
+    assert attempt.writer_return == "replaced"
+    assert attempt.writer_error is None
+    assert attempt.scope == change.scope
+    readback = checklist.reconcile_checklist_write(attempt)
+    assert readback.attempt_id == attempt.attempt_id
+    assert readback.effect == "complete"
+    assert readback.observed_sha256 == hashlib.sha256(expected).hexdigest()
+    assert target.read_bytes() == expected
+
+
+def test_npm_checklist_write_leaves_another_writer_lock_untouched(
+    checklist_change: tuple[Any, Path, Any],
+) -> None:
+    """A cooperating writer's existing lock prevents replacement and remains intact."""
+    checklist, target, change = checklist_change
+    lock = target.with_name(f".{target.name}.checklist-write.lock")
+    lock_contents = b"Existing writer lock"
+    lock.write_bytes(lock_contents)
+
+    attempt = checklist.apply_checklist_change(change, asdict(change.scope))
+
+    assert attempt.writer_status == "raised"
+    assert attempt.writer_return is None
+    readback = checklist.reconcile_checklist_write(attempt)
+    assert readback.effect == "unchanged"
+    assert readback.observed_sha256 == change.scope.baseline_sha256
+    assert target.read_bytes() == change.baseline
+    assert lock.read_bytes() == lock_contents
+
+
+@pytest.mark.parametrize("writer_status", ("returned", "raised"))
+@pytest.mark.parametrize("readback_effect", ("unchanged", "different", "complete"))
+def test_npm_checklist_readback_reconciles_a_writer_failure(
+    checklist_change: tuple[Any, Path, Any],
+    monkeypatch: Any,
+    writer_status: str,
+    readback_effect: str,
+) -> None:
+    """Failure returns and exceptions leave the file effect to a fresh read."""
+    checklist, target, change = checklist_change
+    observed = {
+        "unchanged": change.baseline,
+        "different": change.expected.replace(b"  - Evidence\r\n", b"", 1),
+        "complete": change.expected,
+    }[readback_effect]
+    writer_calls: list[object] = []
+
+    def fail_write(planned_change: object) -> str:
+        writer_calls.append(planned_change)
+        if readback_effect != "unchanged":
+            target.write_bytes(observed)
+        if writer_status == "raised":
+            raise OSError(errno.EIO, "Injected writer failure")
+        return "failed"
+
+    monkeypatch.setattr(checklist, "_replace_checklist", fail_write)
+    attempt = checklist.apply_checklist_change(change, asdict(change.scope))
+
+    assert attempt.writer_status == writer_status
+    if writer_status == "raised":
+        assert "Injected writer failure" in str(attempt.writer_error)
+        assert attempt.writer_return is None
+    else:
+        assert attempt.writer_return == "failed"
+        assert attempt.writer_error is None
+    readback = checklist.reconcile_checklist_write(attempt, expected_bytes=change.expected)
+    assert readback.attempt_id == attempt.attempt_id
+    assert readback.effect == readback_effect
+    assert readback.observed_sha256 == hashlib.sha256(observed).hexdigest()
+    if readback_effect == "different":
+        assert asdict(readback.difference) == {
+            "first_different_byte": change.expected.index(b"  - Evidence\r\n"),
+            "expected_size": len(change.expected),
+            "observed_size": len(observed),
+            "line_endings_only": False,
+        }
+    else:
+        assert readback.difference is None
+    assert writer_calls == [change]
+
+
+def test_npm_checklist_readback_distinguishes_changed_line_endings(
+    checklist_change: tuple[Any, Path, Any],
+) -> None:
+    checklist, target, change = checklist_change
+    attempt = checklist.apply_checklist_change(change, asdict(change.scope))
+    changed_bytes = change.expected.replace(b"\r\n", b"\n")
+    target.write_bytes(changed_bytes)
+
+    readback = checklist.reconcile_checklist_write(attempt, expected_bytes=change.expected)
+    assert readback.effect == "different"
+    assert asdict(readback.difference) == {
+        "first_different_byte": change.expected.index(b"\r"),
+        "expected_size": len(change.expected),
+        "observed_size": len(changed_bytes),
+        "line_endings_only": True,
+    }
+
+
+def test_npm_checklist_emits_intent_before_writing(
+    checklist_change: tuple[Any, Path, Any],
+    monkeypatch: Any,
+) -> None:
+    checklist, target, change = checklist_change
+    monkeypatch.setattr(checklist, "_replace_checklist", _unexpected_checklist_write)
+
+    def fail_to_save(attempt: Any) -> None:
+        assert attempt.writer_status == "unknown"
+        assert attempt.scope == change.scope
+        assert target.read_bytes() == change.baseline
+        raise OSError(errno.EIO, "Unable to retain intent")
+
+    with pytest.raises(OSError, match="Unable to retain intent"):
+        checklist.apply_checklist_change(change, asdict(change.scope), before_write=fail_to_save)
+    assert target.read_bytes() == change.baseline
+
+
+def test_npm_checklist_delayed_readback_does_not_repeat_the_write(
+    checklist_change: tuple[Any, Path, Any], monkeypatch: Any
+) -> None:
+    """An unavailable first observation can be refreshed without calling the writer again."""
+    checklist, target, change = checklist_change
+    attempt = checklist.apply_checklist_change(change, asdict(change.scope))
+    assert attempt.writer_status == "returned"
+    monkeypatch.setattr(checklist, "_replace_checklist", _unexpected_checklist_write)
+
+    def unavailable_read(_scope: object) -> bytes:
+        raise OSError(errno.EIO, "Injected readback failure")
+
+    with monkeypatch.context() as isolated:
+        isolated.setattr(checklist, "_read_checklist", unavailable_read)
+        unavailable = checklist.reconcile_checklist_write(attempt)
+
+    assert unavailable.attempt_id == attempt.attempt_id
+    assert unavailable.effect == "unknown"
+    assert unavailable.observed_sha256 is None
+    delayed = checklist.reconcile_checklist_write(attempt)
+    assert delayed.attempt_id == attempt.attempt_id
+    assert delayed.effect == "complete"
+    assert delayed.observed_sha256 == hashlib.sha256(change.expected).hexdigest()
+    assert target.read_bytes() == change.expected
+
+
+def test_npm_checklist_write_recognizes_an_already_present_item(
+    checklist_change: tuple[Any, Path, Any], monkeypatch: Any
+) -> None:
+    """Existing exact items remain intact and are recognized as preexisting."""
+    checklist, target, change = checklist_change
+    target.write_bytes(change.expected)
+    repeated = checklist.plan_checklist_change(
+        target.parent, "- [ ] Example follow-up\n  - Evidence"
+    )
+    monkeypatch.setattr(checklist, "_replace_checklist", _unexpected_checklist_write)
+
+    attempt = checklist.apply_checklist_change(repeated, asdict(repeated.scope))
+
+    assert attempt.writer_status == "already_present"
+    assert attempt.writer_return is None
+    readback = checklist.reconcile_checklist_write(attempt)
+    assert readback.attempt_id == attempt.attempt_id
+    assert readback.effect == "preexisting"
+    assert readback.observed_sha256 == hashlib.sha256(change.expected).hexdigest()
+    assert target.read_bytes() == change.expected
+
+
+@pytest.mark.parametrize(
+    "decision_kind", ("approved", "declined", "deferred", "stale", "ambiguous")
+)
+def test_npm_checklist_cli_preserves_decision_and_attempt(
+    tmp_path: Path, decision_kind: str, monkeypatch: Any
+) -> None:
+    """The visible owner decision binds any write and later readback to one attempt."""
+
+    root_checklist = "_TODO-repo-init.md"
+    initial = b"# Repository Initialization Checklist\r\n\r\n## Unresolved Settings\r\n"
+    _write_bytes(tmp_path, root_checklist, initial)
+    _write_npm_evidence_fixture(
+        tmp_path, state="captured", exit_status=0, report=_npm_audit_payload(None)
+    )
+    audit = ["--audit-evidence", "npm-evidence.json"]
+    preview = _render_npm_dependency_evidence(tmp_path, *audit, "--checklist-preview")
+    item_sha = re.search(r"Item SHA-256 `([0-9a-f]{64})`", preview)
+    assert item_sha is not None
+    plan = _render_npm_dependency_evidence(tmp_path, *audit, "--plan-checklist-item", item_sha[1])
+    scope = json.loads(plan.split("Checklist change scope\n", maxsplit=1)[1])
+    decision = {
+        "decision": "approved" if decision_kind in {"stale", "ambiguous"} else decision_kind,
+        "owner": "fixture-owner",
+        "decided_on": "2026-12-04",
+        "reference": "Fixture owner's recorded decision about the exact item",
+        "scope": scope,
+    }
+    encoded_decision = json.dumps(decision)
+    if decision_kind == "ambiguous":
+        encoded_decision = '{"decision": "declined", ' + encoded_decision[1:]
+    _write_text(tmp_path, "owner-decision.json", encoded_decision)
+    checklist = importlib.import_module("first_adoption_checklist")
+    if decision_kind != "approved":
+        monkeypatch.setattr(checklist, "_replace_checklist", _unexpected_checklist_write)
+    target = tmp_path / root_checklist
+    if decision_kind == "stale":
+        target.write_bytes(initial + b"\r\nOwner edited the checklist.\r\n")
+    starting_bytes = target.read_bytes()
+    args = quality_reports.parse_args(
+        [
+            "--repo-root",
+            str(tmp_path),
+            "npm-dependencies",
+            *audit,
+            "--apply-checklist-decision",
+            "owner-decision.json",
+        ]
+    )
+    stdout = io.StringIO()
+    if decision_kind == "ambiguous":
+        with pytest.raises(quality_reports.FirstAdoptionQualityError, match="unique keys"):
+            quality_reports.run_report(args, stdout=stdout)
+        assert target.read_bytes() == starting_bytes
+        return
+    assert quality_reports.run_report(args, stdout=stdout) == int(decision_kind == "stale")
+    result = stdout.getvalue()
+    if decision_kind in ("declined", "deferred"):
+        assert f"Checklist write {decision_kind} by the recorded owner." in result
+        assert "Checklist attempt receipt" not in result
+        assert target.read_bytes() == starting_bytes
+        return
+
+    receipt = json.loads(result.split("Checklist attempt receipt\n", maxsplit=1)[1])
+    assert receipt["owner_decision"] == decision
+    if decision_kind == "stale":
+        assert receipt["attempt"]["writer_status"] == "not_authorized"
+        assert receipt["readbacks"][0]["effect"] == "unknown"
+        assert target.read_bytes() == starting_bytes
+        return
+
+    applied = target.read_bytes()
+    saved_intent = result.split("Checklist write intent\n", maxsplit=1)[1].split(
+        "\nChecklist attempt receipt\n", maxsplit=1
+    )[0]
+    intent = json.loads(saved_intent)
+    assert intent["attempt"]["attempt_id"] == receipt["attempt"]["attempt_id"]
+    assert intent["attempt"]["writer_status"] == "unknown"
+    assert intent["attempt"]["writer_return"] is None
+    assert intent["readbacks"] == []
+    _write_text(tmp_path, "write-intent.json", saved_intent)
+    assert receipt["attempt"]["writer_return"] == "replaced"
+    assert receipt["readbacks"][0]["effect"] == "complete"
+    assert hashlib.sha256(applied).hexdigest() == scope["expected_sha256"]
+    saved_receipt = json.dumps(receipt)
+    _write_text(tmp_path, "attempt-receipt.json", saved_receipt)
+    monkeypatch.setattr(checklist, "_replace_checklist", _unexpected_checklist_write)
+    interrupted = json.loads(
+        _render_npm_dependency_evidence(
+            tmp_path, "--reconcile-checklist-attempt", "write-intent.json"
+        )
+    )
+    assert interrupted["attempt"] == intent["attempt"]
+    assert interrupted["readbacks"][0]["effect"] == "complete"
+    assert interrupted["readbacks"][0]["attempt_id"] == intent["attempt"]["attempt_id"]
+    delayed = _render_npm_dependency_evidence(
+        tmp_path, "--reconcile-checklist-attempt", "attempt-receipt.json"
+    )
+    updated = json.loads(delayed)
+    assert updated["attempt"] == receipt["attempt"]
+    assert updated["owner_decision"] == decision
+    assert updated["readbacks"][0] == receipt["readbacks"][0]
+    assert updated["readbacks"][1]["attempt_id"] == receipt["attempt"]["attempt_id"]
+    assert updated["readbacks"][1]["effect"] == "complete"
+    assert target.read_bytes() == applied
+    assert (tmp_path / "attempt-receipt.json").read_text(encoding="utf-8") == saved_receipt
+
+    for kind, message in (
+        ("other decision", "apply to different changes"),
+        ("incomplete readback", "complete checklist observation"),
+        ("wrong observed effect", "observation and attempt disagree"),
+        ("inconsistent writer result", "writer status and result disagree"),
+    ):
+        copied = json.loads(saved_receipt)
+        if kind == "other decision":
+            copied["owner_decision"]["scope"]["item_sha256"] = "0" * 64
+        elif kind == "incomplete readback":
+            copied["readbacks"][0].pop("observed_at")
+        elif kind == "wrong observed effect":
+            copied["readbacks"][0]["effect"] = "unchanged"
+        else:
+            copied["attempt"]["writer_return"] = None
+        _write_text(tmp_path, "attempt-receipt.json", json.dumps(copied))
+        with pytest.raises(quality_reports.FirstAdoptionQualityError, match=message):
+            _render_npm_dependency_evidence(
+                tmp_path, "--reconcile-checklist-attempt", "attempt-receipt.json"
+            )
+        assert target.read_bytes() == applied
+
+
+def test_npm_checklist_reuses_preview_date_across_plan_and_approval(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """A delayed owner can approve the same evidence-bound item on later UTC days."""
+
+    class FixtureClock:
+        now_on = datetime(2026, 12, 4, tzinfo=UTC)
+
+        @classmethod
+        def now(cls, _timezone: object) -> datetime:
+            return cls.now_on
+
+    monkeypatch.setattr(quality_reports, "datetime", FixtureClock)
+    checklist = tmp_path / "_TODO-repo-init.md"
+    initial = b"# Repository Initialization Checklist\n\n## Unresolved Settings\n"
+    checklist.write_bytes(initial)
+    _write_npm_evidence_fixture(
+        tmp_path, state="captured", exit_status=0, report=_npm_audit_payload(None)
+    )
+    evidence = ["--audit-evidence", "npm-evidence.json"]
+    preview = _render_npm_dependency_evidence(tmp_path, *evidence, "--checklist-preview")
+    assert "Checklist lock inspection date 2026-12-04" in preview
+    item_sha = re.search(r"Item SHA-256 `([0-9a-f]{64})`", preview)
+    assert item_sha is not None
+
+    FixtureClock.now_on = datetime(2026, 12, 5, tzinfo=UTC)
+    plan = _render_npm_dependency_evidence(
+        tmp_path,
+        *evidence,
+        "--plan-checklist-item",
+        item_sha[1],
+        "--lock-inspected-on",
+        "2026-12-04",
+    )
+    scope = json.loads(plan.split("Checklist change scope\n", maxsplit=1)[1])
+    assert scope["lock_inspected_on"] == "2026-12-04"
+    decision = {
+        "decision": "approved",
+        "owner": "fixture-owner",
+        "decided_on": "2026-12-06",
+        "reference": "Fixture owner's exact scoped approval",
+        "scope": scope,
+    }
+    _write_text(tmp_path, "owner-decision.json", json.dumps(decision))
+    assert checklist.read_bytes() == initial
+    FixtureClock.now_on = datetime(2026, 12, 6, tzinfo=UTC)
+    written = _render_npm_dependency_evidence(
+        tmp_path, *evidence, "--apply-checklist-decision", "owner-decision.json"
+    )
+    receipt = json.loads(written.split("Checklist attempt receipt\n", maxsplit=1)[1])
+    assert receipt["readbacks"][0]["effect"] == "complete"
+    assert b"Operator-recorded lock inspection date 2026-12-04" in checklist.read_bytes()
+
+
+@pytest.mark.parametrize(
+    ("checklist_state", "expected_count"),
+    (
+        ("coverage-only", 0),
+        ("one-path", 1),
+        ("all-paths", 2),
+        ("previous-inspection", 2),
+        ("deferred-state", 2),
+        ("manual-review-state", 2),
+        ("invalid-state", 1),
+        ("duplicate-state", 1),
+        ("duplicate-state-after-blank", 1),
+        ("checked", 1),
+        ("wrong-lock", 1),
+        ("fenced", 0),
+        ("fenced-comment-literal", 2),
+        ("inline-comment-literal", 2),
+        ("indented-comment-literal", 2),
+        ("indented-code-before-section", 1),
+        ("list-comment-before-section", 1),
+        ("commented-fence", 2),
+        ("indented-item-heading", 2),
+        ("indented-document-heading", 1),
+        ("setext-heading", 1),
+    ),
+)
+def test_npm_checklist_reports_only_matching_actual_followups(
+    tmp_path: Path, checklist_state: str, expected_count: int
+) -> None:
+    """Each actual visible unresolved row must match its evidence-bound path."""
+
+    _write_npm_evidence_fixture(tmp_path, state="unavailable", exit_status=None, report=None)
+    _write_npm_advisory_fixture(tmp_path)
+    evidence_args = [
+        "--audit-evidence",
+        "npm-evidence.json",
+        "--advisory-evidence",
+        "advisory-evidence.json",
+    ]
+    preview = _render_npm_dependency_evidence(tmp_path, *evidence_args, "--checklist-preview")
+    advisory, deprecation, coverage = re.findall(
+        r"Item SHA-256 `[0-9a-f]{64}`\n(- \[ \] [^\n]+(?:\n  - [^\n]+)*)", preview
+    )
+    actual_rows = [advisory, deprecation]
+    if checklist_state == "coverage-only":
+        actual_rows = []
+    elif checklist_state == "one-path":
+        actual_rows = [advisory]
+    elif checklist_state == "previous-inspection":
+        actual_rows[1] = re.sub(
+            r"Operator-recorded lock inspection date [0-9-]+",
+            "Local lockfile inspected 2000-01-01",
+            deprecation,
+        )
+    elif checklist_state == "deferred-state":
+        actual_rows[1] = deprecation.replace("not yet asked", "asked and deferred")
+    elif checklist_state == "manual-review-state":
+        actual_rows[1] = deprecation.replace(
+            "not yet asked", "unavailable through current safe tooling / manual review required"
+        )
+    elif checklist_state == "invalid-state":
+        actual_rows[1] = deprecation.replace("not yet asked", "accepted")
+    elif checklist_state in ("duplicate-state", "duplicate-state-after-blank"):
+        if checklist_state == "duplicate-state-after-blank":
+            actual_rows[1] += "\n"
+        actual_rows[1] += "\n  - Owner follow-up state: `asked and deferred`."
+    elif checklist_state == "checked":
+        actual_rows[1] = deprecation.replace("- [ ] ", "- [x] ", 1)
+    elif checklist_state == "wrong-lock":
+        actual_rows[1] = re.sub(
+            r"Lock SHA-256 `[0-9a-f]{64}`", f"Lock SHA-256 `{'0' * 64}`", deprecation
+        )
+    elif checklist_state == "fenced":
+        actual_rows = ["```markdown\n" + "\n\n".join(actual_rows) + "\n```"]
+    elif checklist_state == "fenced-comment-literal":
+        actual_rows.insert(0, "```markdown\n<!--\n```")
+    elif checklist_state == "inline-comment-literal":
+        actual_rows.insert(0, "Use ``<!--`` to start an HTML comment.")
+    elif checklist_state == "indented-comment-literal":
+        actual_rows.insert(0, "    <!-- This is a literal code example.")
+    elif checklist_state in ("indented-code-before-section", "list-comment-before-section"):
+        outside_list = (
+            "End of checklist follow-ups.\n\n" if checklist_state.startswith("indented") else ""
+        )
+        actual_rows[1] = (
+            outside_list + "    <!-- This is an indented example.\n\n"
+            "## Resolution Evidence\n\n"
+            "Closing delimiters are written as -->.\n\n" + deprecation
+        )
+    elif checklist_state == "commented-fence":
+        actual_rows.insert(0, "<!--\n```markdown\n-->")
+    elif checklist_state == "indented-item-heading":
+        actual_rows[1] = "   ## Resolution Evidence\n\n" + deprecation
+    elif checklist_state == "indented-document-heading":
+        actual_rows[1] = (
+            "End of checklist follow-ups.\n\n   ## Resolution Evidence\n\n" + deprecation
+        )
+    elif checklist_state == "setext-heading":
+        actual_rows[1] = "Resolution Evidence\n-------------------\n\n" + deprecation
+
+    actual_rows.append(coverage)
+    target = tmp_path / "_TODO-repo-init.md"
+    checklist_bytes = (
+        "# Repository Initialization Checklist\r\n\r\n## Unresolved Settings\r\n\r\n"
+        + "\r\n\r\n".join(actual_rows)
+        + "\r\n"
+    ).encode()
+    target.write_bytes(checklist_bytes)
+    args = quality_reports.parse_args(
+        ["--repo-root", str(tmp_path), "npm-dependencies", *evidence_args, "--verify-checklist"]
+    )
+    encoded = io.BytesIO()
+    with io.TextIOWrapper(encoded, encoding="cp932", errors="strict") as output:
+        assert quality_reports.run_report(args, stdout=output) == int(expected_count != 2)
+        output.flush()
+        report = encoded.getvalue().decode("cp932")
+    assert report.count("  Recorded - ") == expected_count
+    assert report.count("  Outstanding - ") == 2 - expected_count
+    assert f"{expected_count} of 2 known paths recorded." in report
+    assert "Audit unavailable. Coverage unknown." in report
+    assert "Obtain a usable, dated npm audit capture" not in report
+    assert target.read_bytes() == checklist_bytes
+
+
+@pytest.mark.parametrize("compatible_parent_update", (False, True))
+def test_npm_checklist_keeps_each_dependency_remedy_independent(
+    tmp_path: Path, compatible_parent_update: bool
+) -> None:
+    """A direct-only refresh and override removal can leave nested paths open."""
+
+    _write_text(
+        tmp_path, ".template-sync/marker.yml", "template_sync:\n  included_modules: [markdown]\n"
+    )
+    cli_version = "0.24.2" if compatible_parent_update else "0.23.3"
+    cli = "node_modules/markdownlint-cli2"
+    dependencies = {"markdown-it": "15.0.3", "markdownlint-cli2": cli_version}
+    toml_version = "1.9.1" if compatible_parent_update else "1.7.1"
+    manifest = json.dumps({"devDependencies": dependencies}).encode()
+    packages = {
+        "": {"devDependencies": dependencies},
+        "node_modules/markdown-it": {"version": "15.0.3"},
+        cli: {
+            "version": cli_version,
+            "dependencies": {
+                "markdown-it": "15.0.3" if compatible_parent_update else "15.0.1",
+                "smol-toml": toml_version,
+                "braces": "3.0.3",
+                "fixture-math-tokenizer": "1.0.0",
+            },
+        },
+        "node_modules/smol-toml": {"version": toml_version},
+        "node_modules/braces": {"version": "3.0.3"},
+        "node_modules/fixture-math-tokenizer": {
+            "version": "1.0.0",
+            "dependencies": {"katex": "0.16.27"},
+        },
+        "node_modules/katex": {"version": "0.16.27"},
+    }
+    if not compatible_parent_update:
+        packages[f"{cli}/node_modules/markdown-it"] = {"version": "15.0.1"}
+    lock = json.dumps({"lockfileVersion": 3, "packages": packages}).encode()
+    _write_bytes(tmp_path, "package.json", manifest)
+    _write_bytes(tmp_path, "package-lock.json", lock)
+
+    # These are hypothetical observations from a fixture source with no live advisory claim.
+    affected = [
+        ("braces", "3.0.3", "node_modules/braces"),
+        ("katex", "0.16.27", "node_modules/katex"),
+    ]
+    if not compatible_parent_update:
+        affected += [
+            ("markdown-it", "15.0.1", f"{cli}/node_modules/markdown-it"),
+            ("smol-toml", "1.7.1", "node_modules/smol-toml"),
+        ]
+    observations = []
+    for package, version, location in affected:
+        observation = {
+            "observed_date": "2026-12-04",
+            "package": package,
+            "version": version,
+            "location": location,
+            "severity": "moderate",
+            "source_url": f"https://advisories.example.invalid/fixtures/{package}",
+        }
+        if package == "braces":
+            observation["patched_version_listing"] = "none-listed"
+        observations.append(observation)
+    evidence = {
+        "manifest_sha256": hashlib.sha256(manifest).hexdigest(),
+        "lock_sha256": hashlib.sha256(lock).hexdigest(),
+        "observations": observations,
+    }
+    _write_text(tmp_path, "advisory-evidence.json", json.dumps(evidence))
+    report = _render_npm_dependency_evidence(
+        tmp_path, "--advisory-evidence", "advisory-evidence.json", "--checklist-preview"
+    )
+    preview = report.split("Proposed follow-ups", 1)[1]
+    assert "- [ ] Review `markdown-it@15.0.3`" not in preview
+    assert ("- [ ] Review `markdown-it@15.0.1`" in preview) == (not compatible_parent_update)
+    assert ("- [ ] Review `smol-toml@1.7.1`" in preview) == (not compatible_parent_update)
+    assert "- [ ] Review `braces@3.0.3`" in preview
+    assert "via `markdownlint-cli2 > braces`" in preview
+    assert "The recorded advisory lists no patched version." in preview
+    assert "- [ ] Review `katex@0.16.27`" in preview
+    assert "via `markdownlint-cli2 > fixture-math-tokenizer > katex`" in preview
+    assert preview.count("Owner disposition pending.") == len(affected)
+    assert "Audit coverage remains unknown." in preview

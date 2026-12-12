@@ -44,6 +44,8 @@ MARKER_PATH = ".template-sync/marker.yml"
 MARKER_VALIDATOR_SCRIPT = ".template-sync/scripts/validate_marker.py"
 QUALITY_REPORT_SCRIPT = ".template-sync/scripts/first_adoption_quality_reports.py"
 VENDORED_GUIDE_REPORT_MODULE = ".template-sync/scripts/vendored_guide_adoption_report.py"
+NPM_EVIDENCE_SUPPORT = ".template-sync/scripts/first_adoption_npm_evidence.py"
+NPM_CHECKLIST_SUPPORT = ".template-sync/scripts/first_adoption_checklist.py"
 MARKDOWN_PACKAGE_SCRIPTS = ("lint:md", "lint:md:links", "lint:md:nested")
 AZURE_DEVOPS_MODULES = frozenset(
     ("azure-devops-platform", "azure-pipelines", "azure-devops-collaboration")
@@ -1525,6 +1527,22 @@ def quality_report_commands(
             PlannedCommand(
                 group_label=QUALITY_REPORT_GROUP,
                 command=(sys.executable, QUALITY_REPORT_SCRIPT, "powershell"),
+            )
+        )
+
+    if all(
+        optional_regular_file_exists(repo_root, helper)
+        for helper in (NPM_EVIDENCE_SUPPORT, NPM_CHECKLIST_SUPPORT)
+    ):
+        commands.append(
+            PlannedCommand(
+                group_label=QUALITY_REPORT_GROUP,
+                command=(
+                    sys.executable,
+                    QUALITY_REPORT_SCRIPT,
+                    "npm-dependencies",
+                    "--checklist-preview",
+                ),
             )
         )
 
