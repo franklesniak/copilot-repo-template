@@ -5,6 +5,8 @@ This journal records process and difficulty evidence from first adoption. It doe
 
 Use `_TODO-repo-init.md` for maintainer decisions and unresolved policy questions. Use `.template-sync/marker.yml` for retained modules, local overrides, protected-file decisions, and reviewed template commit state. Use this journal for what made the adoption hard, risky, blocked, or surprising.
 
+For privacy review, record only that private planning context was omitted, a neutral category when safe, the remaining public requirement, the review state, and a safe follow-up. Omit raw values, excerpts, private paths, scan markers, and hashes of private values. Review existing entries and free text for the intended audience before sharing.
+
 After context loss, interruption, or compaction, reread this journal, `_TODO-repo-init.md`, `.template-sync/marker.yml` when present, and the current repository state before continuing.
 
 ## Entries

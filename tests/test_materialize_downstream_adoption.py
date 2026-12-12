@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import fnmatch
+import hashlib
 import importlib
 import importlib.util
 import io
@@ -13,7 +14,7 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, cast
 
@@ -2564,15 +2565,18 @@ def test_materialized_dependabot_runner_ecosystems_follow_module_ownership(
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize("with_marker", [True, False])
 def test_materialized_template_sync_support_only_first_adoption_plan_omits_powershell(
-    tmp_path: Path,
+    tmp_path: Path, with_marker: bool
 ) -> None:
-    """A no-PowerShell support fixture does not plan stale PowerShell checks."""
+    """The runner forwards explicit module flags only when there is no marker."""
     target_root = materialize_module_fixture(
         tmp_path,
         ("baseline", "template-sync-support"),
         authorize_protected_files=True,
     )
+    if not with_marker:
+        (target_root / ".template-sync/marker.yml").unlink()
     run_git(target_root, "init", "-q")
     run_git(target_root, "add", ".")
 
@@ -2583,6 +2587,18 @@ def test_materialized_template_sync_support_only_first_adoption_plan_omits_power
             "--repo-root",
             str(target_root),
             "--plan-only",
+            "--retained-module",
+            "template-sync-support",
+            "--retained-module",
+            "agent-instructions",
+            "--retained-module",
+            "powershell",
+            "--guide-evidence",
+            str(tmp_path / "independent.json"),
+            "--guide-task",
+            "adoption-test",
+            "--expected-guide-evidence-sha256",
+            "a" * 64,
         ],
         cwd=target_root,
         check=False,
@@ -2593,7 +2609,21 @@ def test_materialized_template_sync_support_only_first_adoption_plan_omits_power
     assert result.returncode == 0, result.stdout + result.stderr
     assert "first_adoption_quality_reports.py line-endings" in result.stdout
     assert "first_adoption_quality_reports.py path-references" in result.stdout
-    assert "first_adoption_quality_reports.py powershell" not in result.stdout
+    planned_report = next(
+        line
+        for line in result.stdout.splitlines()
+        if "first_adoption_quality_reports.py vendored-guides" in line
+    )
+    assert " -B " in planned_report
+    assert "--guide-evidence" in planned_report and "independent.json" in planned_report
+    assert "--guide-task adoption-test" in planned_report
+    assert f"--expected-guide-evidence-sha256 {'a' * 64}" in planned_report
+    if with_marker:
+        assert "--retained-module" not in planned_report
+        assert "first_adoption_quality_reports.py powershell" not in result.stdout
+    else:
+        for module in ("template-sync-support", "agent-instructions", "powershell"):
+            assert f"--retained-module {module}" in planned_report
 
 
 @pytest.mark.slow
@@ -6896,6 +6926,15 @@ def test_materialized_markdown_ci_closes_source_regression_prerequisites(
 
     assert (target / "pyproject.toml").is_file() is python_retained
     assert (target / "tests/test_materialize_downstream_adoption.py").is_file() is support_retained
+
+    for component_test_path in (
+        "tests/test_markdown_component_readings.py",
+        "tests/markdown_destination_oracle.py",
+    ):
+        assert (target / component_test_path).is_file() is (python_retained and support_retained)
+    if profile == "python-only":
+        collection = run_downstream_pytest_gate(target, "--collect-only", "-q")
+        assert collection.returncode == 0, collection.stdout + collection.stderr
     if support_retained:
         setup_condition = " ".join(by_name["Setup Python"]["if"].split())
         generated_condition = " ".join(
@@ -7133,26 +7172,28 @@ def test_materialized_upstream_style_guide_provenance_profiles(
     target = materialize_module_fixture(tmp_path, modules, authorize_protected_files=True)
     provenance = target / UPSTREAM_STYLE_GUIDES_PATH
     assert provenance.is_file() is bool(expected_languages)
+    checker = target / ".github/scripts/verify_vendored_style_guide.py"
+    assert checker.is_file() is bool(expected_languages)
     assert not (target / "TEMPLATE_MAINTENANCE.md").exists()
     assert (target / ".template-sync/marker.yml").is_file() is ("template-sync-support" in modules)
     assert (target / ".github/instructions/docs.instructions.md").is_file() is (
         "agent-instructions" in modules and "markdown" in modules
     )
 
+    language_tokens = {
+        "powershell": (
+            "franklesniak/PSStyleGuide",
+            "534762988c0634d34c01059c9acb310e14c24371",
+            "powershell-reference-only",
+        ),
+        "terraform": (
+            "franklesniak/TerraformStyleGuide",
+            "df24a7ec737ee085e8880d55a0e7fc7cfaaf8489",
+            "terraform-reference-only",
+        ),
+    }
     if provenance.is_file():
         text = read_file(provenance)
-        language_tokens = {
-            "powershell": (
-                "franklesniak/PSStyleGuide",
-                "534762988c0634d34c01059c9acb310e14c24371",
-                "powershell-reference-only",
-            ),
-            "terraform": (
-                "franklesniak/TerraformStyleGuide",
-                "e81f68e38b49eebdb9669eb406c918f64f0e35fd",
-                "terraform-reference-only",
-            ),
-        }
         for language, tokens in language_tokens.items():
             for token in tokens:
                 assert (token in text) is (language in expected_languages)
@@ -7161,6 +7202,110 @@ def test_materialized_upstream_style_guide_provenance_profiles(
     repeated = run_materialize(REPO_ROOT, target, "--decisions-file", "decisions.yml")
     assert repeated.returncode == 0, repeated.stdout + repeated.stderr
     assert snapshot_fixture_files(target) == before
+
+    verifier_test = target / "tests/test_vendored_style_guide_provenance.py"
+    assert verifier_test.is_file() is (
+        bool(expected_languages) and "template-sync-support" in modules
+    )
+    if expected_languages:
+        run_git(target, "init", "-q")
+        for language in sorted(expected_languages):
+            verified = subprocess.run(
+                [sys.executable, str(checker), language, "--repo-root", str(target)],
+                cwd=target,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            assert verified.returncode == 0, verified.stdout + verified.stderr
+            _, imported_blob, _ = language_tokens[language]
+            assert f"Candidate {imported_blob} is unchanged against import {imported_blob}." in (
+                verified.stdout
+            )
+        assert snapshot_fixture_files(target) == before
+
+    report = target / ".template-sync/scripts/first_adoption_quality_reports.py"
+    assert report.is_file() is ("template-sync-support" in modules)
+    if report.is_file():
+        initialized = subprocess.run(
+            ["git", "init", "--quiet", str(target)],
+            capture_output=True,
+            check=False,
+            text=True,
+            timeout=20,
+        )
+        assert initialized.returncode == 0, initialized.stderr
+        run_git(target, "add", "--", ".")
+        run_git(
+            target,
+            "-c",
+            "user.name=Test Adopter",
+            "-c",
+            "user.email=adopter@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            "Retain the materialized fixture",
+        )
+        head = run_git(target, "rev-parse", "HEAD").stdout
+        index = (target / ".git/index").read_bytes()
+        snapshot = snapshot_fixture_files(target)
+        cache_directories = set(target.rglob("__pycache__"))
+        runner = importlib.import_module("run_first_adoption_checks")
+        executed: list[subprocess.CompletedProcess[str]] = []
+
+        def run_report_only(command: Sequence[str], repo_root: Path) -> int:
+            if "vendored-guides" not in command:
+                return 0
+            result = subprocess.run(
+                command,
+                cwd=repo_root,
+                capture_output=True,
+                check=False,
+                text=True,
+                timeout=60,
+            )
+            executed.append(result)
+            return result.returncode
+
+        evidence = tmp_path / "reviewed-guide-evidence.json"
+        evidence.write_text(
+            json.dumps(
+                {"task": "fixture-review", "checkout": target.resolve().as_posix(), "actions": []}
+            ),
+            encoding="utf-8",
+        )
+        digest = hashlib.sha256(evidence.read_bytes()).hexdigest()
+        for include_evidence in (False, True):
+            executed.clear()
+            output = io.StringIO()
+            assert (
+                runner.run_first_adoption_checks(
+                    target,
+                    guide_evidence=evidence if include_evidence else None,
+                    guide_task="fixture-review" if include_evidence else None,
+                    expected_guide_evidence_sha256=digest if include_evidence else None,
+                    command_runner=run_report_only,
+                    stdout=output,
+                )
+                == 0
+            ), output.getvalue()
+            assert len(executed) == 1
+            result = executed[0]
+            assert result.returncode == 0, result.stdout + result.stderr
+            assert (
+                "Evidence file SHA-256 matches the supplied digest." in result.stdout
+            ) is include_evidence
+            assert result.stdout.count("Verified unchanged retention") == len(expected_languages)
+            assert result.stdout.count("Excluded, destination absent, no removal established") == (
+                2 - len(expected_languages)
+            )
+        assert run_git(target, "rev-parse", "HEAD").stdout == head
+        assert (target / ".git/index").read_bytes() == index
+        assert set(target.rglob("__pycache__")) == cache_directories
+        assert snapshot_fixture_files(target) == snapshot
 
 
 @pytest.mark.upstream_template_only
@@ -7298,6 +7443,86 @@ def test_upstream_style_guide_provenance_update_is_owner_selective(
     repeated = run_materialize(source, target, "--decisions-file", "decisions.yml")
     assert repeated.returncode == 0, repeated.stdout + repeated.stderr
     assert snapshot_fixture_files(target) == before_noop
+
+
+@pytest.mark.upstream_template_only
+@pytest.mark.slow
+def test_protected_local_roster_survives_two_source_revisions(tmp_path: Path) -> None:
+    """Initial TAKE and two explicit SKIP decisions use independent protected paths."""
+    roster = ".github/decision-making-stakeholders.md"
+    process = ".github/decision-making-process.md"
+    source = tmp_path / "source"
+    source.mkdir()
+    copy_tracked_worktree(source)
+    copy_template_file(source, roster)
+    copy_template_file(source, process)
+    revision = commit_fixture_template(source)
+    target = tmp_path / "target"
+    target.mkdir()
+    modules = ("agent-instructions", "template-sync-support")
+    protected_take = protected_take_decisions_for_modules(modules)
+    assert {roster, process} <= {item["path"] for item in protected_take}
+
+    def save_decisions(current_revision: str, selections: list[dict[str, str]]) -> None:
+        write_yaml(
+            target / "decisions.yml",
+            marker_document(
+                list(modules),
+                last_reviewed_template_commit=current_revision,
+                protected_file_decisions=selections,
+            ),
+        )
+
+    save_decisions(revision, protected_take)
+    adopted = run_materialize(source, target, "--decisions-file", "decisions.yml")
+    assert adopted.returncode == 0, adopted.stdout + adopted.stderr
+    assert (target / roster).read_bytes() == (source / roster).read_bytes()
+    assert not (target / ".github/instruction-profile.yml").exists()
+    assert not (target / ".github/scripts/validate_instruction_profile.py").exists()
+
+    local = read_file(target / roster)
+    local = local.replace(
+        "## Stakeholders\n", "## Stakeholders\n\n### Local contributors\n", 1
+    ).replace("New developer or first-time contributor", "Contributeur débutant", 1)
+    customized = local.replace("\n", "\r\n").encode("utf-8")
+    (target / roster).write_bytes(customized)
+    protected_skip = [
+        (
+            {
+                "path": roster,
+                "decision": "SKIP",
+                "reason": "Fixture owner preserves the same reviewed local roster.",
+            }
+            if item["path"] == roster
+            else item
+        )
+        for item in protected_take
+    ]
+    previous_default = (
+        "Intended outcomes, value, continuity and understandable cost/consequence tradeoffs"
+    )
+    for stage in ("B", "C"):
+        rows = read_file(source / roster)
+        assert rows.count(previous_default) == 1
+        changed_default = f"{previous_default} {stage}"
+        write_file(source / roster, rows.replace(previous_default, changed_default, 1))
+        previous_default = changed_default
+        write_file(source / process, read_file(source / process) + f"\n<!-- revision {stage} -->\n")
+        prior_revision = revision
+        revision = commit_fixture_template(source)
+        assert revision != prior_revision
+        save_decisions(revision, protected_skip)
+        preserved = run_materialize(source, target, "--decisions-file", "decisions.yml")
+        assert preserved.returncode == 0, preserved.stdout + preserved.stderr
+        assert (target / roster).read_bytes() == customized
+        assert (target / process).read_bytes() == (source / process).read_bytes()
+        marker = as_mapping(load_yaml(target / ".template-sync/marker.yml"), "marker")
+        selected = as_mapping(marker["template_sync"], "template sync selection")
+        assert selected["last_reviewed_template_commit"] == revision
+        assert any(
+            item["path"] == roster and item["decision"] == "SKIP"
+            for item in selected["protected_file_decisions"]
+        )
 
 
 @pytest.mark.upstream_template_only
