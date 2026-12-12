@@ -145,7 +145,7 @@ PATH_TOKEN_PATTERN = re.compile(
 )
 MARKDOWN_LINK_TARGET_PATTERN = re.compile(r"!?\[[^\]]*]\((?P<target>[^)\s]+)(?:\s+[^)]*)?\)")
 MARKDOWNLINT_FINDING_PATTERN = re.compile(
-    r"^(?P<path>.*?):\d+(?::\d+)?\s+(?P<rule>MD\d{3}(?:/[A-Za-z0-9_-]+)?)\b"
+    r"^(?P<path>.*?):\d+(?::\d+)?\s+(?:(?:error|warning)\s+)?(?P<rule>MD\d{3}(?:/[A-Za-z0-9_-]+)?)\b"
 )
 GIT_EOL_PATTERN = re.compile(
     r"^i/(?P<index>\S+)\s+w/(?P<worktree>\S+)\s+attr/(?P<attr>.*?)\t(?P<path>.*)$"
@@ -481,6 +481,38 @@ def format_command(command: Sequence[str]) -> str:
     return shlex.join(command_parts)
 
 
+def _run_capture_bytes(
+    command: Sequence[str],
+    repo_root: Path,
+    *,
+    env: Mapping[str, str] | None = None,
+    input: str | None = None,
+) -> subprocess.CompletedProcess[bytes]:
+    """Capture both child streams and preserve native UTF-8 stdin newlines."""
+    input_bytes = input.replace("\n", os.linesep).encode("utf-8") if input is not None else None
+    try:
+        return subprocess.run(
+            list(command),
+            cwd=repo_root,
+            check=False,
+            capture_output=True,
+            env=env,
+            input=input_bytes,
+        )
+    except OSError as error:
+        error_summary = f"{type(error).__name__}: {error.strerror or 'I/O error'}"
+        raise FirstAdoptionQualityError(f"Unable to run {command[0]} ({error_summary}).") from error
+
+
+def _display_capture_text(output: bytes | str) -> str:
+    """Render captured bytes for display, preserving already-decoded text."""
+    if isinstance(output, str):
+        return output
+    return (
+        output.decode("utf-8", errors="backslashreplace").replace("\r\n", "\n").replace("\r", "\n")
+    )
+
+
 def run_capture(
     command: Sequence[str],
     repo_root: Path,
@@ -488,47 +520,32 @@ def run_capture(
     env: Mapping[str, str] | None = None,
     input: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """Run ``command`` in ``repo_root`` and capture text output."""
-    try:
-        return subprocess.run(
-            list(command),
-            cwd=repo_root,
-            check=False,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            env=env,
-            input=input,
-        )
-    except OSError as error:
-        error_summary = f"{type(error).__name__}: {error.strerror or 'I/O error'}"
-        raise FirstAdoptionQualityError(f"Unable to run {command[0]} ({error_summary}).") from error
+    """Return escaped child streams for display. Use raw bytes for structured decoding."""
+    result = _run_capture_bytes(command, repo_root, env=env, input=input)
+    return subprocess.CompletedProcess(
+        result.args,
+        result.returncode,
+        _display_capture_text(result.stdout),
+        _display_capture_text(result.stderr),
+    )
 
 
 def git_capture(repo_root: Path, args: Sequence[str]) -> str:
-    """Run a Git command and return stdout, raising on failure."""
-    result = run_capture(("git", *args), repo_root)
-    if result.returncode != 0:
-        message = result.stderr.strip() or result.stdout.strip() or "git command failed"
-        raise FirstAdoptionQualityError(f"Unable to inspect repository with git: {message}")
-    return result.stdout
+    """Decode successful Git stdout without changing record contents."""
+    try:
+        return git_capture_bytes(repo_root, args).decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise FirstAdoptionQualityError(
+            "Git returned repository records that are not valid UTF-8; manual review is required."
+        ) from error
 
 
 def git_capture_bytes(repo_root: Path, args: Sequence[str]) -> bytes:
     """Run a Git command and return raw stdout bytes, raising on failure."""
-    try:
-        result = subprocess.run(
-            ["git", *args],
-            cwd=repo_root,
-            check=False,
-            capture_output=True,
-        )
-    except OSError as error:
-        error_summary = f"{type(error).__name__}: {error.strerror or 'I/O error'}"
-        raise FirstAdoptionQualityError(f"Unable to run git ({error_summary}).") from error
+    result = _run_capture_bytes(("git", *args), repo_root)
     if result.returncode != 0:
-        stderr = result.stderr.decode("utf-8", errors="replace").strip()
-        stdout = result.stdout.decode("utf-8", errors="replace").strip()
+        stderr = _display_capture_text(result.stderr).strip()
+        stdout = _display_capture_text(result.stdout).strip()
         message = stderr or stdout or "git command failed"
         raise FirstAdoptionQualityError(f"Unable to inspect repository with git: {message}")
     return result.stdout
@@ -1171,6 +1188,15 @@ def parse_markdownlint_findings(output: str) -> tuple[MarkdownlintFinding, ...]:
     return tuple(findings)
 
 
+def _markdownlint_utf8_lines(output: bytes) -> str:
+    """Keep complete UTF-8 lines with the text parser's line boundaries."""
+    return "\n".join(
+        line
+        for line in output.decode("utf-8", errors="surrogateescape").splitlines()
+        if not any("\udc80" <= character <= "\udcff" for character in line)
+    )
+
+
 def git_status_files(repo_root: Path) -> tuple[str, ...]:
     """Return changed Git status paths for fixer summaries."""
     output = git_capture(repo_root, ("status", "--porcelain=v1", "--untracked-files=all"))
@@ -1218,8 +1244,17 @@ def build_markdownlint_report(
             MARKDOWN_PACKAGE_SCRIPT,
         )
     )
-    result = runner(command, repo_root)
-    combined_output = "\n".join(part for part in (result.stdout, result.stderr) if part)
+    result: subprocess.CompletedProcess[bytes] | subprocess.CompletedProcess[str]
+    if runner is run_capture:
+        result = _run_capture_bytes(command, repo_root)
+        output_parts = (
+            _markdownlint_utf8_lines(result.stdout),
+            _markdownlint_utf8_lines(result.stderr),
+        )
+    else:
+        result = runner(command, repo_root)
+        output_parts = (result.stdout, result.stderr)
+    combined_output = "\n".join(part for part in output_parts if part)
     findings = parse_markdownlint_findings(combined_output)
     changed_files: tuple[str, ...] = ()
     if fix:
@@ -2460,23 +2495,35 @@ try {
     exit 1
 }
 """
-    result = runner(
-        (executable, "-NoProfile", "-Command", command_script),
-        repo_root,
-        input=powershell_candidate_stdin(script_paths),
+    command = (executable, "-NoProfile", "-Command", command_script)
+    candidate_stdin = powershell_candidate_stdin(script_paths)
+    result = (
+        _run_capture_bytes(command, repo_root, input=candidate_stdin)
+        if runner is run_capture
+        else runner(command, repo_root, input=candidate_stdin)
     )
 
     try:
-        result_data = json.loads(result.stdout)
-    except json.JSONDecodeError as error:
+        output = result.stdout
+        structured_stdout = output.decode("utf-8") if isinstance(output, bytes) else output
+        result_data = json.loads(structured_stdout)
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        diagnostic = _display_capture_text(result.stderr or "").strip()
         if result.returncode != 0:
             diagnostic = (
-                result.stderr.strip() or result.stdout.strip() or "PowerShell command failed"
+                diagnostic
+                or _display_capture_text(result.stdout).strip()
+                or "PowerShell command failed"
             )
             raise FirstAdoptionQualityError(
                 "PSScriptAnalyzer report runner failed before structured output "
                 f"was available: {single_line_text(diagnostic)}"
             ) from error
+        if isinstance(error, UnicodeDecodeError):
+            encoding_message = "PSScriptAnalyzer report stdout is not valid UTF-8."
+            if diagnostic:
+                encoding_message += f" Diagnostic: {single_line_text(diagnostic)}"
+            raise FirstAdoptionQualityError(encoding_message) from error
         raise FirstAdoptionQualityError(
             "PSScriptAnalyzer report returned non-JSON output."
         ) from error
@@ -3577,6 +3624,31 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Report Azure DevOps Services first-adoption service setup follow-ups.",
     )
 
+    vendored_parser = subparsers.add_parser(
+        "vendored-guides",
+        help="Report retained or excluded vendored guide evidence without changing files.",
+    )
+    vendored_parser.add_argument(
+        "--retained-module",
+        action="append",
+        default=None,
+        help="Module retained by the current decision before a repository marker exists.",
+    )
+
+    vendored_parser.add_argument(
+        "--guide-evidence",
+        type=Path,
+        help="Independent recorded decisions and observations outside the candidate checkout.",
+    )
+    vendored_parser.add_argument(
+        "--guide-task",
+        help="Current task identifier that must match the supplied evidence file.",
+    )
+    vendored_parser.add_argument(
+        "--expected-guide-evidence-sha256",
+        help="Expected SHA-256 supplied separately by the operator who verified the evidence.",
+    )
+
     markdown_parser = subparsers.add_parser(
         "markdown",
         help="Report Markdownlint debt or run the explicit Markdown fixer.",
@@ -3674,6 +3746,137 @@ def run_report(args: argparse.Namespace, *, stdout: TextIO = sys.stdout) -> int:
     if args.command == "host-setup":
         host_setup_report = build_host_setup_report(repo_root)
         print_host_setup_report(host_setup_report, stdout=stdout)
+        return 0
+
+    if args.command == "vendored-guides":
+        try:
+            from vendored_guide_adoption_evidence import GuideEvidenceError, load_evidence
+            from vendored_guide_adoption_report import (
+                IMPORTED_GUIDES,
+                action_observations,
+                guide_histories,
+                observe_guides,
+            )
+        except ModuleNotFoundError as error:
+            if error.name not in {
+                "vendored_guide_adoption_evidence",
+                "vendored_guide_adoption_report",
+            }:
+                raise
+            raise FirstAdoptionQualityError(
+                "Vendored guide report installation is incomplete. Restore its report and evidence helpers."
+            ) from error
+
+        template_sync = load_marker_template_sync(repo_root)
+        if template_sync is not None and isinstance(template_sync.get("included_modules"), list):
+            modules = marker_modules(template_sync)
+            selection = "module selection from the repository marker"
+        elif args.retained_module is not None:
+            modules = args.retained_module
+            selection = "module selection from explicit flags"
+        else:
+            modules = None
+            selection = "module selection pending"
+        print(f"Vendored instruction guides, {selection}.", file=stdout)
+        if (args.guide_evidence is None) != (args.guide_task is None):
+            raise FirstAdoptionQualityError("Select both --guide-evidence and --guide-task.")
+        if args.expected_guide_evidence_sha256 is not None and args.guide_evidence is None:
+            raise FirstAdoptionQualityError(
+                "An expected guide evidence digest needs an evidence file and task."
+            )
+        evidence = None
+        if args.guide_evidence is not None:
+            try:
+                evidence = load_evidence(
+                    args.guide_evidence,
+                    repo_root,
+                    args.guide_task,
+                    {guide.destination for guide in IMPORTED_GUIDES},
+                    expected_sha256=args.expected_guide_evidence_sha256,
+                )
+            except GuideEvidenceError as error:
+                raise FirstAdoptionQualityError(
+                    f"Vendored guide evidence rejected. {error}"
+                ) from error
+        if evidence is not None:
+            if evidence.corroborated:
+                print(
+                    "Evidence file SHA-256 matches the supplied digest. "
+                    "The report verifies a current action result only when the supplied "
+                    "records and observed local effects agree. "
+                    "Actor authority and upstream attribution depend on the independent review.",
+                    file=stdout,
+                )
+            else:
+                print(
+                    "Evidence records are uncorroborated. No expected digest was supplied. Reporting local observations.",
+                    file=stdout,
+                )
+        histories = guide_histories(evidence) if evidence is not None else {}
+        observations = observe_guides(repo_root, modules, template_sync or {}, evidence, histories)
+        actions = (
+            action_observations(evidence, observations, histories) if evidence is not None else {}
+        )
+        for observation in observations:
+            guide_actions = actions.get(observation.guide.destination, [])
+            refreshed = next(
+                (
+                    item.effective_guide
+                    for item in guide_actions
+                    if item.effective_guide is not None
+                ),
+                None,
+            )
+            guide = refreshed or observation.guide
+            print(f"  {guide.destination} ({guide.module})", file=stdout)
+            applied = next(
+                (item.result for item in guide_actions if item.verified),
+                observation.disposition,
+            )
+            print(f"    Disposition: {applied}", file=stdout)
+            print(f"    Local path: {observation.presence}", file=stdout)
+            if observation.selection != "excluded":
+                print(
+                    f"    Origin: {guide.repository}@{guide.revision}:{guide.source_path}",
+                    file=stdout,
+                )
+                origin_evidence = (
+                    "Local Git objects match the supplied reviewed refresh source record."
+                    if refreshed is not None
+                    else observation.origin_evidence
+                )
+                print(f"    Origin evidence: {origin_evidence}", file=stdout)
+                print(f"    Expected imported Git blob: {guide.imported_blob}", file=stdout)
+                original = observation.original_guide
+                if original is not None and original != guide:
+                    print(
+                        f"    Original import: {original.repository}@{original.revision}:"
+                        f"{original.source_path} blob {original.imported_blob}",
+                        file=stdout,
+                    )
+            if observation.observed is not None:
+                print(
+                    f"    Observed {observation.representation}: {observation.observed}",
+                    file=stdout,
+                )
+            if observation.candidate_evidence is not None:
+                print(f"    Candidate evidence: {observation.candidate_evidence}", file=stdout)
+            if observation.difference_evidence is not None:
+                print(f"    Difference: {observation.difference_evidence}", file=stdout)
+            if observation.local_difference is not None:
+                recorded = single_line_text(observation.local_difference)
+                print(f"    Recorded local difference: {recorded}", file=stdout)
+            if observation.protected_decision is not None:
+                print(
+                    f"    Recorded protected decision: {observation.protected_decision}",
+                    file=stdout,
+                )
+            if not any(item.action == "refresh" and not item.historical for item in guide_actions):
+                print("    Refresh: not selected.", file=stdout)
+            for item in guide_actions:
+                print(f"    {item.action} policy: {item.policy}", file=stdout)
+                print(f"    {item.action} permission: {item.permission}", file=stdout)
+                print(f"    {item.action} result: {item.result}", file=stdout)
         return 0
 
     if args.command == "markdown":

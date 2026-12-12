@@ -43,6 +43,7 @@ PLACEHOLDER_SCRIPT = ".github/scripts/replace-template-placeholders.py"
 MARKER_PATH = ".template-sync/marker.yml"
 MARKER_VALIDATOR_SCRIPT = ".template-sync/scripts/validate_marker.py"
 QUALITY_REPORT_SCRIPT = ".template-sync/scripts/first_adoption_quality_reports.py"
+VENDORED_GUIDE_REPORT_MODULE = ".template-sync/scripts/vendored_guide_adoption_report.py"
 NPM_EVIDENCE_SUPPORT = ".template-sync/scripts/first_adoption_npm_evidence.py"
 NPM_CHECKLIST_SUPPORT = ".template-sync/scripts/first_adoption_checklist.py"
 MARKDOWN_PACKAGE_SCRIPTS = ("lint:md", "lint:md:links", "lint:md:nested")
@@ -330,6 +331,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             "Pre-marker retained module decision. May be repeated. "
             "Ignored when .template-sync/marker.yml is present."
         ),
+    )
+    parser.add_argument("--guide-evidence", type=Path, help="Independent vendored guide evidence.")
+    parser.add_argument("--guide-task", help="Current vendored guide task identifier.")
+    parser.add_argument(
+        "--expected-guide-evidence-sha256",
+        help="Expected SHA-256 supplied separately by the operator who verified the evidence.",
     )
     return parser.parse_args(argv)
 
@@ -1478,6 +1485,10 @@ def quality_report_commands(
     files: Sequence[str],
     *,
     run_mode: str = CHECK_MODE,
+    retained_modules: Sequence[str] | None = None,
+    guide_evidence: Path | None = None,
+    guide_task: str | None = None,
+    expected_guide_evidence_sha256: str | None = None,
 ) -> tuple[PlannedCommand, ...]:
     """Build first-adoption quality report commands when the helper is available."""
     if not optional_regular_file_exists(repo_root, QUALITY_REPORT_SCRIPT):
@@ -1494,6 +1505,16 @@ def quality_report_commands(
             command=(sys.executable, QUALITY_REPORT_SCRIPT, "path-references"),
         ),
     ]
+    if optional_regular_file_exists(repo_root, VENDORED_GUIDE_REPORT_MODULE):
+        command = [sys.executable, "-B", QUALITY_REPORT_SCRIPT, "vendored-guides"]
+        if marker_modules is None and retained_modules is not None:
+            for module in retained_modules:
+                command.extend(("--retained-module", module))
+        if guide_evidence is not None and guide_task is not None:
+            command.extend(("--guide-evidence", str(guide_evidence), "--guide-task", guide_task))
+            if expected_guide_evidence_sha256 is not None:
+                command.extend(("--expected-guide-evidence-sha256", expected_guide_evidence_sha256))
+        commands.append(PlannedCommand(group_label=QUALITY_REPORT_GROUP, command=tuple(command)))
     if marker_modules is not None and marker_modules & AZURE_DEVOPS_MODULES:
         commands.append(
             PlannedCommand(
@@ -1547,12 +1568,25 @@ def build_check_plan(
     max_command_length: int = DEFAULT_MAX_COMMAND_LENGTH,
     run_mode: str = CHECK_MODE,
     retained_modules: Sequence[str] | None = None,
+    guide_evidence: Path | None = None,
+    guide_task: str | None = None,
+    expected_guide_evidence_sha256: str | None = None,
 ) -> CheckPlan:
     """Build the first-adoption check command plan."""
     commands: list[PlannedCommand] = []
     notes: list[str] = []
 
-    commands.extend(quality_report_commands(repo_root, files, run_mode=run_mode))
+    commands.extend(
+        quality_report_commands(
+            repo_root,
+            files,
+            run_mode=run_mode,
+            retained_modules=retained_modules,
+            guide_evidence=guide_evidence,
+            guide_task=guide_task,
+            expected_guide_evidence_sha256=expected_guide_evidence_sha256,
+        )
+    )
 
     if files:
         commands.extend(
@@ -2157,6 +2191,9 @@ def run_first_adoption_checks(
     run_mode: str = CHECK_MODE,
     plan_only: bool = False,
     retained_modules: Sequence[str] | None = None,
+    guide_evidence: Path | None = None,
+    guide_task: str | None = None,
+    expected_guide_evidence_sha256: str | None = None,
     command_runner: CommandRunner = run_external_command,
     git_status_reader: GitStatusReader = git_status_lines,
     time_source: TimeSource = default_time_source,
@@ -2178,6 +2215,9 @@ def run_first_adoption_checks(
         max_command_length=max_command_length,
         run_mode=run_mode,
         retained_modules=retained_modules,
+        guide_evidence=guide_evidence,
+        guide_task=guide_task,
+        expected_guide_evidence_sha256=expected_guide_evidence_sha256,
     )
     notes = list(plan.notes)
     if plan_only and any(command.group_label == PYTEST_GROUP for command in plan.commands):
@@ -2307,6 +2347,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     try:
         repo_root = resolve_repo_root(args.repo_root)
+        if (args.guide_evidence is None) != (args.guide_task is None):
+            raise FirstAdoptionCheckError("Select both --guide-evidence and --guide-task.")
+        if args.expected_guide_evidence_sha256 is not None and args.guide_evidence is None:
+            raise FirstAdoptionCheckError(
+                "An expected guide evidence digest needs an evidence file and task."
+            )
         if args.run_mode == DOCTOR_MODE:
             if args.plan_only:
                 raise FirstAdoptionCheckError("--plan-only cannot be combined with --doctor.")
@@ -2322,6 +2368,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             run_mode=args.run_mode,
             plan_only=args.plan_only,
             retained_modules=args.retained_modules,
+            guide_evidence=args.guide_evidence.absolute() if args.guide_evidence else None,
+            guide_task=args.guide_task,
+            expected_guide_evidence_sha256=args.expected_guide_evidence_sha256,
         )
     except FirstAdoptionCheckError as error:
         fail(str(error))
