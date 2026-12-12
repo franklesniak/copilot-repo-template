@@ -1,7 +1,7 @@
 <!-- markdownlint-disable MD013 -->
 # Downstream Template Update Procedure
 
-**Version:** 1.3.20261212.0
+**Version:** 1.3.20261212.1
 
 ## Metadata
 
@@ -861,7 +861,7 @@ To migrate a manifest from version 1 to version 2:
 5. Remove any `known_limitations` entry whose only purpose was to record a cross-module relation that is now expressed by `requires_any`.
 6. Validate the manifest with `pre-commit run validate-template-sync-manifest --all-files` and run [`tests/test_template_manifest.py`](tests/test_template_manifest.py).
 
-If a changed upstream path does not match the table, classify it as `UNMAPPED` in the sync working notes and ask the owner to assign a module before deciding whether to include it.
+If a changed upstream path does not match the table, classify it as `UNMAPPED` in the sync working notes. The exact paths `.github/workflows/pester-update.yml` and `docs/pester-release-watch.md` are upstream repository maintenance files. Record a deliberately excluded disposition for these paths without requesting a module assignment. For any other unmapped path, ask the owner to assign a module before deciding whether to include it.
 
 Retained Markdown documents, meaning `.md` or `.mdc` paths whose most-specific manifest mapping does not include `template-onboarding`, MUST NOT use relative Markdown links to `template-onboarding` files. Use an absolute upstream URL of the form `https://github.com/franklesniak/copilot-repo-template/blob/HEAD/<path>` when the reference remains useful after downstream onboarding files are removed, or use neutral wording with no link when the retained document does not need to navigate to the onboarding file.
 
@@ -1208,7 +1208,7 @@ For each path from `git diff --name-status -M`:
 2. Include the path in the per-file review table only if every `requires_all` module is present in `included_modules` and, when `requires_any` is present, at least one `requires_any` module is present.
 3. Exclude the path from the per-file review table if any `requires_all` module is absent, or if `requires_any` is present and none of its modules are included.
 4. Summarize excluded paths as unadopted-module activity by module in the sync summary.
-5. Surface unknown modules and unmapped paths for explicit owner review before completing the sync.
+5. Surface unknown modules and unmapped paths for explicit owner review before completing the sync. Record the two source-only Pester maintenance paths as excluded under [Path Mapping](#path-mapping). Candidate previews can still display their generic module assignment note.
 
 Unadopted-module activity and unknown modules are different cases:
 
@@ -1731,7 +1731,7 @@ The sync summary MUST include:
 - upstream template commit range reviewed
 - included modules
 - unadopted-module activity summarized by module
-- unknown modules or unmapped paths surfaced for owner decision
+- unknown modules, unmapped paths surfaced for owner decision, and source-only paths recorded as excluded
 - files adopted unchanged
 - files manually merged
 - files skipped

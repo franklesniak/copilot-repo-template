@@ -836,6 +836,66 @@ def test_installed_support_schema_dependency_is_lazy(tmp_path: Path, mode: str) 
         assert "Traceback" not in result.stderr
 
 
+@pytest.mark.parametrize(
+    ("modules", "raw_copy"),
+    [
+        (("github-actions", "powershell"), False),
+        (("github-actions",), False),
+        (("baseline",), False),
+        (("github-actions",), True),
+    ],
+)
+def test_source_pester_watcher_stays_outside_materialization(
+    tmp_path: Path, modules: tuple[str, ...], raw_copy: bool
+) -> None:
+    """Source-only maintenance is excluded, with downstream checks and local files preserved."""
+    target = tmp_path / "adopter"
+    target.mkdir()
+    maintenance = (".github/workflows/pester-update.yml", "docs/pester-release-watch.md")
+    if raw_copy:
+        for relative in maintenance:
+            path = target / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / relative, path)
+    write_decisions(
+        target,
+        modules,
+        protected_file_decisions=lifecycle.protected_take_decisions_for_modules(modules),
+    )
+
+    result = lifecycle.run_materialize(ROOT, target, "--decisions-file", "decisions.yml")
+    assert result.returncode == 0, result.stdout + result.stderr
+    for relative in maintenance:
+        path = target / relative
+        if raw_copy:
+            assert path.read_bytes() == (ROOT / relative).read_bytes()
+        else:
+            assert not path.exists()
+
+    if "github-actions" in modules:
+        portable = policy.load_contract(target)["workflows"]
+        assert maintenance[0] not in portable
+        workflow_path = ".github/workflows/workflow-security.yml"
+        validation_job = portable[workflow_path]["jobs"]["validate"]
+        assert "if" not in validation_job["controls"]
+        assert validation_job["controls"]["name"] == "Workflow Security"
+        assert validation_job["controls"]["permissions"] == {"contents": "read"}
+        proof = next(
+            step
+            for step in validation_job["steps"]
+            if step.get("id") == "verify-source-pester-watcher"
+        )
+        assert proof["if"] == "${{ github.repository == 'franklesniak/copilot-repo-template' }}"
+        assert policy.validate_repository(target) == len(portable)
+        if raw_copy:
+            with pytest.raises(policy.PolicyError, match="read-only"):
+                policy.validate_repository(target, strict=True)
+        else:
+            assert policy.validate_repository(target, strict=True) == len(portable)
+    else:
+        assert not (target / policy.CONTRACT).exists()
+
+
 def write_decisions(target: Path, modules: tuple[str, ...], **fields: Any) -> None:
     """Record explicit fixture authorization using the normal marker schema."""
     reviewed = fields.pop("reviewed_commit", None)
@@ -921,8 +981,8 @@ def test_template_update_requires_review_and_preserves_adopter_workflow(
     workflow = source / workflow_path
     original_control, updated_control = {
         "command": (
-            "run: python .github/scripts/validate_workflow_security.py",
-            "run: python .github/scripts/validate_workflow_security.py --strict",
+            "run: python .github/scripts/validate_workflow_security.py\n",
+            "run: python .github/scripts/validate_workflow_security.py --strict\n",
         ),
         "job-name": ("    name: Workflow Security\n", "    name: Reviewed workflow check\n"),
         "concurrency": ("jobs:\n", "concurrency: reviewed-${{ github.ref }}\n\njobs:\n"),
@@ -981,7 +1041,11 @@ def test_template_update_requires_review_and_preserves_adopter_workflow(
     assert updated_control in (target / workflow_path).read_text(encoding="utf-8")
     assert policy.validate_repository(target, strict=True) == 1
     installed = policy.parse_yaml((target / workflow_path).read_text(encoding="utf-8"))
-    gate = installed["jobs"]["validate"]["steps"][-1]["run"]
+    gate = next(
+        step["run"]
+        for step in installed["jobs"]["validate"]["steps"]
+        if step.get("name") == "Validate workflow security"
+    )
     command = shlex.split(gate)
     executed = subprocess.run(
         [sys.executable, *command[1:]], cwd=target, capture_output=True, text=True, check=False
