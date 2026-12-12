@@ -2111,6 +2111,8 @@ JSON rules: [`.github/instructions/json.instructions.md`](.github/instructions/j
 
 <!-- template-sync: begin yaml-reference-only -->
 YAML rules: [`.github/instructions/yaml.instructions.md`](.github/instructions/yaml.instructions.md).
+
+When a selected stack retains the YAML guide, materialization keeps its **Related JSON guidance** line only if the JSON guide is also retained. The required **Related** entry stays in place, so the generated guide needs no link cleanup.
 <!-- template-sync: end yaml-reference-only -->
 
 ### Default Template Behavior
