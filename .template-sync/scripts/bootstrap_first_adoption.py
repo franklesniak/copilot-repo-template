@@ -320,7 +320,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--github-api-base",
         default=None,
         metavar="URL",
-        help="GitHub REST API base URL for --include-github-metadata.",
+        help=(
+            "GitHub REST endpoint for --include-github-metadata, or local GitHub "
+            "Enterprise Server target identification with --github-settings-evidence-stdin."
+        ),
     )
     parser.add_argument(
         "--full-state",
@@ -1342,7 +1345,8 @@ def main(argv: list[str] | None = None, *, stdout: TextIO = sys.stdout) -> int:
             and not args.github_settings_evidence_stdin
         ):
             raise FirstAdoptionBootstrapError(
-                "--github-api-base can only be used with --include-github-metadata."
+                "--github-api-base requires --include-github-metadata "
+                "or --github-settings-evidence-stdin."
             )
         if args.update_existing_todo_state and not args.write:
             raise FirstAdoptionBootstrapError(

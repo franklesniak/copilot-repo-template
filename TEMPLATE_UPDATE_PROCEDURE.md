@@ -246,6 +246,52 @@ Tag each unresolved item with exactly one deferral state:
 
 Downstream work may assume a checklist item is complete only after it is recorded as resolved, or after the owner intentionally chooses `asked and deferred` with dependent-file status, in `_TODO-repo-init.md`, `.template-sync/marker.yml`, or the equivalent committed adoption note named by this procedure. Items tagged `not yet asked` or `unavailable through current safe tooling / manual review required` keep dependent files unfinalized. If the owner prefers a different committed adoption note instead of `_TODO-repo-init.md`, name that note in the sync working notes and final sync summary.
 
+### Supply GitHub settings evidence
+
+You can supply observations you already collected as a UTF-8 JSON object on standard input. Pass `--github-settings-evidence-stdin` to either first-adoption command. Leave out `--include-github-metadata` to keep live lookup disabled. For a GitHub Enterprise Server target, also pass the explicit `--github-api-base` for its remote, such as `https://git.example.com/api/v3`. The flag identifies the remote locally in this mode.
+
+Set `host` and `repository` to the actual adoption target. Put any available records under `settings`, using `private_vulnerability_reporting`, `discussions`, `labels`, `default_branch`, or `branch_protection`. For example, save the following as `settings-evidence.json` after replacing the sample identity and entering the UTC date you actually checked the documentation.
+
+```json
+{
+  "host": "github.com",
+  "repository": "example/project",
+  "settings": {
+    "discussions": {
+      "documentation_check": {
+        "url": "https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/enabling-or-disabling-github-discussions-for-a-repository",
+        "checked_on": "2026-06-07"
+      }
+    }
+  }
+}
+```
+
+In Bash, preview the bootstrap checklist or the lower-level preflight report.
+
+```bash
+python .template-sync/scripts/bootstrap_first_adoption.py --github-settings-evidence-stdin < settings-evidence.json
+python .template-sync/scripts/generate_sync_candidates.py --preflight --github-settings-evidence-stdin < settings-evidence.json
+```
+
+In PowerShell 7, use a scoped UTF-8 pipeline. Use the second command from the Bash example with the same pipeline when you want the lower-level preflight report.
+
+```powershell
+& {
+    $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+    Get-Content -LiteralPath ./settings-evidence.json -Raw -Encoding utf8 |
+        python .template-sync/scripts/bootstrap_first_adoption.py --github-settings-evidence-stdin
+}
+```
+
+Use HTTPS on `docs.github.com`. For GitHub Enterprise Server, choose the documentation for the version actually deployed and use a URL with an `/enterprise-server@` path segment. For github.com, use a URL without that segment. Record the actual checked URL and a `YYYY-MM-DD` UTC date.
+
+Each settings entry accepts one `owner_confirmation` only. For `branch_protection`, that report can describe `rulesets` or classic `branch_protection`. Independently available provider observations can still describe both. Keep a recorded policy choice or completed action distinct from confirmed host state. An observation conflict keeps dependent work pending.
+
+For required CI checks, attach `completed_checks` to `branch_protection` with the full checked revision, source, UTC observation date, pagination state, `workflows_complete`, and the check entries. Each check needs a name, head SHA, status, conclusion, and offset-bearing start and completion timestamps. Only `success`, `failure`, `neutral`, `timed_out`, and `action_required` count as executed when the check completed on the selected revision within the observed time limits. The collection excludes completed `skipped` or `stale` checks and other revisions. It stays pending when an applicable check is `cancelled` or evidence is incomplete.
+
+Review the preview before adding `--write` to bootstrap. Leave unsupported or unavailable evidence unresolved. The [existing-repository guide’s settings example](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/GETTING_STARTED_EXISTING_REPO.md#supply-recorded-github-settings-evidence) describes the record types and shows a combined example.
+
 ## Step 1: Create a Sync Branch
 
 Start from the downstream repository's normal integration branch, then create a branch dedicated to the sync.

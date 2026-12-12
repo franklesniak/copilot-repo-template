@@ -987,9 +987,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         default=None,
         metavar="URL",
         help=(
-            "GitHub REST API base URL for --include-github-metadata, such as "
-            "https://github.example.com/api/v3 for GHES. Defaults to "
-            f"{DEFAULT_GITHUB_API_BASE}."
+            "GitHub REST endpoint for --include-github-metadata, or local GitHub "
+            "Enterprise Server target identification with --github-settings-evidence-stdin. "
+            f"Example: https://github.example.com/api/v3. Default: {DEFAULT_GITHUB_API_BASE}."
         ),
     )
     parser.add_argument(
@@ -5398,7 +5398,10 @@ def format_manual_github_settings(
             for setting in observations
         )
         if provider_mismatch:
-            verified += " Provider observations belong to a different adoption target."
+            verified += (
+                " Could not match GitHub metadata to this adoption target. "
+                "Verify the remote and GitHub API host."
+            )
         confirmation = optional_evidence_record(manual_record, "owner_confirmation")
         if confirmation is not None:
             verified += " " + format_owner_confirmation(
@@ -5948,7 +5951,8 @@ def main(argv: list[str] | None = None) -> int:
             and not args.github_settings_evidence_stdin
         ):
             raise CandidateGenerationError(
-                "--github-api-base can only be used with --include-github-metadata."
+                "--github-api-base requires --include-github-metadata "
+                "or --github-settings-evidence-stdin."
             )
         if args.full_state and not args.preflight:
             raise CandidateGenerationError("--full-state can only be used with --preflight.")

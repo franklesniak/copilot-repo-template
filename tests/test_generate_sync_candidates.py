@@ -1737,7 +1737,10 @@ def test_manual_setting_observation_keeps_meanings_distinct(
         assert "observed absent" not in result
 
 
-def test_checklist_prefers_adoption_origin_to_other_github_observations(tmp_path: Path) -> None:
+@pytest.mark.parametrize("reported_repo", ["example/mirror", "example/renamed-project"])
+def test_checklist_prefers_adoption_origin_to_other_github_observations(
+    tmp_path: Path, reported_repo: str
+) -> None:
     """A repository or host mismatch cannot confirm a setting for the target."""
     _init_repo(tmp_path)
     _git(tmp_path, "remote", "add", "aaa-mirror", "https://github.com/example/mirror.git")
@@ -1754,26 +1757,28 @@ def test_checklist_prefers_adoption_origin_to_other_github_observations(tmp_path
             value=value,
             observed=True,
             basis="rest",
-            source="mirror repository metadata",
+            source="other repository metadata",
             observed_at="2026-06-09T10:00:00Z",
         )
         for setting, value in (
-            ("repository", "example/mirror"),
-            ("default_branch", "mirror-only"),
+            ("repository", reported_repo),
+            ("default_branch", "other-target-only"),
             ("discussions", False),
         )
     )
     discovery = replace(
         discovery,
         github_metadata=sync_candidates.GitHubMetadata(requested=True, observations=observations),
-        likely_default_branch="mirror-only",
+        likely_default_branch="other-target-only",
     )
 
     starter = sync_candidates.format_todo_starter(discovery, sync_candidates.empty_marker_data())
 
     assert "Repository owner/name recorded: `example/project`" in starter
-    assert "Provider observations belong to a different adoption target." in starter
-    assert "mirror-only" not in starter
+    assert "Could not match GitHub metadata to this adoption target." in starter
+    assert "Verify the remote and GitHub API host." in starter
+    assert reported_repo not in starter
+    assert "other-target-only" not in starter
     assert "`false` (disabled, observed)" not in starter
 
 

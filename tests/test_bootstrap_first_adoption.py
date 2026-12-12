@@ -364,6 +364,33 @@ def test_invalid_adoption_state_never_reaches_preview_or_write(
     assert not (tmp_path / ".template-sync" / "marker.yml").exists()
 
 
+@pytest.mark.parametrize("bootstrap_mode", [True, False])
+def test_github_api_base_documents_and_requires_either_opt_in(
+    bootstrap_mode: bool, capsys: Any
+) -> None:
+    """Both entry points disclose the live and offline modes and guard explicit routing."""
+    entry_point = bootstrap.main if bootstrap_mode else bootstrap.sync_candidates.main
+    with pytest.raises(SystemExit) as help_exit:
+        entry_point(["--help"])
+    assert help_exit.value.code == 0
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert "GitHub REST endpoint for --include-github-metadata" in help_text
+    assert "target identification with --github-settings-evidence-stdin" in help_text
+
+    args = ["--github-api-base", "https://git.example.com/api/v3"]
+    if not bootstrap_mode:
+        args.append("--preflight")
+    with pytest.raises(SystemExit) as invalid_exit:
+        entry_point(args)
+    assert invalid_exit.value.code == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == (
+        "ERROR: --github-api-base requires --include-github-metadata "
+        "or --github-settings-evidence-stdin.\n"
+    )
+
+
 def test_default_mode_prints_artifacts_without_writing(
     tmp_path: Path,
     monkeypatch: Any,
@@ -553,7 +580,16 @@ def test_bootstrap_preview_keeps_owner_discussions_choice_separate_from_remote_s
         "host": "github.com",
         "repository": "example/project",
         "settings": {
-            "discussions": {"documentation_check": {"url": docs_url, "checked_on": "2026-06-05"}}
+            "discussions": {
+                "owner_confirmation": {
+                    "setting": "discussions",
+                    "value": True,
+                    "actor": "Maintainer",
+                    "confirmed_on": "2026-06-06",
+                    "source": "Maintainer checked Discussions settings",
+                },
+                "documentation_check": {"url": docs_url, "checked_on": "2026-06-05"},
+            }
         },
     }
     with io.TextIOWrapper(io.BytesIO(json.dumps(evidence).encode()), encoding="utf-8") as supplied:
@@ -576,6 +612,13 @@ def test_bootstrap_preview_keeps_owner_discussions_choice_separate_from_remote_s
     )
     assert "`repository metadata`" in remote
     assert "`2026-06-04T10:00:00Z`" in remote
+    assert "Discussions: `false` (disabled, observed)" in remote
+    assert "Owner confirmation for Discussions: `true`" in remote
+    assert "date `2026-06-06`" in remote
+    assert "source `Maintainer checked Discussions settings`." in remote
+    assert "Observations differ. Keep affected work pending until reconciled." in remote
+    action = next(line for line in checked.splitlines() if "**Manual action required:**" in line)
+    assert "Keep that link pending until enablement is verified." in action
     assert docs_url not in remote and "2026-06-05" not in remote
     assert f"Checked `{docs_url}` on `2026-06-05`." in docs
     assert "2026-06-04" not in docs
@@ -675,12 +718,62 @@ def test_local_discussions_template_edit_supplies_no_remote_evidence(tmp_path: P
     assert {path: path.read_bytes() for path in expected} == expected
 
 
+def test_bootstrap_ghes_accepts_evidence_without_live_lookup(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Bootstrap uses an explicit Enterprise Server target in offline evidence mode."""
+    _init_fixture_repo(tmp_path)
+    _run_git(tmp_path, "remote", "add", "origin", "https://git.example.test/example/project.git")
+
+    def fail_lookup(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("Offline settings evidence must not use live metadata lookup.")
+
+    candidates = bootstrap.sync_candidates
+    monkeypatch.setattr(candidates, "discover_github_metadata_with_gh", fail_lookup)
+    monkeypatch.setattr(candidates, "discover_github_metadata_with_rest", fail_lookup)
+    url = (
+        "https://docs.github.com/en/enterprise-server@3.22/repositories/"
+        "configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets"
+    )
+    evidence = {
+        "host": "git.example.test",
+        "repository": "example/project",
+        "settings": {
+            "branch_protection": {"documentation_check": {"url": url, "checked_on": "2026-06-07"}},
+        },
+    }
+    with io.TextIOWrapper(io.BytesIO(json.dumps(evidence).encode()), encoding="utf-8") as supplied:
+        monkeypatch.setattr(sys, "stdin", supplied)
+        preview = _run_bootstrap(
+            tmp_path,
+            "--github-api-base",
+            "https://git.example.test/api/v3",
+            "--github-settings-evidence-stdin",
+            "--draft-marker",
+            "never",
+        )
+    settings = _section(preview, "Manual GitHub Settings")
+    assert f"Checked `{url}` on `2026-06-07`." in settings
+    assert "Select the deployed version in the [GitHub Enterprise Server documentation]" in settings
+    assert not (tmp_path / "_TODO-repo-init.md").exists()
+
+
 def test_bootstrap_supplied_evidence_is_written_only_into_new_visible_fields(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
     """Explicit stdin populates the new proposal and leaves the existing state contract intact."""
     _init_fixture_repo(tmp_path)
     _run_git(tmp_path, "remote", "add", "origin", "https://github.com/example/project.git")
+    _write_text(tmp_path, ".local/maintainer-notes.txt", "Keep these unrelated bytes.\n")
+
+    def files() -> dict[Path, bytes]:
+        return {
+            path.relative_to(tmp_path): path.read_bytes()
+            for path in tmp_path.rglob("*")
+            if path.is_file() and path.relative_to(tmp_path).parts[0] != ".git"
+        }
+
+    initial = files()
     literal_marker = bootstrap.BOOTSTRAP_STATE_BEGIN
     label_decision = {"choice": "Postpone triage", "source": f"An example: {literal_marker}"}
     evidence = {
@@ -712,10 +805,18 @@ def test_bootstrap_supplied_evidence_is_written_only_into_new_visible_fields(
         monkeypatch.setattr(sys, "stdin", settings)
         preview = _run_bootstrap(tmp_path, *flags)
     assert not todo.exists()
+    assert files() == initial
 
     with io.TextIOWrapper(io.BytesIO(json.dumps(evidence).encode()), encoding="utf-8") as settings:
         monkeypatch.setattr(sys, "stdin", settings)
         _run_bootstrap(tmp_path, *flags, "--write")
+
+    created = files()
+    assert created.keys() - initial.keys() == {
+        Path("_TODO-repo-init.md"),
+        Path("_ADOPTION-DIFFICULTIES.md"),
+    }
+    assert {path: created[path] for path in initial} == initial
 
     content = todo.read_text(encoding="utf-8")
     fields = _section(content, "Manual GitHub Settings")
@@ -748,11 +849,13 @@ def test_bootstrap_supplied_evidence_is_written_only_into_new_visible_fields(
     owner_notes = b"\nMaintainer-owned follow-up note.\n"
     todo.write_bytes(todo.read_bytes() + owner_notes)
     before = todo.read_bytes()
+    before_resume = files()
     label_decision["choice"] = "Use a different plan"
     with io.TextIOWrapper(io.BytesIO(json.dumps(evidence).encode()), encoding="utf-8") as settings:
         monkeypatch.setattr(sys, "stdin", settings)
         _run_bootstrap(tmp_path, *flags, "--write", "--update-existing-todo-state")
     assert todo.read_bytes() == before
+    assert files() == before_resume
 
 
 def test_existing_todo_state_update_preserves_free_form_notes(tmp_path: Path) -> None:
