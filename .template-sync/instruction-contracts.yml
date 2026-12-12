@@ -2252,9 +2252,9 @@ instruction_contracts:
             computation, the `**Version:**` value is treated as an ordered four-segment tuple ranked
             `<major>`, then `<minor>`, then `<YYYYMMDD>`, then `<revision>` — the same component precedence
             Microsoft documents for
-            [`System.Version`](https://learn.microsoft.com/dotnet/api/system.version). `<revision>` is the
-            lowest-precedence segment and MUST reset to `0` whenever any higher-order segment changes
-            relative to the published baseline.
+            [`System.Version.CompareTo`](https://learn.microsoft.com/en-us/dotnet/api/system.version.compareto).
+            `<revision>` is the lowest-precedence segment and MUST reset to `0` whenever any
+            higher-order segment changes relative to the published baseline.
           - >-
             - Exemption for trivial mechanical changes. The bump MAY be omitted for changes that do not
             alter rendered content or documentation meaning, including pure file-mode changes, line-ending
