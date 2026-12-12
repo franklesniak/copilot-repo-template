@@ -7,13 +7,13 @@ description: "Python coding standards:  portability-first by default, modern-adv
 
 # Python Writing Style
 
-**Version:** 1.11.20261209.0
+**Version:** 1.11.20261212.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-09
+- **Last Updated:** 2026-12-12
 - **Scope:** Defines Python coding standards for all Python files in this repository, including modules, scripts, tests, and tooling. Covers style, structure, error handling, testing, and documentation requirements.
 - **Related:** [Repository Copilot Instructions](../copilot-instructions.md)
 
@@ -346,6 +346,8 @@ For options with enumerated values, boolean modes, or named modes, each non-defa
 A flag that only validates or echoes its own parsed value, such as printing `mode: check` while running the same plan for every mode, is a prohibited no-op unless it is a deliberately retained compatibility flag documented under the compatibility rule below.
 
 A flag's advertised help or usage text **MUST** accurately describe the flag's actual runtime effect and **MUST NOT** imply a different command plan, output, side effect, validation scope, or exit behavior than the code implements. This applies however the help or usage text is produced: an `argparse` `help=` string, the equivalent in `click` or `typer`, generated command help, or any other usage text the program presents.
+
+When code decides which options the user typed by comparing command-line tokens with option spellings, for example to let command-line options take precedence over values from a configuration or arguments file, the parser **MUST** accept only those exact spellings. With `argparse`, create the parser with `allow_abbrev=False`, or derive the typed options from the parser itself. `argparse` accepts a unique prefix of a long option by default, so a prefix such as `--decisions` for `--decisions-file` sets the value but does not match the spelling, and the file value silently replaces it. A subparser that `add_subparsers().add_parser()` creates does not inherit `allow_abbrev` from its parent parser, so pass `allow_abbrev=False` to each subparser that parses such options.
 
 When mutually exclusive modes, such as `--check` / `--fix` or planning versus writing modes, differ in user-facing meaning, that difference **MUST** be reachable in the runtime code path through output, side effects, exit code, or validation scope, whether produced immediately or through a command plan acted on later. Using `argparse`'s `add_mutually_exclusive_group()`, even when created with `required=True`, enforces only parse-time exclusivity and does not by itself satisfy this runtime-difference requirement. Mode-dependent guidance printed by the tool **SHOULD** reflect the active mode.
 
