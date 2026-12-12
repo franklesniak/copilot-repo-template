@@ -2216,6 +2216,12 @@ Adopt ecosystem-specific validators (Kubernetes manifest validators, OpenAPI val
 
 The template includes several GitHub Actions workflows. Adopt only the ones relevant to your project.
 
+<!-- template-sync: begin github-actions-only -->
+
+If you use GitHub Actions, review the [GitHub Actions Repository Settings](OPTIONAL_CONFIGURATIONS.md#github-actions-repository-settings) before relying on CI.
+
+<!-- template-sync: end github-actions-only -->
+
 ### Understanding Workflow Dependencies
 
 Before adopting workflows, understand their requirements:
