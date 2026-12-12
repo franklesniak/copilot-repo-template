@@ -403,7 +403,7 @@ workflows:
             action: actions/checkout
           - name: Run PSScriptAnalyzer
             shell: pwsh
-            run_sha256: 7a383c8ad5375162d9763d16b8a705f147044487b2f9c73996cc8072eb7d0b16
+            run_sha256: 04641d8389d3be25f4d4f234663a53e5df410d5b9bbd97f35cdd7d9cbdcb4d54
       test:
         controls:
           name: PowerShell Tests (Pester)
