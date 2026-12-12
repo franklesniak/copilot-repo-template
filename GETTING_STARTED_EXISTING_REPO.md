@@ -276,14 +276,41 @@ Use `--include-github-metadata` only when the maintainer explicitly opts in to r
 
 #### Supply recorded GitHub settings evidence
 
-Use `--github-settings-evidence-stdin` when you already have public-safe evidence to show in the new checklist. The preflight and bootstrap commands read the same UTF-8 JSON from standard input only when you pass the flag. The flag makes no GitHub requests and leaves the existing state block alone. Bootstrap copies the rendered evidence to a new checklist only with its existing authorized `--write` option. If the checklist already exists, the evidence appears in the proposal and the maintainer can apply it to their visible notes.
+Use `--github-settings-evidence-stdin` when you already have public-safe evidence to show in the new checklist. The preflight and bootstrap commands read the same UTF-8 JSON from standard input only when you pass the flag. The evidence flag reads the supplied records locally and leaves the existing state block alone. Bootstrap copies the rendered evidence to a new checklist only with its existing authorized `--write` option. If the checklist already exists, the evidence appears in the proposal and the maintainer can apply it to their visible notes.
 
 ```bash
 python .template-sync/scripts/generate_sync_candidates.py --preflight --github-settings-evidence-stdin < settings-evidence.json
 python .template-sync/scripts/bootstrap_first_adoption.py --github-settings-evidence-stdin < settings-evidence.json
 ```
 
-Identify the target with `host` and `repository`. For GitHub Enterprise Server, also pass the explicit `--github-api-base` for that remote. This identifies the host locally when you supply evidence. The separately optional metadata flag still controls live lookup. Under `settings`, enter only the available records for `private_vulnerability_reporting`, `discussions`, `labels`, `default_branch`, or `branch_protection`. Use the target host's official documentation and record the **actual** URL checked. Keep the check date separate from the date on which the owner confirmed the host state.
+In PowerShell 7, pass the file through the pipeline. This script block sets UTF-8 output for the native Python commands in its own scope.
+
+```powershell
+& {
+    $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+    Get-Content -LiteralPath ./settings-evidence.json -Raw -Encoding utf8 |
+        python .template-sync/scripts/generate_sync_candidates.py --preflight --github-settings-evidence-stdin
+    Get-Content -LiteralPath ./settings-evidence.json -Raw -Encoding utf8 |
+        python .template-sync/scripts/bootstrap_first_adoption.py --github-settings-evidence-stdin
+}
+```
+
+Identify the target with `host` and `repository`. For GitHub Enterprise Server, also pass the explicit `--github-api-base` for that remote. This identifies the host locally when you supply evidence. The separately optional metadata flag still controls live lookup. Under `settings`, enter only the available records for `private_vulnerability_reporting`, `discussions`, `labels`, `default_branch`, or `branch_protection`. Use the target host's official documentation and record the **actual** URL checked. Use `YYYY-MM-DD` UTC calendar dates for `confirmed_on`, `checked_on`, and `observed_on`. Supply a date on or before the current UTC date. A host observation, a reported completed action, and a documentation check each have their own date and source.
+
+Use `owner_decision` for the recorded `choice` and `source`. Use `owner_confirmation` for actual state, with `setting`, `value`, `actor`, `confirmed_on`, and `source`.
+
+| `settings` entry | `owner_confirmation.setting` | Actual `value` |
+| --- | --- | --- |
+| `private_vulnerability_reporting` | `private_vulnerability_reporting` | `true` or `false` |
+| `discussions` | `discussions` | `true` or `false` |
+| `labels` | `labels` | Array of label names |
+| `default_branch` | `default_branch` | Nonempty branch name |
+| `branch_protection` | `rulesets` | Array of observed rulesets |
+| `branch_protection` | `branch_protection` | A Boolean, an object of observed protection details, or `null` for confirmed absence |
+
+Use an empty array only for a confirmed empty collection. Leave an unavailable observation unresolved. When observed states disagree, keep dependent work pending while you reconcile them.
+
+Use `action_completion` to name an action the owner reports completing. Include `action`, `actor`, `confirmed_on`, and `source`. Record any remaining action and dependent status separately. Use `documentation_check` for the actual official `url` and `checked_on` date.
 
 ```json
 {
@@ -302,8 +329,14 @@ Identify the target with `host` and `repository`. For GitHub Enterprise Server, 
         "confirmed_on": "2026-06-03",
         "source": "Maintainer checked the Discussions tab after enabling"
       },
+      "action_completion": {
+        "action": "Enabled Discussions",
+        "actor": "Maintainer",
+        "confirmed_on": "2026-06-03",
+        "source": "Maintainer recorded the completed Settings change"
+      },
       "documentation_check": {
-        "url": "https://docs.github.com/en/discussions",
+        "url": "https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/enabling-or-disabling-github-discussions-for-a-repository",
         "checked_on": "2026-06-02"
       },
       "action": "Verify the issue template link",
@@ -315,7 +348,7 @@ Identify the target with `host` and `repository`. For GitHub Enterprise Server, 
 }
 ```
 
-For required CI checks, supply `completed_checks` under `branch_protection`. Include `revision` (the full commit SHA), `source` (the run or checked collection), `observed_on`, `pagination` (`complete` or `partial`), `workflows_complete` (true only once the applicable runs have finished), and `checks` (the observed records). Each record has `name`, `head_sha`, `status`, `conclusion`, `started_at`, and `completed_at`. Include optional `diagnostics` to explain missing evidence. Review exact observed names only after the first applicable runs finish and your collection is complete. The checklist leaves an incomplete collection pending and lists each observed completed context once for the maintainer to consider.
+For required CI checks, supply `completed_checks` under `branch_protection`. Include `revision` (the full commit SHA), `source` (the run or checked collection), `observed_on`, `pagination` (`complete` or `partial`), `workflows_complete` (true only once the applicable runs have finished), and `checks` (the observed records). Each record has `name`, `head_sha`, `status`, `conclusion`, `started_at`, and `completed_at`. Use offset-bearing timestamps for `started_at` and `completed_at`. A check must finish by the end of the collection's UTC date and by the current instant. Include optional `diagnostics` to explain missing evidence. Review exact observed names only after the first applicable runs finish and your collection is complete. The checklist leaves an incomplete collection pending and lists each observed completed context once for the maintainer to consider.
 
 The preflight report includes a **Raw First-Adoption State** section. Use it to separate initialized template-sync state from local clutter:
 
@@ -423,7 +456,7 @@ When a template-derived file depends on unknown governance, security, community,
 
 ## Manual GitHub Settings
 
-Use these fields for GitHub-hosted adoption. Check the official documentation for the host and, for GitHub Enterprise Server, the deployed version. Use the GitHub UI if `gh` is unavailable and the feature is supported. Use a connector or API only when that read is authorized and supported. Keep inaccessible and incomplete observations unresolved. A dated owner confirmation of a completed action counts as owner evidence. A choice to act or a local file edit supplies no evidence of a host change.
+Use these fields after you identify a GitHub adoption target. If the host is still unknown, keep the five GitHub decisions pending until you identify it. Check the official documentation for the host and, for GitHub Enterprise Server, its deployed version. Use the GitHub UI for supported features when `gh` is unavailable. Use a connector or API only when that read is authorized and supported. Keep inaccessible and incomplete observations unresolved. A dated owner confirmation of a completed action counts as owner evidence. A choice to act or a local file edit supplies no evidence of a host change.
 
 - [ ] Private vulnerability reporting decision: `[enable, leave disabled, or not available]`
   - **Owner decision:** `[not yet asked, choice, or intentional deferral]`
@@ -442,16 +475,16 @@ Use these fields for GitHub-hosted adoption. Check the official documentation fo
   - **Official documentation URL checked:** Unchecked. [Managing labels](https://docs.github.com/en/issues/using-labels-and-milestones-to-track-work/managing-labels) Record the actual URL and check date.
 - [ ] Default branch decision: `[keep recorded default branch, rename, or defer]`
   - **Owner decision:** `[not yet asked, choice, or intentional deferral]`
-  - **Remote state verified:** `[default branch, completeness, source, observation date, and diagnostics]` Record the current branch neutrally, including names other than `main`.
+  - **Remote state verified:** `[default branch, completeness, source, observation date, and diagnostics]` Record the current branch without recommending a rename. On GitHub.com, use the repository branch dropdown, then **View all branches** > **All**. The default branch is listed first. If you can open repository **Settings**, you can also check **Default branch** there. For GitHub Enterprise Server, follow the deployed version's documentation.
   - **Manual action required:** `[action, owner, target date or trigger, completion evidence, and dependent status]` Keep a deferral pending until its trigger. If the owner elects to rename, account for clones, open PRs, protection or rulesets, documentation, and CI references.
-  - **Official documentation URL checked:** Unchecked. [Changing the default branch](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-branches-in-your-repository/changing-the-default-branch) Record the actual URL and check date.
+  - **Official documentation URL checked:** Unchecked. [Viewing branches in your repository](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-branches-in-your-repository/viewing-branches-in-your-repository) or [Changing the default branch](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-branches-in-your-repository/changing-the-default-branch) Record the actual URL and check date.
 - [ ] Repository ruleset or branch-protection decision for the default branch: `[create ruleset, use classic branch protection, leave unchanged, or defer]`
   - **Owner decision:** `[not yet asked, choice, or intentional deferral]`
   - **Remote state verified:** `[ruleset and protection observations, completeness, source, observation date, and diagnostics]` Check **Settings** > **Rules** where available.
   - **Manual action required:** `[action, owner, target date or trigger, completion evidence, and workflow status]` Review required checks, reviews, push and deletion restrictions, bypass roles, and enforcement. If the owner chooses required CI checks, wait for the first applicable workflows to finish. Record the exact names of checks that ran and completed, including renamed checks, from a complete collection associated with the relevant run or revision. Count each selected context once and leave unmatched examples out. The owner selects and configures the required checks.
   - **Official documentation URL checked:** Unchecked. [Creating rulesets for a repository](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository) or [Managing a classic branch protection rule](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/managing-a-branch-protection-rule) Record the actual URL and check date.
 
-Keep dates of documentation checks separate from host observation and action completion dates. These visible fields guide the maintainer's checklist. Resume with the maintainer's existing notes and answers, and use the existing structured-state update option only for the owned state block. The fields provide no permissions to edit protected files or change GitHub settings.
+Keep documentation check dates, host observation dates, and completed-action dates separate. Record UTC dates and resolve conflicting observations before finalizing work that depends on them. These visible fields guide the maintainer's checklist. Resume with the maintainer's existing notes and answers, and use the existing structured-state update option only for the owned state block. The fields provide no permissions to edit protected files or change GitHub settings.
 
 ## Maintainer Policy Decisions
 

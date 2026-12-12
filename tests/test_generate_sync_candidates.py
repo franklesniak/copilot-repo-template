@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import sys
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
@@ -1362,10 +1362,22 @@ def test_preflight_without_marker_reports_questionnaire_and_reused_ledger(
     assert "No range base was provided" not in result.stderr
 
 
-def test_preflight_github_starter_lists_four_fields_for_each_setting(tmp_path: Path) -> None:
-    """The read-only preflight emits every setting decision and evidence field."""
+def test_preflight_github_starter_lists_four_fields_for_each_setting(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """The read-only preflight emits every setting field without credentials."""
     _init_repo(tmp_path)
     _git(tmp_path, "remote", "add", "origin", "https://github.com/example/project.git")
+    gh_config = tmp_path / ".gh-test-config"
+    gh_config.mkdir()
+    monkeypatch.setenv("GH_CONFIG_DIR", str(gh_config))
+    for credential in (
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "GH_ENTERPRISE_TOKEN",
+        "GITHUB_ENTERPRISE_TOKEN",
+    ):
+        monkeypatch.delenv(credential, raising=False)
 
     result = _run_generator(tmp_path, "--preflight")
 
@@ -1382,13 +1394,28 @@ def test_preflight_github_starter_lists_four_fields_for_each_setting(tmp_path: P
         "Manual action required",
         "Official documentation URL checked",
     ]
-    for task in tasks:
+    expected_observations = (
+        ("Private vulnerability reporting",),
+        ("Discussions",),
+        ("Labels",),
+        ("Default branch",),
+        ("Repository rulesets", "Default-branch protection"),
+    )
+    for task, observations in zip(tasks, expected_observations, strict=True):
         fields = [
             line.removeprefix("  - **").partition(":**")[0]
             for line in task.splitlines()
             if line.startswith("  - **")
         ]
         assert fields == expected_fields
+        remote = next(line for line in task.splitlines() if "**Remote state verified:**" in line)
+        assert remote.count("Unobserved (not requested). Manual review remains available.") == len(
+            observations
+        )
+        for setting in observations:
+            assert (
+                f"{setting}: Unobserved (not requested). Manual review remains available." in remote
+            )
     assert "GitHub metadata: not requested" in result.stdout
     assert not (tmp_path / "_TODO-repo-init.md").exists()
 
@@ -1439,6 +1466,12 @@ def test_preflight_evidence_preserves_owner_confirmation_and_observed_check_cont
             }
         )
     docs_url = "https://docs.github.com/en/discussions?tool=webui"
+    action_completion = {
+        "action": "Disabled Discussions",
+        "actor": "Repository owner",
+        "confirmed_on": "2026-06-04",
+        "source": "Recorded configuration change",
+    }
     evidence = {
         "host": "github.com",
         "repository": "example/project",
@@ -1453,6 +1486,7 @@ def test_preflight_evidence_preserves_owner_confirmation_and_observed_check_cont
                     "source": "Checked the Discussions tab",
                 },
                 "documentation_check": {"url": docs_url, "checked_on": "2026-06-05"},
+                **({"action_completion": action_completion} if collection == "finished" else {}),
             },
             "branch_protection": {
                 "action": "Choose required CI checks",
@@ -1488,9 +1522,13 @@ def test_preflight_evidence_preserves_owner_confirmation_and_observed_check_cont
         in manual_settings
     )
     assert f"Checked `{docs_url}` on `2026-06-05`" in manual_settings
-    assert (
-        "Owner completion evidence: `Checked the Discussions tab` (`2026-06-03`)" in manual_settings
-    )
+    if collection == "finished":
+        assert "Owner completion evidence: `Disabled Discussions`" in manual_settings
+        assert "actor `Repository owner`; date `2026-06-04`" in manual_settings
+        assert "source `Recorded configuration change`" in manual_settings
+    else:
+        assert "Owner completion evidence:" not in manual_settings
+        assert "Record completion evidence." in manual_settings
     assert "Check collection for" in manual_settings
     assert "Source includes workflow attempt one." in manual_settings
     if pagination == "complete" and collection == "finished":
@@ -1512,6 +1550,100 @@ def test_preflight_evidence_preserves_owner_confirmation_and_observed_check_cont
         "Future check",
     ):
         assert unrelated not in manual_settings
+    assert not (tmp_path / "_TODO-repo-init.md").exists()
+
+
+def test_preflight_default_branch_observation_is_separate_from_local_hint(
+    tmp_path: Path, monkeypatch: Any, capsys: Any
+) -> None:
+    """A matched non-main default is verified without treating the local ref as host state."""
+    _init_repo(tmp_path)
+    _git(tmp_path, "remote", "add", "origin", "https://github.com/example/project.git")
+    revision = _commit_all(tmp_path, "Create fixture")
+    _git(tmp_path, "update-ref", "refs/remotes/origin/local-default", revision)
+    _git(tmp_path, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/local-default")
+
+    def metadata(_root: Path, repository: str, **kwargs: Any) -> Any:
+        assert repository == "example/project"
+        assert kwargs["include_metadata"] is True
+        observations = tuple(
+            sync_candidates.GitHubObservation(
+                setting=setting,
+                value=value,
+                observed=True,
+                basis="rest",
+                source="matched repository metadata",
+                observed_at="2026-06-04T10:00:00Z",
+            )
+            for setting, value in (("repository", repository), ("default_branch", "trunk"))
+        )
+        return sync_candidates.GitHubMetadata(requested=True, observations=observations)
+
+    monkeypatch.setattr(sync_candidates, "discover_github_metadata", metadata)
+
+    assert (
+        sync_candidates.main(
+            ["--repo-root", str(tmp_path), "--preflight", "--include-github-metadata"]
+        )
+        == 0
+    )
+    rendered = capsys.readouterr().out
+    default = rendered.split("- [ ] Default branch decision:", 1)[1].split(
+        "- [ ] Repository ruleset", 1
+    )[0]
+    verified = next(line for line in default.splitlines() if "**Remote state verified:**" in line)
+    action = next(line for line in default.splitlines() if "**Manual action required:**" in line)
+
+    assert "Default branch: `trunk`." in verified
+    assert "observed complete" in verified
+    assert "`matched repository metadata`" in verified
+    assert "Branch hint, from local Git or available discovery: `local-default`." in verified
+    assert "`[keep recorded default branch, rename, or defer]`" in default
+    assert "Preserve a deferral until its trigger." in action
+    assert "rename" not in action.lower()
+    assert "View all branches" in verified
+    assert not (tmp_path / "_TODO-repo-init.md").exists()
+
+
+def test_preflight_evidence_keeps_report_fence_and_fields_intact(tmp_path: Path) -> None:
+    """Supplied formatting remains literal in the preflight CLI starter."""
+    _init_repo(tmp_path)
+    _git(tmp_path, "remote", "add", "origin", "https://github.com/example/project.git")
+    example = "Review `triage`\n```\n- [ ] Sample checklist entry"
+    evidence = {
+        "host": "github.com",
+        "repository": "example/project",
+        "settings": {"labels": {"action": example}},
+    }
+
+    result = _run_generator(
+        tmp_path, "--preflight", "--github-settings-evidence-stdin", stdin_text=json.dumps(evidence)
+    )
+
+    assert result.returncode == 0, result.stderr
+    starter = (
+        result.stdout.split("## `_TODO-repo-init.md` Starter\n", 1)[1]
+        .split("\n## Module-Selection Decision Aid", 1)[0]
+        .strip()
+    )
+    fences = [line for line in starter.splitlines() if line.startswith("```")]
+    assert fences == ["```markdown", "```"]
+    settings = starter.split("## Manual GitHub Settings\n", 1)[1].split(
+        "\n## Maintainer Policy Decisions", 1
+    )[0]
+    assert settings.count("\n- [ ] ") == 5
+    assert "\n- [ ] Sample checklist entry" not in starter
+    label_task = settings.split("- [ ] Labels decision", 1)[1].split(
+        "- [ ] Default branch decision", 1
+    )[0]
+    owner, remote, action, documentation = [
+        line for line in label_task.splitlines() if line.startswith("  - **")
+    ]
+    assert "Not yet asked" in owner
+    assert "Unobserved (not requested)" in remote
+    assert json.dumps(example) in action
+    assert "JSON-escaped literal" in action
+    assert "Unchecked." in documentation
     assert not (tmp_path / "_TODO-repo-init.md").exists()
 
 
@@ -1646,14 +1778,11 @@ def test_checklist_prefers_adoption_origin_to_other_github_observations(tmp_path
 
 
 @pytest.mark.parametrize(
-    ("confirmed_on", "expected"),
-    [
-        ("2026-06-04", "Observations differ. Keep affected work pending until reconciled."),
-        ("2026-06-05", "The owner confirmed the change after this API observation."),
-    ],
+    "confirmed_on",
+    ["2026-06-03", "2026-06-04", "2026-06-05"],
 )
 def test_owner_confirmation_requires_actual_state_and_preserves_conflict(
-    confirmed_on: str, expected: str
+    confirmed_on: str,
 ) -> None:
     """Owner evidence and a contradictory API observation remain separately visible."""
     observation = sync_candidates.GitHubObservation(
@@ -1662,7 +1791,7 @@ def test_owner_confirmation_requires_actual_state_and_preserves_conflict(
         observed=True,
         basis="rest",
         source="repository metadata",
-        observed_at="2026-06-04T10:00:00Z",
+        observed_at="2026-06-04T23:30:00Z",
     )
     metadata = sync_candidates.GitHubMetadata(requested=True, observations=(observation,))
     record = {
@@ -1673,13 +1802,19 @@ def test_owner_confirmation_requires_actual_state_and_preserves_conflict(
         "confirmed_on": confirmed_on,
     }
 
-    result = sync_candidates.format_owner_confirmation(record, ("discussions",), metadata)
+    result = sync_candidates.format_owner_confirmation(
+        record, ("discussions",), metadata, today=date(2026, 6, 5)
+    )
 
     assert "Owner confirmation for Discussions: `true`" in result
-    assert expected in result
+    assert f"date `{confirmed_on}`" in result
+    assert "Observations differ. Keep affected work pending until reconciled." in result
     with pytest.raises(sync_candidates.CandidateGenerationError, match="actual state value"):
         sync_candidates.format_owner_confirmation(
-            {**record, "value": "Plan to enable"}, ("discussions",), metadata
+            {**record, "value": "Plan to enable"},
+            ("discussions",),
+            metadata,
+            today=date(2026, 6, 5),
         )
 
 
@@ -1699,7 +1834,10 @@ def test_owner_confirmation_rejects_values_without_the_setting_shape(
     }
     with pytest.raises(sync_candidates.CandidateGenerationError, match="actual state value"):
         sync_candidates.format_owner_confirmation(
-            record, (setting,), sync_candidates.GitHubMetadata(requested=False)
+            record,
+            (setting,),
+            sync_candidates.GitHubMetadata(requested=False),
+            today=date(2026, 6, 6),
         )
 
 
@@ -1726,7 +1864,7 @@ def test_branch_protection_confirmation_compares_the_shared_enabled_value(
     }
 
     result = sync_candidates.format_owner_confirmation(
-        record, ("rulesets", "branch_protection"), metadata
+        record, ("rulesets", "branch_protection"), metadata, today=date(2026, 6, 6)
     )
 
     assert ("Keep affected work pending until reconciled." in result) is conflicting
@@ -1746,6 +1884,202 @@ def test_preflight_omits_github_setting_fields_for_azure_with_github_template_re
     starter = result.stdout.split("## `_TODO-repo-init.md` Starter\n", 1)[1]
     assert "## Manual GitHub Settings" in starter
     assert "**Remote state verified:**" not in starter
+
+
+@pytest.mark.parametrize(
+    ("remotes", "is_azure"),
+    [
+        ((), False),
+        ((("origin", "git@enterprise.example:owner/project.git"),), False),
+        ((("origin", "https://dev.azure.com.example/owner/_git/project"),), False),
+        ((("origin", "https://dev.azure.com/owner/project"),), False),
+        (
+            (
+                ("a-mirror", "https://dev.azure.com/example/project/_git/repo"),
+                ("b-mirror", "https://enterprise.example/owner/project.git"),
+            ),
+            False,
+        ),
+        ((("origin", "git@ssh.dev.azure.com:v3/example/project/repo"),), True),
+        ((("origin", "https://example.visualstudio.com/project/_git/repo"),), True),
+        ((("origin", "https://dev.azure.com/example/_git/repo"),), True),
+    ],
+)
+def test_preflight_distinguishes_unknown_and_identified_azure_targets(
+    tmp_path: Path, remotes: tuple[tuple[str, str], ...], is_azure: bool
+) -> None:
+    """Only a positively identified non-GitHub target suppresses pending decisions."""
+    _init_repo(tmp_path)
+    for name, url in remotes:
+        _git(tmp_path, "remote", "add", name, url)
+    _git(tmp_path, "remote", "add", "template", SOURCE_REPO)
+
+    result = _run_generator(tmp_path, "--preflight")
+
+    assert result.returncode == 0, result.stderr
+    starter = result.stdout.split("## `_TODO-repo-init.md` Starter\n", 1)[1]
+    settings = starter.split("## Manual GitHub Settings\n", 1)[1].split(
+        "## Maintainer Policy Decisions\n", 1
+    )[0]
+    assert "**Remote state verified:**" not in settings
+    assert ("identified Azure Repos target" in settings) is is_azure
+    tasks = [line for line in settings.splitlines() if line.startswith("- [ ] ")]
+    assert len(tasks) == (0 if is_azure else 5)
+    if not is_azure:
+        assert "Private vulnerability reporting" in tasks[0]
+        assert "GitHub Discussions" in tasks[1]
+        assert "Labels decision" in tasks[2]
+        assert "Default branch" in tasks[3]
+        assert "Repository ruleset or branch-protection" in tasks[4]
+    assert not (tmp_path / "_TODO-repo-init.md").exists()
+
+
+def test_checklist_observation_renders_every_returned_label() -> None:
+    """The task shows a late triage label without expanding compact ledger output."""
+    labels = [*(f"fixture-{index}" for index in range(9)), "triage"]
+    observation = sync_candidates.GitHubObservation(
+        setting="labels",
+        value=labels,
+        observed=True,
+        basis="rest",
+        source="labels lookup",
+        observed_at="2026-06-03T01:02:03Z",
+        pagination="complete",
+    )
+    metadata = sync_candidates.GitHubMetadata(requested=True, observations=(observation,))
+
+    result = sync_candidates.format_manual_github_observation(metadata, "labels")
+
+    assert all(f"`{label}`" in result for label in labels)
+    assert "more" not in result
+    compact = sync_candidates.format_github_observation_value(observation)
+    assert "2 more" in compact
+    assert "`triage`" not in compact
+
+
+@pytest.mark.parametrize(
+    ("setting", "value"),
+    [
+        (
+            "branch_protection",
+            {"enabled": True, "requirements": "policy detail " * 25, "tail": "<end>"},
+        ),
+        ("rulesets", [{"name": "normal"}, {"name": "long " * 43, "tail": "final"}]),
+    ],
+)
+def test_checklist_uses_reversible_complete_structured_observations(
+    setting: str, value: dict[str, object] | list[dict[str, object]]
+) -> None:
+    """Long policy observations retain their members, order and value types."""
+    observation = sync_candidates.GitHubObservation(
+        setting=setting,
+        value=value,
+        observed=True,
+        basis="rest",
+        source="policy lookup",
+        observed_at="2026-06-03T01:02:03Z",
+        pagination="complete",
+    )
+    metadata = sync_candidates.GitHubMetadata(requested=True, observations=(observation,))
+
+    result = sync_candidates.format_manual_github_observation(metadata, setting)
+
+    assert json.loads(result.split("`", 2)[1]) == value
+    assert "<end>" not in result
+    assert "..." in sync_candidates.format_github_observation_value(observation)
+
+
+def test_checklist_literal_marks_external_escapes_and_empty_strings() -> None:
+    """Code spans distinguish otherwise identical displays and preserve literal meaning."""
+    raw = "first\nsecond"
+    json_spelling = json.dumps(raw)
+    escaped = sync_candidates.checklist_literal(raw)
+    printable = sync_candidates.checklist_literal(json_spelling)
+
+    assert escaped == f"{printable} (JSON-escaped literal)"
+    assert json.loads(escaped.split("`")[1]) == raw
+    assert sync_candidates.checklist_literal("") == '`""` (JSON-escaped literal)'
+
+
+@pytest.mark.parametrize(
+    ("field", "setting", "record"),
+    [
+        ("confirmed_on", "discussions", "owner_confirmation"),
+        ("confirmed_on", "discussions", "action_completion"),
+        ("checked_on", "discussions", "documentation_check"),
+        ("observed_on", "branch_protection", "completed_checks"),
+    ],
+)
+def test_preflight_rejects_future_dates_for_supplied_evidence(
+    tmp_path: Path, field: str, setting: str, record: str
+) -> None:
+    """A future calendar date cannot confirm a setting, check, or completed action."""
+    _init_repo(tmp_path)
+    _git(tmp_path, "remote", "add", "origin", "https://github.com/example/project.git")
+    future = (datetime.now(UTC).date() + timedelta(days=2)).isoformat()
+    supplied = {
+        "host": "github.com",
+        "repository": "example/project",
+        "settings": {
+            setting: {
+                record: {
+                    "setting": setting,
+                    "value": False,
+                    "action": "Disabled Discussions",
+                    "source": "Owner's note",
+                    "actor": "Owner",
+                    "url": "https://docs.github.com/en/discussions",
+                    "revision": "a" * 40,
+                    field: future,
+                },
+            },
+        },
+    }
+    result = _run_generator(
+        tmp_path, "--preflight", "--github-settings-evidence-stdin", stdin_text=json.dumps(supplied)
+    )
+
+    assert result.returncode != 0
+    assert f"{field} cannot be a future UTC date" in result.stderr
+    assert not (tmp_path / "_TODO-repo-init.md").exists()
+
+
+@pytest.mark.parametrize(
+    ("completed_at", "valid"),
+    [
+        ("2026-06-04T01:00:00+02:00", True),
+        ("2026-06-04T02:00:00+02:00", True),
+        ("2026-06-04T02:01:00+02:00", False),
+        ("2026-06-04T00:01:00Z", False),
+        ("2026-06-04T00:00:00", False),
+    ],
+)
+def test_completed_check_time_cannot_exceed_current_instant(completed_at: str, valid: bool) -> None:
+    """Even an otherwise complete run that finishes later today stays pending."""
+    now = datetime(2026, 6, 4, 0, 0, tzinfo=UTC)
+    revision = "e" * 40
+    evidence = {
+        "source": "Actions run 112",
+        "revision": revision,
+        "pagination": "complete",
+        "observed_on": "2026-06-04",
+        "workflows_complete": True,
+        "checks": [
+            {
+                "name": "Observed completed context",
+                "head_sha": revision,
+                "status": "completed",
+                "conclusion": "success",
+                "started_at": "2026-06-03T22:59:00Z",
+                "completed_at": completed_at,
+            }
+        ],
+    }
+
+    rendered = sync_candidates.format_supplied_completed_checks(evidence, now)
+
+    assert ("Observed completed context" in rendered) is valid
+    assert ("Keep required checks pending" in rendered) is not valid
 
 
 def test_partial_github_collection_keeps_absence_unverified() -> None:

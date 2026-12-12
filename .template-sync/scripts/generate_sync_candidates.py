@@ -1938,6 +1938,20 @@ def is_github_host(host: str | None, extra_allowed_hosts: tuple[str, ...] = ()) 
     )
 
 
+def split_git_remote_url(url: str) -> tuple[str | None, str, str] | None:
+    """Read the remote authority, path, and transport without contacting the host."""
+    if "://" in url:
+        try:
+            parsed = urlsplit(url)
+        except ValueError:
+            return None
+        return parsed.hostname, parsed.path, parsed.scheme
+    match = re.match(r"^(?:[^@/]+@)?(?P<host>[^/:]+):(?P<path>.+)$", url)
+    if match is None:
+        return None
+    return match.group("host"), match.group("path"), "ssh"
+
+
 def infer_repository_name(
     remotes: tuple[RemoteInfo, ...],
     *,
@@ -1951,17 +1965,10 @@ def infer_repository_name(
     are trusted only when an explicit API base contributes an allowed host.
     """
     for remote in remotes:
-        if "://" in remote.url:
-            try:
-                parsed = urlsplit(remote.url)
-            except ValueError:
-                continue
-            host, path = parsed.hostname, parsed.path
-        else:
-            scp_match = re.match(r"^(?:[^@/]+@)?(?P<host>[^/:]+):(?P<path>.+)$", remote.url)
-            if scp_match is None:
-                continue
-            host, path = scp_match.group("host"), scp_match.group("path")
+        remote_url = split_git_remote_url(remote.url)
+        if remote_url is None:
+            continue
+        host, path, _ = remote_url
         if not is_github_host(host, extra_allowed_hosts):
             continue
         segments = [segment for segment in path.split("/") if segment]
@@ -4610,44 +4617,53 @@ def markdown_code_span(value: str, *, table_cell: bool = True) -> str:
 
 def checklist_literal(value: str) -> str:
     """Render one literal line without exposing bootstrap delimiters or controls."""
-    if all(char.isprintable() and char != "<" for char in value):
+    if value and all(char.isprintable() and char != "<" for char in value):
         return markdown_code_span(value, table_cell=False)
     escaped = json.dumps(value, ensure_ascii=False)
     controls = {ord(char): json.dumps(char)[1:-1] for char in escaped if not char.isprintable()}
     controls[ord("<")] = "\\u003c"
-    return markdown_code_span(escaped.translate(controls), table_cell=False)
+    encoded = markdown_code_span(escaped.translate(controls), table_cell=False)
+    return f"{encoded} (JSON-escaped literal)"
+
+
+def checklist_json_span(value: str) -> str:
+    """Keep a complete JSON value reversible without exposing bootstrap delimiters."""
+    return markdown_code_span(value.replace("<", r"\u003c"), table_cell=False)
 
 
 def format_code_span_list(
     items: tuple[str, ...],
     empty_text: str,
     *,
-    limit: int = 8,
+    limit: int | None = 8,
     literal: Callable[[str], str] = markdown_code_span,
 ) -> str:
-    """Return a compact, backtick-safe Markdown list of code spans for table cells."""
+    """Render a Markdown list of code spans with an optional display limit."""
     if not items:
         return empty_text
     visible = [literal(item) for item in items[:limit]]
-    if len(items) > limit:
+    if limit is not None and len(items) > limit:
         visible.append(f"{len(items) - limit} more")
     return ", ".join(visible)
 
 
 def format_json_value(
-    value: JsonValue, *, limit: int = 180, literal: Callable[[str], str] = markdown_code_span
+    value: JsonValue, *, limit: int | None = 180, literal: Callable[[str], str] = markdown_code_span
 ) -> str:
-    """Return a bounded JSON value rendering for table output."""
+    """Render JSON with an optional display limit."""
     rendered = json.dumps(value, sort_keys=True)
-    if len(rendered) > limit:
+    if limit is not None and len(rendered) > limit:
         rendered = f"{rendered[: limit - 3]}..."
     return literal(rendered)
 
 
 def format_github_observation_value(
-    observation: GitHubObservation, *, literal: Callable[[str], str] = markdown_code_span
+    observation: GitHubObservation,
+    *,
+    literal: Callable[[str], str] = markdown_code_span,
+    complete: bool = False,
 ) -> str:
-    """Return a human-readable typed observation value."""
+    """Return a typed observation in compact table or complete checklist form."""
     if not observation.observed:
         return f"{literal('null')} (not observed)"
     value = observation.value
@@ -4661,15 +4677,17 @@ def format_github_observation_value(
             return "observed empty list"
         if all(isinstance(item, str) for item in value):
             return format_code_span_list(
-                tuple(cast(list[str], value)), "observed empty list", literal=literal
+                tuple(cast(list[str], value)),
+                "observed empty list",
+                limit=None if complete else 8,
+                literal=literal,
             )
-        return format_json_value(value, literal=literal)
-    if isinstance(value, dict):
-        if not value:
-            return "observed empty object"
-        return format_json_value(value, literal=literal)
+    if isinstance(value, dict) and not value:
+        return "observed empty object"
     if value is None:
         return literal("null")
+    if complete:
+        return format_json_value(value, limit=None, literal=checklist_json_span)
     return format_json_value(value, literal=literal)
 
 
@@ -4972,7 +4990,7 @@ def format_manual_github_observation(metadata: GitHubMetadata, setting: str) -> 
     partial = observation.partial or observation.pagination == "partial"
     if observation.observed and partial:
         state = f"observed partial ({checklist_literal(observation.basis)})"
-    value = format_github_observation_value(observation, literal=checklist_literal)
+    value = format_github_observation_value(observation, literal=checklist_literal, complete=True)
     if observation.observed and not partial and observation.value is None:
         value = "observed absent"
     if observation.observed and partial and observation.value == []:
@@ -4994,15 +5012,21 @@ def evidence_text(record: JsonObject, field: str) -> str:
     return value
 
 
-def evidence_date(record: JsonObject, field: str) -> str:
-    """Keep manually supplied evidence dates independent and exact."""
+def evidence_date(record: JsonObject, field: str, today: date) -> str:
+    """Require an exact, non-future UTC calendar date for evidence."""
     value = evidence_text(record, field)
+    invalid = f"GitHub settings evidence {field} must be YYYY-MM-DD."
     try:
-        if date.fromisoformat(value).isoformat() == value:
-            return value
-    except ValueError:
-        pass
-    raise CandidateGenerationError(f"GitHub settings evidence {field} must be YYYY-MM-DD.")
+        parsed = date.fromisoformat(value)
+    except ValueError as error:
+        raise CandidateGenerationError(invalid) from error
+    if parsed.isoformat() != value:
+        raise CandidateGenerationError(invalid)
+    if parsed > today:
+        raise CandidateGenerationError(
+            f"GitHub settings evidence {field} cannot be a future UTC date."
+        )
+    return value
 
 
 def optional_evidence_record(record: JsonObject, field: str) -> JsonObject | None:
@@ -5016,7 +5040,7 @@ def optional_evidence_record(record: JsonObject, field: str) -> JsonObject | Non
 
 
 def format_owner_confirmation(
-    record: JsonObject, settings: tuple[str, ...], metadata: GitHubMetadata
+    record: JsonObject, settings: tuple[str, ...], metadata: GitHubMetadata, *, today: date
 ) -> str:
     """Render the owner's account of actual host state alongside API evidence."""
     setting = evidence_text(record, "setting")
@@ -5046,8 +5070,8 @@ def format_owner_confirmation(
         )
     actor = evidence_text(record, "actor")
     reference = evidence_text(record, "source")
-    confirmed_on = evidence_date(record, "confirmed_on")
-    owner_value = checklist_literal(json.dumps(value, ensure_ascii=False, sort_keys=True))
+    confirmed_on = evidence_date(record, "confirmed_on", today)
+    owner_value = checklist_json_span(json.dumps(value, sort_keys=True))
     rendered = (
         f"Owner confirmation for {GITHUB_METADATA_SETTING_LABELS[setting]}: {owner_value}; "
         f"actor {checklist_literal(actor)}; date {checklist_literal(confirmed_on)}; "
@@ -5078,21 +5102,23 @@ def format_owner_confirmation(
         else:
             differs = json.dumps(api_value, sort_keys=True) != json.dumps(value, sort_keys=True)
         if differs:
-            try:
-                observed_on = date.fromisoformat(api.observed_at[:10]).isoformat()
-            except ValueError:
-                observed_on = None
-            if observed_on is not None and confirmed_on > observed_on:
-                rendered += " The owner confirmed the change after this API observation."
-            else:
-                rendered += " Observations differ. Keep affected work pending until reconciled."
+            rendered += " Observations differ. Keep affected work pending until reconciled."
     return rendered
 
 
-def format_checked_documentation(record: JsonObject, *, github_com: bool) -> str:
+def format_action_completion(record: JsonObject, today: date) -> str:
+    """Describe a completed action attested by the owner separately from state."""
+    action = checklist_literal(evidence_text(record, "action"))
+    actor = checklist_literal(evidence_text(record, "actor"))
+    date_text = checklist_literal(evidence_date(record, "confirmed_on", today))
+    source = checklist_literal(evidence_text(record, "source"))
+    return f"Owner completion evidence: {action}; actor {actor}; date {date_text}; source {source}."
+
+
+def format_checked_documentation(record: JsonObject, *, github_com: bool, today: date) -> str:
     """Display an explicit owner-supplied documentation check for the target host."""
     url = evidence_text(record, "url")
-    checked_on = evidence_date(record, "checked_on")
+    checked_on = evidence_date(record, "checked_on", today)
     try:
         parsed = urlsplit(url)
         official = (
@@ -5117,28 +5143,26 @@ def format_checked_documentation(record: JsonObject, *, github_com: bool) -> str
     return f"Checked {checklist_literal(url)} on {checklist_literal(checked_on)}."
 
 
-def check_finished_at_valid_times(check: JsonObject, observed_on: date) -> bool:
-    """Require execution times with offsets in their original order."""
+def check_finished_at_valid_times(check: JsonObject, observed_on: date, now: datetime) -> bool:
+    """Require comparable execution times within the observation and current time."""
     try:
         started = datetime.fromisoformat(json_string_field(check, "started_at") or "")
         completed = datetime.fromisoformat(json_string_field(check, "completed_at") or "")
-    except ValueError:
+        if started.tzinfo is None or completed.tzinfo is None:
+            return False
+        completed_utc = completed.astimezone(UTC)
+    except ValueError, OverflowError:
         return False
-    return (
-        started.tzinfo is not None
-        and completed.tzinfo is not None
-        and started <= completed
-        and completed.astimezone(UTC).date() <= observed_on
-    )
+    return started <= completed_utc <= now and completed_utc.date() <= observed_on
 
 
-def format_supplied_completed_checks(record: JsonObject) -> str:
+def format_supplied_completed_checks(record: JsonObject, now: datetime) -> str:
     """Use completed contexts from an explicitly scoped, complete observation."""
     reference = evidence_text(record, "source")
     revision = evidence_text(record, "revision")
     if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", revision) is None:
         raise CandidateGenerationError("Completed-check evidence requires the full revision SHA.")
-    observed_on = evidence_date(record, "observed_on")
+    observed_on = evidence_date(record, "observed_on", now.date())
     observation_date = date.fromisoformat(observed_on)
     integrity = json_string_field(record, "pagination")
     if integrity not in {"complete", "partial"}:
@@ -5165,7 +5189,7 @@ def format_supplied_completed_checks(record: JsonObject) -> str:
         if (
             status != "completed"
             or conclusion not in {"success", "failure", "neutral", "timed_out", "action_required"}
-            or not check_finished_at_valid_times(check, observation_date)
+            or not check_finished_at_valid_times(check, observation_date, now)
         ):
             unfinished = True
             continue
@@ -5188,12 +5212,37 @@ def format_supplied_completed_checks(record: JsonObject) -> str:
     return f"{evidence} Completed contexts for the maintainer to consider: {contexts}."
 
 
-def github_checklist_target(discovery: RepositoryDiscovery) -> tuple[str, str] | None:
-    """Identify the downstream host and repository independently of template remotes."""
+def checklist_target_remotes(discovery: RepositoryDiscovery) -> tuple[RemoteInfo, ...]:
+    """Prefer the downstream origin and exclude the template as an adoption target."""
     origins = tuple(remote for remote in discovery.remotes if remote.name == "origin")
-    target_remotes = origins or tuple(
-        remote for remote in discovery.remotes if remote.name != "template"
+    return origins or tuple(remote for remote in discovery.remotes if remote.name != "template")
+
+
+def is_azure_repos_remote(remote: RemoteInfo) -> bool:
+    """Recognize documented Azure Repos clone forms without guessing at a host."""
+    remote_url = split_git_remote_url(remote.url)
+    if remote_url is None or any(char.isspace() for char in remote.url):
+        return False
+    raw_host, path, transport = remote_url
+    if raw_host is None:
+        return False
+    host = normalize_dns_host(raw_host)
+    if transport == "ssh" and host == "ssh.dev.azure.com":
+        return re.fullmatch(r"/?v3/[^/]+/[^/]+/[^/]+/?", path) is not None
+    if transport != "https":
+        return False
+    if host == "dev.azure.com":
+        return re.fullmatch(r"/[^/]+(?:/[^/]+)?/_git/[^/]+/?", path) is not None
+    return (
+        re.fullmatch(r"[^.]+\.visualstudio\.com", host) is not None
+        and re.fullmatch(r"/(?:DefaultCollection/)?[^/]+/_git/[^/]+/?", path) is not None
     )
+
+
+def github_checklist_target(
+    discovery: RepositoryDiscovery, target_remotes: tuple[RemoteInfo, ...]
+) -> tuple[str, str] | None:
+    """Identify the downstream host and repository independently of template remotes."""
     if public_target := infer_repository_name(target_remotes):
         return "github.com", public_target
     if (enterprise_host := discovery.github_api_host) and (
@@ -5229,6 +5278,7 @@ def format_manual_github_settings(
     branch_hint: str | None,
     *,
     provider_mismatch: bool,
+    target_is_azure: bool,
     bootstrap_state: JsonObject | None,
     supplied: JsonObject | None,
 ) -> str:
@@ -5238,9 +5288,19 @@ def format_manual_github_settings(
             raise CandidateGenerationError(
                 "GitHub settings evidence requires an identified GitHub target."
             )
-        return "GitHub settings apply after a GitHub adoption target is identified."
+        if target_is_azure:
+            return "GitHub settings do not apply to the identified Azure Repos target."
+        return "\n".join(
+            (
+                "If this is a GitHub adoption, keep these decisions pending until the target is identified.",
+                "",
+                *(f"- [ ] {task}" for task, _, _, _ in MANUAL_GITHUB_SETTINGS),
+            )
+        )
 
     host, repository = target
+    now = utc_now()
+    today = now.date()
     manual: JsonObject = {}
     if supplied is not None:
         scope = (
@@ -5263,13 +5323,14 @@ def format_manual_github_settings(
             if record is not None and (key := json_string_field(record, "key")):
                 decisions[key] = record
 
-    lines = []
+    lines: list[str] = []
     for task, observations, action, url in MANUAL_GITHUB_SETTINGS:
         key = observations[-1]
         manual_record = optional_evidence_record(manual, key) or {}
         if set(manual_record) - {
             "owner_decision",
             "owner_confirmation",
+            "action_completion",
             "documentation_check",
             "completed_checks",
             "action",
@@ -5330,7 +5391,7 @@ def format_manual_github_settings(
                 raise CandidateGenerationError(
                     "Completed-check evidence is only for branch protection or rulesets."
                 )
-            action += " " + format_supplied_completed_checks(checks)
+            action += " " + format_supplied_completed_checks(checks, now)
         verified = " ".join(
             f"{GITHUB_METADATA_SETTING_LABELS[setting]}: "
             f"{format_manual_github_observation(metadata, setting)}"
@@ -5339,15 +5400,31 @@ def format_manual_github_settings(
         if provider_mismatch:
             verified += " Provider observations belong to a different adoption target."
         confirmation = optional_evidence_record(manual_record, "owner_confirmation")
-        if confirmation is None:
+        if confirmation is not None:
+            verified += " " + format_owner_confirmation(
+                confirmation, observations, metadata, today=today
+            )
+        completion = optional_evidence_record(manual_record, "action_completion")
+        if completion is None:
             action += " Record completion evidence."
         else:
-            verified += " " + format_owner_confirmation(confirmation, observations, metadata)
-            reference = checklist_literal(evidence_text(confirmation, "source"))
-            confirmed_on = checklist_literal(evidence_date(confirmation, "confirmed_on"))
-            action += f" Owner completion evidence: {reference} ({confirmed_on})."
-        if observations == ("default_branch",) and branch_hint is not None:
-            verified += f" Branch hint, from local Git or available discovery: {checklist_literal(branch_hint)}."
+            action += " " + format_action_completion(completion, today)
+        if key == "default_branch":
+            if branch_hint is not None:
+                verified += (
+                    " Branch hint, from local Git or available discovery: "
+                    f"{checklist_literal(branch_hint)}."
+                )
+            if host == "github.com":
+                verified += (
+                    " With repository access, use the branch dropdown, then **View all branches** "
+                    "> **All**. The default is listed first. With access to repository **Settings**, "
+                    "you can also check **Default branch** there."
+                )
+            else:
+                verified += (
+                    " Follow the documentation for your deployed GitHub Enterprise Server version."
+                )
         document = (
             f"Unchecked. [GitHub documentation]({url})."
             if host == "github.com"
@@ -5358,6 +5435,12 @@ def format_manual_github_settings(
         )
         documentation = optional_evidence_record(manual_record, "documentation_check")
         if documentation is None:
+            if host == "github.com" and key == "default_branch":
+                document += (
+                    " [Viewing branches in your repository](https://docs.github.com/en/"
+                    "repositories/configuring-branches-and-merges-in-your-repository/"
+                    "managing-branches-in-your-repository/viewing-branches-in-your-repository)."
+                )
             if host == "github.com" and key == "branch_protection":
                 document += (
                     " [Classic branch protection documentation](https://docs.github.com/en/"
@@ -5366,7 +5449,9 @@ def format_manual_github_settings(
                 )
             document += " Record the actual URL and check date after verification."
         else:
-            document = format_checked_documentation(documentation, github_com=host == "github.com")
+            document = format_checked_documentation(
+                documentation, github_com=host == "github.com", today=today
+            )
         lines.extend(
             (
                 f"- [ ] {task}",
@@ -5390,7 +5475,11 @@ def format_todo_starter(
     github_settings_evidence: JsonObject | None = None,
 ) -> str:
     """Render starter content for ``_TODO-repo-init.md``."""
-    target = github_checklist_target(discovery)
+    target_remotes = checklist_target_remotes(discovery)
+    target = github_checklist_target(discovery, target_remotes)
+    target_is_azure = (
+        target is None and bool(target_remotes) and all(map(is_azure_repos_remote, target_remotes))
+    )
     owner_name = target[1] if target is not None else "OWNER/REPO"
     metadata = github_checklist_metadata(discovery, target)
     provider_mismatch = metadata is not discovery.github_metadata
@@ -5437,6 +5526,7 @@ def format_todo_starter(
                 metadata,
                 branch_hint,
                 provider_mismatch=provider_mismatch,
+                target_is_azure=target_is_azure,
                 bootstrap_state=bootstrap_state,
                 supplied=github_settings_evidence,
             ),

@@ -440,6 +440,41 @@ def test_new_github_checklist_preview_and_write_show_all_setting_fields(tmp_path
     assert bootstrap.find_existing_state(todo).state is not None
 
 
+@pytest.mark.parametrize(
+    ("origin", "is_azure"),
+    [
+        (None, False),
+        ("https://enterprise.example/owner/project.git", False),
+        ("https://dev.azure.com/example/project/_git/repo", True),
+    ],
+)
+def test_bootstrap_unknown_target_keeps_tasks_without_unscoped_evidence(
+    tmp_path: Path, origin: str | None, is_azure: bool
+) -> None:
+    """New checklists keep the legacy options when GitHub applicability is undecided."""
+    _init_fixture_repo(tmp_path)
+    if origin is not None:
+        _run_git(tmp_path, "remote", "add", "origin", origin)
+    todo = tmp_path / "_TODO-repo-init.md"
+
+    preview = _run_bootstrap(tmp_path, "--draft-marker", "never")
+    assert not todo.exists()
+    _run_bootstrap(tmp_path, "--draft-marker", "never", "--write")
+
+    before = todo.read_bytes()
+    settings = _section(todo.read_text(encoding="utf-8"), "Manual GitHub Settings")
+    assert settings in preview
+    assert settings.count("\n- [ ] ") == (0 if is_azure else 5)
+    assert "**Remote state verified:**" not in settings
+    assert ("identified Azure Repos target" in settings) is is_azure
+
+    if origin is not None:
+        _run_git(tmp_path, "remote", "remove", "origin")
+    _run_git(tmp_path, "remote", "add", "origin", "https://github.com/example/project.git")
+    _run_bootstrap(tmp_path, "--draft-marker", "never", "--write")
+    assert todo.read_bytes() == before
+
+
 def test_bootstrap_preview_keeps_owner_discussions_choice_separate_from_remote_state(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
@@ -512,7 +547,132 @@ def test_bootstrap_preview_keeps_owner_discussions_choice_separate_from_remote_s
     assert "The recorded deferral stays pending until its trigger." in labels
     assert "`After the first issue arrives`" in labels
     assert "`issue template pending`" in labels
+
+    docs_url = "https://docs.github.com/en/discussions?tool=webui"
+    evidence = {
+        "host": "github.com",
+        "repository": "example/project",
+        "settings": {
+            "discussions": {"documentation_check": {"url": docs_url, "checked_on": "2026-06-05"}}
+        },
+    }
+    with io.TextIOWrapper(io.BytesIO(json.dumps(evidence).encode()), encoding="utf-8") as supplied:
+        monkeypatch.setattr(sys, "stdin", supplied)
+        checked_preview = _run_bootstrap(
+            tmp_path,
+            "--include-github-metadata",
+            "--github-settings-evidence-stdin",
+            "--draft-marker",
+            "never",
+        )
+    checked = (
+        _section(checked_preview, "Manual GitHub Settings")
+        .split("- [ ] GitHub Discussions decision", 1)[1]
+        .split("- [ ] Labels decision", 1)[0]
+    )
+    remote = next(line for line in checked.splitlines() if "**Remote state verified:**" in line)
+    docs = next(
+        line for line in checked.splitlines() if "**Official documentation URL checked:**" in line
+    )
+    assert "`repository metadata`" in remote
+    assert "`2026-06-04T10:00:00Z`" in remote
+    assert docs_url not in remote and "2026-06-05" not in remote
+    assert f"Checked `{docs_url}` on `2026-06-05`." in docs
+    assert "2026-06-04" not in docs
     assert todo.read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    ("status", "decision", "label", "deferred"),
+    [
+        (
+            "unavailable_manual_review_required",
+            "Review triage manually",
+            "Unavailable. Manual review remains required.",
+            False,
+        ),
+        ("asked_and_deferred", "Defer triage review", "Intentionally deferred.", True),
+        ("resolved", "Skip triage label", "Recorded choice.", False),
+    ],
+)
+def test_bootstrap_keeps_label_decision_status_and_dependent_work_distinct(
+    tmp_path: Path, status: str, decision: str, label: str, deferred: bool
+) -> None:
+    """Unavailable, deferred, and explicit skip choices have distinct visible meanings."""
+    _init_fixture_repo(tmp_path)
+    _run_git(tmp_path, "remote", "add", "origin", "https://github.com/example/project.git")
+    state = bootstrap.default_bootstrap_state(
+        ledger_rows=(), marker_data=bootstrap.sync_candidates.empty_marker_data()
+    )
+    labels = next(row for row in state["decisions"] if row["key"] == "manual.github.labels")
+    labels.update(
+        status=status,
+        answer=decision,
+        owner="Maintainer",
+        notes="At template review",
+        evidence="Maintainer adoption note",
+        dependent_file_status="Leave triage metadata out",
+    )
+    todo = tmp_path / "_TODO-repo-init.md"
+    todo.write_text(bootstrap.bootstrap_contract_section(state), encoding="utf-8")
+    original = todo.read_bytes()
+
+    preview = _run_bootstrap(tmp_path, "--draft-marker", "never")
+
+    settings = _section(preview, "Manual GitHub Settings")
+    task = settings.split("- [ ] Labels decision", 1)[1].split("- [ ] Default branch", 1)[0]
+    owner, remote, action, _docs = [line for line in task.splitlines() if line.startswith("  - **")]
+    assert f"**Owner decision:** {label} `{decision}`" in owner
+    assert "**Remote state verified:** Labels: Unobserved (not requested)." in remote
+    assert "Recorded owner: `Maintainer`." in action
+    assert "Recorded action or trigger note: `At template review`." in action
+    assert "Recorded dependent status: `Leave triage metadata out`." in action
+    assert ("The recorded deferral stays pending until its trigger." in action) is deferred
+    assert "Owner completion evidence:" not in action
+    assert todo.read_bytes() == original
+
+
+def test_local_discussions_template_edit_supplies_no_remote_evidence(tmp_path: Path) -> None:
+    """A local link and owner intent leave live Discussions pending without host evidence."""
+    _init_fixture_repo(tmp_path)
+    _run_git(tmp_path, "remote", "add", "origin", "https://github.com/example/project.git")
+    state = bootstrap.default_bootstrap_state(
+        ledger_rows=(), marker_data=bootstrap.sync_candidates.empty_marker_data()
+    )
+    decision = next(row for row in state["decisions"] if row["key"] == "manual.github.discussions")
+    decision.update(
+        status=bootstrap.RESOLVED_STATUS,
+        answer="Enable Discussions and publish its link",
+        evidence="Maintainer choice to enable",
+        dependent_file_status="Link pending host verification",
+    )
+    todo = tmp_path / "_TODO-repo-init.md"
+    todo.write_text(bootstrap.bootstrap_contract_section(state), encoding="utf-8")
+    change = ".github/ISSUE_TEMPLATE/config.yml"
+    _write_text(tmp_path, change, "blank_issues_enabled: true\n")
+    _write_text(
+        tmp_path,
+        change,
+        "contact_links:\n"
+        "  - name: Discussions\n"
+        "    url: https://github.com/example/project/discussions\n"
+        "    about: Ask questions\n",
+    )
+    expected = {path: path.read_bytes() for path in (todo, tmp_path / change)}
+
+    preview = _run_bootstrap(tmp_path, "--draft-marker", "never")
+
+    settings = _section(preview, "Manual GitHub Settings")
+    task = settings.split("- [ ] GitHub Discussions decision", 1)[1].split(
+        "- [ ] Labels decision", 1
+    )[0]
+    owner, remote, action, _docs = [line for line in task.splitlines() if line.startswith("  - **")]
+    assert "Recorded choice. `Enable Discussions and publish its link`" in owner
+    assert "Unobserved (not requested). Manual review remains available." in remote
+    assert "Keep that link pending until enablement is verified." in action
+    assert "Recorded dependent status: `Link pending host verification`." in action
+    assert "Owner completion evidence:" not in action
+    assert {path: path.read_bytes() for path in expected} == expected
 
 
 def test_bootstrap_supplied_evidence_is_written_only_into_new_visible_fields(
@@ -521,12 +681,14 @@ def test_bootstrap_supplied_evidence_is_written_only_into_new_visible_fields(
     """Explicit stdin populates the new proposal and leaves the existing state contract intact."""
     _init_fixture_repo(tmp_path)
     _run_git(tmp_path, "remote", "add", "origin", "https://github.com/example/project.git")
+    literal_marker = bootstrap.BOOTSTRAP_STATE_BEGIN
+    label_decision = {"choice": "Postpone triage", "source": f"An example: {literal_marker}"}
     evidence = {
         "host": "github.com",
         "repository": "example/project",
         "settings": {
             "labels": {
-                "owner_decision": {"choice": "Postpone triage", "source": "Maintainer decision"},
+                "owner_decision": label_decision,
                 "owner": "Maintainer",
                 "action": (
                     "Review `triage` | backlog\nnext review\u2028later"
@@ -559,6 +721,13 @@ def test_bootstrap_supplied_evidence_is_written_only_into_new_visible_fields(
     fields = _section(content, "Manual GitHub Settings")
     assert fields in preview
     assert fields.count("\n- [ ] ") == 5
+    owner_decision = next(
+        line for line in fields.splitlines() if "Supplied owner decision:" in line
+    )
+    source = owner_decision.split("Source: ", 1)[1]
+    assert "JSON-escaped literal" in source
+    assert json.loads(source.split(chr(96), 2)[1]) == label_decision["source"]
+    assert literal_marker not in fields and content.count(literal_marker) == 1
     action = next(line for line in fields.splitlines() if "Supplied action:" in line)
     assert "Review `triage` | backlog\\nnext review\\u2028later" in action
     assert "After first adoption" in action
@@ -579,7 +748,7 @@ def test_bootstrap_supplied_evidence_is_written_only_into_new_visible_fields(
     owner_notes = b"\nMaintainer-owned follow-up note.\n"
     todo.write_bytes(todo.read_bytes() + owner_notes)
     before = todo.read_bytes()
-    evidence["settings"]["labels"]["owner_decision"]["choice"] = "Use a different plan"
+    label_decision["choice"] = "Use a different plan"
     with io.TextIOWrapper(io.BytesIO(json.dumps(evidence).encode()), encoding="utf-8") as settings:
         monkeypatch.setattr(sys, "stdin", settings)
         _run_bootstrap(tmp_path, *flags, "--write", "--update-existing-todo-state")
