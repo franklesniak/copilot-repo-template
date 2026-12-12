@@ -210,6 +210,11 @@ def task_identity(observed: ReviewObservation, location: StateLocation) -> dict[
     }
 
 
+def is_pending_review_task(task: dict[str, Any]) -> bool:
+    """Recognize a retained unchecked task with an unset reviewed commit."""
+    return task.get("status") == "pending" and task.get("reviewed_sha") is None
+
+
 def resolved_reviewed_sha(task: dict[str, Any]) -> str | None:
     """Recognize complete retained resolution evidence."""
     sha = task.get("reviewed_sha")
@@ -245,6 +250,8 @@ def propose_state(
         if resolved_reviewed_sha(previous) is None:
             raise SourceReviewStateError("The prior source-review resolution is unverified.")
         return task_id, None
+    if previous is not None and not is_pending_review_task(previous):
+        raise SourceReviewStateError("The prior source-review task is unverified.")
     if observed.reviewed_sha is not None and previous is None:
         return task_id, None
     task = {
@@ -502,9 +509,8 @@ def read_adopter_tasks(directory: Path, adopter: Path) -> tuple[str, ...]:
             source_id, adopter_id, destination_id
         ):
             return ("Source-review state unavailable or unverified.",)
-        sha = task.get("reviewed_sha")
         resolved = resolved_reviewed_sha(task) is not None
-        if not resolved and (task.get("status") != "pending" or sha is not None):
+        if not resolved and not is_pending_review_task(task):
             return ("Source-review state unavailable or unverified.",)
         box = "[x]" if resolved else "[ ]"
         lines.append(
