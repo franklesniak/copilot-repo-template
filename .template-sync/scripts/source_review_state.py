@@ -33,7 +33,7 @@ class SourceReviewStateError(ValueError):
 
 @dataclass(frozen=True)
 class ReviewObservation:
-    """The source evidence and reviewed assertion from a completed invocation."""
+    """The source evidence and reviewed assertion from a local materialization invocation."""
 
     source_root: Path
     adopter_root: Path
@@ -332,9 +332,8 @@ def publish_state(
     lock_path = location.directory / f".{STATE_FILENAME}.lock"
     temporary: Path | None = None
     recovery: Path | None = None
-    retain_recovery = False
     lock_signature: tuple[int, int] | None = None
-    publishing = False
+    publication_uncertain = False
     try:
         location.check()
         try:
@@ -351,27 +350,27 @@ def publish_state(
             recovery = stage_state_bytes(location.directory, ".source-review-prior-", prior.raw)
         if read_state(location) != prior:
             return StateWriteResult("incomplete; another writer changed the selected state", True)
-        publishing = True
+        publication_uncertain = True
         if prior.raw is None:
             os.link(temporary, location.path)
         else:
             os.replace(temporary, location.path)
         if verify_fresh_state(location, expected):
+            publication_uncertain = False
             return StateWriteResult("verified on fresh read", True)
-        retain_recovery = True
         return StateWriteResult(
             "unverified; fresh read did not match the proposed task",
             True,
             recovery.name if recovery else None,
         )
     except OSError, SourceReviewStateError, subprocess.SubprocessError:
-        if publishing:
+        if publication_uncertain:
             try:
                 if read_state(location) == prior:
+                    publication_uncertain = False
                     return StateWriteResult("incomplete; prior state confirmed unchanged", True)
             except OSError, SourceReviewStateError:
                 pass
-            retain_recovery = True
             return StateWriteResult(
                 "unverified; publication outcome is unknown",
                 True,
@@ -385,7 +384,7 @@ def publish_state(
             location.check()
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
-            if recovery is not None and not retain_recovery:
+            if recovery is not None and not publication_uncertain:
                 recovery.unlink(missing_ok=True)
             if lock_signature is not None:
                 info = lock_path.lstat()
@@ -408,14 +407,15 @@ def report_source_review(
     write: bool,
     completed: bool,
 ) -> tuple[str, ...]:
-    """Report the local task and optionally persist the bound, completed outcome."""
+    """Report pending work or resolve an authorized task after materialization completes."""
     if observed.reviewed_sha is not None and directory is None and not write:
         return ()
-    if not completed:
+    pending = observed.reviewed_sha is None
+    if not pending and not completed:
         return (
+            "Source-review task retirement blocked:",
             "  Durable task update incomplete; materialization did not complete. No write attempted.",
         )
-    pending = observed.reviewed_sha is None
     lines = [
         (
             "[ ] Review the selected local template source and record the reviewed commit."

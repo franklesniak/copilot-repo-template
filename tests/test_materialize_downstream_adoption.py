@@ -3094,6 +3094,28 @@ def test_source_review_reason_stays_on_a_single_printable_line(
     assert f"  - source cross-check note: {displayed}" in output
 
 
+def run_source_review_reader(state: Path, adopter: Path) -> subprocess.CompletedProcess[str]:
+    """Read retained adoption tasks in a process separate from the authoring run."""
+    return subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-c",
+            (
+                "import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); "
+                "from source_review_state import read_adopter_tasks; "
+                "print('\\n'.join(read_adopter_tasks(Path(sys.argv[2]), Path(sys.argv[3]))))"
+            ),
+            str(SCRIPT_DIR),
+            str(state),
+            str(adopter),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+
 @pytest.mark.parametrize(
     ("source_kind", "assertion"),
     [("clean", "stamp"), ("dirty", "explicit"), ("non-git", "explicit")],
@@ -3152,24 +3174,7 @@ def test_local_source_review_state_roundtrips_with_fresh_read(
     state_file.write_text(json.dumps(document), encoding="utf-8")
     before = state_file.read_bytes()
 
-    readback = subprocess.run(
-        [
-            sys.executable,
-            "-B",
-            "-c",
-            (
-                "import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); "
-                "from source_review_state import read_adopter_tasks; "
-                "print('\\n'.join(read_adopter_tasks(Path(sys.argv[2]), Path(sys.argv[3]))))"
-            ),
-            str(SCRIPT_DIR),
-            str(state),
-            str(adopter),
-        ],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
+    readback = run_source_review_reader(state, adopter)
     assert readback.returncode == 0, readback.stdout + readback.stderr
     assert f"Source-review task: {key!r}" in readback.stdout
     assert "[ ] Review the selected local template source" in readback.stdout
@@ -3579,6 +3584,42 @@ def test_source_review_update_failure_preserves_prior_bytes(
         (previous,) = recovery
         assert previous.read_bytes() == original
         assert previous.name in output
+
+
+def test_source_review_interrupt_after_replacement_preserves_prior_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An interrupted publication keeps recovery evidence until verification succeeds."""
+    state = importlib.import_module("source_review_state")
+    source, adopter, directory = (tmp_path / name for name in ("source", "adopter", "state"))
+    for root in (source, adopter, directory):
+        root.mkdir()
+    pending = state.ReviewObservation(
+        source, adopter, SOURCE_REPO, None, None, FULL_SHA, None, None
+    )
+    result = state.report_source_review(pending, directory, write=True, completed=True)
+    assert any("verified on fresh read" in line for line in result)
+    active = directory / state.STATE_FILENAME
+    prior = active.read_bytes()
+    reviewed = state.ReviewObservation(
+        source, adopter, SOURCE_REPO, FULL_SHA, "explicit reviewed commit", FULL_SHA, None, None
+    )
+
+    def interrupt_after_replace(location: Any, expected: bytes) -> bool:
+        assert location.path == active
+        assert active.read_bytes() == expected and expected != prior
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(state, "verify_fresh_state", interrupt_after_replace)
+    with pytest.raises(KeyboardInterrupt):
+        state.report_source_review(reviewed, directory, write=True, completed=True)
+
+    current = json.loads(active.read_bytes())
+    (task,) = current["tasks"].values()
+    assert task["status"] == "resolved" and task["reviewed_sha"] == FULL_SHA
+    (saved,) = directory.glob(".source-review-prior-*")
+    assert saved.read_bytes() == prior
+    assert set(directory.iterdir()) == {active, saved}
 
 
 @pytest.mark.parametrize(
@@ -5920,6 +5961,70 @@ def test_materialized_full_adoption_keeps_all_dependabot_ecosystems(
     assert dependabot_path.is_file(), result.stdout
     assert dependabot_update_ecosystems(dependabot_path) == DEPENDABOT_FULL_ECOSYSTEMS
     validate_dependabot_vendor_schema(dependabot_path)
+
+
+@pytest.mark.parametrize("allow_conflicts", [False, True])
+def test_unset_source_review_reminder_is_retained_through_conflicts(
+    tmp_path: Path, allow_conflicts: bool
+) -> None:
+    """Unresolved adopter content can coexist with a separately retained unchecked task."""
+    template, adopter, state = (tmp_path / name for name in ("template", "adopter", "state"))
+    adopter.mkdir()
+    state.mkdir()
+    observed = prepare_git_template(
+        template,
+        [{"pattern": "README.md", "requires_all": ["baseline"]}],
+        {"README.md": "template readme\n"},
+    )
+    write_file(template / "local-note.txt", "uncommitted source note\n")
+    conflicting_file = adopter / "README.md"
+    write_file(conflicting_file, "adopter-owned readme\n")
+    adopter_bytes = conflicting_file.read_bytes()
+    conflict_flags = ("--allow-conflicts",) if allow_conflicts else ()
+    flags = (
+        "--source-repo",
+        SOURCE_REPO,
+        "--included-module",
+        "baseline",
+        "--source-review-state-dir",
+        str(state),
+        *conflict_flags,
+    )
+    preview = run_materialize(template, adopter, *flags)
+    assert preview.returncode == (0 if allow_conflicts else 2), preview.stdout + preview.stderr
+    assert "README.md: unrecorded" in preview.stdout
+    assert any(
+        line.startswith("[ ] Review the selected local template source")
+        for line in preview.stdout.splitlines()
+    )
+    assert "  Reviewed commit: unset" in preview.stdout.splitlines()
+    assert f"  Observed candidate HEAD: {observed}" in preview.stdout.splitlines()
+    assert "No write requested or attempted." in preview.stdout
+    assert list(state.iterdir()) == []
+
+    created = run_materialize(template, adopter, *flags, "--write-source-review-state")
+    assert created.returncode == preview.returncode, created.stdout + created.stderr
+    assert "Durable task update verified on fresh read. Write attempted." in created.stdout
+    (retained,) = list(state.iterdir())
+    assert retained.name == "source-review-state.json"
+    ((key, task),) = json.loads(retained.read_bytes())["tasks"].items()
+    assert task["status"] == "pending"
+    assert task["reviewed_sha"] is None
+    assert task["observed_head"] == observed
+    assert task["unstamped_reason"]
+    for output in (preview.stdout, created.stdout):
+        assert f"  Source-review task: {key}" in output.splitlines()
+        assert f"  Source cannot be stamped: {task['unstamped_reason']}" in output.splitlines()
+
+    readback = run_source_review_reader(state, adopter)
+    assert readback.returncode == 0, readback.stdout + readback.stderr
+    assert f"Source-review task: {key!r}" in readback.stdout
+    assert "[ ] Review the selected local template source" in readback.stdout
+    assert "Reviewed commit: unset" in readback.stdout
+    assert f"Observed candidate HEAD: {observed!r}" in readback.stdout
+    assert f"Source cannot be stamped: {task['unstamped_reason']!r}" in readback.stdout
+    assert conflicting_file.read_bytes() == adopter_bytes
+    assert not (adopter / ".template-sync" / "marker.yml").exists()
 
 
 @pytest.mark.parametrize("allow_conflicts", [False, True])
