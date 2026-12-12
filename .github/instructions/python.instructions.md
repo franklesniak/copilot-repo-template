@@ -7,13 +7,13 @@ description: "Python coding standards:  portability-first by default, modern-adv
 
 # Python Writing Style
 
-**Version:** 1.11.20261201.0
+**Version:** 1.11.20261209.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-01
+- **Last Updated:** 2026-12-09
 - **Scope:** Defines Python coding standards for all Python files in this repository, including modules, scripts, tests, and tooling. Covers style, structure, error handling, testing, and documentation requirements.
 - **Related:** [Repository Copilot Instructions](../copilot-instructions.md)
 
@@ -423,6 +423,7 @@ run_checks(paths)  # Identical work regardless of --mode; no fixes are ever appl
 - When reading local text files from disk that may be authored outside the repository's own write path, especially operator-provided configuration, data, or argument files produced by external tools, code **SHOULD** use `encoding="utf-8-sig"` when the input contract accepts UTF-8 with an optional leading byte order mark (BOM). This guidance applies to JSON and other structured text formats only when the parser path receives decoded text where a leading `\ufeff` would affect parsing.
 - `encoding="utf-8"` remains appropriate for repository-controlled text that the project writes or otherwise guarantees to be BOM-free, and for strict input contracts where a leading BOM should be rejected as invalid.
 - This is read-side guidance. Code **MUST NOT** use `encoding="utf-8-sig"` for project-controlled writes unless the output contract explicitly requires a UTF-8 BOM, because `utf-8-sig` prepends a BOM on encoding.
+- When code inserts or replaces lines in a text file that it reads without newline translation, the new lines **MUST** use the line ending of the file at the place of the change, for example CRLF when the line ending after the replaced text is CRLF, so that the file does not get mixed line endings. When the new text comes from a multi-line value, such as a command-line value, code **MUST** first change each CR and CRLF in the value to LF. For a file with only CRLF line endings, the result **MUST** be the result for the LF file with each LF written as CRLF. This also applies to code that finds the place of the change by an LF line ending, such as an anchor text that ends with `\n`: such code **MUST** find the same text in a file with CRLF line endings, for example by running on the LF form of the text, and **MUST NOT** skip the change because of the line endings. The LF form **MUST** be a fixed point: change each LF and all CRs directly before it to one LF in one step, for example with `re.sub(r"\r+\n", "\n", text)`, because `text.replace("\r\n", "\n")` leaves a CRLF in CR CR LF. Code that runs on the LF form **MUST NOT** convert the text again by recursion, because the depth then grows with the input. It also applies to code that writes a whole file again, such as a JSON serializer. Tests **SHOULD** run each such writer on a CRLF form of the file and run it twice. When a module has several such writers, a test **SHOULD** list them, so that a new writer cannot skip the CRLF test.
 - `encoding="utf-8-sig"` only neutralizes an optional leading UTF-8 BOM. It is not general encoding detection and does not handle UTF-16, UTF-32, locale-specific Windows code pages, or other non-UTF-8 encodings. Inputs that may use those encodings need a separate encoding contract, detection strategy, or conversion step.
 - Network and API response decoding is out of scope for this guidance. Code **SHOULD** follow the relevant protocol, content-type, charset, or client-library contract.
 - This guidance does not require changing parser calls that already consume bytes or binary file objects and define their own encoding behavior.

@@ -26,7 +26,11 @@ from instruction_contract_support import (  # noqa: E402
     MarkdownFence,
     active_fence_content,
     consume_blockquote_prefix,
+    expand_markdown_tabs,
+    footnote_fence_rows,
     line_is_outside_list_item,
+    markdown_ordered_fence_guard,
+    markdown_source_content,
     parse_fence_close_from_content,
     parse_markdown_fence_open,
 )
@@ -363,11 +367,14 @@ def markdown_example_content(line: str) -> str:
     return line[offset:]
 
 
-def example_fence_open(line: str) -> tuple[MarkdownFence, list[tuple[str, int]], int] | None:
+def example_fence_open(
+    line: str, *, row: int = 0, allow_ordered: Callable[[int], bool] | None = None
+) -> tuple[MarkdownFence, list[tuple[str, int]], int] | None:
     """Recognize a fence while retaining ordered quote/list continuation requirements."""
     containers: list[tuple[str, int]] = []
     last_quote = -1
     offset = 0
+    has_ordered_marker = False
     while offset < len(line):
         depth, consumed = consume_blockquote_prefix(line[offset : offset + 5], max_depth=1)
         if depth:
@@ -380,10 +387,17 @@ def example_fence_open(line: str) -> tuple[MarkdownFence, list[tuple[str, int]],
         match = LIST_MARKER_RE.match(line[offset : offset + 18])
         if match is None:
             opened = parse_markdown_fence_open(line[offset:], MARKDOWN_FENCE_CONTEXT)
-            return (opened, containers, last_quote) if opened is not None else None
-        indent = (
-            len(match.group("indent")) + len(match.group("marker")) + len(match.group("spaces"))
-        )
+            if opened is None or (
+                has_ordered_marker and allow_ordered is not None and not allow_ordered(row)
+            ):
+                return None
+            return opened, containers, last_quote
+        marker = match.group("marker")
+        has_ordered_marker |= marker[0].isdigit()
+        padding = len(match.group("spaces"))
+        indent = len(match.group("indent")) + len(marker) + padding
+        if padding == 4 and line.startswith(" ", offset + indent):
+            return None
         containers.append(("list", indent))
         offset += indent
     return None
@@ -417,9 +431,19 @@ def example_fence_content(
 def opaque_example_lines(lines: list[str]) -> set[int]:
     """Exclude non-YAML literals without granting invalid or ended fences opacity."""
     opaque: set[int] = set()
+    footnotes = footnote_fence_rows(lines, markdown_document=True)
     active: tuple[MarkdownFence, list[tuple[str, int]], int] | None = None
     is_opaque = False
-    for number, line in enumerate(lines):
+    allow_ordered_opener = markdown_ordered_fence_guard(lines, require_opening_evidence=True)
+
+    for number, raw_line in enumerate(lines):
+        if (footnote := footnotes.get(number)) is not None:
+            info = footnote.strip().lower().split(maxsplit=1)
+            if info and info[0] not in {"yaml", "yml"}:
+                opaque.add(number)
+            active = None
+            continue
+        line = expand_markdown_tabs(raw_line)
         if active is not None:
             fence, containers, last_quote = active
             content = example_fence_content(line, fence, containers, last_quote)
@@ -431,11 +455,12 @@ def opaque_example_lines(lines: list[str]) -> set[int]:
                     fence_character=fence.character,
                     minimum_length=fence.length,
                     allow_arbitrary_indent=False,
+                    source_line=raw_line,
                 ):
                     active = None
                 continue
             active = None
-        active = example_fence_open(line)
+        active = example_fence_open(line, row=number, allow_ordered=allow_ordered_opener)
         if active is not None:
             info = active[0].info.strip().lower().split(maxsplit=1)
             is_opaque = bool(info) and info[0] not in {"yaml", "yml"}
@@ -529,12 +554,13 @@ def check_examples(text: str, resolver: Callable[[str, str], str] | None = None)
     for number, raw_line in enumerate(raw_lines):
         if number in opaque_lines:
             continue
+        structural = expand_markdown_tabs(raw_line)
         if fence is not None:
             opened, containers, last_quote = fence
             content = (
                 lines[number]
                 if indented_compatibility
-                else example_fence_content(raw_line, opened, containers, last_quote)
+                else example_fence_content(structural, opened, containers, last_quote)
             )
             if content is not None:
                 if parse_fence_close_from_content(
@@ -542,19 +568,27 @@ def check_examples(text: str, resolver: Callable[[str, str], str] | None = None)
                     fence_character=opened.character,
                     minimum_length=opened.length,
                     allow_arbitrary_indent=indented_compatibility,
+                    source_line=None if indented_compatibility else raw_line,
                 ):
                     if governed:
                         collect_block(block_start, number)
                         fenced_lines.add(number)
                     fence = None
                 elif governed:
-                    # Removing containers must not change the physical line index.
-                    lines[number] = markdown_example_content(content)
+                    # The structural view supplies the margin, while the YAML
+                    # parser still receives source payload characters.
+                    payload = content
+                    if content and not indented_compatibility:
+                        margin = len(structural) - len(content)
+                        payload = markdown_source_content(
+                            raw_line, margin, expand_remaining_indent=False
+                        )
+                    lines[number] = markdown_example_content(payload)
                 continue
             if governed:
                 collect_block(block_start, number, unclosed=True)
             fence = None
-        opened_candidate = example_fence_open(raw_line)
+        opened_candidate = example_fence_open(structural)
         indented_compatibility = False
         if opened_candidate is None and EXAMPLE_FENCE.match(lines[number]):
             # Keep prior governed coverage for fences after indented list prose.
