@@ -39,6 +39,7 @@ from instruction_contract_support import (
     consume_blockquote_prefix,
     expand_markdown_tabs,
     footnote_fence_rows,
+    leading_policy_frontmatter_end,
     line_body,
     lines_outside_markdown_fences,
     markdown_lines,
@@ -1589,29 +1590,38 @@ def iter_policy_source(
     *,
     anchor_view: bool = False,
     capture_origins: bool = False,
+    authoring_metadata: bool = False,
     rendered_header_lines: int = 0,
 ) -> Iterator[PolicySourceRow]:
     """Classify policy block and inline state without inferring marks from prose.
 
     Section checks retain their diagnostic and paragraph-normalization input.
     Required anchors use physical margins and live text around closed comments.
+    Authoring metadata is opt-in for required content and its rendered evidence.
     """
     if capture_origins and not anchor_view:
         raise ValueError("Policy source origins require the anchor view.")
     original_lines = markdown_lines(text.removeprefix("\ufeff") if anchor_view else text)
     if not 0 <= rendered_header_lines <= len(original_lines):
         raise InstructionContractValidationError("Invalid rendered metadata row range.")
-    frontmatter_end = rendered_header_lines or authoring_frontmatter_boundary(original_lines)[0]
-    if frontmatter_end:
-        # Supplemental scans must use the same inert prefix as the main scan.
-        # Keep the original rows for diagnostics and source positions.
+    frontmatter_end = rendered_header_lines or leading_policy_frontmatter_end(original_lines)
+    projected_header_lines = rendered_header_lines
+    if authoring_metadata and not frontmatter_end:
+        projected_header_lines, _ = authoring_frontmatter_boundary(
+            support.iter_markdown_lines(text.removeprefix("\ufeff"))
+        )
+        frontmatter_end = projected_header_lines
+    if projected_header_lines:
+        # Supplemental scans share the projected prefix. Evidence keeps the original rows.
         lines = [""] * frontmatter_end + original_lines[frontmatter_end:]
         physical = lines
     else:
         lines = original_lines
         # The anchor view and the supplemental scan each consume their own BOM.
         physical = markdown_lines(text) if anchor_view and text.startswith("\ufeff") else lines
-    allow_ordered = markdown_ordered_fence_guard(physical, markdown_document=not frontmatter_end)
+    allow_ordered = markdown_ordered_fence_guard(
+        physical, markdown_document=not projected_header_lines
+    )
     footnote_outer: dict[int, tuple[support.FenceContainer, ...]] = {}
     footnote_prose: dict[int, support.FootnoteProse] = {}
     footnotes = set(
@@ -2538,7 +2548,11 @@ def iter_policy_source(
 def read_policy_source_origins(text: str, *, excluded_header_lines: int = 0) -> PolicySourceOrigins:
     """Join the original policy spans and suppress any projected metadata rows."""
     records = iter_policy_source(
-        text, anchor_view=True, capture_origins=True, rendered_header_lines=excluded_header_lines
+        text,
+        anchor_view=True,
+        capture_origins=True,
+        authoring_metadata=True,
+        rendered_header_lines=excluded_header_lines,
     )
     next_record = next(records, None)
     line_ends: array[int] = array("Q")
@@ -4439,12 +4453,7 @@ def match_verified_rendered_phrases(
 
 def operative_markdown_lines(text: str) -> list[str]:
     """Return ordinary required-section rows with the authoring metadata boundary."""
-    header_lines = 0
-    if text.startswith("\ufeff"):
-        header_lines, _ = authoring_frontmatter_boundary(
-            support.iter_markdown_lines(text.removeprefix("\ufeff"))
-        )
-    return [row.value or "" for row in iter_policy_source(text, rendered_header_lines=header_lines)]
+    return [row.value or "" for row in iter_policy_source(text, authoring_metadata=True)]
 
 
 def plain_phrase_heading(value: str) -> str:
@@ -4530,7 +4539,9 @@ def required_anchor_inputs(
     if captured_original is not None:
         original_rows = captured_original.anchor_records()
     elif original is not None:
-        original_rows = iter_policy_source(original, anchor_view=True, capture_origins=True)
+        original_rows = iter_policy_source(
+            original, anchor_view=True, capture_origins=True, authoring_metadata=True
+        )
     github_rows: dict[int, PolicySourceRow] | None = None
     original_phrases: list[str] = []
     if original_rows is not None:
@@ -4545,7 +4556,12 @@ def required_anchor_inputs(
             if row.mark is None and row.value:
                 github_rows[row.line_number - original_row_offset] = row
     selected_rows = (
-        iter_policy_source(text, anchor_view=True, capture_origins=github_rows is not None)
+        iter_policy_source(
+            text,
+            anchor_view=True,
+            capture_origins=github_rows is not None,
+            authoring_metadata=True,
+        )
         if captured_selected is None
         else captured_selected.anchor_records()
     )
@@ -7269,9 +7285,9 @@ def section_failures(
         ambiguous_html = [line for line in lines if line.startswith(POLICY_HTML_AMBIGUITY_PREFIX)]
     else:
         original_rows = read_policy_source(text)
-        # GitHub's frontmatter view may ignore the first original BOM. Keep the
-        # original section grammar diagnostics independent of that eligibility.
-        github_rows = iter_policy_source(text[1:]) if text.startswith("\ufeff") else original_rows
+        # Required eligibility uses the authoring boundary. Original grammar
+        # diagnostics still use the unprojected source and its existing reader.
+        github_rows = iter_policy_source(text.removeprefix("\ufeff"), authoring_metadata=True)
         original_section_rows: dict[int, PolicySourceRow] = {}
         github_ambiguities: set[tuple[int, str]] = set()
         for row in github_rows:
@@ -7290,7 +7306,7 @@ def section_failures(
         ambiguous_html = [value for _, value in original_ambiguities]
         remaining_original_ambiguities = Counter(original_ambiguities)
         lines = []
-        for row in iter_policy_source(required_text):
+        for row in iter_policy_source(required_text, authoring_metadata=True):
             if row.mark == "ambiguous_html" and row.value:
                 ambiguity_key = row.line_number, row.value
                 if remaining_original_ambiguities[ambiguity_key]:

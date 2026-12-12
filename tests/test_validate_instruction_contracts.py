@@ -5720,7 +5720,9 @@ def test_non_claude_required_checks_share_the_authoring_metadata_boundary(
     # determined by the standalone policy fixture, including its blank rows.
     if expected_header_rows is None:
         expected_header_rows = len(leading.splitlines()) + len(policy.splitlines()) + 1
-    anchor_rows = anchor_validator.read_policy_source(source, anchor_view=True)
+    anchor_rows = list(
+        anchor_validator.iter_policy_source(source, anchor_view=True, authoring_metadata=True)
+    )
     expected = list(range(1, expected_header_rows + 1))
     actual = [row.line_number for row in anchor_rows if row.boundary == "frontmatter"]
     assert actual == expected
@@ -14537,6 +14539,52 @@ def test_claude_loaded_required_views_keep_body_after_alternate_closer(
     result = _run_validator(tmp_path, "--mode", "downstream")
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout.splitlines().count(CLAUDE_REMOVAL_WARNING) == 1
+
+
+@pytest.mark.parametrize("bom", ["", "\ufeff"], ids=["plain", "bom"])
+def test_claude_loaded_sections_distinguish_original_diagnostics_from_required_rows(
+    anchor_validator: Any, monkeypatch: Any, bom: str
+) -> None:
+    """Keep the independent scan on the original rows when Claude removes metadata."""
+    original = bom + "---\nGarden metadata.\nkey: earlier---\n...\n\n" + CLAUDE_REQUIRED_FIXTURE
+    loaded = anchor_validator.support.prepare_claude_import_source(original)
+    assert loaded.frontmatter_end is not None
+    assert loaded.text != original
+    section = anchor_validator.RequiredSection(
+        "## Review decisions", ("Agents MUST reject stale results.",), (), "## Examples"
+    )
+    read_rows = anchor_validator.iter_policy_source
+    visits: dict[tuple[str, bool], list[Any]] = {}
+
+    def record(text: str, *, authoring_metadata: bool = False, **kwargs: Any) -> Any:
+        rows = list(read_rows(text, authoring_metadata=authoring_metadata, **kwargs))
+        visits[text, authoring_metadata] = rows
+        return iter(rows)
+
+    monkeypatch.setattr(anchor_validator, "iter_policy_source", record)
+    assert anchor_validator.section_failures(original, (section,), required_text=loaded.text) == []
+    raw = visits[original, False]
+    eligible = visits[original.removeprefix("\ufeff"), True]
+    selected = visits[loaded.text, True]
+    assert (raw[1].line_number, raw[1].source, raw[1].value) == (
+        2,
+        "Garden metadata.",
+        "Garden metadata.",
+    )
+    assert (eligible[1].line_number, eligible[1].source, eligible[1].boundary) == (
+        2,
+        "Garden metadata.",
+        "frontmatter",
+    )
+    assert eligible[1].value is None
+    heading = section.heading
+    [original_heading] = [row for row in eligible if row.source == heading]
+    [selected_heading] = [row for row in selected if row.source == heading]
+    assert (original_heading.line_number, original_heading.value) == (
+        selected_heading.line_number,
+        selected_heading.value,
+    )
+    assert selected_heading.value == heading
 
 
 @pytest.mark.parametrize(
