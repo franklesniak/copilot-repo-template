@@ -1952,7 +1952,9 @@ def replace_contributing_questions_block(
             result, _ = splice_owned_markdown(text, start, end, offsets[row], replacement)
             return result, 1
     raise PlaceholderError(
-        "CONTRIBUTING.md: cannot verify owned Questions or Issues? text for Azure rendering."
+        "CONTRIBUTING.md: cannot verify owned Questions or Issues? text for Azure rendering. "
+        "Update this section manually. To rerun the helper, save any local text and restore "
+        "the exact stock section first."
     )
 
 
@@ -3397,6 +3399,8 @@ def bug_form_source(
     source = [line.rstrip("\r\n") for line in lines]
     try:
         fields = bug_form_fields(source)
+    except RecursionError as error:
+        raise PlaceholderError(f"{BUG_FORM}: cannot complete the standalone YAML read.") from error
     except PlaceholderError:
         composed = composed_bug_form_fields(text, len(source))
         if composed is None:
@@ -4288,8 +4292,8 @@ def replace_config_discussions_block(
             f"at line {body + 1}."
         )
 
-    # The policy supersedes the stock inactive Support example. Its own span
-    # may be removed without consuming any rows between the two sections.
+    # The policy supersedes the stock inactive Support example. Only the full
+    # joint template can establish ownership of the separator before it.
     support = []
     for row in range(notes_end, layout.end_row):
         if source[row] != CONFIG_SECTION_RULE:
@@ -4301,15 +4305,28 @@ def replace_config_discussions_block(
                 break
     if len(support) > 1:
         raise PlaceholderError(f"{ISSUE_CHOOSER_CONFIG}: multiple stock Support link examples.")
+    if support and source[start + 1] == CONFIG_DISCUSSIONS_TITLE:
+        support_start, support_end = support[0]
+        activated = CONFIG_DISCUSSIONS_ENTRY.replace(
+            "Questions & Discussions", "💬 Questions & Discussions"
+        )
+        activated_variants = config_link_source_variants(activated, context)
+        for example in (CONFIG_DISCUSSIONS_TEMPLATE_EXAMPLE, *activated_variants):
+            joint = "\n".join(
+                (CONFIG_DISCUSSIONS_TEMPLATE_NOTES, example, "", CONFIG_SUPPORT_TEMPLATE)
+            )
+            if match_config_source(source, layout, body, joint, context) == support_end:
+                support[0] = (support_start - 1, support_end)
+                break
     for left, right in sorted(entries + support, reverse=True):
         del lines[left:right]
 
     line_ending = lines[start][len(source[start]) :] or "\n"
     replacement = config_link_source_variants(build_config_discussions_block(context), context)[-1]
     lines[start:notes_end] = [replacement.replace("\n", line_ending)]
+    if start == len(lines) - 1 and not text.endswith(("\r", "\n")):
+        lines[start] = lines[start].removesuffix(line_ending)
     result = "".join(lines)
-    if not text.endswith(("\r", "\n")):
-        result = result.removesuffix(line_ending)
     return result, int(result != text)
 
 

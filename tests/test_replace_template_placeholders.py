@@ -715,6 +715,39 @@ def test_security_report_preserves_markdown_after_the_fixed_marker(
         assert "kept unrecognized reporting text" in caplog.text
 
 
+@pytest.mark.parametrize(
+    ("prefix", "inside", "explicit", "row"),
+    [
+        ("[local-guide]: guide.md\n\n", "", False, 1),
+        ("[local-guide]: guide.md\n\n", "", True, 1),
+        ("", "[local-guide]: guide.md\n\n", True, 3),
+    ],
+    ids=["implicit-before-heading", "explicit-before-heading", "explicit-inside-reporting"],
+)
+def test_security_report_refuses_unproved_markdown_boundary(
+    tmp_path: Path, prefix: str, inside: str, explicit: bool, row: int
+) -> None:
+    """Name the original boundary row before changing either document."""
+    source = (
+        prefix
+        + "## Reporting a Vulnerability\n\n"
+        + inside
+        + "Local reporting instructions.\n\n### What to Include\n\nKeep this text.\n"
+    )
+    report = write_file(tmp_path / "SECURITY.md", source)
+    readme = write_file(tmp_path / "README.md", "# Fixture\n\nhttps://github.com/OWNER/REPO\n")
+    original = report.read_bytes(), readme.read_bytes()
+    context = build_context(security_reporting_mode="contact-only" if explicit else None)
+
+    with pytest.raises(
+        placeholder_helper.PlaceholderError,
+        match=rf"SECURITY\.md: cannot prove the reporting section boundary \(Markdown row {row}:",
+    ):
+        placeholder_helper.replace_placeholders(tmp_path, context)
+
+    assert (report.read_bytes(), readme.read_bytes()) == original
+
+
 @pytest.mark.parametrize("previous_provider", ["github", "azure-devops-services"])
 def test_security_report_refuses_unverified_prior_configuration(
     tmp_path: Path, previous_provider: str
@@ -1101,10 +1134,52 @@ def test_azure_questions_refuse_unowned_text_before_any_write(
         azure_devops_repository="downstream-template",
     )
 
-    with pytest.raises(placeholder_helper.PlaceholderError, match=r"CONTRIBUTING\.md.*owned"):
+    with pytest.raises(
+        placeholder_helper.PlaceholderError,
+        match=r"CONTRIBUTING\.md.*Update this section manually.*restore the exact stock section",
+    ):
         placeholder_helper.replace_placeholders(repo_root=tmp_path, context=context)
 
     assert path.read_bytes() == source.encode()
+
+
+@pytest.mark.upstream_template_only
+def test_azure_questions_project_change_refuses_then_renders_stock_recovery(tmp_path: Path) -> None:
+    """A changed project leaves local text intact until the adopter restores the stock span."""
+    stock = (REPO_ROOT / "CONTRIBUTING.md").read_bytes()
+    path = tmp_path / "CONTRIBUTING.md"
+    path.write_bytes(stock)
+    readme = write_file(tmp_path / "README.md", "# Fixture\n\nhttps://github.com/OWNER/REPO\n")
+    settings = {
+        "host_provider": "azure-devops-services",
+        "azure_devops_organization": "fixture",
+        "azure_devops_repository": "sample",
+    }
+    original = placeholder_helper.build_replacement_context(
+        **settings, azure_devops_project="Before"
+    )
+    changed = placeholder_helper.build_replacement_context(**settings, azure_devops_project="After")
+    assert placeholder_helper.replace_placeholders(tmp_path, original)
+    prior = path.read_bytes()
+    assert b"/Before" in prior
+    before = readme.read_bytes()
+
+    with pytest.raises(
+        placeholder_helper.PlaceholderError,
+        match=r"CONTRIBUTING\.md.*Update this section manually.*save any local text.*stock section",
+    ):
+        placeholder_helper.replace_placeholders(tmp_path, changed)
+
+    assert (path.read_bytes(), readme.read_bytes()) == (prior, before)
+    heading = b"## Questions or Issues?"
+    stock_span = stock[stock.index(heading) :]
+    prior_start = prior.index(heading)
+    path.write_bytes(prior[:prior_start] + stock_span)
+    assert placeholder_helper.replace_placeholders(tmp_path, changed)
+    updated = path.read_bytes()
+    assert b"/After" in updated[updated.index(heading) :]
+    assert not placeholder_helper.replace_placeholders(tmp_path, changed)
+    assert path.read_bytes() == updated
 
 
 @pytest.mark.upstream_template_only
@@ -2536,6 +2611,26 @@ def test_selected_chooser_expands_activated_stock_support(tmp_path: Path) -> Non
     assert not placeholder_helper.replace_placeholders(tmp_path, context)
 
 
+@pytest.mark.parametrize("mode", ["contact-only", "github-private-only", "both"])
+def test_selected_chooser_warns_before_preserving_an_empty_list(
+    tmp_path: Path, caplog: Any, mode: str
+) -> None:
+    """A selected mode reports the absence of an adopter-omitted chooser entry."""
+    relative = ".github/ISSUE_TEMPLATE/config.yml"
+    path = tmp_path / relative
+    path.parent.mkdir(parents=True)
+    original = b"contact_links: []\n"
+    path.write_bytes(original)
+    context = build_context(security_reporting_mode=mode)
+
+    assert not placeholder_helper.replace_placeholders(tmp_path, context)
+
+    assert path.read_bytes() == original
+    assert [record.getMessage() for record in caplog.records] == [
+        f"{relative}: selected reporting mode found no managed security link."
+    ]
+
+
 def test_selected_chooser_skips_token_plan_without_a_chooser_rule(tmp_path: Path) -> None:
     """A selected no-op does not validate a chooser structure it never rewrites."""
     source = (
@@ -3135,6 +3230,49 @@ def test_bug_form_unowned_yaml_preserved_during_security_update(
 
 
 @pytest.mark.upstream_template_only
+@pytest.mark.parametrize(
+    ("parser", "flow"),
+    [("json", '["bug"]'), ("yaml", "[bug]")],
+    ids=["json-reader", "yaml-reader"],
+)
+def test_bug_form_translates_standalone_read_failure_without_fallback(
+    tmp_path: Path, monkeypatch: Any, parser: str, flow: str
+) -> None:
+    """A simulated runtime exception aborts the real writer before any composed fallback."""
+    relative = ".github/ISSUE_TEMPLATE/bug_report.yml"
+    stock = read_file(REPO_ROOT / relative)
+    assert "labels:\n  - bug" in stock
+    source = stock.replace("labels:\n  - bug", f"labels: {flow}", 1)
+    bug_form = write_file(tmp_path / relative, source)
+    readme = write_file(tmp_path / "README.md", "# Fixture\n\nhttps://github.com/OWNER/REPO\n")
+    original = bug_form.read_bytes(), readme.read_bytes()
+    context = build_context(security_reporting_mode="contact-only")
+    assert placeholder_helper.composed_bug_form_fields(source, len(source.splitlines())) is not None
+
+    def fail_on_flow_parser(value: Any, *args: Any, **kwargs: Any) -> Any:
+        if value == flow:
+            raise RecursionError("simulated standalone reader failure")
+        return read(value, *args, **kwargs)
+
+    def reject_fallback(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("The composed reader was called after a terminal standalone read error")
+
+    module, call = (json, "loads") if parser == "json" else (yaml, "compose")
+    read = getattr(module, call)
+    monkeypatch.setattr(module, call, fail_on_flow_parser)
+    monkeypatch.setattr(placeholder_helper, "composed_bug_form_fields", reject_fallback)
+
+    with pytest.raises(
+        placeholder_helper.PlaceholderError,
+        match=r"bug_report\.yml: cannot complete the standalone YAML read",
+    ) as caught:
+        placeholder_helper.replace_placeholders(tmp_path, context)
+
+    assert isinstance(caught.value.__cause__, RecursionError)
+    assert (bug_form.read_bytes(), readme.read_bytes()) == original
+
+
+@pytest.mark.upstream_template_only
 @pytest.mark.parametrize("style", ["indentless", "bare-item", "empty-with-note", "quoted-note"])
 def test_bug_form_preserves_valid_yaml_layout_during_notice_update(
     tmp_path: Path, style: str
@@ -3571,6 +3709,97 @@ def test_empty_chooser_disallows_managed_lookalike_in_next_root_scalar() -> None
     enabled = placeholder_helper.build_replacement_context(discussions_policy="enabled")
 
     assert placeholder_helper.replace_config_discussions_block(text, enabled) == (text, 0)
+
+
+@pytest.mark.upstream_template_only
+@pytest.mark.parametrize(
+    "policy", ["enabled", "disabled", "deferred-planned-render", "deferred-not-rendered"]
+)
+@pytest.mark.parametrize("eol", ["\n", "\r\n"], ids=["lf", "crlf"])
+@pytest.mark.parametrize(
+    "example_mode", ["commented-stock", "activated-stock", "activated-expanded"]
+)
+@pytest.mark.parametrize("standalone", [False, True], ids=["yaml-reader", "standalone"])
+@pytest.mark.parametrize("tail", ["terminated", "unterminated", "local-entry"])
+def test_discussions_removes_only_the_proven_stock_separator(
+    monkeypatch: Any, policy: str, eol: str, example_mode: str, standalone: bool, tail: str
+) -> None:
+    """The whole shipped stock interval proves one separator and both file endings remain usable."""
+    path = REPO_ROOT / ".github/ISSUE_TEMPLATE/config.yml"
+    stock = read_file(path)
+    if example_mode.startswith("activated"):
+        example = placeholder_helper.CONFIG_DISCUSSIONS_TEMPLATE_EXAMPLE
+        active_example = "\n".join(row.replace("  # ", "  ", 1) for row in example.splitlines())
+        assert stock.count(example) == 1
+        if example_mode == "activated-expanded":
+            active_example = active_example.replace(
+                "https://github.com/OWNER/REPO", "https://github.com/octo/widget"
+            )
+        stock = stock.replace(example, active_example, 1)
+    local = "\n  - name: Extra help\n    url: https://example.invalid/help\n    about: Keep this entry.\n"
+    if tail == "local-entry":
+        stock += local
+    elif tail == "unterminated":
+        stock = stock.removesuffix("\n")
+    if standalone:
+        monkeypatch.setitem(sys.modules, "yaml", None)
+    context = build_context(
+        discussions_policy=policy,
+        collaboration_policy_follow_up_status=(
+            "Review the fixture choice later." if policy.startswith("deferred") else None
+        ),
+    )
+
+    rendered, count = placeholder_helper.replace_config_discussions_block(
+        stock.replace("\n", eol), context
+    )
+
+    assert count == 1
+    assert "SUPPORT / FAQ LINK" not in rendered
+    assert eol * 3 not in rendered
+    if tail == "local-entry":
+        assert rendered.endswith(local.replace("\n", eol))
+    elif tail == "unterminated":
+        assert not rendered.endswith(("\n", "\r"))
+    else:
+        assert rendered.endswith(eol) and not rendered.endswith(eol * 2)
+    assert placeholder_helper.replace_config_discussions_block(rendered, context) == (rendered, 0)
+
+
+@pytest.mark.upstream_template_only
+@pytest.mark.parametrize("eol", ["\n", "\r\n"], ids=["lf", "crlf"])
+@pytest.mark.parametrize("case", ["local-comment", "extra-blank", "generated-policy"])
+def test_discussions_does_not_normalize_unproved_separators(eol: str, case: str) -> None:
+    """A removable Support span alone cannot prove ownership of earlier bytes."""
+    stock = read_file(REPO_ROOT / ".github/ISSUE_TEMPLATE/config.yml")
+    support = placeholder_helper.CONFIG_SUPPORT_TEMPLATE
+    assert stock.endswith(support + "\n")
+    prefix = stock.removesuffix(support + "\n")
+    context = build_context(discussions_policy="enabled")
+    if case == "local-comment":
+        local = "  # Keep this adopter comment.\n"
+        source = prefix + local + support
+        preserved_tail = local
+    elif case == "extra-blank":
+        source = prefix + "\n" + support
+        preserved_tail = "\n\n\n"
+    else:
+        original_policy = build_context(discussions_policy="disabled")
+        header = "\n".join(
+            (placeholder_helper.CONFIG_SECTION_RULE, placeholder_helper.CONFIG_DISCUSSIONS_TITLE)
+        )
+        generated = placeholder_helper.build_config_discussions_block(original_policy)
+        offset = prefix.index(header)
+        source = prefix[:offset] + generated + "\n" + support + "\n"
+        preserved_tail = "\n\n"
+
+    rendered, count = placeholder_helper.replace_config_discussions_block(
+        source.replace("\n", eol), context
+    )
+
+    assert count == 1 and "SUPPORT / FAQ LINK" not in rendered
+    assert rendered.endswith(preserved_tail.replace("\n", eol))
+    assert placeholder_helper.replace_config_discussions_block(rendered, context) == (rendered, 0)
 
 
 def test_replace_config_discussions_block_preserves_trailing_content() -> None:
