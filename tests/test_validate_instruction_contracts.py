@@ -5663,6 +5663,125 @@ def test_leading_frontmatter_is_inert_for_all_required_checks(
         assert (finding in result.stdout) is not live_control
 
 
+@pytest.mark.parametrize("mode", ["upstream-template", "downstream"])
+@pytest.mark.parametrize("bom", ["", "\ufeff"], ids=["plain", "bom"])
+@pytest.mark.parametrize(
+    ("leading", "trailing", "expected_header_rows", "has_required_content"),
+    [
+        ("---\n", "...\n", None, False),
+        ("---\ntitle: Notes\n...\n\n", "", 3, True),
+        ("---\n~~~example\n...\n\n", "", 3, True),
+        ("---\ntitle: Notes\n...\n\n", "---\n", None, False),
+        ("---\ntitle: Notes\n...\n---\n\n", "", 4, True),
+        ("---\n", "---\n", None, False),
+        ("---\ntitle: Notes\n\n", "", 0, True),
+    ],
+    ids=[
+        "alternate-in",
+        "alternate-after",
+        "alternate-fence-after",
+        "canonical-later",
+        "canonical-after",
+        "canonical-in",
+        "incomplete",
+    ],
+)
+def test_non_claude_required_checks_share_the_authoring_metadata_boundary(
+    tmp_path: Path,
+    anchor_validator: Any,
+    mode: str,
+    bom: str,
+    leading: str,
+    trailing: str,
+    expected_header_rows: int | None,
+    has_required_content: bool,
+) -> None:
+    """Keep header rows inert in required checks without changing physical row numbers."""
+    path = ".github/decision-making-stakeholders.md"
+    heading = "## Garden notes"
+    phrase = "Orchard teams review the seasonal notes."
+    section = {
+        "heading": "## Review roles",
+        "next_heading": "## Winter notes",
+        "required_paragraphs": ["Gardeners publish the seasonal notes."],
+        "required_tables": [{"headers": ["Role", "Task"], "rows": [["Gardener", "Review"]]}],
+    }
+    policy = heading + "\n\n" + phrase + "\n\n" + _render_section(section)
+    source = bom + leading + policy + trailing
+    # Interior-only cases end at the closing delimiter. Its physical row is
+    # determined by the standalone policy fixture, including its blank rows.
+    if expected_header_rows is None:
+        expected_header_rows = len(leading.splitlines()) + len(policy.splitlines()) + 1
+    anchor_rows = anchor_validator.read_policy_source(source, anchor_view=True)
+    expected = list(range(1, expected_header_rows + 1))
+    actual = [row.line_number for row in anchor_rows if row.boundary == "frontmatter"]
+    assert actual == expected
+    heading_rows = [row for row in anchor_rows if row.source == heading]
+    assert len(heading_rows) == 1
+    heading_index = len(leading.splitlines())
+    assert heading_rows[0].line_number == heading_index + 1
+    assert (heading_rows[0].value == heading) is has_required_content
+
+    section_rows = anchor_validator.operative_markdown_lines(source)
+    assert len(section_rows) == len(anchor_rows)
+    assert section_rows[:expected_header_rows] == [""] * expected_header_rows
+    assert section_rows[heading_index] == (heading if has_required_content else "")
+
+    contracts = _contracts(required_headings=[heading], required_phrases=[phrase])
+    contract = contracts["instruction_contracts"][0]
+    contract.update(path=path, required_sections=[section])
+    _write_common_contract_repo(tmp_path, contracts)
+    manifest = _manifest()
+    manifest["template_manifest"]["path_mappings"][0]["pattern"] = path
+    _write_yaml(tmp_path, ".template-sync/manifest.yml", manifest)
+    _write_yaml(
+        tmp_path,
+        ".template-sync/marker.yml",
+        _marker(["agent-instructions", "template-sync-support"]),
+    )
+    _write_text(tmp_path, path, source)
+    result = _run_validator(tmp_path, "--mode", mode)
+    assert f"Mode: {mode}" in result.stdout
+    assert result.returncode == int(not has_required_content), result.stdout + result.stderr
+    for finding in (
+        f"{path}: missing required heading: {heading}",
+        f"{path}: missing required phrase: {phrase}",
+        f"{path}: missing required section content:",
+    ):
+        assert (finding in result.stdout) is not has_required_content
+
+    if mode == "downstream" and trailing == "...\n":
+        waived_phrase = {
+            "path": path,
+            "anchor": phrase,
+            "reason": "The verified fixture uses alternate plain wording.",
+            "authorization_basis": "Synthetic maintainer waiver.",
+        }
+        _write_yaml(
+            tmp_path,
+            ".template-sync/marker.yml",
+            _marker(["agent-instructions", "template-sync-support"], waivers=[waived_phrase]),
+        )
+        waived = _run_validator(tmp_path, "--mode", mode)
+        assert waived.returncode == 1, waived.stdout + waived.stderr
+        assert _section_entries(waived.stdout, "Instruction contract waivers applied") == {
+            f"{path}: {phrase}"
+        }
+        missing = _section_entries(waived.stdout, "Missing required anchors")
+        assert f"{path}: missing required heading: {heading}" in missing
+        assert f"{path}: missing required phrase: {phrase}" not in missing
+        assert any(
+            entry.startswith(f"{path}: missing required section content:") for entry in missing
+        )
+
+        _write_yaml(tmp_path, ".template-sync/marker.yml", _marker(["template-sync-support"]))
+        excluded = _run_validator(tmp_path, "--mode", mode)
+        assert excluded.returncode == 0, excluded.stdout + excluded.stderr
+        assert _section_entries(
+            excluded.stdout, "Contracts skipped by downstream module selection"
+        ) == {f"{path} (requires: agent-instructions)"}
+
+
 def test_marked_atx_still_delimits_phrase_runs(anchor_validator: Any, tmp_path: Path) -> None:
     """Exclude the marked heading from both checks while retaining the two live runs."""
     heading = "## Title <!-- a -- b -->"
@@ -14378,11 +14497,13 @@ def test_claude_loaded_required_anchor_views(tmp_path: Path, mode: str) -> None:
 
 
 @pytest.mark.parametrize("bom", ["", "\ufeff"])
+@pytest.mark.parametrize("alternate", ["", "...\n"])
 def test_claude_loaded_required_views_keep_github_hidden_rows_excluded(
-    tmp_path: Path, bom: str
+    tmp_path: Path, bom: str, alternate: str
 ) -> None:
     """An earlier Claude closer leaves the original GitHub frontmatter boundary in force."""
-    source = bom + "---\nkey: earlier---\n\n" + CLAUDE_REQUIRED_FIXTURE + "\n---\n"
+    source = bom + "---\nkey: earlier---\n" + alternate + "\n"
+    source += CLAUDE_REQUIRED_FIXTURE + "\n---\n"
     _write_claude_loaded_scope(tmp_path, source)
     result = _run_validator(tmp_path, "--mode", "downstream")
     assert result.returncode == 1, result.stdout + result.stderr

@@ -77,6 +77,54 @@ def run(root: Path, *options: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+@pytest.mark.parametrize("bom", ["", "\ufeff"], ids=["plain", "bom"])
+@pytest.mark.parametrize("outside_metadata", [False, True])
+def test_standalone_checks_required_content_after_alternate_metadata(
+    tmp_path: Path, outside_metadata: bool, bom: str
+) -> None:
+    """Apply the alternate delimiter with the installed standalone entry point."""
+    profile(tmp_path)
+    assert not (tmp_path / ".template-sync").exists()
+    path = ".github/decision-making-stakeholders.md"
+    heading = "## Garden roles"
+    phrase = "Gardeners review the seasonal notes."
+    section_heading = "## Final confirmation"
+    paragraph = "Publish the seasonal notes once."
+    successor = "## Winter notes"
+    checks = {
+        "path": path,
+        "requires_modules": ["agent-instructions"],
+        "required_headings": [heading],
+        "required_phrases": [phrase],
+        "required_sections": [
+            {
+                "heading": section_heading,
+                "next_heading": successor,
+                "required_paragraphs": [paragraph],
+            }
+        ],
+    }
+    write(
+        tmp_path,
+        ".github/instruction-contracts.yml",
+        yaml.safe_dump({"instruction_contracts": [checks]}),
+    )
+    policy = f"{heading}\n\n{phrase}\n\n{section_heading}\n\n{paragraph}\n\n{successor}\n"
+    source = (
+        "---\ntitle: Notes\n...\n\n" + policy if outside_metadata else "---\n" + policy + "...\n"
+    )
+    write(tmp_path, path, bom + source)
+    result = run(tmp_path)
+    assert "Mode: standalone" in result.stdout
+    assert result.returncode == int(not outside_metadata), result.stdout + result.stderr
+    for finding in (
+        f"{path}: missing required heading: {heading}",
+        f"{path}: missing required phrase: {phrase}",
+        f"{path}: missing required section content:",
+    ):
+        assert (finding in result.stdout) is not outside_metadata
+
+
 def test_standalone_combines_raw_and_loaded_claude_import_lines(tmp_path: Path) -> None:
     """Run the deployed core with a frontmatter fence and an original-source import."""
     profile(tmp_path)

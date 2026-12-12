@@ -1258,6 +1258,45 @@ def test_reference_claude_preserves_repaired_original_footnotes(
     observe_reference("case_verified", render_count=1, unverified=unverified)
 
 
+@pytest.mark.parametrize("plain", [False, True], ids=["rendered-fallback", "structural-hit"])
+def test_reference_alternate_metadata_keeps_structural_and_rendered_routes(
+    core: Any, monkeypatch: Any, tmp_path: Path, plain: bool
+) -> None:
+    """Open the pinned parser only for a structural miss after alternate metadata."""
+    path = ".github/decision-making-stakeholders.md"
+    header_phrase = f"Visit {PHRASE}."
+    body = header_phrase if plain else "Visit [garden notes](v)."
+    metadata = f"---\r\ntitle: Notes\r\r{header_phrase}\r...\n"
+    source = f"\ufeff{metadata}\n{body}\r\n"
+    file = tmp_path / path
+    file.parent.mkdir()
+    file.write_bytes(source.encode("utf-8"))
+    contracts = (core.InstructionContract(path, (), (), (PHRASE,)),)
+    native_runtime = core.support.load_rendered_phrase_runtime
+    native_open = core.support.open_rendered_native_tree
+    opened: list[bytes] = []
+
+    def open_tree(runtime: Any, access: Any, raw: bytes) -> Any:
+        opened.append(raw)
+        observe_reference("native_parse", bytes=len(raw))
+        return native_open(runtime, access, raw)
+
+    monkeypatch.setattr(
+        core.support,
+        "load_rendered_phrase_runtime",
+        lambda: installed_reference_runtime(core.support, native_runtime),
+    )
+    monkeypatch.setattr(core.support, "open_rendered_native_tree", open_tree)
+    report = core.validate_contracts(
+        mode="standalone", repo_root=tmp_path, contracts=contracts, required_phrase_mode="rendered"
+    )
+    assert not report.missing_anchors and not report.rendered_phrase_diagnostics
+    blank_phrase = " " * len(header_phrase)
+    expected = f"\ufeff   \r\n            \r\r{blank_phrase}\r   \n\n{body}\r\n".encode()
+    assert opened == ([] if plain else [expected])
+    observe_reference("case_verified", render_count=len(opened), structural=plain)
+
+
 @pytest.mark.parametrize("plain", [False, True])
 @pytest.mark.parametrize("corrupt_capture", [False, True])
 def test_reference_claude_reuses_rows_and_preserves_structural_fast_path(
