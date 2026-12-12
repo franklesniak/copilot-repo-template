@@ -3711,6 +3711,23 @@ def test_empty_chooser_disallows_managed_lookalike_in_next_root_scalar() -> None
     assert placeholder_helper.replace_config_discussions_block(text, enabled) == (text, 0)
 
 
+def chooser_source_for_reader(source: str, standalone: bool, monkeypatch: Any) -> tuple[str, str]:
+    """Build ordinary input that proves which of the two real chooser readers is used."""
+    root_setting = "blank_issues_enabled: true\n"
+    assert source.count(root_setting) == 1
+    if standalone:
+        assert placeholder_helper.flat_config_contact_list(source.splitlines())[1] is not None
+        monkeypatch.setitem(sys.modules, "yaml", None)
+    else:
+        annotated_setting = "blank_issues_enabled: true # Retain this fixture setting\n"
+        source = source.replace(root_setting, annotated_setting, 1)
+        root_setting = annotated_setting
+        rows = source.splitlines()
+        assert placeholder_helper.flat_config_contact_list(rows)[1] is None
+        assert placeholder_helper.config_contact_list(source, rows)[1] is not None
+    return source, root_setting
+
+
 @pytest.mark.upstream_template_only
 @pytest.mark.parametrize(
     "policy", ["enabled", "disabled", "deferred-planned-render", "deferred-not-rendered"]
@@ -3719,7 +3736,7 @@ def test_empty_chooser_disallows_managed_lookalike_in_next_root_scalar() -> None
 @pytest.mark.parametrize(
     "example_mode", ["commented-stock", "activated-stock", "activated-expanded"]
 )
-@pytest.mark.parametrize("standalone", [False, True], ids=["yaml-reader", "standalone"])
+@pytest.mark.parametrize("standalone", [False, True], ids=["composed", "standalone"])
 @pytest.mark.parametrize("tail", ["terminated", "unterminated", "local-entry"])
 def test_discussions_removes_only_the_proven_stock_separator(
     monkeypatch: Any, policy: str, eol: str, example_mode: str, standalone: bool, tail: str
@@ -3741,8 +3758,7 @@ def test_discussions_removes_only_the_proven_stock_separator(
         stock += local
     elif tail == "unterminated":
         stock = stock.removesuffix("\n")
-    if standalone:
-        monkeypatch.setitem(sys.modules, "yaml", None)
+    stock, root_setting = chooser_source_for_reader(stock, standalone, monkeypatch)
     context = build_context(
         discussions_policy=policy,
         collaboration_policy_follow_up_status=(
@@ -3756,6 +3772,7 @@ def test_discussions_removes_only_the_proven_stock_separator(
 
     assert count == 1
     assert "SUPPORT / FAQ LINK" not in rendered
+    assert root_setting.replace("\n", eol) in rendered.splitlines(keepends=True)
     assert eol * 3 not in rendered
     if tail == "local-entry":
         assert rendered.endswith(local.replace("\n", eol))
@@ -3769,7 +3786,10 @@ def test_discussions_removes_only_the_proven_stock_separator(
 @pytest.mark.upstream_template_only
 @pytest.mark.parametrize("eol", ["\n", "\r\n"], ids=["lf", "crlf"])
 @pytest.mark.parametrize("case", ["local-comment", "extra-blank", "generated-policy"])
-def test_discussions_does_not_normalize_unproved_separators(eol: str, case: str) -> None:
+@pytest.mark.parametrize("standalone", [False, True], ids=["composed", "standalone"])
+def test_discussions_does_not_normalize_unproved_separators(
+    monkeypatch: Any, eol: str, case: str, standalone: bool
+) -> None:
     """A removable Support span alone cannot prove ownership of earlier bytes."""
     stock = read_file(REPO_ROOT / ".github/ISSUE_TEMPLATE/config.yml")
     support = placeholder_helper.CONFIG_SUPPORT_TEMPLATE
@@ -3793,11 +3813,13 @@ def test_discussions_does_not_normalize_unproved_separators(eol: str, case: str)
         source = prefix[:offset] + generated + "\n" + support + "\n"
         preserved_tail = "\n\n"
 
+    source, root_setting = chooser_source_for_reader(source, standalone, monkeypatch)
     rendered, count = placeholder_helper.replace_config_discussions_block(
         source.replace("\n", eol), context
     )
 
     assert count == 1 and "SUPPORT / FAQ LINK" not in rendered
+    assert root_setting.replace("\n", eol) in rendered.splitlines(keepends=True)
     assert rendered.endswith(preserved_tail.replace("\n", eol))
     assert placeholder_helper.replace_config_discussions_block(rendered, context) == (rendered, 0)
 
