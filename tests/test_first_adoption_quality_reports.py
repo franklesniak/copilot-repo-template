@@ -3442,10 +3442,18 @@ def _write_npm_evidence_fixture(
     _write_text(repo_root, "npm-evidence.json", json.dumps(capture))
 
 
+@pytest.mark.parametrize(
+    ("missing_helper", "expected_error"),
+    (
+        (None, None),
+        ("first_adoption_state.py", "Install the first-adoption state helper"),
+        ("first_adoption_checklist.py", "Install the first-adoption checklist helper"),
+    ),
+)
 def test_installed_npm_preview_keeps_a_cold_checkout_unchanged(
-    tmp_path: Path, monkeypatch: Any
+    tmp_path: Path, monkeypatch: Any, missing_helper: str | None, expected_error: str | None
 ) -> None:
-    """The direct CLI can preview even when Python would normally create bytecode."""
+    """Report a preview or an installation error without changing the checkout."""
 
     root = tmp_path / "installed"
     script = _copy_installed_quality_report(root)
@@ -3454,7 +3462,8 @@ def test_installed_npm_preview_keeps_a_cold_checkout_unchanged(
         "first_adoption_npm_evidence.py",
         "first_adoption_state.py",
     ):
-        shutil.copyfile(SCRIPT_DIR / helper, script.parent / helper)
+        if helper != missing_helper:
+            shutil.copyfile(SCRIPT_DIR / helper, script.parent / helper)
     _write_npm_evidence_fixture(root, state="unavailable", exit_status=None, report=None)
     monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
     monkeypatch.delenv("PYTHONPYCACHEPREFIX", raising=False)
@@ -3480,14 +3489,38 @@ def test_installed_npm_preview_keeps_a_cold_checkout_unchanged(
         encoding="utf-8",
         check=False,
     )
-    assert result.returncode == 0, result.stderr
-    assert "Proposed follow-ups" in result.stdout
+    if expected_error is None:
+        assert result.returncode == 0, result.stderr
+        assert "Proposed follow-ups" in result.stdout
+    else:
+        assert result.returncode == 1
+        assert expected_error in result.stderr
+        assert "Traceback" not in result.stderr
+        assert "Proposed follow-ups" not in result.stdout
     after = {
         path.relative_to(root): hashlib.sha256(path.read_bytes()).hexdigest()
         for path in root.rglob("*")
         if path.is_file()
     }
     assert after == before
+
+
+def test_npm_report_propagates_an_unrelated_missing_module(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Keep an unrelated import failure distinct from the known setup errors."""
+    missing = ModuleNotFoundError(name="unrelated_adoption_extension")
+
+    def fail_import(*_args: object, **_kwargs: object) -> None:
+        raise missing
+
+    monkeypatch.setattr(quality_reports, "run_npm_dependency_evidence", fail_import)
+    args = quality_reports.parse_args(["--repo-root", str(tmp_path), "npm-dependencies"])
+
+    with pytest.raises(ModuleNotFoundError) as caught:
+        quality_reports.run_report(args, stdout=io.StringIO())
+
+    assert caught.value is missing
 
 
 def _npm_audit_payload(severity: str | None) -> dict[str, object]:

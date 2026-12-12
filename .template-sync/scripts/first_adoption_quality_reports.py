@@ -3906,6 +3906,11 @@ def run_report(args: argparse.Namespace, *, stdout: TextIO = sys.stdout) -> int:
                 stdout=stdout,
             )
         except ModuleNotFoundError as error:
+            if error.name == "first_adoption_state":
+                raise FirstAdoptionQualityError(
+                    "Install the first-adoption state helper from the same template revision "
+                    "as the checklist helper."
+                ) from error
             if error.name != "first_adoption_checklist":
                 raise
             raise FirstAdoptionQualityError(
