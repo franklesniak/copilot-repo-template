@@ -7,13 +7,13 @@ description: "Documentation standards:  contract-first, traceable, drift-resista
 
 # Documentation Writing Style
 
-**Version:** 1.11.20261211.0
+**Version:** 1.12.20261212.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-11
+- **Last Updated:** 2026-12-12
 - **Scope:** Defines documentation standards for Markdown (`**/*.md`) and Cursor Markdown rule (`**/*.mdc`) files in this repository, including specs, design docs, runbooks, ADRs, instruction files, and developer documentation. Does not cover code comments or inline documentation in source files.
 - **Related:** [Repository Copilot Instructions](../copilot-instructions.md)
 
@@ -278,6 +278,8 @@ Per-exemplar applicability excludes rules for aggregate coverage. Those rules co
 #### Reproducible source citations
 
 When committed Markdown documentation, including analysis write-ups, research notes, review artifacts, and other durable Markdown records, cites sources or evidence, it **MUST** cite only sources another reader can inspect or reproduce from repository contents or clearly linked public references. This is the Markdown-specific application of the [Repository Self-Containment](../copilot-instructions.md#repository-self-containment) rule, not a separate source-of-truth rule.
+
+Authors **MUST** put a citation immediately beside every number or finding they report from external research or external measurement. The text **MUST** describe the scope the cited source supports. For a count, identify the relevant population and categories that the source covers.
 
 When citing sources or evidence, Markdown authors **MUST NOT** use machine-local or ephemeral filesystem paths outside the repository, including temporary caches, agent work directories, per-host checkout directories, or tool cache paths. Authors **MUST NOT** use internal-only session/tool routes, including agent-internal skill names, session-scoped MCP resources, local connector aliases, or other non-public helper routes, as authoritative sources or evidence. Instead, cite stable sources such as repo-relative paths to committed files, canonical public documentation, or upstream repository references, following this file's existing link conventions.
 
