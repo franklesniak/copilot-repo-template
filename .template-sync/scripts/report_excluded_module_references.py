@@ -482,7 +482,7 @@ def load_yaml_file(repo_root: Path, relative_path: str) -> dict[str, object] | N
         parsed: object = load_permissive_yaml(path.read_text(encoding="utf-8-sig"))
     except YamlMergeCompatibilityError as error:
         raise ReportError(f"Cannot verify {relative_path}: {error}") from error
-    except (OSError, yaml.YAMLError):
+    except OSError, yaml.YAMLError:
         return None
     return cast(dict[str, object], parsed) if isinstance(parsed, dict) else None
 
@@ -531,7 +531,7 @@ def build_scope_lines(repo_root: Path, state: ReportState) -> tuple[str, ...]:
             continue
         try:
             text = resolve_repo_path(repo_root, relative_path).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+        except OSError, UnicodeDecodeError:
             continue
         try:
             marker_families = inline_block_families_to_prune(
@@ -606,7 +606,7 @@ def collect_inline_blocks(repo_root: Path, relative_path: str) -> tuple[InlineBl
     path = resolve_repo_path(repo_root, relative_path)
     try:
         text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+    except OSError, UnicodeDecodeError:
         return ()
 
     return tuple(
@@ -778,7 +778,7 @@ def extract_workflow_run_commands(lines: tuple[str, ...]) -> tuple[str, ...]:
 def link_targets_outside_fences(path: Path) -> tuple[tuple[int, str], ...]:
     """Return Markdown-style link targets outside fenced code blocks."""
     try:
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8", newline="")
     except OSError:
         return ()
 
@@ -1061,7 +1061,7 @@ def protected_document_prose_reference_findings(
             continue
         try:
             text = resolve_repo_path(repo_root, relative_path).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+        except OSError, UnicodeDecodeError:
             continue
         findings.extend(
             protected_document_prose_reference_findings_for_text(
@@ -1111,7 +1111,7 @@ def collaboration_template_reference_findings(
             continue
         try:
             text = resolve_repo_path(repo_root, relative_path).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+        except OSError, UnicodeDecodeError:
             continue
 
         for module, paths_and_tokens in COLLABORATION_TEMPLATE_TOOLING_REFERENCES.items():

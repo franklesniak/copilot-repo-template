@@ -329,13 +329,14 @@ CLAUDE_HOOK_TERRAFORM_TOKENS = (
 )
 REFERENCE_ONLY_INLINE_BLOCK_COUNTS = {
     "markdown-reference-only": {
-        "CONTRIBUTING.md": 2,
-        ".github/copilot-instructions.md": 2,
-        ".cursor/rules/repository-instructions.mdc": 3,
-        ".hermes.md": 3,
-        "AGENTS.md": 3,
-        "CLAUDE.md": 3,
-        "GEMINI.md": 3,
+        "CONTRIBUTING.md": 3,
+        ".github/copilot-instructions.md": 3,
+        ".cursor/rules/repository-instructions.mdc": 4,
+        ".hermes.md": 4,
+        "AGENTS.md": 4,
+        "CLAUDE.md": 4,
+        "GEMINI.md": 4,
+        "README.md": 1,
     },
     "powershell-reference-only": {
         ".github/copilot-instructions.md": 3,
@@ -412,6 +413,7 @@ REFERENCE_ONLY_INLINE_BLOCK_COUNTS = {
         ".github/pull_request_template.md": 1,
     },
     "template-sync-support-reference-only": {
+        ".github/copilot-instructions.md": 1,
         "README.md": 2,
         "CONTRIBUTING.md": 1,
     },
@@ -523,6 +525,7 @@ REFERENCE_ONLY_FORBIDDEN_ENTRY_POINT_TOKENS = {
     "markdown-reference-only": (
         "Documentation Writing Style",
         "docs.instructions.md",
+        "javascript.instructions.md",
         "npm run lint:md",
     ),
     "powershell-reference-only": (
@@ -1190,7 +1193,7 @@ def _assert_fix_preview_boundary(workflow: dict[str, Any]) -> None:
     assert set(workflow["jobs"]) == {"fix-preview"}
     job = workflow["jobs"]["fix-preview"]
     assert job.get("permissions", {"contents": "read"}) == {"contents": "read"}
-    assert job["if"] == "github.actor == 'copilot-swe-agent[bot]'"
+    assert job["if"] == "github.actor == 'Copilot'"
     assert int(job["timeout-minutes"]) <= 30
     steps = job["steps"]
     checkouts = [step for step in steps if step.get("uses", "").startswith("actions/checkout@")]
@@ -1230,12 +1233,87 @@ def test_fix_preview_workflow_has_no_repository_write_authority() -> None:
     _assert_fix_preview_boundary(_fix_preview_document())
 
 
+def _fix_preview_routes_eligible_push(workflow: dict[str, Any], event: Mapping[str, str]) -> bool:
+    """Model the shipped equality after checking the fixed push fixture is eligible."""
+    assert event["event_name"] == "push"
+    assert workflow["on"] == {"push": {"branches": ["copilot/**"]}}
+    ref = event["ref"]
+    assert ref.startswith("refs/heads/")
+    branch = ref.removeprefix("refs/heads/")
+    assert fnmatch.fnmatchcase(branch, workflow["on"]["push"]["branches"][0])
+
+    condition = workflow["jobs"]["fix-preview"].get("if")
+    if condition is None:
+        return True
+    if not isinstance(condition, str):
+        raise TypeError("Fix-preview actor condition must be a string")
+    match = re.fullmatch(r"github\.actor == '([A-Za-z0-9_\-\[\]]+)'", condition)
+    if not match:
+        raise ValueError("Unsupported fix-preview actor condition")
+    return event["actor"].casefold() == match.group(1).casefold()
+
+
+# The June 14 run supplies a concrete eligible push and ref for every actor case.
+_FIX_PREVIEW_PUSH_EVENT = {
+    "event_name": "push",
+    "ref": "refs/heads/copilot/fix-powershell-tests-job",
+}
+
+
+@pytest.mark.parametrize(
+    ("actor", "triggering_actor", "git_author", "eligible"),
+    [
+        ("Copilot", "Copilot", "copilot-swe-agent[bot]", True),
+        ("copilot", "maintainer", "copilot-swe-agent[bot]", True),
+        ("COPILOT", "COPILOT", "copilot-swe-agent[bot]", True),
+        ("contributor", "Copilot", "copilot-swe-agent[bot]", False),
+        ("contributor", "contributor", "Example Author", False),
+        ("copilot-swe-agent", "copilot-swe-agent", "Example Author", False),
+        ("github-actions[bot]", "github-actions[bot]", "Example Author", False),
+        ("dependabot[bot]", "dependabot[bot]", "Example Author", False),
+    ],
+)
+def test_fix_preview_routes_eligible_push_by_original_actor(
+    actor: str, triggering_actor: str, git_author: str, eligible: bool
+) -> None:
+    """Select the original push actor independently of the Git author or rerun actor."""
+    workflow = _fix_preview_document()
+    event = {
+        **_FIX_PREVIEW_PUSH_EVENT,
+        "actor": actor,
+        "triggering_actor": triggering_actor,
+        "git_author": git_author,
+    }
+    assert _fix_preview_routes_eligible_push(workflow, event) is eligible
+
+
+def test_fix_preview_actor_oracle_distinguishes_changed_or_missing_guard() -> None:
+    """Check isolated actor guard variations while holding push eligibility fixed."""
+    workflow = _fix_preview_document()
+    job = workflow["jobs"]["fix-preview"]
+    copilot_push = {**_FIX_PREVIEW_PUSH_EVENT, "actor": "Copilot"}
+    contributor_push = {**_FIX_PREVIEW_PUSH_EVENT, "actor": "contributor"}
+    assert _fix_preview_routes_eligible_push(workflow, copilot_push)
+    assert not _fix_preview_routes_eligible_push(workflow, contributor_push)
+
+    job["if"] = "github.actor == 'copilot-swe-agent[bot]'"
+    assert not _fix_preview_routes_eligible_push(workflow, copilot_push)
+    del job["if"]
+    assert _fix_preview_routes_eligible_push(workflow, contributor_push)
+
+    job["if"] = "github.triggering_actor == 'Copilot'"
+    with pytest.raises(ValueError, match="Unsupported fix-preview actor condition"):
+        _fix_preview_routes_eligible_push(workflow, copilot_push)
+
+
 @pytest.mark.parametrize(
     "mutation", ["write", "job-write", "persist", "token", "push", "failure", "hook-exit"]
 )
 def test_fix_preview_boundary_oracle_detects_unsafe_mutations(mutation: str) -> None:
     """Removing a credential, branch-write, or failure-truth assertion is observable."""
     workflow = _fix_preview_document()
+    # Positive control: the unchanged workflow passes before any mutation.
+    _assert_fix_preview_boundary(workflow)
     job = workflow["jobs"]["fix-preview"]
     if mutation == "write":
         workflow["permissions"]["contents"] = "write"
@@ -2124,6 +2202,20 @@ def test_template_manifest_maps_azure_repos_pr_template_to_collaboration_module(
     )
 
 
+def test_instruction_schema_marker_matches_manifest_retention() -> None:
+    """Prune protection references only when neither schema owner is retained."""
+    mappings = _path_mapping_by_pattern()
+    marker_modules = INLINE_BLOCK_ANY_MODULES["instruction-contract-schemas-reference-only"]
+
+    for path in (
+        "schemas/instruction-contracts.schema.json",
+        "schemas/instruction-profile.schema.json",
+    ):
+        mapping = mappings[path]
+        assert _relation_modules(mapping, "requires_all") == ()
+        assert frozenset(_relation_modules(mapping, "requires_any")) == marker_modules
+
+
 def test_template_manifest_azure_support_guide_uses_any_azure_module_relation() -> None:
     """The durable Azure DevOps guide survives any Azure host module selection."""
     guide_mapping = _path_mapping_by_pattern()["docs/azure-devops-support.md"]
@@ -2168,11 +2260,27 @@ def test_upstream_style_guide_provenance_relation_and_pruning(
 ) -> None:
     """The provenance record follows agent-plus-language ownership exactly."""
     relative_path = "docs/upstream-style-guides.md"
-    mapping = _path_mapping_by_pattern()[relative_path]
-    assert _relation_modules(mapping, "requires_all") == ("agent-instructions",)
-    assert _relation_modules(mapping, "requires_any") == ("powershell", "terraform")
-    retained = _path_mapping_matches_modules(mapping, included_modules)
-    assert retained is bool(expected_languages)
+    mappings = _path_mapping_by_pattern()
+    mapping = mappings[relative_path]
+    checker = mappings[".github/scripts/verify_vendored_style_guide.py"]
+    for entry in (mapping, checker):
+        assert _relation_modules(entry, "requires_all") == ("agent-instructions",)
+        assert _relation_modules(entry, "requires_any") == ("powershell", "terraform")
+        assert _path_mapping_matches_modules(entry, included_modules) is bool(expected_languages)
+    test_mapping = mappings["tests/test_vendored_style_guide_provenance.py"]
+    assert set(_relation_modules(test_mapping, "requires_all")) == {
+        "template-sync-support",
+        "agent-instructions",
+    }
+    assert _relation_modules(test_mapping, "requires_any") == ("powershell", "terraform")
+    assert not _path_mapping_matches_modules(
+        test_mapping, included_modules - {"template-sync-support"}
+    )
+    assert _path_mapping_matches_modules(
+        test_mapping, included_modules | {"template-sync-support"}
+    ) is bool(expected_languages)
+
+    retained = bool(expected_languages)
     if not retained:
         return
 
@@ -2185,8 +2293,8 @@ def test_upstream_style_guide_provenance_relation_and_pruning(
         ),
         "terraform": (
             "franklesniak/TerraformStyleGuide",
-            "71202772d69689ffc0336bd3532e711b27e633bf",
-            "e81f68e38b49eebdb9669eb406c918f64f0e35fd",
+            "757059637ad94854c31d64eca35436a0c36c9a1c",
+            "df24a7ec737ee085e8880d55a0e7fc7cfaaf8489",
         ),
     }
     for language, tokens in expected_tokens.items():
@@ -3379,6 +3487,54 @@ def test_reference_only_pruning_removes_entry_point_optional_stack_references() 
             stripped_text = _strip_reference_only_inline_blocks(relative_path, marker_name)
             for forbidden_token in forbidden_tokens:
                 assert forbidden_token not in stripped_text, f"{relative_path}: {forbidden_token}"
+
+
+@pytest.mark.parametrize("retain_markdown", [False, True])
+@pytest.mark.parametrize("retain_agent_instructions", [False, True])
+def test_javascript_guide_and_modular_references_follow_module_selection(
+    retain_markdown: bool,
+    retain_agent_instructions: bool,
+) -> None:
+    """Own the guide jointly and keep only valid conditional references."""
+    guide_path = ".github/instructions/javascript.instructions.md"
+    assert (REPO_ROOT / guide_path).is_file()
+    mapping = _path_mapping_by_pattern()[guide_path]
+    assert _relation_modules(mapping, "requires_all") == ("markdown", "agent-instructions")
+    assert not _relation_modules(mapping, "requires_any")
+
+    included_modules = {"baseline"}
+    if retain_markdown:
+        included_modules.add("markdown")
+    if retain_agent_instructions:
+        included_modules.update(
+            {
+                "agent-instructions",
+                "agent-claude",
+                "agent-codex",
+                "agent-cursor",
+                "agent-gemini",
+                "agent-hermes",
+            }
+        )
+    state = _excluded_module_report_state(included_modules)
+    guide_relation = selected_relation_for_path(guide_path, state.mappings)
+    assert guide_relation is not None
+    assert guide_relation.is_retained_by(included_modules) is (
+        retain_markdown and retain_agent_instructions
+    )
+
+    entry_points = (".github/copilot-instructions.md", *PROTECTED_ENTRY_POINT_REFERENCE_PATHS)
+    for relative_path in (*entry_points, "README.md", "CONTRIBUTING.md"):
+        relation = selected_relation_for_path(relative_path, state.mappings)
+        assert relation is not None
+        if not relation.is_retained_by(included_modules):
+            assert relative_path in entry_points and not retain_agent_instructions
+            continue
+        text = _strip_inline_blocks_for_modules(relative_path, included_modules)
+        assert text.count(guide_path) == int(retain_markdown), relative_path
+        if relative_path not in entry_points and retain_markdown:
+            assert f"`{guide_path}`" in text, relative_path
+            assert "When agent instructions are retained" in text, relative_path
 
 
 def test_reference_only_pruning_preserves_platform_protocol_headings() -> None:
