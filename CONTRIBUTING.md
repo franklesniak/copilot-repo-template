@@ -334,7 +334,7 @@ The **Auto-fix Pre-commit** workflow is scoped specifically to the GitHub Copilo
 
 ### Workflow Version Pinning
 
-When editing files under `.github/workflows/`, follow the [**Workflow Version Pinning**](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/copilot-instructions.md#workflow-version-pinning) rule in the upstream template constitution. In short:
+When editing files under `.github/workflows/`, follow this repository’s workflow rules. The upstream template’s [**Workflow Version Pinning**](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/copilot-instructions.md#workflow-version-pinning) rule describes the defaults summarized below.
 
 - Keep third-party action versions directly in `uses:` lines so Dependabot can update them.
 - Do **not** mirror a `uses:` version into a workflow-level `env:` variable, comment, cache key, file path, or shell literal.

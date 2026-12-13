@@ -303,6 +303,8 @@ The report uses a schema-valid `.template-sync/marker.yml` by default. During pr
 python .template-sync/scripts/report_excluded_module_references.py --included-module baseline --included-module agent-instructions
 ```
 
+In a report for explicitly selected modules, `markdown-link.planned-inline-prune` marks a link to an excluded target that disappears after inline-block pruning. A protected source can report `protected_file_authorization_needed` for either a surviving link or one that pruning removes. Use the rule ID to distinguish them.
+
 Findings are informational and do not make the command fail. The command exits nonzero only for runtime or input failures such as invalid manifest data, unsafe paths, unreadable required files, or unknown explicit modules.
 <!-- template-sync: end template-sync-support-reference-only -->
 
