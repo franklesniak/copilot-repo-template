@@ -354,6 +354,15 @@ class ManifestCompatibilityGroup:
 
 
 @dataclass(frozen=True)
+class ModuleCompatibilityRequirement:
+    """Selecting any triggering module requires at least one prerequisite."""
+
+    triggers: frozenset[str]
+    prerequisites: frozenset[str]
+    message: str
+
+
+@dataclass(frozen=True)
 class PathRelation:
     """The manifest module relation selected for a repository path."""
 
@@ -867,26 +876,45 @@ def parse_manifest_compatibility_groups(
     return tuple(groups)
 
 
+def module_compatibility_requirements(
+    module_names: Collection[str],
+) -> tuple[ModuleCompatibilityRequirement, ...]:
+    """Return the prerequisites enforced in addition to manifest host groups."""
+    return (
+        ModuleCompatibilityRequirement(
+            frozenset({"instruction-enforcement"}),
+            frozenset({"agent-instructions"}),
+            "instruction-enforcement requires agent-instructions.",
+        ),
+        ModuleCompatibilityRequirement(
+            frozenset({"instruction-enforcement"}),
+            frozenset({"baseline", "github-actions", "azure-pipelines"}),
+            "instruction-enforcement requires baseline or a selected host CI route.",
+        ),
+        ModuleCompatibilityRequirement(
+            frozenset(
+                module
+                for module in module_names
+                if module.startswith("agent-") and module != "agent-instructions"
+            ),
+            frozenset({"agent-instructions"}),
+            "Agent selections require agent-instructions.",
+        ),
+    )
+
+
 def validate_module_compatibility(
     included_modules: Collection[str],
     compatibility_groups: tuple[ManifestCompatibilityGroup, ...],
 ) -> tuple[str, ...]:
-    """Return actionable errors for unsupported host-family module mixes."""
+    """Return actionable errors for unsupported module selections."""
     included_module_set = set(included_modules)
-    errors: list[str] = []
-    if "instruction-enforcement" in included_module_set:
-        if "agent-instructions" not in included_module_set:
-            errors.append("instruction-enforcement requires agent-instructions.")
-        if not included_module_set.intersection({"baseline", "github-actions", "azure-pipelines"}):
-            errors.append("instruction-enforcement requires baseline or a selected host CI route.")
-    if (
-        any(
-            module.startswith("agent-") and module != "agent-instructions"
-            for module in included_module_set
-        )
-        and "agent-instructions" not in included_module_set
-    ):
-        errors.append("Agent selections require agent-instructions.")
+    errors = [
+        requirement.message
+        for requirement in module_compatibility_requirements(included_module_set)
+        if requirement.triggers & included_module_set
+        and requirement.prerequisites.isdisjoint(included_module_set)
+    ]
     for group in compatibility_groups:
         if group.mixed_hosts == "allowed":
             continue
@@ -2238,6 +2266,18 @@ def remove_inline_block_family(
     return stripped_text
 
 
+def inline_block_pruning_order(included_modules: Collection[str]) -> tuple[str, ...]:
+    """Return excluded inline families in the materializer's processing order."""
+    selected = set(included_modules)
+    excluded_and_families = tuple(
+        name for name, required in INLINE_BLOCK_MODULES.items() if not required.issubset(selected)
+    )
+    excluded_any_families = tuple(
+        name for name, required in INLINE_BLOCK_ANY_MODULES.items() if selected.isdisjoint(required)
+    )
+    return excluded_and_families + excluded_any_families
+
+
 def remove_inline_blocks_for_modules(
     text: str,
     included_modules: Collection[str],
@@ -2253,21 +2293,7 @@ def remove_inline_blocks_for_modules(
     modules is included.
     """
     result = text
-    included_module_set = set(included_modules)
-    for marker_name, required_modules in INLINE_BLOCK_MODULES.items():
-        if required_modules.issubset(included_module_set):
-            continue
-        if marker_name not in result:
-            continue
-        result = remove_inline_block_family(
-            result,
-            marker_name,
-            relative_path=relative_path,
-            require_seen=False,
-        )
-    for marker_name, required_modules in INLINE_BLOCK_ANY_MODULES.items():
-        if not included_module_set.isdisjoint(required_modules):
-            continue
+    for marker_name in inline_block_pruning_order(included_modules):
         if marker_name not in result:
             continue
         result = remove_inline_block_family(

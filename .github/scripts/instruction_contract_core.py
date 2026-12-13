@@ -7606,6 +7606,8 @@ def markdown_html_token_ends(
 
 def markdown_link_html_block_end(content: str, *, paragraph_active: bool) -> re.Pattern[str] | None:
     """Recognize the seven raw block families without changing policy grammar."""
+    if not content.lstrip(" ").startswith("<"):
+        return None
     if re.match(r"^ {0,3}<!--", content):
         return re.compile(r"-->")
     if POLICY_HTML_LITERAL_START.match(content):
@@ -8045,6 +8047,8 @@ def markdown_reference_definition_ends(
     ends: dict[int, int] = {}
     for span in spans:
         text = "\n".join(line for _, line in span)
+        if "]:" not in text:
+            continue
         starts: list[int] = []
         offset = 0
         for _, line in span:

@@ -826,6 +826,160 @@ def test_reporter_multiline_markdown_links_have_original_lines(tmp_path: Path) -
     )
 
 
+@pytest.mark.parametrize(
+    ("path", "expected_ordinary", "expected_pruned"),
+    [
+        ("README.md", "required_cleanup", "optional_reference_only_cleanup"),
+        ("AGENTS.md", "protected_file_authorization_needed", "protected_file_authorization_needed"),
+    ],
+)
+def test_pre_marker_projection_attributes_only_the_pruned_copy(
+    tmp_path: Path, path: str, expected_ordinary: str, expected_pruned: str
+) -> None:
+    """Repeated links across a pruned block retain their exact source locations."""
+    _write_common_repo(tmp_path, include_marker=False, include_reference_content=False)
+    link = "[JSON](templates/json/example.json)"
+    text = (
+        "# Report\n\n"
+        f"{link}\n\n"
+        "<!-- template-sync: begin json-reference-only -->\n"
+        f"{link}\n"
+        "[Multiline] (literal marker control)\n"
+        "[Schema](\n schemas/example-config.schema.json\n)\n"
+        "<!-- template-sync: end json-reference-only -->\n\n\n"
+        f"{link}\n"
+    )
+    _write_text(tmp_path, path, text)
+    result = _run_report(
+        tmp_path, "--included-module", "baseline", "--included-module", "agent-instructions"
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    links = [line for line in _finding_lines(result.stdout) if f" | {path}:" in line]
+    assert any(
+        f"markdown-link.planned-inline-prune | {expected_pruned} | json | {path}:6 |" in line
+        for line in links
+    )
+    assert any(
+        f"markdown-link.planned-inline-prune | {expected_pruned} | schema | {path}:8 |" in line
+        for line in links
+    )
+    for row in (3, 14):
+        assert any(
+            f"markdown-link.excluded-target | {expected_ordinary} | json | {path}:{row} |" in line
+            for line in links
+        )
+    assert (tmp_path / path).read_text(encoding="utf-8") == text
+
+
+@pytest.mark.parametrize("mode", ["retained", "invalid", "marker", "byte-only"])
+def test_projection_does_not_hide_a_surviving_link(tmp_path: Path, mode: str) -> None:
+    """Keep links visible when materialization cannot remove their guard."""
+    _write_common_repo(tmp_path, include_marker=mode == "marker", include_reference_content=False)
+    family = "python-reference-only" if mode == "retained" else "json-reference-only"
+    closing = "" if mode == "invalid" else f"<!-- template-sync: end {family} -->\n"
+    text = (
+        f"# Report\n\n<!-- template-sync: begin {family} -->\n"
+        "[JSON](templates/json/example.json)\n" + closing
+    )
+    if mode == "byte-only":
+        text += "\nByte-only control: \x00\n"
+    _write_text(tmp_path, "README.md", text)
+    flags = (
+        () if mode == "marker" else ("--included-module", "baseline", "--included-module", "python")
+    )
+    result = _run_report(tmp_path, *flags)
+    assert result.returncode == 0, result.stdout + result.stderr
+    findings = _finding_lines(result.stdout)
+    assert any(
+        "markdown-link.excluded-target | required_cleanup | json | README.md:4 |" in line
+        for line in findings
+    )
+    assert not any("markdown-link.planned-inline-prune" in line for line in findings)
+    if mode == "invalid":
+        assert any("inline-block.invalid" in line for line in findings)
+
+
+@pytest.mark.parametrize("pre_marker", [False, True])
+def test_link_report_identifies_a_non_utf8_source(tmp_path: Path, pre_marker: bool) -> None:
+    """Report the invalid byte as an input error without a Python traceback."""
+    _write_common_repo(tmp_path, include_marker=not pre_marker, include_reference_content=False)
+    (tmp_path / "README.md").write_bytes(b"# Test\n\xff\n")
+    flags = ("--included-module", "baseline") if pre_marker else ()
+    result = _run_report(tmp_path, *flags)
+    assert result.returncode == 1
+    assert "ERROR: Invalid UTF-8 in link source README.md at byte offset 7." in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+@pytest.mark.parametrize("invalid_later_guard", [False, True])
+def test_pre_marker_projection_tracks_rows_through_successive_guards(
+    tmp_path: Path, invalid_later_guard: bool
+) -> None:
+    """Keep the source row of a link exposed by two successive removals."""
+    _write_common_repo(tmp_path, include_marker=False, include_reference_content=False)
+    manifest = _manifest()
+    manifest["template_manifest"]["path_mappings"].append(
+        {"pattern": "GUIDE.md", "requires_all": ["template-sync-support"]}
+    )
+    _write_yaml(tmp_path, ".template-sync/manifest.yml", manifest)
+    _write_text(tmp_path, "modules/guarded.md")
+    _write_text(tmp_path, "modules/survives.md")
+    later_guard = "unknown-reference-only" if invalid_later_guard else "terraform-reference-only"
+    _write_text(
+        tmp_path,
+        "GUIDE.md",
+        "- ```\n"
+        "  example\n"
+        "<!-- template-sync: begin baseline-only -->\n"
+        "words\n"
+        "<!-- template-sync: end baseline-only -->\n"
+        "  ~~~\n"
+        f"<!-- template-sync: begin {later_guard} -->\n"
+        "[Guarded](modules/guarded.md)\n"
+        f"<!-- template-sync: end {later_guard} -->\n"
+        "[Survives](modules/survives.md)\n"
+        "~~~\n"
+        "An example names terraform-only.\n",
+    )
+    result = _run_report(tmp_path, "--included-module", "template-sync-support")
+    if invalid_later_guard:
+        assert result.returncode == 1
+        assert "Unable to project inline blocks in GUIDE.md" in result.stderr
+        assert "Unknown template-sync inline marker family: unknown-reference-only" in result.stderr
+        return
+    assert result.returncode == 0, result.stdout + result.stderr
+    links = [
+        line
+        for line in _finding_lines(result.stdout)
+        if line.startswith("markdown-link.") and " | GUIDE.md:" in line
+    ]
+    assert len(links) == 1, links
+    assert (
+        "markdown-link.excluded-target | required_cleanup | terraform | GUIDE.md:10 |" in links[0]
+    )
+    assert "modules/survives.md" in links[0]
+
+
+def test_pre_marker_projection_reports_a_link_brought_out_of_raw_html(tmp_path: Path) -> None:
+    """A projected live link uses its original source row and remains actionable."""
+    _write_common_repo(tmp_path, include_marker=False, include_reference_content=False)
+    _write_text(
+        tmp_path,
+        "README.md",
+        "# Report\n\n"
+        "<!-- template-sync: begin json-reference-only -->\n"
+        "<div>\n"
+        "<!-- template-sync: end json-reference-only -->\n"
+        "[JSON](templates/json/example.json)\n",
+    )
+    result = _run_report(tmp_path, "--included-module", "baseline")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert any(
+        "markdown-link.excluded-target | required_cleanup | json | README.md:6 |" in line
+        for line in _finding_lines(result.stdout)
+    )
+
+
 def test_reporter_code_span_labels_keep_live_links_and_literal_examples(tmp_path: Path) -> None:
     """The native reporter shares code context, raw destinations and opening lines."""
     _write_common_repo(tmp_path, include_reference_content=False)
