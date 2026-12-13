@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+from importlib import import_module
 from pathlib import Path
 from typing import Any
 
@@ -629,6 +630,188 @@ def test_marker_context_requires_missing_marker(tmp_path: Path) -> None:
     result = run(tmp_path)
     assert result.returncode == 1, result.stdout + result.stderr
     assert "Marker is required" in result.stderr
+
+
+def marker_profile_fixture(root: Path) -> dict[str, Any]:
+    """Install the shared downstream adapter with one selected contract."""
+    profile(root)
+    retained = (
+        ".template-sync/scripts/validate_instruction_contracts.py",
+        ".template-sync/scripts/validate_marker.py",
+        ".template-sync/scripts/template_sync_materialization_helpers.py",
+        ".template-sync/manifest.yml",
+        "schemas/template-sync-instruction-contracts.schema.json",
+        "schemas/template-sync-manifest.schema.json",
+        "schemas/template-sync-marker.schema.json",
+    )
+    for path in retained:
+        write(root, path, (ROOT / path).read_text(encoding="utf-8"))
+    contracts = (root / ".github/instruction-contracts.yml").read_text(encoding="utf-8")
+    write(root, ".template-sync/instruction-contracts.yml", contracts)
+    write(
+        root, ".github/instruction-profile.yml", "version: 1\nmode: marker\ncontext: downstream\n"
+    )
+    return {
+        "template_sync": {
+            "source_repo": "https://github.com/franklesniak/copilot-repo-template.git",
+            "last_reviewed_template_commit": "a" * 40,
+            "included_modules": ["agent-instructions", "agent-codex"],
+        }
+    }
+
+
+FIXTURE_PROTECTED_REMOVAL = {
+    "path": "AGENTS.md",
+    "decision": "REMOVE-LOCAL",
+    "authorization_basis": "Fixture owner authorized removal.",
+    "authorized_scope": "AGENTS.md only.",
+    "reason": "Fixture replaces the entry point.",
+}
+
+
+@pytest.mark.parametrize("entry_point", ["direct", "profile"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "present",
+        "missing",
+        "removed",
+        "unselected",
+        "unknown-module",
+        "duplicate",
+        "mismatched-override",
+        "deferred-conflict",
+        "unavailable",
+    ],
+)
+def test_downstream_entry_points_validate_the_selected_decisions(
+    tmp_path: Path, entry_point: str, case: str
+) -> None:
+    """Validate the exact marker and preserve genuine contract outcomes in both CLIs."""
+    marker = marker_profile_fixture(tmp_path)
+    default_marker = ".template-sync/marker.yml"
+    marker_path = default_marker
+    if entry_point == "direct":
+        write(tmp_path, default_marker, yaml.safe_dump(marker))
+        marker_path = ".template-sync/selected-marker.yml"
+    state = marker["template_sync"]
+    if case in {"missing", "removed", "unselected"}:
+        (tmp_path / "AGENTS.md").unlink()
+    if case in {"removed", "duplicate", "mismatched-override", "deferred-conflict"}:
+        decision = FIXTURE_PROTECTED_REMOVAL.copy()
+        state["protected_file_decisions"] = [decision]
+        if case == "duplicate":
+            state["protected_file_decisions"].append(
+                {**decision, "reason": "Second fixture record."}
+            )
+        if case == "mismatched-override":
+            state["local_overrides"] = [
+                {"path": "AGENTS.md", "default_decision": "SKIP", "reason": "Fixture conflict."}
+            ]
+        if case == "deferred-conflict":
+            state["deferred_protected_candidates"] = [
+                {
+                    "path": "AGENTS.md",
+                    "source_commit": "b" * 40,
+                    "reason": "Fixture review pending.",
+                }
+            ]
+    if case == "unknown-module":
+        state["included_modules"].append("undefined-fixture-module")
+    if case == "unselected":
+        state["included_modules"] = ["baseline"]
+    if case == "unavailable":
+        (tmp_path / "schemas/template-sync-marker.schema.json").unlink()
+    write(tmp_path, marker_path, yaml.safe_dump(marker))
+
+    if entry_point == "profile":
+        result = run(tmp_path)
+    else:
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(tmp_path / ".template-sync/scripts/validate_instruction_contracts.py"),
+                "--repo-root",
+                str(tmp_path),
+                "--mode",
+                "downstream",
+                "--require-marker",
+                "--marker",
+                marker_path,
+            ],
+            check=False,
+            text=True,
+            capture_output=True,
+        )
+    diagnostics = {
+        "duplicate": "Duplicate protected_file_decisions path(s): AGENTS.md",
+        "mismatched-override": "protected decision and local override decisions differ",
+        "deferred-conflict": "deferred candidate is awaiting authorization",
+        "unavailable": "template-sync-marker.schema.json",
+        "unknown-module": "undefined-fixture-module",
+    }
+    if case in diagnostics:
+        assert result.returncode == 1 and not result.stdout, result.stdout + result.stderr
+        assert result.stderr.startswith("ERROR:") and diagnostics[case] in result.stderr
+    elif case == "missing":
+        assert result.returncode == 1 and not result.stderr
+        assert "Required instruction files absent without authorized removal:" in result.stdout
+    else:
+        assert result.returncode == 0 and not result.stderr, result.stdout + result.stderr
+        assert "Instruction-contract validation passed" in result.stdout
+        assert ("Authorized removals skipped:" in result.stdout) is (case == "removed")
+        assert ("Contracts skipped by downstream module selection:" in result.stdout) is (
+            case == "unselected"
+        )
+
+
+def test_downstream_validates_one_marker_snapshot_before_contracts(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Pass only the verified snapshot's decision tuple into the contract engine."""
+    marker = marker_profile_fixture(tmp_path)
+    marker["template_sync"]["protected_file_decisions"] = [FIXTURE_PROTECTED_REMOVAL.copy()]
+    (tmp_path / "AGENTS.md").unlink()
+    selected = ".template-sync/selected-marker.yml"
+    write(tmp_path, selected, yaml.safe_dump(marker))
+    monkeypatch.syspath_prepend(str(ROOT / ".template-sync/scripts"))
+    adapter = import_module("validate_instruction_contracts")
+    load_document = adapter.load_schema_validated_yaml
+    parse_decisions = adapter.validate_marker.parse_marker_decision_data
+    validate_contracts = adapter.validate_contracts
+    events: list[str] = []
+    selected_documents: list[dict[str, Any]] = []
+    decisions: list[tuple[Any, ...]] = []
+
+    def load(path: Path, schema: Path, root: Path) -> dict[str, Any]:
+        document: dict[str, Any] = load_document(path, schema, root)
+        if path == tmp_path / selected:
+            selected_documents.append(document)
+            events.append("read")
+        return document
+
+    def verify(document: dict[str, Any], **kwargs: bool) -> Any:
+        assert kwargs["validate_protected_decision_integrity"]
+        assert document is selected_documents[0]
+        result = parse_decisions(document, **kwargs)
+        decisions.append(result.protected_decisions)
+        events.append("verified")
+        return result
+
+    def validate(**kwargs: Any) -> Any:
+        assert len(decisions[0]) == 1
+        assert kwargs["protected_decisions"] is decisions[0]
+        events.append("contracts")
+        return validate_contracts(**kwargs)
+
+    monkeypatch.setattr(adapter, "load_schema_validated_yaml", load)
+    monkeypatch.setattr(adapter.validate_marker, "parse_marker_decision_data", verify)
+    monkeypatch.setattr(adapter, "validate_contracts", validate)
+    assert (
+        adapter.main(["--repo-root", str(tmp_path), "--mode", "downstream", "--marker", selected])
+        == 0
+    )
+    assert events == ["read", "verified", "contracts"]
 
 
 @pytest.mark.parametrize(

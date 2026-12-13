@@ -414,9 +414,11 @@ def load_marker_for_downstream(
     tuple[InstructionContractWaiver, ...],
     tuple[validate_marker.ProtectedGuideContractWaiver, ...],
 ]:
-    """Load downstream marker state needed by instruction-contract validation."""
+    """Load downstream marker state and verify its protected-file decisions."""
     marker = load_schema_validated_yaml(marker_path, marker_schema_path, repo_root)
-    marker_data = validate_marker.parse_marker_decision_data(marker)
+    marker_data = validate_marker.parse_marker_decision_data(
+        marker, validate_protected_decision_integrity=True
+    )
     included_modules = set(marker_data.included_modules)
     protected_decisions = marker_data.protected_decisions
     unknown_included_modules = included_modules - manifest_modules
