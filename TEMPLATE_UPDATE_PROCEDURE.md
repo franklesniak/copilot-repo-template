@@ -1,7 +1,7 @@
 <!-- markdownlint-disable MD013 -->
 # Downstream Template Update Procedure
 
-**Version:** 1.3.20261213.6
+**Version:** 1.3.20261213.7
 
 ## Metadata
 
@@ -874,6 +874,7 @@ Manifest version 2 and version 3 rows MAY also use `requires_any`: the path is i
 | `.azuredevops/pipelines/powershell-ci.yml` | `powershell`, `azure-pipelines` |
 | `.azuredevops/pipelines/python-ci.yml` | `python`, `azure-pipelines` |
 | `.azuredevops/pipelines/terraform-ci.yml` | `terraform`, `azure-pipelines` |
+| `.azuredevops/pipelines/templates/install-terraform.yml` | `terraform`, `azure-pipelines` |
 | `.azuredevops/pipelines/data-ci.yml` | `baseline`, `azure-pipelines` |
 | `.azuredevops/pipelines/**` | `azure-pipelines` |
 | `.yamllint.yml` | `yaml` |
