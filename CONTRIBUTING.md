@@ -284,7 +284,7 @@ These links point to the upstream writing guides for retained languages and data
 - **YAML:** [`.github/instructions/yaml.instructions.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/instructions/yaml.instructions.md)
 <!-- template-sync: end yaml-reference-only -->
 
-These standards apply to contributions in the retained file families. Pre-commit hooks and CI workflows check the requirements for which the repository has automated checks.
+Follow this repository’s standards for the languages and data formats it retains. Pre-commit hooks and CI workflows check the requirements for which the repository has automated checks.
 
 ### Template Taxonomy Updates
 
