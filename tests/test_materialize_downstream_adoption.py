@@ -937,6 +937,7 @@ def test_materialization_preserves_marker_record_guidance(
         "the template sync marker after the change."
     )
     marker_begin = "<!-- template-sync: begin template-sync-support-reference-only -->"
+    marker_end = "<!-- template-sync: end template-sync-support-reference-only -->"
     action = "the steps MUST include these record updates"
 
     def marker_section(root: Path) -> str:
@@ -957,6 +958,9 @@ def test_materialization_preserves_marker_record_guidance(
     section = marker_section(target)
     assert section.startswith(f"\n{condition}")
     assert section.count(action) == int(retains_sync)
+    if not retains_sync:
+        assert marker_begin not in section
+        assert marker_end not in section
     assert (target / ".template-sync/marker.yml").is_file() is retains_sync
 
 
