@@ -34,6 +34,10 @@ INSTRUCTION_CONTRACTS_PATH = REPO_ROOT / ".template-sync" / "instruction-contrac
 MANIFEST_SCHEMA_PATH = REPO_ROOT / "schemas" / "template-sync-manifest.schema.json"
 MARKER_SCHEMA_PATH = REPO_ROOT / "schemas" / "template-sync-marker.schema.json"
 PROCEDURE_PATH = REPO_ROOT / "TEMPLATE_UPDATE_PROCEDURE.md"
+SOURCE_ONLY_PESTER_MAINTENANCE_PATHS = {
+    ".github/workflows/pester-update.yml",
+    "docs/pester-release-watch.md",
+}
 COPY_READY_REFERENCE_ROOTS = (
     REPO_ROOT / "schemas",
     REPO_ROOT / "templates" / "json",
@@ -413,6 +417,7 @@ REFERENCE_ONLY_INLINE_BLOCK_COUNTS = {
         ".github/pull_request_template.md": 1,
     },
     "template-sync-support-reference-only": {
+        ".github/copilot-instructions.md": 1,
         "README.md": 2,
         "CONTRIBUTING.md": 1,
     },
@@ -1192,7 +1197,7 @@ def _assert_fix_preview_boundary(workflow: dict[str, Any]) -> None:
     assert set(workflow["jobs"]) == {"fix-preview"}
     job = workflow["jobs"]["fix-preview"]
     assert job.get("permissions", {"contents": "read"}) == {"contents": "read"}
-    assert job["if"] == "github.actor == 'copilot-swe-agent[bot]'"
+    assert job["if"] == "github.actor == 'Copilot'"
     assert int(job["timeout-minutes"]) <= 30
     steps = job["steps"]
     checkouts = [step for step in steps if step.get("uses", "").startswith("actions/checkout@")]
@@ -1232,12 +1237,87 @@ def test_fix_preview_workflow_has_no_repository_write_authority() -> None:
     _assert_fix_preview_boundary(_fix_preview_document())
 
 
+def _fix_preview_routes_eligible_push(workflow: dict[str, Any], event: Mapping[str, str]) -> bool:
+    """Model the shipped equality after checking the fixed push fixture is eligible."""
+    assert event["event_name"] == "push"
+    assert workflow["on"] == {"push": {"branches": ["copilot/**"]}}
+    ref = event["ref"]
+    assert ref.startswith("refs/heads/")
+    branch = ref.removeprefix("refs/heads/")
+    assert fnmatch.fnmatchcase(branch, workflow["on"]["push"]["branches"][0])
+
+    condition = workflow["jobs"]["fix-preview"].get("if")
+    if condition is None:
+        return True
+    if not isinstance(condition, str):
+        raise TypeError("Fix-preview actor condition must be a string")
+    match = re.fullmatch(r"github\.actor == '([A-Za-z0-9_\-\[\]]+)'", condition)
+    if not match:
+        raise ValueError("Unsupported fix-preview actor condition")
+    return event["actor"].casefold() == match.group(1).casefold()
+
+
+# The June 14 run supplies a concrete eligible push and ref for every actor case.
+_FIX_PREVIEW_PUSH_EVENT = {
+    "event_name": "push",
+    "ref": "refs/heads/copilot/fix-powershell-tests-job",
+}
+
+
+@pytest.mark.parametrize(
+    ("actor", "triggering_actor", "git_author", "eligible"),
+    [
+        ("Copilot", "Copilot", "copilot-swe-agent[bot]", True),
+        ("copilot", "maintainer", "copilot-swe-agent[bot]", True),
+        ("COPILOT", "COPILOT", "copilot-swe-agent[bot]", True),
+        ("contributor", "Copilot", "copilot-swe-agent[bot]", False),
+        ("contributor", "contributor", "Example Author", False),
+        ("copilot-swe-agent", "copilot-swe-agent", "Example Author", False),
+        ("github-actions[bot]", "github-actions[bot]", "Example Author", False),
+        ("dependabot[bot]", "dependabot[bot]", "Example Author", False),
+    ],
+)
+def test_fix_preview_routes_eligible_push_by_original_actor(
+    actor: str, triggering_actor: str, git_author: str, eligible: bool
+) -> None:
+    """Select the original push actor independently of the Git author or rerun actor."""
+    workflow = _fix_preview_document()
+    event = {
+        **_FIX_PREVIEW_PUSH_EVENT,
+        "actor": actor,
+        "triggering_actor": triggering_actor,
+        "git_author": git_author,
+    }
+    assert _fix_preview_routes_eligible_push(workflow, event) is eligible
+
+
+def test_fix_preview_actor_oracle_distinguishes_changed_or_missing_guard() -> None:
+    """Check isolated actor guard variations while holding push eligibility fixed."""
+    workflow = _fix_preview_document()
+    job = workflow["jobs"]["fix-preview"]
+    copilot_push = {**_FIX_PREVIEW_PUSH_EVENT, "actor": "Copilot"}
+    contributor_push = {**_FIX_PREVIEW_PUSH_EVENT, "actor": "contributor"}
+    assert _fix_preview_routes_eligible_push(workflow, copilot_push)
+    assert not _fix_preview_routes_eligible_push(workflow, contributor_push)
+
+    job["if"] = "github.actor == 'copilot-swe-agent[bot]'"
+    assert not _fix_preview_routes_eligible_push(workflow, copilot_push)
+    del job["if"]
+    assert _fix_preview_routes_eligible_push(workflow, contributor_push)
+
+    job["if"] = "github.triggering_actor == 'Copilot'"
+    with pytest.raises(ValueError, match="Unsupported fix-preview actor condition"):
+        _fix_preview_routes_eligible_push(workflow, copilot_push)
+
+
 @pytest.mark.parametrize(
     "mutation", ["write", "job-write", "persist", "token", "push", "failure", "hook-exit"]
 )
 def test_fix_preview_boundary_oracle_detects_unsafe_mutations(mutation: str) -> None:
     """Removing a credential, branch-write, or failure-truth assertion is observable."""
     workflow = _fix_preview_document()
+    # Positive control: the unchanged workflow passes before any mutation.
+    _assert_fix_preview_boundary(workflow)
     job = workflow["jobs"]["fix-preview"]
     if mutation == "write":
         workflow["permissions"]["contents"] = "write"
@@ -1840,6 +1920,8 @@ def _retained_markdown_files(
     for path in _markdown_files():
         relative_path = path.relative_to(REPO_ROOT).as_posix()
         modules = _manifest_modules_for_path(relative_path, path_mapping_rows)
+        if modules is None and relative_path in SOURCE_ONLY_PESTER_MAINTENANCE_PATHS:
+            continue
         assert modules is not None, f"{relative_path} must have a manifest mapping"
         if "template-onboarding" not in modules:
             retained_paths.append(path)
@@ -2184,11 +2266,27 @@ def test_upstream_style_guide_provenance_relation_and_pruning(
 ) -> None:
     """The provenance record follows agent-plus-language ownership exactly."""
     relative_path = "docs/upstream-style-guides.md"
-    mapping = _path_mapping_by_pattern()[relative_path]
-    assert _relation_modules(mapping, "requires_all") == ("agent-instructions",)
-    assert _relation_modules(mapping, "requires_any") == ("powershell", "terraform")
-    retained = _path_mapping_matches_modules(mapping, included_modules)
-    assert retained is bool(expected_languages)
+    mappings = _path_mapping_by_pattern()
+    mapping = mappings[relative_path]
+    checker = mappings[".github/scripts/verify_vendored_style_guide.py"]
+    for entry in (mapping, checker):
+        assert _relation_modules(entry, "requires_all") == ("agent-instructions",)
+        assert _relation_modules(entry, "requires_any") == ("powershell", "terraform")
+        assert _path_mapping_matches_modules(entry, included_modules) is bool(expected_languages)
+    test_mapping = mappings["tests/test_vendored_style_guide_provenance.py"]
+    assert set(_relation_modules(test_mapping, "requires_all")) == {
+        "template-sync-support",
+        "agent-instructions",
+    }
+    assert _relation_modules(test_mapping, "requires_any") == ("powershell", "terraform")
+    assert not _path_mapping_matches_modules(
+        test_mapping, included_modules - {"template-sync-support"}
+    )
+    assert _path_mapping_matches_modules(
+        test_mapping, included_modules | {"template-sync-support"}
+    ) is bool(expected_languages)
+
+    retained = bool(expected_languages)
     if not retained:
         return
 
@@ -2201,8 +2299,8 @@ def test_upstream_style_guide_provenance_relation_and_pruning(
         ),
         "terraform": (
             "franklesniak/TerraformStyleGuide",
-            "71202772d69689ffc0336bd3532e711b27e633bf",
-            "e81f68e38b49eebdb9669eb406c918f64f0e35fd",
+            "757059637ad94854c31d64eca35436a0c36c9a1c",
+            "df24a7ec737ee085e8880d55a0e7fc7cfaaf8489",
         ),
     }
     for language, tokens in expected_tokens.items():
@@ -2556,17 +2654,39 @@ def test_downstream_marker_concrete_integrity_agrees_with_validate_marker(
 
 
 def test_template_manifest_maps_every_tracked_file() -> None:
-    """Every git-tracked path must resolve through manifest matching semantics."""
-    unmapped_paths = _unmapped_tracked_paths(
-        _git_tracked_paths(REPO_ROOT),
-        _path_mapping_rows_from_manifest(),
+    """Only the exact source maintenance assets may be outside template sync."""
+    unmapped_paths = set(
+        _unmapped_tracked_paths(_git_tracked_paths(REPO_ROOT), _path_mapping_rows_from_manifest())
     )
-    failure_message = (
-        "Git-tracked files must resolve to a template sync manifest mapping:\n"
-        + "\n".join(unmapped_paths)
-    )
+    assert unmapped_paths == SOURCE_ONLY_PESTER_MAINTENANCE_PATHS
 
-    assert not unmapped_paths, failure_message
+
+def test_source_maintenance_paths_are_reported_and_deliberately_excluded(tmp_path: Path) -> None:
+    """Existing candidate previews surface each path; the procedure resolves its disposition."""
+    from tests import test_generate_sync_candidates as generator
+
+    generator._init_repo(tmp_path)
+    generator._write_text(tmp_path, "README.md", "base\n")
+    base = generator._commit_all(tmp_path, "base")
+    for relative in SOURCE_ONLY_PESTER_MAINTENANCE_PATHS:
+        generator._write_text(tmp_path, relative, "source repository maintenance\n")
+    head = generator._commit_all(tmp_path, "head")
+    generator._write_yaml(
+        tmp_path,
+        ".template-sync/marker.yml",
+        generator._marker(["baseline"], last_reviewed_template_commit=base),
+    )
+    result = generator._run_generator(tmp_path, "--range-head", head)
+    assert result.returncode == 0, result.stderr
+    procedure = PROCEDURE_PATH.read_text(encoding="utf-8")
+    disposition = next(
+        line for line in procedure.splitlines() if "without requesting a module assignment" in line
+    )
+    for relative in SOURCE_ONLY_PESTER_MAINTENANCE_PATHS:
+        assert f"| {relative} | Added | UNMAPPED | Unmapped |" in result.stdout
+        assert f"`{relative}`" in disposition
+    assert "deliberately excluded" in disposition
+    assert "owner must assign or confirm a module" in result.stdout
 
 
 def test_template_manifest_flags_unmapped_tracked_files(tmp_path: Path) -> None:

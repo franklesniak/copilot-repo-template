@@ -213,6 +213,14 @@ template_manifest:
     - pattern: 'tests/test_instruction_yaml_duplicates.py'
       requires_all:
         - template-sync-support
+    - pattern: 'tests/test_markdown_component_readings.py'
+      requires_all:
+        - python
+        - template-sync-support
+    - pattern: 'tests/markdown_destination_oracle.py'
+      requires_all:
+        - python
+        - template-sync-support
     - pattern: '.github/workflows/instruction-contracts.yml'
       requires_all:
         - agent-instructions
@@ -251,9 +259,17 @@ template_manifest:
         validator prose, and workflow tool-version examples. Baseline config
         references use baseline-reference-only; the data-CI link uses
         github-data-ci-reference-only and requires baseline plus github-actions.
+        The template-sync-support-reference-only block guards details of the
+        Template Sync Marker Records policy.
         Remove each
         delimited reference-only block when its module is excluded while
         preserving required shared protocol text.
+    - pattern: '.github/decision-making-process.md'
+      requires_all:
+        - agent-instructions
+    - pattern: '.github/decision-making-stakeholders.md'
+      requires_all:
+        - agent-instructions
     - pattern: '.github/instructions/docs.instructions.md'
       requires_all:
         - markdown
@@ -451,6 +467,12 @@ template_manifest:
         reference-only block when its module is excluded. Omit the whole file
         unless agent-instructions and at least one imported language guide are
         retained.
+    - pattern: '.github/scripts/verify_vendored_style_guide.py'
+      requires_all:
+        - agent-instructions
+      requires_any:
+        - powershell
+        - terraform
     - pattern: '.github/workflow-security-contract.yml'
       requires_all:
         - github-actions
@@ -797,6 +819,13 @@ template_manifest:
     - pattern: 'tests/test_template_manifest.py'
       requires_all:
         - template-sync-support
+    - pattern: 'tests/test_vendored_style_guide_provenance.py'
+      requires_all:
+        - template-sync-support
+        - agent-instructions
+      requires_any:
+        - powershell
+        - terraform
     - pattern: 'tests/test_template_sync_materialization_helpers.py'
       requires_all:
         - template-sync-support
@@ -804,6 +833,9 @@ template_manifest:
       requires_all:
         - template-sync-support
     - pattern: 'tests/test_validate_downstream_adoption.py'
+      requires_all:
+        - template-sync-support
+    - pattern: 'tests/*instruction_rendered_reference*.py'
       requires_all:
         - template-sync-support
     - pattern: 'tests/test_validate_instruction_contracts.py'
@@ -922,6 +954,12 @@ template_manifest:
         reference-only block when its module is excluded while preserving
         retained onboarding guidance and Azure DevOps security/dependency
         automation choices.
+    - pattern: 'docs/new-repo/agent-init-prompt.md'
+      requires_all:
+        - template-onboarding
+    - pattern: 'docs/new-repo/pre-run-setup.md'
+      requires_all:
+        - template-onboarding
     - pattern: 'TEMPLATE_MAINTENANCE.md'
       requires_all:
         - template-onboarding

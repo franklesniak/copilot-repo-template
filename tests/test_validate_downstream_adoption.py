@@ -303,6 +303,52 @@ def test_upstream_template_without_marker_skips_by_default_and_fails_when_requir
     )
 
 
+@pytest.mark.parametrize(
+    ("mode", "phrases", "expected_explanations"),
+    [
+        ("rendered", ["garden notes", "orchard roster"], 1),
+        ("structural", ["garden notes", "orchard roster"], 0),
+        ("rendered", [], 0),
+    ],
+    ids=["rendered-phrases", "structural-phrases", "rendered-heading-only"],
+)
+def test_aggregate_explains_only_missing_rendered_phrases(
+    tmp_path: Path, mode: str, phrases: list[str], expected_explanations: int
+) -> None:
+    """Print the rendered explanation once after missing anchors."""
+    if mode == "rendered":
+        pytest.importorskip("cmarkgfm")
+        pytest.importorskip("html5lib")
+    _write_common_downstream_repo(tmp_path)
+    profile_schema = REPO_ROOT / "schemas" / "instruction-profile.schema.json"
+    shutil.copyfile(profile_schema, tmp_path / "schemas" / profile_schema.name)
+    _write_yaml(
+        tmp_path,
+        ".github/instruction-profile.yml",
+        {"version": 1, "mode": "marker", "context": "downstream", "required_phrase_mode": mode},
+    )
+    contracts = _contracts()
+    contracts["instruction_contracts"][0]["required_headings"] = ["## Orchard planning"]
+    if phrases:
+        contracts["instruction_contracts"][0]["required_phrases"] = phrases
+    else:
+        del contracts["instruction_contracts"][0]["required_phrases"]
+    _write_yaml(tmp_path, ".template-sync/instruction-contracts.yml", contracts)
+
+    result = _run_validator(tmp_path, "--require-marker")
+
+    assert result.returncode == 1, result.stderr
+    explanation = "A required phrase counts in the structural input or in both live source rows"
+    assert result.stdout.count(explanation) == expected_explanations
+    failures = _section_entries(result.stdout, "Failures")
+    assert any("Orchard planning" in entry for entry in failures)
+    for phrase in phrases:
+        assert any(phrase in entry for entry in failures)
+        if expected_explanations:
+            assert result.stdout.index(phrase) < result.stdout.index(explanation)
+    assert not any(explanation in entry for entry in failures)
+
+
 def test_partial_downstream_adoption_without_python_project_files_passes(
     tmp_path: Path,
 ) -> None:
@@ -1125,6 +1171,9 @@ def test_marker_html_literals_and_live_links_have_native_boundary_controls(
 @pytest.mark.parametrize(
     ("body", "line_number"),
     [
+        ('[Guide](templates/json/example.json "Caption\\")', 3),
+        ('[Other]: kept.md "Caption\\"\n[Guide]: templates/json/example.json', 4),
+        (r'[Guide](templates/json/example.json "Caption\\") then "suffix"', 3),
         ("[outer [JSON](templates/json/example.json)](kept.md)", 3),
         ("[outer [kept](kept.md)](templates/json/example.json)", None),
         ("![outer [JSON](templates/json/example.json)](image.png)", None),
