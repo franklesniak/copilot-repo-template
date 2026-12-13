@@ -1,7 +1,7 @@
 <!-- markdownlint-disable MD013 -->
 # Downstream Template Update Procedure
 
-**Version:** 1.3.20261213.1
+**Version:** 1.3.20261213.2
 
 ## Metadata
 
@@ -1349,19 +1349,25 @@ The upstream template's repository-wide commit-hygiene rule in [`.github/copilot
 
 ## Step 9: Handle Protected Files
 
-Protected governance and instruction files require explicit authorization from the repository owner or a maintainer before editing. The "Protected Instruction Files" section of `.github/copilot-instructions.md` defines this authorization.
+Before creating, editing, deleting, renaming, or replacing a retained protected file, obtain explicit current-task authorization from the repository owner or a maintainer for the exact path and scope. Apply the full **Protected Instruction Files** rule in the retained local `.github/copilot-instructions.md`. If the profile omits that file, use the [upstream Protected Instruction Files rule](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/copilot-instructions.md#protected-instruction-files). For a pinned sync, replace `HEAD` with the verified template commit SHA under review and confirm that its version contains the section.
 
-Protected files include:
+Use the marker's reviewed module selection and the machine-readable `.template-sync/manifest.yml` selected in [Step 6](#step-6-use-the-authoritative-module-taxonomy) to identify which protected files the profile retains. The [Path Mapping table](#path-mapping) explains how to read the mappings. If the sync changes the manifest or selected modules, compare the current mappings and selection with the reviewed resulting mappings and selection. Check both the files already present and files the proposed sync would create. Apply the relevant mapping's `requires_all` and `requires_any` conditions. The following inventory covers the protected paths when retained.
 
-- `.github/copilot-instructions.md`
-- `.github/decision-making-process.md`
-- `.github/decision-making-stakeholders.md`
-- `.github/instructions/*.instructions.md`
-- `.cursor/rules/*`
-- `.hermes.md`
-- `AGENTS.md`
-- `CLAUDE.md`
-- `GEMINI.md`
+- The constitution `.github/copilot-instructions.md`, shared decision process `.github/decision-making-process.md`, and stakeholder list `.github/decision-making-stakeholders.md`.
+- Root agent entry points `.hermes.md`, `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md` retained by their agent selections.
+- Modular guidance files under `.github/instructions/` and Cursor project rules under `.cursor/rules/`.
+- The catalog `.template-sync/instruction-contracts.yml` retained by template-sync support.
+<!-- template-sync: begin instruction-enforcement-reference-only -->
+- The standalone catalog `.github/instruction-contracts.yml` and local profile `.github/instruction-profile.yml`.
+<!-- template-sync: end instruction-enforcement-reference-only -->
+<!-- template-sync: begin instruction-contract-schemas-reference-only -->
+- The instruction schemas `schemas/instruction-contracts.schema.json` and `schemas/instruction-profile.schema.json`. Both are retained by either template-sync support or instruction enforcement.
+<!-- template-sync: end instruction-contract-schemas-reference-only -->
+<!-- template-sync: begin github-actions-reference-only -->
+- The GitHub Actions workflow security contract `.github/workflow-security-contract.yml`.
+<!-- template-sync: end github-actions-reference-only -->
+
+After the inventory check succeeds, obtain and record the separate path-specific authorization described below before making a protected change. Obtain separate authorization for the exact edit before changing the canonical **Protected Instruction Files** rule.
 
 The default decision for protected-file changes is `PROTECTED-REVIEW`.
 
