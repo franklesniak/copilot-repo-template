@@ -786,6 +786,8 @@ template_manifest:
         azure-devops-guide-reference-only blocks for the optional Azure DevOps
         Services guide link. Baseline blocks guard local hook execution and
         placeholder assets; JSON and YAML blocks guard companion guide links.
+        An agent-instructions-reference-only block guards the Related link to
+        the repository Copilot instructions.
         Remove each delimited reference-only block when
         its module is excluded while preserving retained schema guidance.
     - pattern: 'tests/test_schema_examples.py'
@@ -880,8 +882,10 @@ template_manifest:
       notes: >-
         Contains Markdown-safe *-reference-only inline blocks for baseline
         pre-commit integration and its table of contents in the linting guide.
+        Agent-instructions-reference-only blocks guard Related links to the
+        repository Copilot instructions and Terraform instructions.
         Remove each delimited reference-only block when its module is excluded
-        while preserving direct Terraform linting guidance.
+        while preserving retained Terraform guidance.
     - pattern: 'modules/**'
       requires_all:
         - terraform
@@ -924,6 +928,10 @@ template_manifest:
     - pattern: 'TEMPLATE_UPDATE_PROCEDURE.md'
       requires_all:
         - template-sync-support
+      notes: >-
+        Contains Markdown-safe *-reference-only inline blocks.
+        Remove the agent-instructions-reference-only block around the
+        Related link to the repository Copilot instructions when its module is excluded.
     - pattern: 'GETTING_STARTED_NEW_REPO.md'
       requires_all:
         - template-onboarding
@@ -963,9 +971,17 @@ template_manifest:
     - pattern: 'TEMPLATE_MAINTENANCE.md'
       requires_all:
         - template-onboarding
+      notes: >-
+        Contains Markdown-safe *-reference-only inline blocks.
+        Remove the agent-instructions-reference-only block around the
+        Related link to the repository Copilot instructions when its module is excluded.
     - pattern: '.github/TEMPLATE_DESIGN_DECISIONS.md'
       requires_all:
         - template-onboarding
+      notes: >-
+        Contains Markdown-safe *-reference-only inline blocks.
+        Remove the agent-instructions-reference-only block around the
+        Related link to the repository Copilot instructions when its module is excluded.
     - pattern: 'CONTRIBUTING.md'
       requires_all:
         - baseline

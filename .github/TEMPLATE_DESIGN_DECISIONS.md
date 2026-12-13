@@ -6,9 +6,13 @@
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-09
+- **Last Updated:** 2026-12-13
 - **Scope:** Durable design-decision record for this repository template, including rationale for GitHub configuration, instruction files, validation policy, template structure, maintenance conventions, and the documentation-tier inventory below.
-- **Related:** [Repository Copilot Instructions](copilot-instructions.md), [upstream Documentation Writing Style](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/instructions/docs.instructions.md)
+- **Related:**
+  <!-- template-sync: begin agent-instructions-reference-only -->
+  - [Repository Copilot Instructions](copilot-instructions.md)
+  <!-- template-sync: end agent-instructions-reference-only -->
+  - [upstream Documentation Writing Style](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/instructions/docs.instructions.md)
 
 This document records design decisions made during the creation and maintenance of `franklesniak/copilot-repo-template`. It serves as institutional memory to prevent re-litigation of settled decisions during code review.
 
@@ -405,7 +409,7 @@ For Terraform-file comments, the full normative rule (with compliant and non-com
 
 1. **Registry URLs in comments are navigation aids, not version pins.** The provider and module versions that actually drive `terraform init`, `terraform plan`, and `terraform apply` are governed by `required_providers` blocks in `terraform.tf` / `versions.tf` and by `.terraform.lock.hcl` for *providers*, and by module `source` and `version` arguments for *modules* (`.terraform.lock.hcl` does not record module versions). Those files are the authoritative version sources. Comment URLs only help a reader (or an AI assistant) jump to relevant Registry documentation while reading the code.
 
-2. **Version updates do not rewrite arbitrary comment text.** When provider versions advance, maintainers (or, when configured, dependency automation such as Dependabot or Renovate) update `required_providers` constraints and `.terraform.lock.hcl`; when module versions advance, maintainers update the module `version` argument. None of these update paths parses Markdown prose or arbitrary `.tf` comments to find embedded Registry URLs, so a pinned URL such as `/providers/<namespace>/<name>/<pinned-version>/docs/...` stays at `<pinned-version>` in the comment even after the underlying constraint, lockfile entry, or `version` argument has moved on. (At the time this ADR was recorded, this template's [`.github/dependabot.yml`](dependabot.yml) does not configure Terraform-ecosystem updates, so the entire update path here is currently manual; the rationale still applies if Terraform automation is added later.)
+2. **Version updates do not rewrite arbitrary comment text.** When provider versions advance, maintainers (or, when configured, dependency automation such as Dependabot or Renovate) update `required_providers` constraints and `.terraform.lock.hcl`; when module versions advance, maintainers update the module `version` argument. None of these update paths parses Markdown prose or arbitrary `.tf` comments to find embedded Registry URLs, so a pinned URL such as `/providers/<namespace>/<name>/<pinned-version>/docs/...` stays at `<pinned-version>` in the comment even after the underlying constraint, lockfile entry, or `version` argument has moved on. (At the time this ADR was recorded, this template's [`.github/dependabot.yml`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/dependabot.yml) does not configure Terraform-ecosystem updates, so the entire update path here is currently manual; the rationale still applies if Terraform automation is added later.)
 
 3. **Pinned URLs in comments drift silently.** Once the executable configuration moves past the version embedded in a comment URL, the comment points at outdated documentation. Readers can be sent to deprecated argument descriptions, removed resources, or release-note pages that no longer reflect the configuration's actual behavior. Because nothing in CI mechanically reconciles comment URLs against the underlying version sources (`.terraform.lock.hcl` for providers, module `version` arguments for modules), the drift is invisible until a human notices it.
 
@@ -727,7 +731,7 @@ This template wires `check-jsonschema --builtin-schema ...` validation for selec
 
 **Context:**
 
-- The repository already ships a worked-example schema under `schemas/` ([`example-config.schema.json`](../schemas/example-config.schema.json)) whose primary purpose is to prove the schema-validation pipeline end to end.
+- The repository already ships a worked-example schema under `schemas/` ([`example-config.schema.json`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/schemas/example-config.schema.json)) whose primary purpose is to prove the schema-validation pipeline end to end.
 - Real repository configuration files such as Dependabot, pre-commit, package metadata, markdownlint, and yamllint can also be load-bearing: they drive automation, dependency updates, formatting, or hook execution, and a malformed value can silently break those tools.
 - The [Schema Validation Tiers](#design-decision-schema-validation-tiers) ADR requires (MUST) or recommends (SHOULD) schema validation for automation-driving files when validation is practical and low-noise.
 - `check-jsonschema` ships a curated set of built-in vendor schemas (`--builtin-schema vendor.<name>`) that do not require network access at hook runtime and that track upstream schema changes through pinned `check-jsonschema` releases (kept current via the Dependabot `pre-commit` ecosystem).
@@ -743,9 +747,9 @@ This template wires `check-jsonschema --builtin-schema ...` validation for selec
 
 | File | Built-in schema identifier | Hook in `.pre-commit-config.yaml` | Regression coverage |
 | --- | --- | --- | --- |
-| `.github/dependabot.yml` | `vendor.dependabot` | `validate-dependabot-config` alias on the `check-jsonschema` hook | The `validate-dependabot-config-valid-examples` alias validates the documented auto-assignment fixture under `tests/fixtures/dependabot/` at the same pinned `rev`; [`tests/test_dependabot_schema.py`](../tests/test_dependabot_schema.py) re-validates it under pytest |
+| `.github/dependabot.yml` | `vendor.dependabot` | `validate-dependabot-config` alias on the `check-jsonschema` hook | The `validate-dependabot-config-valid-examples` alias validates the documented auto-assignment fixture under `tests/fixtures/dependabot/` at the same pinned `rev`; [`tests/test_dependabot_schema.py`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/tests/test_dependabot_schema.py) re-validates it under pytest |
 
-The pinned `vendor.dependabot` schema has been verified against the documented Dependabot auto-assignment snippet in [`OPTIONAL_CONFIGURATIONS.md`](../OPTIONAL_CONFIGURATIONS.md): it accepts `assignees` and rejects `reviewers` as an additional property. The template therefore keeps `validate-dependabot-config` default-wired, limits the documented auto-assignment guidance to the accepted `assignees` field, validates the matching fixture with the `validate-dependabot-config-valid-examples` hook at the same pinned `rev`, and re-validates it under pytest in [`tests/test_dependabot_schema.py`](../tests/test_dependabot_schema.py).
+The pinned `vendor.dependabot` schema has been verified against the documented Dependabot auto-assignment snippet in [`OPTIONAL_CONFIGURATIONS.md`](../OPTIONAL_CONFIGURATIONS.md): it accepts `assignees` and rejects `reviewers` as an additional property. The template therefore keeps `validate-dependabot-config` default-wired, limits the documented auto-assignment guidance to the accepted `assignees` field, validates the matching fixture with the `validate-dependabot-config-valid-examples` hook at the same pinned `rev`, and re-validates it under pytest in [`tests/test_dependabot_schema.py`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/tests/test_dependabot_schema.py).
 
 The pytest `check-jsonschema` dev dependency in [upstream `pyproject.toml`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/pyproject.toml) and the pre-commit hook `rev` are updated by separate Dependabot ecosystems (`pip` and `pre-commit`) and are intentionally **not** required to match. An equality guard between the two pins cannot be satisfied by either ecosystem's pull request on its own, so each `check-jsonschema` release produced two failing pull requests that could only be merged together. Validating the fixture inside the hook keeps the vendored-schema contract enforced at the hook's pinned `rev` without coupling the pip pin to it.
 
@@ -787,7 +791,7 @@ To remove built-in schema validation for a single file family in a downstream re
 
    When `.github/workflow-security-contract.yml` lists `.github/workflows/data-ci.yml`, adding, removing, renaming, or moving a step or changing its command requires updating that workflow's contract entries in the same change and in workflow order. Obtain the explicit authorization required by [Protected Instruction Files](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/copilot-instructions.md#protected-instruction-files) before editing the contract. For each added or changed run command, review it and compute its `run_sha256` with `describe_workflow` as described in the [workflow security guide](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/docs/workflow-security.md#updates-and-removal). Never regenerate the contract merely to make validation pass. The contract covers only workflows under `.github/workflows/`, so changes to `.azuredevops/pipelines/data-ci.yml` require no contract update.
 
-4. Update documentation that lists the active schema-validated files, including the table in this ADR, [`schemas/README.md`](../schemas/README.md), and [`OPTIONAL_CONFIGURATIONS.md`](../OPTIONAL_CONFIGURATIONS.md).
+4. Update documentation that lists the active schema-validated files, including the table in this ADR, [`schemas/README.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/schemas/README.md), and [`OPTIONAL_CONFIGURATIONS.md`](../OPTIONAL_CONFIGURATIONS.md).
 
 **Trade-offs:**
 
@@ -1173,7 +1177,7 @@ Most open source projects can keep MIT. Consider Apache 2.0 for projects involvi
 
 ### Design Decision: Workflow Version Pinning and Dependabot Coherence
 
-The repository-wide rule for how third-party action versions and tool versions are referenced inside `.github/workflows/*.yml` lives in the **Workflow Version Pinning** section of [`.github/copilot-instructions.md`](copilot-instructions.md#workflow-version-pinning). This ADR records the rationale and the alternatives that were considered.
+The repository-wide rule for how third-party action versions and tool versions are referenced inside `.github/workflows/*.yml` lives in the **Workflow Version Pinning** section of the upstream [`.github/copilot-instructions.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/copilot-instructions.md#workflow-version-pinning). This ADR records the rationale and the alternatives that were considered.
 
 **Context:**
 
@@ -1212,7 +1216,7 @@ This asymmetry is the entire point of the rule: the choice of where a version li
 - Pro: Eliminates a class of silent partial-update bugs where a `uses:` line moves but a mirrored literal stays on the old version.
 - Pro: Documents the wrapper-action vs. installed-tool distinction so future authors do not collapse them into a single "version" concept.
 - Pro: Makes the `dependabot.yml` `ignore:` escape hatch a documented, narrow tool rather than a folk remedy.
-- Con: Authors who reach for "DRY" instinctively when they see a repeated `uses:` value must learn the rule before refactoring. The asymmetry table in [`.github/copilot-instructions.md`](copilot-instructions.md#workflow-version-pinning) is the primary mitigation.
+- Con: Authors who reach for "DRY" instinctively when they see a repeated `uses:` value must learn the rule before refactoring. The asymmetry table in [`.github/copilot-instructions.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/copilot-instructions.md#workflow-version-pinning) is the primary mitigation.
 - Con: Existing duplicated tool-version literals (`terraform_version: "1.14.4"` in three places) remain; the rule documents the preferred pattern but does not by itself eliminate them. A follow-up refactor is the appropriate vehicle for that cleanup.
 
 **Consequences:**

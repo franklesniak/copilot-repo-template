@@ -1846,6 +1846,51 @@ def test_owner_confirmation_rejects_values_without_the_setting_shape(
         )
 
 
+@pytest.mark.parametrize(
+    ("api_labels", "owner_labels", "pagination", "partial", "conflicting"),
+    [
+        (["triage"], [], "partial", False, True),
+        (["triage"], [], "complete", True, True),
+        ([], ["triage"], "partial", False, False),
+        (["triage"], ["triage", "support"], "partial", False, False),
+        ([], ["triage"], "complete", False, True),
+    ],
+)
+def test_partial_label_confirmation_reports_only_proven_conflicts(
+    api_labels: list[str],
+    owner_labels: list[str],
+    pagination: str,
+    partial: bool,
+    conflicting: bool,
+) -> None:
+    """A returned label proves presence even if an omitted label proves nothing."""
+    observation = sync_candidates.GitHubObservation(
+        setting="labels",
+        value=api_labels,
+        observed=True,
+        basis="rest",
+        source="repository labels",
+        observed_at="2026-06-04T23:30:00Z",
+        pagination=pagination,
+        partial=partial,
+    )
+    metadata = sync_candidates.GitHubMetadata(requested=True, observations=(observation,))
+    result = sync_candidates.format_owner_confirmation(
+        {
+            "setting": "labels",
+            "actor": "Maintainer",
+            "value": owner_labels,
+            "source": "Checked the repository's labels",
+            "confirmed_on": "2026-06-04",
+        },
+        ("labels",),
+        metadata,
+        today=date(2026, 6, 5),
+    )
+
+    assert ("Keep affected work pending until reconciled." in result) is conflicting
+
+
 @pytest.mark.parametrize(("owner_value", "conflicting"), [(True, False), (False, True)])
 def test_branch_protection_confirmation_compares_the_shared_enabled_value(
     owner_value: bool, conflicting: bool
@@ -1873,6 +1918,44 @@ def test_branch_protection_confirmation_compares_the_shared_enabled_value(
     )
 
     assert ("Keep affected work pending until reconciled." in result) is conflicting
+
+
+@pytest.mark.parametrize(
+    ("origin", "api_host", "inferred_repository"),
+    [
+        ("https://dev.azure.com/example/project/_git/repo", "dev.azure.com", "example/project"),
+        (
+            "https://example.visualstudio.com/project/_git/repo",
+            "example.visualstudio.com",
+            "project/_git",
+        ),
+        ("git@ssh.dev.azure.com:v3/example/project/repo", "ssh.dev.azure.com", "v3/example"),
+    ],
+)
+def test_preflight_rejects_github_evidence_for_identified_azure_origin(
+    tmp_path: Path, origin: str, api_host: str, inferred_repository: str
+) -> None:
+    """An optional API base leaves a positively identified Azure origin non-GitHub."""
+    _init_repo(tmp_path)
+    _git(tmp_path, "remote", "add", "origin", origin)
+    evidence = {
+        "host": api_host,
+        "repository": inferred_repository,
+        "settings": {"labels": {"owner": "Maintainer"}},
+    }
+
+    result = _run_generator(
+        tmp_path,
+        "--preflight",
+        "--github-api-base",
+        f"https://{api_host}/api/v3",
+        "--github-settings-evidence-stdin",
+        stdin_text=json.dumps(evidence),
+    )
+
+    assert result.returncode != 0
+    assert "GitHub settings evidence requires an identified GitHub target." in result.stderr
+    assert not (tmp_path / "_TODO-repo-init.md").exists()
 
 
 def test_preflight_omits_github_setting_fields_for_azure_with_github_template_remote(

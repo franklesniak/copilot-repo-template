@@ -1,13 +1,13 @@
 <!-- markdownlint-disable MD013 -->
 # Repository Copilot Instructions (Repo-Wide Constitution)
 
-**Version:** 1.7.20261211.0
+**Version:** 1.7.20261213.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-11
+- **Last Updated:** 2026-12-13
 - **Scope:** Repo-wide canonical instructions ("constitution") that govern all changes in this repository. This file is the authoritative source of truth for repository rules; all language-specific instruction files and agent entry points defer to it.
 <!-- template-sync: begin markdown-reference-only -->
 - **Related:** [Documentation Writing Style](instructions/docs.instructions.md)
@@ -38,8 +38,11 @@ Instruction files, style guides, and the retained instruction-contract catalog a
 - Modular instruction files under `.github/instructions/`
 - The retained instruction-contract catalog: `.template-sync/instruction-contracts.yml`
 <!-- template-sync: begin instruction-enforcement-only -->
-- The standalone instruction catalog and local profile: `.github/instruction-contracts.yml` and `.github/instruction-profile.yml`, with `schemas/instruction-contracts.schema.json` and `schemas/instruction-profile.schema.json`
+- The standalone instruction catalog and local profile: `.github/instruction-contracts.yml` and `.github/instruction-profile.yml`
 <!-- template-sync: end instruction-enforcement-only -->
+<!-- template-sync: begin instruction-contract-schemas-reference-only -->
+- The retained instruction schemas `schemas/instruction-contracts.schema.json` and `schemas/instruction-profile.schema.json`
+<!-- template-sync: end instruction-contract-schemas-reference-only -->
 <!-- template-sync: begin github-actions-only -->
 - The retained workflow security contract: `.github/workflow-security-contract.yml`
 <!-- template-sync: end github-actions-only -->

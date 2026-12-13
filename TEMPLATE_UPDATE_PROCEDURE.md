@@ -1,15 +1,19 @@
 <!-- markdownlint-disable MD013 -->
 # Downstream Template Update Procedure
 
-**Version:** 1.3.20261212.1
+**Version:** 1.3.20261213.3
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-12
+- **Last Updated:** 2026-12-13
 - **Scope:** Defines the selective review procedure for downstream repositories that were created from, or adopted files from, this template repository. Covers manual and agent-assisted syncs from later upstream template changes, first-adoption preflight state, the first-adoption bootstrap command, the read-only first-adoption preflight/questionnaire mode, raw first-adoption state reporting, first-adoption quality-debt reports and suppressions, the adoption difficulties journal, one-shot first-adoption materialization, shell-safe first-adoption args files, package identity and collaboration-policy materialization, first-adoption structural convention assessment, first-adoption working-tree validation and doctor diagnostics, downstream local path ownership records, the human-readable view of the template sync manifest, required/recommended/deferred structural-change classification, protected-file decision records, the marker-aware retained-state validation helper command, the excluded-module cleanup report, the sync candidate table generator, post-adoption issue drafting, the generated adoption ledger review artifact, and the concise adoption summary for PR descriptions. Does not define an automated ongoing upstream sync tool.
-- **Related:** [Optional Configurations](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/OPTIONAL_CONFIGURATIONS.md), [Getting Started for New Repositories](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/GETTING_STARTED_NEW_REPO.md), [Getting Started for Existing Repositories](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/GETTING_STARTED_EXISTING_REPO.md), [Repository Copilot Instructions](.github/copilot-instructions.md)
+- **Related:**
+  - [Optional Configurations](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/OPTIONAL_CONFIGURATIONS.md), [Getting Started for New Repositories](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/GETTING_STARTED_NEW_REPO.md), [Getting Started for Existing Repositories](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/GETTING_STARTED_EXISTING_REPO.md)
+  <!-- template-sync: begin agent-instructions-reference-only -->
+  - [Repository Copilot Instructions](.github/copilot-instructions.md)
+  <!-- template-sync: end agent-instructions-reference-only -->
 
 ## Purpose
 
@@ -908,7 +912,7 @@ To migrate a manifest from version 1 to version 2:
 5. Remove any `known_limitations` entry whose only purpose was to record a cross-module relation that is now expressed by `requires_any`.
 6. Validate the manifest with `pre-commit run validate-template-sync-manifest --all-files` and run [`tests/test_template_manifest.py`](tests/test_template_manifest.py).
 
-If a changed upstream path does not match the table, classify it as `UNMAPPED` in the sync working notes and ask the owner to assign a module before deciding whether to include it.
+If a changed upstream path does not match the table, classify it as `UNMAPPED` in the sync working notes. The exact paths `.github/workflows/pester-update.yml` and `docs/pester-release-watch.md` are upstream repository maintenance files. Record a deliberately excluded disposition for these paths without requesting a module assignment. For any other unmapped path, ask the owner to assign a module before deciding whether to include it.
 
 Retained Markdown documents, meaning `.md` or `.mdc` paths whose most-specific manifest mapping does not include `template-onboarding`, MUST NOT use relative Markdown links to `template-onboarding` files. Use an absolute upstream URL of the form `https://github.com/franklesniak/copilot-repo-template/blob/HEAD/<path>` when the reference remains useful after downstream onboarding files are removed, or use neutral wording with no link when the retained document does not need to navigate to the onboarding file.
 
@@ -1009,6 +1013,10 @@ The current `*-reference-only` marker forms are Markdown-safe HTML comments:
 ```
 
 Most markers in both families use AND-retention; a single-module marker requires that module. The `schema-template-sync-support-only` marker requires both `schema` and `template-sync-support`. The `github-data-ci-reference-only` marker requires both `baseline` and `github-actions`, matching the data workflow's dependencies. Its delimiters are `<!-- template-sync: begin github-data-ci-reference-only -->` and `<!-- template-sync: end github-data-ci-reference-only -->`. The `baseline-reference-only` and `baseline-only` markers require `baseline`; the reference delimiters are `<!-- template-sync: begin baseline-reference-only -->` and `<!-- template-sync: end baseline-reference-only -->`.
+
+The `agent-instructions-reference-only` marker requires `agent-instructions`. In a retained source file, the materializer keeps the block when that module is selected and removes it otherwise. Before adding a relative link to the block, verify that the target's full manifest condition holds in every profile that retains both the source file and the block. If the target needs an additional module, move the link to a source or an applicable block that also guarantees that requirement.
+
+This marker guards Related metadata links in `.github/TEMPLATE_DESIGN_DECISIONS.md`, `TEMPLATE_MAINTENANCE.md`, `TEMPLATE_UPDATE_PROCEDURE.md`, `docs/terraform/TERRAFORM_COPILOT_INSTRUCTIONS_GUIDE.md`, `docs/terraform/TERRAFORM_LINTING_GUIDE.md`, `docs/terraform/TERRAFORM_TESTING_GUIDE.md`, and `schemas/README.md`.
 
 The `instruction-enforcement-only` and `instruction-enforcement-reference-only` markers require both `agent-instructions` and `instruction-enforcement`. The former guards the local `validate-instruction-profile` hook inside the baseline-owned pre-commit configuration; the latter guards optional enforcement guidance in retained documents. The `copilot-setup-reference-only` marker requires `agent-instructions`, `agent-copilot` and `github-actions`. The `claude-review-command-reference-only` marker requires `agent-instructions`, `agent-claude` and `github-actions` and guards the command section in `docs/PR_REVIEW_PROMPTS.md`. All use AND-retention.
 
@@ -1255,7 +1263,7 @@ For each path from `git diff --name-status -M`:
 2. Include the path in the per-file review table only if every `requires_all` module is present in `included_modules` and, when `requires_any` is present, at least one `requires_any` module is present.
 3. Exclude the path from the per-file review table if any `requires_all` module is absent, or if `requires_any` is present and none of its modules are included.
 4. Summarize excluded paths as unadopted-module activity by module in the sync summary.
-5. Surface unknown modules and unmapped paths for explicit owner review before completing the sync.
+5. Surface unknown modules and unmapped paths for explicit owner review before completing the sync. Record the two source-only Pester maintenance paths as excluded under [Path Mapping](#path-mapping). Candidate previews can still display their generic module assignment note.
 
 Unadopted-module activity and unknown modules are different cases:
 
@@ -1384,23 +1392,29 @@ git diff --cached --name-status
 
 If the downstream workflow does not stage changes during review, use an equivalent reviewable pass that shows which tracked files changed because of `.gitattributes`. Record the command or method in the sync working notes.
 
-The repository-wide commit-hygiene rule in [`.github/copilot-instructions.md`](.github/copilot-instructions.md) still forbids routine standalone formatting-only or lint-only commits. A separate normalization commit is allowed in this procedure when `.gitattributes` adoption causes broad mechanical line-ending churn and separating that churn materially improves reviewability. That commit MUST contain only the reviewed normalization effects caused by the `.gitattributes` change, MUST stay adjacent to the related sync change, and MUST be recorded in the sync summary. If the normalization is small, include it in the same substantive sync commit instead.
+The upstream template's repository-wide commit-hygiene rule in [`.github/copilot-instructions.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/copilot-instructions.md) still forbids routine standalone formatting-only or lint-only commits. A separate normalization commit is allowed in this procedure when `.gitattributes` adoption causes broad mechanical line-ending churn and separating that churn materially improves reviewability. That commit MUST contain only the reviewed normalization effects caused by the `.gitattributes` change, MUST stay adjacent to the related sync change, and MUST be recorded in the sync summary. If the normalization is small, include it in the same substantive sync commit instead.
 
 ## Step 9: Handle Protected Files
 
-Protected governance and instruction files require explicit authorization from the repository owner or a maintainer before editing. The "Protected Instruction Files" section of `.github/copilot-instructions.md` defines this authorization.
+Before creating, editing, deleting, renaming, or replacing a retained protected file, obtain explicit current-task authorization from the repository owner or a maintainer for the exact path and scope. Apply the full **Protected Instruction Files** rule in the retained local `.github/copilot-instructions.md`. If the profile omits that file, use the [upstream Protected Instruction Files rule](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/copilot-instructions.md#protected-instruction-files). For a pinned sync, replace `HEAD` with the verified template commit SHA under review and confirm that its version contains the section.
 
-Protected files include:
+Use the marker's reviewed module selection and the machine-readable `.template-sync/manifest.yml` selected in [Step 6](#step-6-use-the-authoritative-module-taxonomy) to identify which protected files the profile retains. The [Path Mapping table](#path-mapping) explains how to read the mappings. If the sync changes the manifest or selected modules, compare the current mappings and selection with the reviewed resulting mappings and selection. Check both the files already present and files the proposed sync would create. Apply the relevant mapping's `requires_all` and `requires_any` conditions. The following inventory covers the protected paths when retained.
 
-- `.github/copilot-instructions.md`
-- `.github/decision-making-process.md`
-- `.github/decision-making-stakeholders.md`
-- `.github/instructions/*.instructions.md`
-- `.cursor/rules/*`
-- `.hermes.md`
-- `AGENTS.md`
-- `CLAUDE.md`
-- `GEMINI.md`
+- The constitution `.github/copilot-instructions.md`, shared decision process `.github/decision-making-process.md`, and stakeholder list `.github/decision-making-stakeholders.md`.
+- Root agent entry points `.hermes.md`, `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md` retained by their agent selections.
+- Modular guidance files under `.github/instructions/` and Cursor project rules under `.cursor/rules/`.
+- The catalog `.template-sync/instruction-contracts.yml` retained by template-sync support.
+<!-- template-sync: begin instruction-enforcement-reference-only -->
+- The standalone catalog `.github/instruction-contracts.yml` and local profile `.github/instruction-profile.yml`.
+<!-- template-sync: end instruction-enforcement-reference-only -->
+<!-- template-sync: begin instruction-contract-schemas-reference-only -->
+- The instruction schemas `schemas/instruction-contracts.schema.json` and `schemas/instruction-profile.schema.json`. Both are retained by either template-sync support or instruction enforcement.
+<!-- template-sync: end instruction-contract-schemas-reference-only -->
+<!-- template-sync: begin github-actions-reference-only -->
+- The GitHub Actions workflow security contract `.github/workflow-security-contract.yml`.
+<!-- template-sync: end github-actions-reference-only -->
+
+After the inventory check succeeds, obtain and record the separate path-specific authorization described below before making a protected change. Obtain separate authorization for the exact edit before changing the canonical **Protected Instruction Files** rule.
 
 The default decision for protected-file changes is `PROTECTED-REVIEW`.
 
@@ -1592,6 +1606,14 @@ The running materializer loads executable helpers only from its own reviewed ins
 
 Use `--template-root` when a local source checkout already exists. When that root is the top level of a complete, clean Git worktree, the helper reports the observed source commit and source worktree root. That observed commit is not automatically reviewed state. After completing review, rerun with `--stamp-resolved-source-as-reviewed`, or pass `--last-reviewed-template-commit FULL_SHA`. The stamp flag asserts both review completion and intended upstream lineage; a complete, clean local `HEAD` proves local checkout state, not source lineage by itself.
 
+For an explicit or default local root with the reviewed commit unset, the materializer shows an unchecked source-review task. It reports an observed candidate HEAD and an unstampable reason separately when available. When you want to retain the task, select an existing operator-controlled state directory outside the source and adopter checkouts. Use a directory you trust to stay stable and where writers coordinate through the tool. Add `--source-review-state-dir "$ADOPTION_STATE_DIR"` and `--write-source-review-state` to the normal materializer invocation.
+
+The first option alone previews the state change without writing it. The second grants permission to write `source-review-state.json` in the selected directory. This is separate from the materializer's normal writes into the adopter. Paths with links, reparse points or ambiguous state are refused. Retain the state directory with the adopter's local review records across sessions and pruning. The state file holds separately keyed tasks, preserves existing notes and unrelated fields, and never edits the maintainer's checklist, journal, or marker. Cooperating writes use `.source-review-state.json.lock` and a fresh process checks the retained bytes before the update is reported as verified. If a lock remains after an interrupted run, confirm that no writer is active before clearing it. If publication or fresh readback is uncertain, the tool retains the prior bytes in a named recovery snapshot beside the state file when a prior file existed. Inspect that snapshot and the selected state before trying again.
+
+To continue in a new session, run the normal read-only bootstrap report for the same adopter with `--source-review-state-dir "$ADOPTION_STATE_DIR"`. The state binds the source directory and configured lineage, the adopter directory, and the selected state destination. When review is complete, rerun materialization with the applicable reviewed-commit assertion and the same selected state destination. A completed local materialization can resolve only its matching pending task, with the same explicit state-write option. Unrecorded conflicts still allow the unchecked reminder and its authorized state write when the reviewed commit is unset. They prevent retirement even when allowed for materialization. The accepted assertion and the durable task result are separate. Selecting a ref or revision leaves local-source tasks alone.
+
+If a later run supplies no assertion, the previously resolved task keeps its reviewed SHA. Check the current candidate HEAD and stampability separately before making an assertion for the new run.
+
 Local-root stampability covers tracked content and rejects dirty tracked files plus non-ignored untracked files; ignored untracked files are outside this gate. A `--template-root` that points at a subdirectory of a larger Git worktree is outside stampability and is not silently promoted to the worktree root. Sparse checkout, skip-worktree, and assume-unchanged states are outside stampability because tracked content can be absent or hidden while ordinary status output remains clean. On Git older than 2.36, or when the Git version cannot be parsed, configured `core.fsmonitor` makes a `--template-root` source not stampable because the helper requires Git detected as 2.36 or newer before it relies on `-c core.fsmonitor=false`; Git 2.35.1 and earlier treat `false` as a hook pathname rather than boolean false, and Git older than 2.26 can silently report incomplete status results. Use a Git executable detected as 2.36 or newer, or pass `--last-reviewed-template-commit FULL_SHA` after review. Template sources that record submodule gitlinks are not stampable, and are fatal for `--template-ref` / `--template-revision`, because the materializer neither initializes nor verifies submodules. Restore a full checkout of the template source before materializing from it when these gates fail.
 
 To materialize from a locally fetched upstream ref or a full upstream commit SHA without manually creating a source checkout, pass `--template-ref REF` or `--template-revision FULL_SHA`. The helper resolves that value against `--template-repo PATH` without fetching, pulling, merging, or rebasing; when `--template-repo` is omitted, it defaults to `--target-root` so locally fetched template refs in the downstream repository can be used. The helper creates a private detached worktree outside `--target-root`, forces that temporary checkout out of sparse-checkout mode, verifies the temporary checkout before trusting its contents, reports the supplied source ref or revision, resolved source SHA, source repository, diagnostic temporary checkout path, cleanup status, and target root, then removes the temporary worktree. Do not set `template_sync.last_reviewed_template_commit` merely because a ref was materialized; record it only after the review procedure is complete. If a reviewed SHA is supplied and it differs from the resolved source SHA, the helper rejects the run.
@@ -1778,7 +1800,7 @@ The sync summary MUST include:
 - upstream template commit range reviewed
 - included modules
 - unadopted-module activity summarized by module
-- unknown modules or unmapped paths surfaced for owner decision
+- unknown modules, unmapped paths surfaced for owner decision, and source-only paths recorded as excluded
 - files adopted unchanged
 - files manually merged
 - files skipped

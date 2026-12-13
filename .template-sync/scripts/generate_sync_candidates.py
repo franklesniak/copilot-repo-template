@@ -5078,12 +5078,17 @@ def format_owner_confirmation(
         f"source {checklist_literal(reference)}."
     )
     api = metadata.observation(setting)
-    if api is not None and api.observed and not api.partial and api.pagination != "partial":
+    if api is not None and api.observed:
         api_value = api.value
+        incomplete = api.partial or api.pagination == "partial"
         if setting == "labels" and isinstance(api_value, list) and isinstance(value, list):
-            differs = {item for item in api_value if isinstance(item, str)} != set(
-                cast(list[str], value)
+            api_labels = {item for item in api_value if isinstance(item, str)}
+            owner_labels = set(cast(list[str], value))
+            differs = (
+                not api_labels.issubset(owner_labels) if incomplete else api_labels != owner_labels
             )
+        elif incomplete:
+            return rendered
         elif (
             setting == "branch_protection"
             and isinstance(api_value, dict)
@@ -5245,10 +5250,14 @@ def github_checklist_target(
     """Identify the downstream host and repository independently of template remotes."""
     if public_target := infer_repository_name(target_remotes):
         return "github.com", public_target
-    if (enterprise_host := discovery.github_api_host) and (
-        target := infer_repository_name(target_remotes, extra_allowed_hosts=(enterprise_host,))
-    ):
-        return enterprise_host, target
+    if enterprise_host := discovery.github_api_host:
+        enterprise_remotes = tuple(
+            remote for remote in target_remotes if not is_azure_repos_remote(remote)
+        )
+        if target := infer_repository_name(
+            enterprise_remotes, extra_allowed_hosts=(enterprise_host,)
+        ):
+            return enterprise_host, target
     return None
 
 

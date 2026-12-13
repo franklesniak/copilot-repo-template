@@ -465,6 +465,8 @@ Now that you have all the prerequisites installed, you can create your new repos
 1. Click the green **"Use this template"** button near the top of the page
 2. Select **"Create a new repository"** from the dropdown menu
 
+A raw GitHub template copy can include `.github/workflows/pester-update.yml` and `docs/pester-release-watch.md`. These two maintenance files serve the upstream repository. The workflow’s jobs skip in your repository. Include both paths in your initial cleanup review and remove them before enabling strict workflow-security validation.
+
 ### Step 3: Configure Your New Repository
 
 On the "Create a new repository" page:
@@ -1871,11 +1873,11 @@ The template ships with a default JSON/YAML toolchain that already covers most r
 > **Do not duplicate full JSON/YAML policy here.** Follow the retained authoring guides. Read those files when authoring JSON or YAML.
 
 <!-- template-sync: begin json-reference-only -->
-JSON rules: [`.github/instructions/json.instructions.md`](.github/instructions/json.instructions.md).
+Upstream JSON rules: [`.github/instructions/json.instructions.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/instructions/json.instructions.md).
 <!-- template-sync: end json-reference-only -->
 
 <!-- template-sync: begin yaml-reference-only -->
-YAML rules: [`.github/instructions/yaml.instructions.md`](.github/instructions/yaml.instructions.md).
+Upstream YAML rules: [`.github/instructions/yaml.instructions.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/instructions/yaml.instructions.md).
 <!-- template-sync: end yaml-reference-only -->
 
 #### What to Keep
@@ -1904,7 +1906,7 @@ If you retain the template's aggregate pre-commit workflow (`.github/workflows/p
 
 #### Schemas: Worked Example Plus Opt-In for Load-Bearing Contracts
 
-The template ships a `schemas/` directory at the repository root for JSON Schemas that describe **load-bearing** JSON or YAML files (files whose shape is depended on by build, deploy, runtime, release automation, or downstream consumers). It is **not** scaffold-only: a worked example schema (`schemas/example-config.schema.json`), valid and invalid example fixtures under `schemas/examples/example-config/`, two pre-commit hooks (`check-jsonschema` for valid examples, `check-metaschema` for the schema itself), and a pytest contract at [`tests/test_schema_examples.py`](tests/test_schema_examples.py) ship enabled by default so the validation pipeline is exercised end to end out of the box.
+The template ships a `schemas/` directory at the repository root for JSON Schemas that describe **load-bearing** JSON or YAML files (files whose shape is depended on by build, deploy, runtime, release automation, or downstream consumers). It is **not** scaffold-only: a worked example schema (`schemas/example-config.schema.json`), valid and invalid example fixtures under `schemas/examples/example-config/`, two pre-commit hooks (`check-jsonschema` for valid examples, `check-metaschema` for the schema itself), and a pytest contract at [`tests/test_schema_examples.py`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/tests/test_schema_examples.py) ship enabled by default so the validation pipeline is exercised end to end out of the box.
 
 How schema-backed validation works in this repo:
 
@@ -1915,11 +1917,11 @@ How schema-backed validation works in this repo:
 - The dedicated [`.github/workflows/data-ci.yml`](.github/workflows/data-ci.yml) workflow re-runs the same data-file hooks so JSON/YAML/Actions enforcement can be required via branch protection.
 <!-- template-sync: end github-data-ci-reference-only -->
 
-To **adapt the worked example** for your own contract, follow the schema authoring conventions in [`schemas/README.md`](schemas/README.md) (Draft 2020-12, `.schema.json` naming, `additionalProperties: false` for closed contracts, `schemas/examples/<name>/{valid,invalid}/` layout) rather than restating those conventions here.
+To **adapt the worked example** for your own contract, follow the upstream schema authoring conventions in [`schemas/README.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/schemas/README.md) (Draft 2020-12, `.schema.json` naming, `additionalProperties: false` for closed contracts, `schemas/examples/<name>/{valid,invalid}/` layout) rather than restating those conventions here.
 
-To **add a new schema-backed file family**, add **one `check-jsonschema` hook per real schema-backed file family**, scoped to the files that family covers (for example, `^config/.*\.json$`). Do not add placeholder hooks for schemas that do not yet exist, and do not validate every JSON or YAML file by default. See [`schemas/README.md`](schemas/README.md) for an illustrative hook configuration.
+To **add a new schema-backed file family**, add **one `check-jsonschema` hook per real schema-backed file family**, scoped to the files that family covers (for example, `^config/.*\.json$`). Do not add placeholder hooks for schemas that do not yet exist, and do not validate every JSON or YAML file by default. See [`schemas/README.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/schemas/README.md) for an illustrative hook configuration.
 
-To **remove the worked example** in a downstream repository (or to remove `schemas/` entirely if no schema-backed files are needed), follow the canonical [downstream removal checklist](schemas/README.md#downstream-removal-checklist) in `schemas/README.md` rather than improvising the steps here.
+To **remove the worked example** in a downstream repository (or to remove `schemas/` entirely if no schema-backed files are needed), follow the canonical [downstream removal checklist](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/schemas/README.md#downstream-removal-checklist) in `schemas/README.md` rather than improvising the steps here.
 
 #### Formatting: Prettier and JSON5 Are Not in the Default Toolchain
 

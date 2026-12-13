@@ -3,7 +3,7 @@
 
 This file contains ready-to-use prompts for AI coding agents, including GitHub Copilot Chat, to help you analyze and adopt template features into an existing repository.
 
-The prompts are operator aids. [GETTING_STARTED_EXISTING_REPO.md](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/GETTING_STARTED_EXISTING_REPO.md) and [TEMPLATE_UPDATE_PROCEDURE.md](TEMPLATE_UPDATE_PROCEDURE.md) remain the authoritative adoption procedure and template-sync procedure.
+The prompts are operator aids. The upstream [GETTING_STARTED_EXISTING_REPO.md](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/GETTING_STARTED_EXISTING_REPO.md) and [TEMPLATE_UPDATE_PROCEDURE.md](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/TEMPLATE_UPDATE_PROCEDURE.md) remain the authoritative adoption procedure and template-sync procedure.
 
 ## Prerequisites
 
