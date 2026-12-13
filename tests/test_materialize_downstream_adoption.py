@@ -924,6 +924,46 @@ def test_materializer_rejects_malformed_agent_instruction_reference_blocks(
     assert not (target / "README.md").is_file()
 
 
+@pytest.mark.upstream_template_only
+@pytest.mark.parametrize("retains_sync", (False, True), ids=("standalone", "marker"))
+def test_materialization_preserves_marker_record_guidance(
+    tmp_path: Path, retains_sync: bool
+) -> None:
+    """Keep the landed marker condition and scope the detailed policy to sync."""
+    rulebook = ".github/copilot-instructions.md"
+    heading = "### Template Sync Marker Records"
+    condition = (
+        "A change needs a marker record update only when the repository has "
+        "the template sync marker after the change."
+    )
+    marker_begin = "<!-- template-sync: begin template-sync-support-reference-only -->"
+    marker_end = "<!-- template-sync: end template-sync-support-reference-only -->"
+    action = "the steps MUST include these record updates"
+
+    def marker_section(root: Path) -> str:
+        text = read_file(root / rulebook)
+        boundary = f"\n{heading}\n"
+        assert text.count(boundary) == 1
+        return text.split(boundary, 1)[1].split("\n## ", 1)[0]
+
+    source = marker_section(REPO_ROOT)
+    assert source.startswith(f"\n{condition}")
+    assert source.splitlines()[2] == marker_begin
+    assert source.count(action) == 1
+
+    modules: tuple[str, ...] = ("baseline", "agent-instructions", "instruction-enforcement")
+    if retains_sync:
+        modules += ("template-sync-support",)
+    target = materialize_module_fixture(tmp_path, modules, authorize_protected_files=True)
+    section = marker_section(target)
+    assert section.startswith(f"\n{condition}")
+    assert section.count(action) == int(retains_sync)
+    if not retains_sync:
+        assert marker_begin not in section
+        assert marker_end not in section
+    assert (target / ".template-sync/marker.yml").is_file() is retains_sync
+
+
 def finish_review_profile_link_cleanup(target: Path, profile: str) -> None:
     """Model the adopter's authorized link cleanup after materialization.
 
