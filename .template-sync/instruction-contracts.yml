@@ -1209,6 +1209,8 @@ instruction_contracts:
   - path: .github/copilot-instructions.md
     requires_modules:
       - agent-instructions
+    required_headings:
+      - '### Template Sync Marker Records'
     required_sections:
       - heading: '### CI trust-anchor quick check'
         next_heading: '## Source of Truth'
