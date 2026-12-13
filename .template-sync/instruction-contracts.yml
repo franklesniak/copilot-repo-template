@@ -1403,13 +1403,14 @@ instruction_contracts:
             omitted required ranges and record unavailable evidence when recovery fails. In
             PowerShell, use `Get-Content -LiteralPath $file -TotalCount $last` for a bounded
             read, and filter to the requested range if needed. Reserve `-Raw` for a
-            whole-content read. For the following PowerShell examples, use the discovered
-            directory and explicit quoted filters for ripgrep, as in `rg -g '*.yml' --
-            "$pattern" "$directory"`. Before relying on the result, check the options, filters,
-            covered paths, including any needed hidden or ignored locations, and documented exit
-            behavior. For Git, keep options before the separator and paths after it, as in `git
-            diff --no-ext-diff HEAD -- "$path"`. Record the path scope and inspect the needed
-            changes before relying on a summary. [PowerShell file
+            whole-content read. When using ripgrep from PowerShell, pass the discovered
+            directory and use `-g` with quoted glob patterns for the intended file set, as in
+            `rg -g '*.yml' -- "$pattern" "$directory"`. Before relying on the result, check the
+            options, filters, covered paths, including any needed hidden or ignored locations,
+            and documented exit behavior. For Git, keep options before the separator and paths
+            after it, as in the PowerShell example `git diff --no-ext-diff HEAD -- "$path"`.
+            Record the path scope and inspect the needed changes before relying on a summary.
+            [PowerShell file
             reads](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.management/get-content?view=powershell-7.6)
             [ripgrep guide](https://github.com/BurntSushi/ripgrep/blob/master/GUIDE.md) [ripgrep
             exit
