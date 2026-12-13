@@ -5052,6 +5052,9 @@ def optional_evidence_record(
     return value
 
 
+RULESET_COMPARISON_FIELDS = {"id", "target", "enforcement", "bypass_actors_count"}
+
+
 def comparable_rulesets(values: JsonValue) -> dict[str, JsonObject] | None:
     """Index comparable collection evidence by an unambiguous ruleset name."""
     if not isinstance(values, list):
@@ -5097,6 +5100,13 @@ def format_owner_confirmation(
         raise CandidateGenerationError(
             "Owner confirmation requires an actual state value for its setting."
         )
+    if setting == "rulesets":
+        for item in cast(list[object], value):
+            entry = json_object(item)
+            if entry is not None and entry.keys() - (RULESET_COMPARISON_FIELDS | {"name"}):
+                raise CandidateGenerationError(
+                    "Owner ruleset confirmation contains an unsupported field."
+                )
     actor = evidence_text(record, "actor")
     reference = evidence_text(record, "source")
     confirmed_on = evidence_date(record, "confirmed_on", today)
@@ -5116,8 +5126,6 @@ def format_owner_confirmation(
             differs = (
                 not api_labels.issubset(owner_labels) if incomplete else api_labels != owner_labels
             )
-        elif incomplete:
-            return rendered
         elif setting == "rulesets":
             api_rulesets = comparable_rulesets(api_value)
             owner_rulesets = comparable_rulesets(value)
@@ -5126,15 +5134,16 @@ def format_owner_confirmation(
                     rendered
                     + " Ruleset observations cannot be compared by unique name. Keep affected work pending."
                 )
-            comparable_fields = {"id", "target", "enforcement", "bypass_actors_count"}
-            differs = api_rulesets.keys() != owner_rulesets.keys() or any(
+            differs = (not incomplete and api_rulesets.keys() != owner_rulesets.keys()) or any(
                 observed.get(field) is not None
                 and supplied.get(field) is not None
                 and observed[field] != supplied[field]
                 for name, observed in api_rulesets.items()
                 if (supplied := owner_rulesets.get(name)) is not None
-                for field in comparable_fields
+                for field in RULESET_COMPARISON_FIELDS
             )
+        elif incomplete:
+            return rendered
         elif (
             setting == "branch_protection"
             and isinstance(api_value, dict)
@@ -5262,8 +5271,12 @@ def format_supplied_completed_checks(record: JsonObject, now: datetime) -> str:
         f"Check collection for {checklist_literal(revision)} on {checklist_literal(observed_on)} "
         f"from {checklist_literal(reference)}."
     )
-    if diagnostics := json_string_field(record, "diagnostics"):
-        evidence += f" {checklist_literal(diagnostics)}."
+    if "diagnostics" in record:
+        diagnostics = record["diagnostics"]
+        if not isinstance(diagnostics, str):
+            raise CandidateGenerationError("Completed-check evidence diagnostics must be a string.")
+        if diagnostics:
+            evidence += f" {checklist_literal(diagnostics)}."
     if integrity == "partial":
         return f"{evidence} Collection incomplete. Keep required checks pending."
     if unfinished:
@@ -5363,13 +5376,15 @@ def format_manual_github_settings(
     if target is None:
         if supplied is not None:
             raise CandidateGenerationError(
-                "GitHub settings evidence requires an identified GitHub target."
+                "GitHub settings evidence requires an identified GitHub target. "
+                "Check the downstream Git remote and the GitHub Enterprise Server API base, if applicable."
             )
         applicability = (
             "GitHub settings do not apply to the identified Azure Repos target. "
             "Keep the legacy checklist entries for reference."
             if target_is_azure
-            else "If this is a GitHub adoption, keep these decisions pending until the target is identified."
+            else "If this is a GitHub adoption, keep these decisions pending until the target is identified "
+            "from the downstream Git remote."
         )
         return "\n".join(
             (
@@ -5790,9 +5805,14 @@ def format_preflight_report(
     default_branch = checklist_default_branch(discovery, metadata) or "manual review required"
     provider_report = format_github_metadata(discovery.github_metadata)
     if metadata is not discovery.github_metadata:
+        attribution = (
+            "No GitHub adoption target was identified."
+            if target is None
+            else "GitHub metadata did not match the adoption target."
+        )
         provider_report = (
-            "- GitHub metadata did not match the adoption target. "
-            "Use this output to diagnose the remote or API host.\n" + provider_report
+            f"- {attribution} Use this output to diagnose the remote or API host.\n"
+            + provider_report
         )
 
     lines = [

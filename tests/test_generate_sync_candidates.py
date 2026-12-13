@@ -1529,6 +1529,7 @@ def test_preflight_evidence_preserves_owner_confirmation_and_observed_check_cont
     else:
         assert "Owner completion evidence:" not in manual_settings
         assert "When an action is complete, record its completion evidence." in manual_settings
+        assert "For outstanding work" in manual_settings
     assert "Check collection for" in manual_settings
     assert "Source includes workflow attempt one." in manual_settings
     if pagination == "complete" and collection == "finished":
@@ -1917,6 +1918,8 @@ def test_preflight_keeps_local_default_for_unknown_remote(
     rendered = capsys.readouterr().out
     assert "Repository default branch recorded: `local-default`" in rendered
     assert "Should the default branch remain `local-default`" in rendered
+    assert ("No GitHub adoption target was identified." in rendered) is include_metadata
+    assert "GitHub metadata did not match the adoption target." not in rendered
     assert "**Remote state verified:**" not in rendered
 
 
@@ -1970,6 +1973,160 @@ def test_ruleset_confirmation_compares_only_observed_facts(
         assert message in rendered
     else:
         assert "Keep affected work pending" not in rendered
+
+
+@pytest.mark.parametrize("pagination", ["complete", "partial"])
+@pytest.mark.parametrize(
+    ("owner_value", "conflict"),
+    [
+        ([{"name": "Build", "enforcement": "active"}], True),
+        ([{"name": "Build", "enforcement": "disabled", "bypass_actors_count": 0}], False),
+        (["Build", "Independent observation"], False),
+        ([], False),
+    ],
+)
+def test_partial_ruleset_confirmation_compares_known_fields_only(
+    pagination: str, owner_value: Any, conflict: bool
+) -> None:
+    """A partial result can establish a field conflict for a known ruleset."""
+    values, partial_fields, diagnostics = sync_candidates.ruleset_summaries(
+        ({"id": 1, "name": "Build", "enforcement": "disabled"},)
+    )
+    assert partial_fields == ("rulesets[].bypass_actors",)
+    metadata = sync_candidates.GitHubMetadata(
+        requested=True,
+        observations=(
+            sync_candidates.GitHubObservation(
+                setting="rulesets",
+                value=values,
+                observed=True,
+                basis="rest",
+                source="repository rulesets",
+                observed_at="2026-06-07T10:00:00Z",
+                pagination=pagination,
+                partial=True,
+                partial_fields=partial_fields,
+                diagnostics=diagnostics,
+            ),
+        ),
+    )
+    confirmation = {
+        "setting": "rulesets",
+        "value": owner_value,
+        "actor": "maintainer",
+        "source": "manual observation",
+        "confirmed_on": "2026-06-07",
+    }
+
+    rendered = sync_candidates.format_owner_confirmation(
+        confirmation, ("rulesets",), metadata, today=datetime(2026, 6, 8, tzinfo=UTC).date()
+    )
+
+    assert ("Observations differ" in rendered) is conflict
+    assert ("Keep affected work pending" in rendered) is conflict
+    assert "Unreturned rulesets and unobserved fields remain unverified" in (
+        sync_candidates.format_manual_github_observation(metadata, "rulesets")
+    )
+
+
+def test_truncated_ruleset_list_compares_explicit_zero_bypass_count() -> None:
+    """Zero returned bypass actors is an observed value that can disagree."""
+    values, _, _ = sync_candidates.ruleset_summaries(
+        ({"name": "Build", "enforcement": "active", "bypass_actors": []},)
+    )
+    metadata = sync_candidates.GitHubMetadata(
+        requested=True,
+        observations=(
+            sync_candidates.GitHubObservation(
+                setting="rulesets",
+                value=values,
+                observed=True,
+                basis="rest",
+                source="repository rulesets",
+                observed_at="2026-06-07T10:00:00Z",
+                pagination="partial",
+                partial=True,
+            ),
+        ),
+    )
+    confirmation = {
+        "setting": "rulesets",
+        "value": [{"name": "Build", "bypass_actors_count": 1}],
+        "actor": "maintainer",
+        "source": "manual observation",
+        "confirmed_on": "2026-06-07",
+    }
+    rendered = sync_candidates.format_owner_confirmation(
+        confirmation, ("rulesets",), metadata, today=datetime(2026, 6, 8, tzinfo=UTC).date()
+    )
+    assert "Observations differ" in rendered
+
+
+def test_offline_ruleset_confirmation_rejects_unknown_fields() -> None:
+    """A misspelled field is a malformed confirmation even without provider data."""
+    confirmation = {
+        "setting": "rulesets",
+        "value": [{"name": "Build", "enforcment": "active"}],
+        "actor": "maintainer",
+        "source": "manual observation",
+        "confirmed_on": "2026-06-07",
+    }
+
+    with pytest.raises(
+        sync_candidates.CandidateGenerationError, match="ruleset confirmation contains"
+    ):
+        sync_candidates.format_owner_confirmation(
+            confirmation,
+            ("rulesets",),
+            sync_candidates.GitHubMetadata(requested=False),
+            today=datetime(2026, 6, 8, tzinfo=UTC).date(),
+        )
+
+
+@pytest.mark.parametrize(
+    ("extension", "error"),
+    [
+        ({"diagnostics": ["runner incomplete"]}, "diagnostics must be a string"),
+        ({"diagnostics": None}, "diagnostics must be a string"),
+        ({"check_extra": {"finished_at": "2026-06-04T10:03:00Z"}}, "unsupported check field"),
+        ({"diagnostics": "Owner checked the original run."}, None),
+    ],
+)
+def test_completed_check_evidence_validates_optional_diagnostics(
+    extension: dict[str, Any], error: str | None
+) -> None:
+    """A supplied diagnostic is preserved or explicitly rejected."""
+    revision = "a" * 40
+    evidence = {
+        "source": "Actions run 112",
+        "revision": revision,
+        "pagination": "complete",
+        "observed_on": "2026-06-04",
+        "workflows_complete": True,
+        "checks": [
+            {
+                "name": "Observed completed context",
+                "head_sha": revision,
+                "status": "completed",
+                "conclusion": "success",
+                "started_at": "2026-06-04T10:00:00Z",
+                "completed_at": "2026-06-04T10:03:00Z",
+                **extension.get("check_extra", {}),
+            },
+        ],
+    }
+    if "diagnostics" in extension:
+        evidence["diagnostics"] = extension["diagnostics"]
+
+    now = datetime(2026, 6, 5, tzinfo=UTC)
+    if error is not None:
+        with pytest.raises(sync_candidates.CandidateGenerationError, match=error):
+            sync_candidates.format_supplied_completed_checks(evidence, now)
+    else:
+        assert (
+            "Owner checked the original run."
+            in sync_candidates.format_supplied_completed_checks(evidence, now)
+        )
 
 
 @pytest.mark.parametrize(
@@ -2145,6 +2302,7 @@ def test_preflight_rejects_github_evidence_for_identified_azure_origin(
 
     assert result.returncode != 0
     assert "GitHub settings evidence requires an identified GitHub target." in result.stderr
+    assert "Check the downstream Git remote" in result.stderr
     assert not (tmp_path / "_TODO-repo-init.md").exists()
 
 
@@ -2201,6 +2359,7 @@ def test_preflight_distinguishes_unknown_and_identified_azure_targets(
     )[0]
     assert "**Remote state verified:**" not in settings
     assert ("identified Azure Repos target" in settings) is is_azure
+    assert ("Keep the legacy checklist entries for reference" in settings) is is_azure
     tasks = [line for line in settings.splitlines() if line.startswith("- [ ] ")]
     assert len(tasks) == 5
     assert "Private vulnerability reporting" in tasks[0]

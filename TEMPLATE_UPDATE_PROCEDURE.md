@@ -254,7 +254,7 @@ Downstream work may assume a checklist item is complete only after it is recorde
 
 You can supply observations you already collected as a UTF-8 JSON object on standard input. Pass `--github-settings-evidence-stdin` to either first-adoption command. Leave out `--include-github-metadata` to keep live lookup disabled. For a GitHub Enterprise Server target, also pass the explicit `--github-api-base` for its remote, such as `https://git.example.com/api/v3`. The flag identifies the remote locally in this mode. To identify the target before collecting evidence, supply `host` and `repository` with an empty `settings` object, for example `{"host":"git.example.com","repository":"example/project","settings":{}}`. The checklist leaves remote state unobserved.
 
-Set `host` and `repository` to the actual adoption target. Put any available records under `settings`, using `private_vulnerability_reporting`, `discussions`, `labels`, `default_branch`, or `branch_protection`. For example, save the following as `settings-evidence.json` after replacing the sample identity and entering the UTC date you actually checked the documentation.
+Set `host` and `repository` to match the downstream Git remote. The commands prefer `origin` when present and otherwise use eligible non-template remotes. Put any available records under `settings`, using `private_vulnerability_reporting`, `discussions`, `labels`, `default_branch`, or `branch_protection`. For example, save the following as `settings-evidence.json` after replacing the sample identity and entering the UTC date you actually checked the documentation.
 
 ```json
 {
