@@ -5,26 +5,32 @@
 from __future__ import annotations
 
 import argparse
+import posixpath
 import sys
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import NoReturn
+from urllib.parse import unquote
 
 _SHARED_SCRIPTS = Path(__file__).resolve().parents[2] / ".github" / "scripts"
 if str(_SHARED_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_SHARED_SCRIPTS))
 
 import instruction_contract_core
+import instruction_contract_support
 import validate_instruction_contracts
 import validate_marker
+from selected_link_inventory import selected_git_paths
 from template_sync_materialization_helpers import (
     INLINE_BLOCK_ANY_MODULES,
     InlineBlockError,
     ManifestMapping,
     PathRelation,
     collect_live_inline_block_spans,
+    directory_prefix_relation,
     inline_block_module_requirement,
+    is_protected_instruction_path,
 )
 
 DEFAULT_CONTRACTS_PATH = validate_instruction_contracts.DEFAULT_CONTRACTS_PATH
@@ -73,6 +79,7 @@ class MarkdownLinkFailure:
     target_path: str
     relation: validate_marker.PathRelation
     source_read_error: str | None = None
+    missing_target: bool = False
 
 
 ProtectedGuideReferenceFinding = instruction_contract_core.ProtectedGuideReferenceFinding
@@ -196,7 +203,10 @@ def validation_commands(require_marker: bool) -> tuple[ValidationCommand, ...]:
         ),
         ValidationCommand(
             name="Retained Markdown relative links",
-            command="in-process check: retained Markdown links do not target excluded modules",
+            command=(
+                "in-process check: retained Markdown links respect module selection "
+                "and protected target presence"
+            ),
         ),
         ValidationCommand(
             name="Protected guide references",
@@ -437,34 +447,69 @@ def retained_relation(
     return relation
 
 
-def iter_present_safe_files(repo_root: Path) -> tuple[str, ...]:
-    """Return Git-visible files safely discoverable in the working tree."""
-    present_paths = set(validate_marker.git_present_paths(repo_root))
+def iter_present_safe_files(
+    repo_root: Path,
+    mappings: tuple[ManifestMapping, ...],
+    included_modules: set[str],
+) -> tuple[tuple[str, ...], str | None]:
+    """Return safely discoverable files and any exact-inventory error."""
+    errors: list[str] = []
+    try:
+        present_paths = set(validate_marker.git_present_paths(repo_root))
+    except (validate_marker.MarkerValidationError, OSError, UnicodeError) as error:
+        present_paths = set()
+        detail = (
+            instruction_contract_support.os_error_summary(error)
+            if isinstance(error, OSError)
+            else str(error)[:500]
+        )
+        errors.append(f"Working-tree Git inventory: {detail}")
     repository_files, _skipped_symlinks = validate_marker.iter_safe_repository_files(repo_root)
-    return tuple(path for path in repository_files if path in present_paths)
+    markdown_sources = {
+        path
+        for path in repository_files
+        if Path(path).suffix in MARKDOWN_FILE_SUFFIXES
+        and retained_relation(path, mappings, included_modules) is not None
+    }
+    try:
+        exact_markdown_sources = selected_git_paths(repo_root, markdown_sources, set())
+    except instruction_contract_core.InstructionContractValidationError as error:
+        errors.append(str(error))
+    else:
+        present_paths.difference_update(markdown_sources)
+        present_paths.update(exact_markdown_sources)
+    return (
+        tuple(path for path in repository_files if path in present_paths),
+        "\n".join(errors) or None,
+    )
 
 
 def validate_inline_blocks(
     repo_root: Path,
     relative_paths: Iterable[str],
     included_modules: set[str],
+    *,
+    prepared_sources: dict[str, str] | None = None,
 ) -> tuple[InlineBlockFailure, ...]:
     """Validate template-sync inline block families against retained modules."""
     failures: list[InlineBlockFailure] = []
     for relative_path in relative_paths:
-        path = validate_marker.resolve_repo_path(repo_root, relative_path)
-        try:
-            text = path.read_text(encoding="utf-8")
-        except OSError as error:
-            error_summary = f"{type(error).__name__}: {error.strerror or 'I/O error'}"
-            failures.append(
-                InlineBlockFailure(
-                    path=relative_path,
-                    line_number=0,
-                    message=f"Unable to read retained file for inline blocks: {error_summary}",
+        if prepared_sources is not None and relative_path in prepared_sources:
+            text = prepared_sources[relative_path]
+        else:
+            path = validate_marker.resolve_repo_path(repo_root, relative_path)
+            try:
+                text = path.read_text(encoding="utf-8")
+            except OSError as error:
+                error_summary = f"{type(error).__name__}: {error.strerror or 'I/O error'}"
+                failures.append(
+                    InlineBlockFailure(
+                        path=relative_path,
+                        line_number=0,
+                        message=f"Unable to read retained file for inline blocks: {error_summary}",
+                    )
                 )
-            )
-            continue
+                continue
 
         try:
             blocks = collect_live_inline_block_spans(
@@ -537,26 +582,73 @@ normalize_markdown_target = instruction_contract_core.normalize_markdown_target
 resolve_relative_markdown_target = instruction_contract_core.resolve_relative_markdown_target
 
 
+def retained_protected_target(
+    spelling: str,
+    relative: str | None,
+    mappings: tuple[ManifestMapping, ...],
+    included_modules: set[str],
+) -> tuple[str, PathRelation] | None:
+    """Return the selected protected file or directory represented by a local link."""
+    target = relative
+    if target is None:
+        parsed = instruction_contract_core.split_markdown_destination(spelling)
+        decoded = unquote(parsed.path)
+        if (
+            parsed.scheme
+            or parsed.netloc
+            or not decoded.startswith("/")
+            or decoded.startswith("//")
+        ):
+            return None
+        target = posixpath.normpath(decoded[1:])
+        if target in {".", ".."} or target.startswith("../"):
+            return None
+    if not (is_protected_instruction_path(target) or is_protected_instruction_path(target + "/")):
+        return None
+    direct = validate_marker.selected_relation_for_path(target, mappings)
+    if direct is not None and direct.is_retained_by(included_modules):
+        return target, direct
+    if any(mapping.is_concrete and mapping.pattern == target for mapping in mappings):
+        return None
+    retained_mappings = tuple(
+        mapping
+        for mapping in mappings
+        if mapping.requires_all.issubset(included_modules)
+        and (not mapping.requires_any or not mapping.requires_any.isdisjoint(included_modules))
+    )
+    relation = directory_prefix_relation(target, retained_mappings)
+    return (target, relation) if relation is not None else None
+
+
 def validate_retained_markdown_links(
     repo_root: Path,
     relative_paths: Iterable[str],
     mappings: tuple[ManifestMapping, ...],
     included_modules: set[str],
     local_overrides: tuple[validate_marker.LocalOverride, ...],
+    *,
+    prepared_sources: dict[str, str] | None = None,
+    pending_retained_targets: list[MarkdownLinkFailure] | None = None,
 ) -> tuple[MarkdownLinkFailure, ...]:
     """Validate retained Markdown links do not point to excluded template files."""
     failures: list[MarkdownLinkFailure] = []
     for relative_path in relative_paths:
         if Path(relative_path).suffix not in MARKDOWN_FILE_SUFFIXES:
             continue
-        if validate_marker.is_locally_overridden(relative_path, local_overrides):
+        source_overridden = validate_marker.is_locally_overridden(relative_path, local_overrides)
+        if source_overridden and pending_retained_targets is None:
             continue
         if retained_relation(relative_path, mappings, included_modules) is None:
             continue
 
-        path = validate_marker.resolve_repo_path(repo_root, relative_path)
         try:
-            targets = markdown_link_targets_outside_fences(path)
+            if prepared_sources is None:
+                path = validate_marker.resolve_repo_path(repo_root, relative_path)
+                targets = markdown_link_targets_outside_fences(path)
+            else:
+                targets = instruction_contract_core.markdown_link_targets_from_text(
+                    prepared_sources[relative_path]
+                )
         except OSError as error:
             error_summary = f"{type(error).__name__}: {error.strerror or 'I/O error'}"
             failures.append(
@@ -577,7 +669,23 @@ def validate_retained_markdown_links(
 
         for line_number, target in targets:
             target_path = resolve_relative_markdown_target(relative_path, target)
-            if target_path is None:
+            if pending_retained_targets is not None:
+                retained = retained_protected_target(
+                    target, target_path, mappings, included_modules
+                )
+                if retained is not None:
+                    retained_path, relation = retained
+                    pending_retained_targets.append(
+                        MarkdownLinkFailure(
+                            path=relative_path,
+                            line_number=line_number,
+                            target=target,
+                            target_path=retained_path,
+                            relation=relation,
+                        )
+                    )
+                    continue
+            if target_path is None or source_overridden:
                 continue
             target_relation = validate_marker.selected_relation_for_path(target_path, mappings)
             if target_relation is None or target_relation.is_retained_by(included_modules):
@@ -592,6 +700,99 @@ def validate_retained_markdown_links(
                 )
             )
     return tuple(failures)
+
+
+def markdown_read_display_text(text: str) -> str:
+    """Keep the path and reason of a read diagnostic on one terminal line."""
+    return "".join(char if char.isprintable() else f"\\x{ord(char):02x}" for char in text)
+
+
+def markdown_read_failure(relative_path: str, detail: str) -> MarkdownLinkFailure:
+    """Keep a typed read failure distinct from a genuine link."""
+    return MarkdownLinkFailure(
+        path=relative_path,
+        line_number=0,
+        target="<unreadable>",
+        target_path=f"Unable to read retained Markdown file: {detail}",
+        relation=PathRelation(patterns=(), requires_all=frozenset(), requires_any=frozenset()),
+        source_read_error=detail,
+    )
+
+
+def scan_adoption_sources(
+    repo_root: Path,
+    relative_paths: Iterable[str],
+    mappings: tuple[ManifestMapping, ...],
+    included_modules: set[str],
+    local_overrides: tuple[validate_marker.LocalOverride, ...],
+) -> tuple[
+    tuple[InlineBlockFailure, ...], tuple[MarkdownLinkFailure, ...], tuple[MarkdownLinkFailure, ...]
+]:
+    """Consume one retained Markdown snapshot before reading the next source."""
+    inline_failures: list[InlineBlockFailure] = []
+    read_failures: list[MarkdownLinkFailure] = []
+    link_failures: list[MarkdownLinkFailure] = []
+    pending_retained_targets: list[MarkdownLinkFailure] = []
+    for relative_path in relative_paths:
+        retained_markdown = (
+            Path(relative_path).suffix in MARKDOWN_FILE_SUFFIXES
+            and retained_relation(relative_path, mappings, included_modules) is not None
+        )
+        if not retained_markdown:
+            inline_failures.extend(
+                validate_inline_blocks(repo_root, (relative_path,), included_modules)
+            )
+            continue
+        try:
+            text = instruction_contract_core.read_instruction_file(
+                repo_root,
+                relative_path,
+                preserve_newlines=True,
+            )
+            if text is None:
+                raise DownstreamAdoptionValidationError("Source is no longer present.")
+        except OSError as error:
+            read_failures.append(
+                markdown_read_failure(
+                    relative_path, instruction_contract_support.os_error_summary(error)
+                )
+            )
+            continue
+        except (
+            DownstreamAdoptionValidationError,
+            instruction_contract_core.InstructionContractValidationError,
+            instruction_contract_support.TemplateSyncMaterializationError,
+        ) as error:
+            cause = error.__cause__
+            detail = (
+                instruction_contract_support.os_error_summary(cause)
+                if isinstance(cause, OSError)
+                else str(error)
+            )
+            read_failures.append(markdown_read_failure(relative_path, detail))
+            continue
+        prepared = {relative_path: text}
+        inline_failures.extend(
+            validate_inline_blocks(
+                repo_root,
+                (relative_path,),
+                included_modules,
+                prepared_sources=prepared,
+            )
+        )
+        link_failures.extend(
+            validate_retained_markdown_links(
+                repo_root,
+                (relative_path,),
+                mappings,
+                included_modules,
+                local_overrides,
+                prepared_sources=prepared,
+                pending_retained_targets=pending_retained_targets,
+            )
+        )
+        del text, prepared
+    return tuple(inline_failures), (*read_failures, *link_failures), tuple(pending_retained_targets)
 
 
 def protected_guide_reference_obligation_applies(
@@ -863,31 +1064,56 @@ def build_report(
     ) as error:
         failures.append(f"Downstream instruction-contract validation: {error}")
 
-    present_files = iter_present_safe_files(repo_root)
-    inline_failures = validate_inline_blocks(repo_root, present_files, included_modules)
-    for failure in inline_failures:
-        line = f":{failure.line_number}" if failure.line_number else ""
-        failures.append(f"Inline-block consistency: {failure.path}{line}: {failure.message}")
-
-    markdown_link_failures = validate_retained_markdown_links(
+    present_files, inventory_error = iter_present_safe_files(repo_root, mappings, included_modules)
+    inline_failures, markdown_link_failures, pending = scan_adoption_sources(
         repo_root,
         present_files,
         mappings,
         included_modules,
         local_overrides,
     )
+    pending_targets = {item.target_path for item in pending}
+    if pending_targets and inventory_error is None:
+        concrete = {mapping.pattern for mapping in mappings if mapping.is_concrete}
+        try:
+            visible_targets = selected_git_paths(
+                repo_root,
+                pending_targets & concrete,
+                pending_targets - concrete,
+            )
+        except instruction_contract_core.InstructionContractValidationError as error:
+            inventory_error = str(error)
+        else:
+            markdown_link_failures += tuple(
+                replace(item, missing_target=True)
+                for item in pending
+                if item.target_path not in visible_targets
+            )
+    if inventory_error is not None:
+        failures.append(
+            f"Retained Markdown Git inventory failed: {markdown_read_display_text(inventory_error)}"
+        )
+    for failure in inline_failures:
+        line = f":{failure.line_number}" if failure.line_number else ""
+        failures.append(f"Inline-block consistency: {failure.path}{line}: {failure.message}")
+
     for link_failure in markdown_link_failures:
         if link_failure.source_read_error is not None:
             failures.append(
-                f"Retained Markdown source read failed: {link_failure.path}: "
-                f"{link_failure.source_read_error}"
+                f"Retained Markdown source read failed: {markdown_read_display_text(link_failure.path)}: "
+                f"{markdown_read_display_text(link_failure.source_read_error)}"
             )
             continue
 
+        label = (
+            "Retained Markdown relative link targets absent protected path"
+            if link_failure.missing_target
+            else "Retained Markdown relative link targets excluded module(s)"
+        )
         failures.append(
-            "Retained Markdown relative link targets excluded module(s): "
-            f"{link_failure.path}:{link_failure.line_number}: {link_failure.target} -> "
-            f"{link_failure.target_path} ({link_failure.relation.description})"
+            f"{label}: {markdown_read_display_text(link_failure.path)}:{link_failure.line_number}: "
+            f"{markdown_read_display_text(link_failure.target)} -> {markdown_read_display_text(link_failure.target_path)} "
+            f"({link_failure.relation.description})"
         )
 
     try:

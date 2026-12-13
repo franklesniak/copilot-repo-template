@@ -2684,6 +2684,118 @@ def test_materialized_json_yaml_guides_retain_local_navigation(tmp_path: Path) -
 
 
 @pytest.mark.upstream_template_only
+@pytest.mark.parametrize("retain_sync", [True, False])
+def test_materialized_markdown_inventory_follows_template_sync_retention(
+    tmp_path: Path, retain_sync: bool
+) -> None:
+    """Install the validator and its inventory helper together."""
+    modules: tuple[str, ...] = ("baseline", "agent-instructions")
+    if retain_sync:
+        modules += ("template-sync-support",)
+    downstream = materialize_module_fixture(tmp_path, modules, authorize_protected_files=True)
+    scripts = downstream / ".template-sync" / "scripts"
+    assert (scripts / "validate_downstream_adoption.py").is_file() == retain_sync
+    assert (scripts / "selected_link_inventory.py").is_file() == retain_sync
+    assert not (downstream / "package.json").exists()
+
+
+@pytest.mark.upstream_template_only
+@pytest.mark.parametrize("retain_json", [True, False])
+def test_materialized_markdown_links_preserve_protected_decisions(
+    tmp_path: Path, retain_json: bool
+) -> None:
+    """Check the shipped command with JSON selected or omitted and no Markdown tooling."""
+    guide = ".github/instructions/json.instructions.md"
+    modules: tuple[str, ...] = ("baseline", "agent-instructions", "template-sync-support")
+    if retain_json:
+        modules += ("json", "yaml", "azure-devops-collaboration", *AGENT_PLATFORM_MODULES)
+    downstream = materialize_module_fixture(tmp_path, modules, authorize_protected_files=True)
+    assert not (downstream / "package.json").exists()
+    run_git(downstream, "init", "-q")
+    target = downstream / guide
+    assert target.is_file() == retain_json
+    write_file(
+        downstream / "README.md",
+        f"# Fixture\n\n[Relative]({guide}) and [root-relative](/{guide}).\n",
+    )
+    marker_path = downstream / ".template-sync" / "marker.yml"
+    marker = yaml.safe_load(read_file(marker_path))
+    marker_state = marker["template_sync"]
+    retained_finding = "Retained Markdown relative link targets absent protected path"
+    excluded_finding = "Retained Markdown relative link targets excluded module(s)"
+
+    initial = run_materialized_downstream_adoption_validator(downstream)
+    assert initial.returncode == (0 if retain_json else 1), initial.stdout + initial.stderr
+    assert (excluded_finding in initial.stdout) is not retain_json
+
+    source_override = {
+        "path": "README.md",
+        "default_decision": "SKIP",
+        "reason": "Fixture owns the README.",
+    }
+    marker_state["local_overrides"] = [source_override]
+    if not retain_json:
+        write_yaml(marker_path, marker)
+        overridden = run_materialized_downstream_adoption_validator(downstream)
+        assert overridden.returncode == 0, overridden.stdout + overridden.stderr
+        return
+
+    run_git(downstream, "add", "--", guide)
+    target.unlink()
+    decision = next(row for row in marker_state["protected_file_decisions"] if row["path"] == guide)
+    decision.clear()
+    decision.update(path=guide, decision="DEFER", reason="Fixture defers the JSON guide.")
+    target_override = {
+        "path": guide,
+        "default_decision": "DEFER",
+        "reason": decision["reason"],
+    }
+    marker_state["local_overrides"] = [target_override]
+    write_yaml(marker_path, marker)
+    index_only = run_materialized_downstream_adoption_validator(downstream)
+    assert index_only.returncode == 0, index_only.stdout + index_only.stderr
+
+    run_git(downstream, "rm", "--cached", "--", guide)
+    deferred = run_materialized_downstream_adoption_validator(downstream)
+    assert deferred.returncode == 1 and retained_finding in deferred.stdout
+    assert excluded_finding not in deferred.stdout
+    required_sources = {
+        ".github/instructions/yaml.instructions.md",
+        ".cursor/rules/repository-instructions.mdc",
+        ".hermes.md",
+        "AGENTS.md",
+        "CLAUDE.md",
+        "GEMINI.md",
+    }
+    guide_findings = [
+        line
+        for line in deferred.stdout.splitlines()
+        if retained_finding in line and f" -> {guide} " in line
+    ]
+    assert all(any(f"{source}:" in line for line in guide_findings) for source in required_sources)
+    assert sum("README.md:3:" in line for line in guide_findings) == 2
+
+    marker_state["local_overrides"] = [target_override, source_override]
+    write_yaml(marker_path, marker)
+    write_file(downstream / ".git" / "info" / "exclude", f"{guide}\n")
+    write_file(target, "# Ignored JSON guide\n")
+    ignored = run_materialized_downstream_adoption_validator(downstream)
+    assert ignored.returncode == 1 and retained_finding in ignored.stdout
+    assert any(
+        "README.md:3:" in line and retained_finding in line for line in ignored.stdout.splitlines()
+    )
+
+    target.unlink()
+    (downstream / ".git" / "info" / "exclude").unlink()
+    write_file(target / "child.txt", "A visible child does not satisfy the concrete row.\n")
+    concrete = run_materialized_downstream_adoption_validator(downstream)
+    assert concrete.returncode == 1 and retained_finding in concrete.stdout
+    assert any(
+        "README.md:3:" in line and retained_finding in line for line in concrete.stdout.splitlines()
+    )
+
+
+@pytest.mark.upstream_template_only
 def test_materialized_all_modules_except_baseline_has_no_dangling_references(
     tmp_path: Path,
 ) -> None:

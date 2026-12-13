@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -721,6 +722,14 @@ def test_retained_markdown_source_read_failure(
         assert link_failure.source_read_error is None
         return
 
+    native_open = Path.open
+
+    def open_fixture(path: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        if path == tmp_path / "CODE_OF_CONDUCT.md" and mode == "rb":
+            raise PermissionError(13, "Permission denied", "C:/private-example/source.md")
+        return native_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_fixture)
     assert validator.main(["--repo-root", str(tmp_path), "--require-marker"]) == 1
     output = capsys.readouterr().out
     failures = _section_entries(output, "Failures")
@@ -748,11 +757,11 @@ def test_markdown_link_target_sentinel_is_still_a_link(
     validator = import_module("validate_downstream_adoption")
     validate_links = validator.validate_retained_markdown_links
 
-    def replace_target(*args: Any) -> tuple[Any, ...]:
+    def replace_target(*args: Any, **kwargs: Any) -> tuple[Any, ...]:
         """Change one genuine link's display target without altering its category."""
-        (link_failure,) = validate_links(*args)
-        assert link_failure.source_read_error is None
-        return (replace(link_failure, target="<unreadable>"),)
+        link_failures = validate_links(*args, **kwargs)
+        assert all(failure.source_read_error is None for failure in link_failures)
+        return tuple(replace(failure, target="<unreadable>") for failure in link_failures)
 
     monkeypatch.setattr(validator, "validate_retained_markdown_links", replace_target)
 
@@ -764,6 +773,363 @@ def test_markdown_link_target_sentinel_is_still_a_link(
         for entry in failures
     )
     assert not any(entry.startswith("Retained Markdown source read failed:") for entry in failures)
+
+
+@pytest.mark.parametrize("override", [None, "SKIP", "MERGE"])
+@pytest.mark.parametrize(
+    "source_state",
+    ["under-limit", "at-limit", "over-limit", "invalid-utf8", "utf16", "missing", "directory"],
+)
+def test_retained_markdown_source_uses_one_bounded_read(
+    tmp_path: Path, monkeypatch: MonkeyPatch, override: str | None, source_state: str
+) -> None:
+    """Share the bounded source read and continue scanning later sources."""
+    source = "A.md"
+    target = ".github/instructions/fixture.instructions.md"
+    contents = (
+        "<!-- template-sync: begin json-only -->\n"
+        "Retained fixture.\n"
+        "<!-- template-sync: end json-only -->\n\n"
+        f"[Target]({target})\n\n"
+    )
+    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
+    validator = import_module("validate_downstream_adoption")
+    limit = 1_048_576
+    assert validator.instruction_contract_core.MAXIMUM_INPUT_BYTES == limit
+    native_open = Path.open
+    source_opens = 0
+
+    def open_fixture(path: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        nonlocal source_opens
+        if path == tmp_path / source:
+            source_opens += 1
+            assert mode == "rb"
+        return native_open(path, mode, *args, **kwargs)
+
+    if source_state == "directory":
+        (tmp_path / source).mkdir()
+    elif source_state != "missing":
+        payload = contents.encode()
+        if source_state == "invalid-utf8":
+            payload += b"\xff"
+        elif source_state == "utf16":
+            payload = contents.encode("utf-16")
+        else:
+            delta = {"under-limit": -1, "at-limit": 0, "over-limit": 1}[source_state]
+            payload += b" " * (limit + delta - len(payload))
+        (tmp_path / source).write_bytes(payload)
+    _write_text(tmp_path, "B.md", "[Excluded](templates/json/fixture.json)\n")
+    monkeypatch.setattr(Path, "open", open_fixture)
+
+    rows = (
+        ("*.md", "baseline"),
+        (target, "baseline"),
+        ("templates/json/**", "json"),
+    )
+    mappings = tuple(
+        validator.ManifestMapping(pattern, frozenset({module}), frozenset())
+        for pattern, module in rows
+    )
+    overrides = (
+        ()
+        if override is None
+        else (
+            validator.validate_marker.LocalOverride(
+                source, override, "Fixture local decision.", is_directory=False
+            ),
+        )
+    )
+    inline_failures, link_failures, pending_targets = validator.scan_adoption_sources(
+        tmp_path, (source, "B.md"), mappings, {"baseline"}, overrides
+    )
+    assert source_opens == (0 if source_state in {"missing", "directory"} else 1)
+    assert link_failures[-1].path == "B.md"
+    assert link_failures[-1].target_path == "templates/json/fixture.json"
+    assert link_failures[-1].source_read_error is None
+    if source_state in {"under-limit", "at-limit"}:
+        assert [finding.path for finding in inline_failures] == [source]
+        assert [finding.target_path for finding in pending_targets] == [target]
+        assert len(link_failures) == 1
+    else:
+        assert not inline_failures
+        assert not pending_targets
+        assert len(link_failures) == 2
+        assert link_failures[0].path == source
+        assert link_failures[0].source_read_error
+
+
+def test_selected_inventory_streams_exact_paths_and_directory_boundaries(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    """Keep matched paths across many records and reject incomplete inventory."""
+    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
+    import_module("validate_downstream_adoption")
+    inventory_module = import_module("selected_link_inventory")
+    exact = ".github/instructions/Résumé"
+    directory = ".cursor/rules/dotted.dir"
+    inventory = inventory_module.SelectedInventory({exact}, {directory})
+    sibling = f"{directory}-other/file.mdc"
+    long_child = f"{directory}/" + "a" * 240
+    inventory.consume(os.fsencode(sibling) + b"\0")
+    inventory.consume(os.fsencode(exact + "/child") + b"\0")
+    assert not inventory.finish()
+    for number in range(512):
+        paths = [f"vendors/fixture-{number}-{item:03d}.txt" for item in range(180)]
+        inventory.consume(b"\0".join(map(os.fsencode, paths)) + b"\0")
+    encoded = os.fsencode(exact)
+    inventory.consume(encoded[:13])
+    inventory.consume(encoded[13:] + b"\0" + os.fsencode(long_child))
+    with pytest.raises(ValueError, match="terminated"):
+        inventory.finish()
+    inventory.consume(b"\0")
+    assert inventory.finish() == {exact, directory}
+    with pytest.raises(ValueError, match="empty path record"):
+        inventory.consume(b"\0")
+
+
+@pytest.mark.parametrize("failure", ["wrong-root", "relative-root", "nonzero-exit", "unterminated"])
+def test_selected_inventory_rejects_unverified_process_output(
+    tmp_path: Path, monkeypatch: MonkeyPatch, failure: str
+) -> None:
+    """Require the right worktree and a complete successful Git inventory."""
+    _run_git(tmp_path, "init")
+    target = ".github/instructions/fixture.instructions.md"
+    _write_text(tmp_path, target)
+    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
+    validator = import_module("validate_downstream_adoption")
+    core = validator.instruction_contract_core
+    assert validator.selected_git_paths(tmp_path, {target}, set()) == {target}
+    if failure == "wrong-root":
+        with pytest.raises(core.InstructionContractValidationError, match="validation root"):
+            validator.selected_git_paths(tmp_path / ".github", {target}, set())
+        return
+    native: Callable[..., bytes] = core.run_bounded_git
+
+    def inventory_result(root: Path, args: list[str], **kwargs: Any) -> bytes:
+        if failure == "relative-root" and "rev-parse" in args:
+            return b".\n"
+        if "ls-files" not in args:
+            return native(root, args, **kwargs)
+        if failure == "nonzero-exit":
+            return native(root, ["rev-parse", "--verify", "refs/heads/absent-fixture"], **kwargs)
+        receive = kwargs["receive_stdout"]
+        receive(os.fsencode(target) + b"\0")
+        receive(b"incomplete-fixture-record")
+        return b""
+
+    monkeypatch.setattr(core, "run_bounded_git", inventory_result)
+    if failure == "relative-root":
+        monkeypatch.chdir(tmp_path)
+    expected = {
+        "relative-root": "invalid validation root",
+        "nonzero-exit": "could not verify the requested",
+        "unterminated": "terminated",
+    }
+    with pytest.raises(core.InstructionContractValidationError, match=expected[failure]):
+        validator.selected_git_paths(tmp_path, {target}, set())
+
+
+def test_selected_inventory_rejects_success_with_diagnostics(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    """Treat warnings as incomplete selected output even with a successful exit."""
+    _run_git(tmp_path, "init")
+    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
+    validator = import_module("validate_downstream_adoption")
+    core = validator.instruction_contract_core
+    native = subprocess.Popen
+    fixture = (
+        "import sys\n"
+        "sys.stdout.buffer.write(b'fixture.md\\0')\n"
+        "sys.stderr.write('warning: fixture could not read part of the tree\\n')\n"
+    )
+
+    def run_inventory_fixture(
+        command: list[str], **kwargs: Any
+    ) -> subprocess.Popen[str] | subprocess.Popen[bytes]:
+        if "ls-files" in command:
+            command = [sys.executable, "-I", "-c", fixture]
+        return native(command, **kwargs)
+
+    monkeypatch.setattr(core.subprocess, "Popen", run_inventory_fixture)
+    assert core.run_bounded_git(tmp_path, ["ls-files", "-z"]) == b"fixture.md\0"
+    with pytest.raises(
+        core.InstructionContractValidationError, match="warning: fixture could not read"
+    ):
+        validator.selected_git_paths(tmp_path, {"fixture.md"}, set())
+
+
+def test_protected_directory_links_use_retained_manifest_relations(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    """Use both protected roots, a broad row, and the exact suffixless row."""
+    source = "README.md"
+    suffixless = ".github/instructions/fixture"
+    dotted = ".cursor/rules/dotted.dir"
+    _write_common_downstream_repo(
+        tmp_path,
+        readme_text=(
+            "# Fixture\n\n"
+            "[Guides](.github/instructions/)\n\n"
+            "[Rules](/.cursor/rules/)\n\n"
+            f"[Dotted]({dotted})\n\n"
+            f"[File]({suffixless})\n\n"
+            "[Unmapped](.github/instructions/unmapped)\n\n"
+            "[Unprotected](.github/workflows)\n\n"
+            f"[Remote](https://example.com/{suffixless})\n\n"
+            f"```markdown\n[Example]({suffixless})\n```\n"
+        ),
+    )
+    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
+    validator = import_module("validate_downstream_adoption")
+    wanted = {".github/instructions", ".cursor/rules", dotted, suffixless}
+    rows = (
+        (source, "baseline"),
+        (suffixless, "baseline"),
+        (".cursor/rules/**", "baseline"),
+        (".github/workflows/**", "baseline"),
+    )
+    mappings = tuple(
+        validator.ManifestMapping(pattern, frozenset({module}), frozenset())
+        for pattern, module in rows
+    )
+    inline, excluded, pending = validator.scan_adoption_sources(
+        tmp_path, (source,), mappings, {"baseline"}, ()
+    )
+    assert not inline and not excluded
+    assert len(pending) == len(wanted)
+    assert {finding.target_path for finding in pending} == wanted
+
+    directories = wanted - {suffixless}
+    assert not validator.selected_git_paths(tmp_path, {suffixless}, directories)
+    _write_text(tmp_path, f"{suffixless}/child.txt")
+    _write_text(tmp_path, f"{dotted}-other/rule.mdc")
+    assert validator.selected_git_paths(tmp_path, {suffixless}, directories) == {
+        ".github/instructions",
+        ".cursor/rules",
+    }
+    _write_text(tmp_path, f"{dotted}/rule.mdc")
+    assert validator.selected_git_paths(tmp_path, {suffixless}, directories) == directories
+    (tmp_path / suffixless / "child.txt").unlink()
+    (tmp_path / suffixless).rmdir()
+    _write_text(tmp_path, suffixless)
+    assert validator.selected_git_paths(tmp_path, {suffixless}, directories) == wanted
+
+
+@pytest.mark.parametrize("failed_inventory", ["working-tree", "source", "target"])
+def test_retained_inventory_failure_preserves_independent_findings(
+    tmp_path: Path, monkeypatch: MonkeyPatch, capsys: CaptureFixture[str], failed_inventory: str
+) -> None:
+    """Report failure without treating the incomplete inventory as evidence of absence."""
+    target = ".github/instructions/fixture.instructions.md"
+    _write_common_downstream_repo(
+        tmp_path,
+        readme_text=f"# Fixture\n\n[Retained]({target})\n\n[Excluded](templates/json/fixture.json)\n",
+    )
+    manifest = _manifest()
+    manifest["template_manifest"]["path_mappings"] += [
+        {"pattern": ".github/instructions/*.instructions.md", "requires_all": ["baseline"]},
+        {"pattern": "A.md", "requires_all": ["baseline"]},
+    ]
+    _write_yaml(tmp_path, ".template-sync/manifest.yml", manifest)
+    (tmp_path / "A.md").write_bytes(b"\xff")
+    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
+    validator = import_module("validate_downstream_adoption")
+    inventory: Callable[[Path, set[str], set[str]], set[str]] = validator.selected_git_paths
+    legacy: Callable[[Path], tuple[str, ...]] = validator.validate_marker.git_present_paths
+    calls: list[str] = []
+    legacy_calls = 0
+
+    def fail_legacy_population(root: Path) -> tuple[str, ...]:
+        nonlocal legacy_calls
+        legacy_calls += 1
+        if failed_inventory == "working-tree" and legacy_calls == 2:
+            raise validator.validate_marker.MarkerValidationError(
+                "Fixture inventory did not finish."
+            )
+        return legacy(root)
+
+    def fail_selected_inventory(root: Path, files: set[str], directories: set[str]) -> set[str]:
+        phase = "target" if target in directories else "source"
+        calls.append(phase)
+        if phase == failed_inventory:
+            raise validator.instruction_contract_core.InstructionContractValidationError(
+                "Fixture inventory did not finish."
+            )
+        return inventory(root, files, directories)
+
+    monkeypatch.setattr(validator, "selected_git_paths", fail_selected_inventory)
+    monkeypatch.setattr(validator.validate_marker, "git_present_paths", fail_legacy_population)
+    assert validator.main(["--repo-root", str(tmp_path), "--require-marker"]) == 1
+    output = capsys.readouterr().out
+    assert legacy_calls == 2
+    assert calls == (["source", "target"] if failed_inventory == "target" else ["source"])
+    diagnostic = "Fixture inventory did not finish."
+    if failed_inventory == "working-tree":
+        diagnostic = f"Working-tree Git inventory: {diagnostic}"
+    assert f"Retained Markdown Git inventory failed: {diagnostic}" in output
+    assert "Retained Markdown source read failed: A.md:" in output
+    assert "Retained Markdown relative link targets excluded module(s): README.md:5:" in output
+    assert "Retained Markdown relative link targets absent protected path" not in output
+
+
+def test_exact_markdown_inventory_replaces_only_legacy_markdown_population(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    """Prefer the exact result for selected Markdown and keep non-Markdown files."""
+    source = "README.md"
+    baseline_file = ".pre-commit-config.yaml"
+    _write_common_downstream_repo(tmp_path)
+    _write_text(tmp_path, ".git/info/exclude", f"/{source}\n/{baseline_file}\n")
+    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
+    validator = import_module("validate_downstream_adoption")
+    _, mappings = validator.load_validated_manifest_context(
+        tmp_path, tmp_path / ".template-sync/manifest.yml", MANIFEST_SCHEMA_PATH
+    )
+    monkeypatch.setattr(
+        validator.validate_marker, "git_present_paths", lambda _root: (source, baseline_file)
+    )
+
+    paths, error = validator.iter_present_safe_files(tmp_path, mappings, set(PARTIAL_MODULES))
+
+    assert error is None
+    assert paths == (baseline_file, "AGENTS.md")
+
+
+def test_git_visible_unicode_markdown_keeps_ordinary_file_discovery(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    """Scan the exact Unicode source and preserve legacy non-Markdown population."""
+    _write_common_downstream_repo(tmp_path)
+    source = "Résumé.mdc"
+    target = ".github/instructions/fixture.instructions.md"
+    _write_text(tmp_path, source, f"[Retained]({target})\n")
+    (tmp_path / "Résumé.png").write_bytes(b"\xff")
+    if os.name != "nt":
+        _write_text(tmp_path, ".git/info/exclude", "/ignored-*\n")
+        with open(os.fsencode(tmp_path) + b"/ignored-\xff.md", "wb") as ignored:
+            ignored.write(b"\xff")
+    manifest = _manifest()
+    manifest["template_manifest"]["path_mappings"] += [
+        {"pattern": "*.mdc", "requires_all": ["baseline"]},
+        {"pattern": "*.png", "requires_all": ["baseline"]},
+        {"pattern": ".github/instructions/*.instructions.md", "requires_all": ["baseline"]},
+    ]
+    _write_yaml(tmp_path, ".template-sync/manifest.yml", manifest)
+    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
+    validator = import_module("validate_downstream_adoption")
+    _, mappings = validator.load_validated_manifest_context(
+        tmp_path, tmp_path / ".template-sync/manifest.yml", MANIFEST_SCHEMA_PATH
+    )
+    modules = set(PARTIAL_MODULES)
+    paths, error = validator.iter_present_safe_files(tmp_path, mappings, modules)
+    assert error is None
+    assert [path for path in paths if path.endswith((".mdc", ".png"))] == [source]
+    assert not any(path.startswith("ignored-") for path in paths)
+    _, failures, pending = validator.scan_adoption_sources(tmp_path, paths, mappings, modules, ())
+    assert not failures
+    assert [(finding.path, finding.target_path) for finding in pending] == [(source, target)]
+    assert (tmp_path / "Résumé.png").read_bytes() == b"\xff"
 
 
 def test_blockquote_fence_closure_keeps_later_markdown_link_live(
