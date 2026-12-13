@@ -647,7 +647,7 @@ def validate_retained_markdown_links(
                 targets = markdown_link_targets_outside_fences(path)
             else:
                 targets = instruction_contract_core.markdown_link_targets_from_text(
-                    prepared_sources[relative_path]
+                    prepared_sources[relative_path].removeprefix("\ufeff")
                 )
         except OSError as error:
             error_summary = f"{type(error).__name__}: {error.strerror or 'I/O error'}"

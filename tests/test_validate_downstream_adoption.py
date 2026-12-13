@@ -1016,6 +1016,63 @@ def test_protected_directory_links_use_retained_manifest_relations(
     assert validator.selected_git_paths(tmp_path, {suffixless}, directories) == wanted
 
 
+@pytest.mark.parametrize("bom", ["", "\ufeff"], ids=["plain", "initial-bom"])
+@pytest.mark.parametrize("link_view", ["fenced", "live", "local-override"])
+def test_aggregate_link_fences_preserve_live_rows_after_initial_bom(
+    tmp_path: Path, bom: str, link_view: str
+) -> None:
+    """Check the aggregate validator's retained and excluded link routes."""
+    target = "AGENTS.md"
+    excluded = "templates/json/example.json"
+    links = f"[Retained]({target}) [Excluded]({excluded})"
+    fence = chr(96) * 3
+    text = f"{bom}{fence}markdown\n{links}\n{fence}\n"
+    if link_view != "fenced":
+        text += f"\n{links}\n"
+    local_overrides = [
+        {"path": target, "default_decision": "REMOVE-LOCAL", "reason": "Fixture-only removal."}
+    ]
+    if link_view == "local-override":
+        local_overrides.append(
+            {"path": "README.md", "default_decision": "SKIP", "reason": "Fixture source override."}
+        )
+    marker = _marker(
+        [module for module in PARTIAL_MODULES if module != "markdown"],
+        local_overrides=local_overrides,
+        protected_decisions=[
+            {
+                "path": target,
+                "decision": "REMOVE-LOCAL",
+                "reason": "Fixture-only removal.",
+                "authorization_basis": "Fixture-only authority.",
+                "authorized_scope": "AGENTS.md only.",
+            }
+        ],
+    )
+    _write_common_downstream_repo(tmp_path, marker=marker)
+    (tmp_path / target).unlink()
+    readme = tmp_path / "README.md"
+    original = text.encode("utf-8")
+    readme.write_bytes(original)
+
+    result = _run_validator(tmp_path, "--require-marker")
+    assert readme.read_bytes() == original
+    assert result.returncode == (0 if link_view == "fenced" else 1), result.stdout + result.stderr
+    assert f"Authorized protected instruction-file removal: {target}" in result.stdout
+    failures = _section_entries(result.stdout, "Failures")
+    if link_view == "fenced":
+        assert not failures
+        return
+    retained_rows = [row for row in failures if "targets absent protected path" in row]
+    assert len(retained_rows) == 1
+    assert f"README.md:5: {target} -> {target}" in retained_rows[0]
+    excluded_rows = [row for row in failures if "targets excluded module(s)" in row]
+    assert len(excluded_rows) == (1 if link_view == "live" else 0)
+    assert len(failures) == len(retained_rows) + len(excluded_rows)
+    if link_view == "live":
+        assert f"README.md:5: {excluded} -> {excluded}" in excluded_rows[0]
+
+
 @pytest.mark.parametrize("failed_inventory", ["working-tree", "source", "target"])
 def test_retained_inventory_failure_preserves_independent_findings(
     tmp_path: Path, monkeypatch: MonkeyPatch, capsys: CaptureFixture[str], failed_inventory: str
