@@ -1,14 +1,16 @@
 # Guide: Writing Terraform Copilot Instructions
 
-**Version:** 1.0.20260923.0
+**Version:** 1.0.20261213.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-09-23
+- **Last Updated:** 2026-12-13
 - **Scope:** This document provides comprehensive guidance for creating a `.github/instructions/terraform.instructions.md` file that matches the depth, structure, and quality of the PowerShell instructions file (~143KB). It covers best practices, recommendations, rationale, and implementation guidance for Terraform-specific Copilot instructions.
+<!-- template-sync: begin agent-instructions-reference-only -->
 - **Related:** [Repository Copilot Instructions](../../.github/copilot-instructions.md)
+<!-- template-sync: end agent-instructions-reference-only -->
 
 ## Purpose and Scope
 

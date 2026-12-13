@@ -1,15 +1,19 @@
 <!-- markdownlint-disable MD013 -->
 # Downstream Template Update Procedure
 
-**Version:** 1.3.20261212.1
+**Version:** 1.3.20261213.4
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-12
+- **Last Updated:** 2026-12-13
 - **Scope:** Defines the selective review procedure for downstream repositories that were created from, or adopted files from, this template repository. Covers manual and agent-assisted syncs from later upstream template changes, first-adoption preflight state, the first-adoption bootstrap command, the read-only first-adoption preflight/questionnaire mode, raw first-adoption state reporting, first-adoption quality-debt reports and suppressions, the adoption difficulties journal, one-shot first-adoption materialization, shell-safe first-adoption args files, package identity and collaboration-policy materialization, first-adoption structural convention assessment, first-adoption working-tree validation and doctor diagnostics, downstream local path ownership records, the human-readable view of the template sync manifest, required/recommended/deferred structural-change classification, protected-file decision records, the marker-aware retained-state validation helper command, the excluded-module cleanup report, the sync candidate table generator, post-adoption issue drafting, the generated adoption ledger review artifact, and the concise adoption summary for PR descriptions. Does not define an automated ongoing upstream sync tool.
-- **Related:** [Optional Configurations](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/OPTIONAL_CONFIGURATIONS.md), [Getting Started for New Repositories](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/GETTING_STARTED_NEW_REPO.md), [Getting Started for Existing Repositories](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/GETTING_STARTED_EXISTING_REPO.md), [Repository Copilot Instructions](.github/copilot-instructions.md)
+- **Related:**
+  - [Optional Configurations](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/OPTIONAL_CONFIGURATIONS.md), [Getting Started for New Repositories](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/GETTING_STARTED_NEW_REPO.md), [Getting Started for Existing Repositories](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/GETTING_STARTED_EXISTING_REPO.md)
+  <!-- template-sync: begin agent-instructions-reference-only -->
+  - [Repository Copilot Instructions](.github/copilot-instructions.md)
+  <!-- template-sync: end agent-instructions-reference-only -->
 
 ## Purpose
 
@@ -174,34 +178,35 @@ When a template-derived file depends on unknown governance, security, community,
 
 ## Manual GitHub Settings
 
-These settings may be completed through the GitHub UI even when `gh` is unavailable. If a GitHub connector or approved API call is used instead, record the action and evidence in the item.
+Use these fields after you identify a GitHub adoption target. If the host is still unknown, keep the five GitHub decisions pending until you identify it. Check the official documentation for the host and, for GitHub Enterprise Server, its deployed version. Use the GitHub UI for supported features when `gh` is unavailable. Use a connector or API only when that read is authorized and supported. Keep inaccessible and incomplete observations unresolved. A dated owner confirmation of a completed action counts as owner evidence. A choice to act or a local file edit supplies no evidence of a host change.
 
 - [ ] Private vulnerability reporting decision: `[enable, leave disabled, or not available]`
-  - UI path: open **Settings** > **Code security and analysis**, then review **Private vulnerability reporting**.
-  - After enabling, verify the **Security** tab and `SECURITY.md` private-reporting links.
-  - Docs: [Configuring private vulnerability reporting for a repository](https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/configure-vulnerability-reporting/configuring-private-vulnerability-reporting-for-a-repository). If this link breaks, search `private vulnerability reporting repository` on `docs.github.com`.
-  - Evidence: `[date, actor, screenshot/link, connector result, or maintainer note]`
+  - **Owner decision:** `[not yet asked, choice, or intentional deferral]`
+  - **Remote state verified:** `[value, completeness, source, observation date, and diagnostics]` Check **Settings** > **Advanced Security** where available.
+  - **Manual action required:** `[action, owner, target date or trigger, completion evidence, and SECURITY.md status]` After enabling, verify the reporting option and any related `SECURITY.md` links before finalizing them.
+  - **Official documentation URL checked:** Unchecked. [Configuring private vulnerability reporting for a repository](https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/configure-vulnerability-reporting/configure-for-a-repository) Record the actual URL and check date.
 - [ ] GitHub Discussions decision: `[enable or leave disabled]`
-  - UI path: open **Settings** > **General** > **Features**, then review **Discussions**.
-  - If enabled, verify the repository **Discussions** tab appears and decide whether issue templates should point users there.
-  - Docs: [Enabling or disabling GitHub Discussions for a repository](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/enabling-or-disabling-github-discussions-for-a-repository). If this link breaks, search `enable GitHub Discussions repository` on `docs.github.com`.
-  - Evidence: `[date, actor, screenshot/link, connector result, or maintainer note]`
+  - **Owner decision:** `[not yet asked, choice, or intentional deferral]`
+  - **Remote state verified:** `[value, completeness, source, observation date, and diagnostics]` Check **Settings** > **General** > **Features** where available.
+  - **Manual action required:** `[action, owner, target date or trigger, completion evidence, and issue-template status]` If the owner chooses a live Discussions link, ask them to enable Discussions first. Keep the link pending until enablement is verified.
+  - **Official documentation URL checked:** Unchecked. [Enabling or disabling GitHub Discussions for a repository](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/enabling-or-disabling-github-discussions-for-a-repository) Record the actual URL and check date.
 - [ ] Labels decision, including `triage`: `[create, skip, or already present]`
-  - UI path: open **Issues** > **Labels**, then create or edit labels required by issue templates and local triage policy.
-  - Minimum template label to review: `triage` with description `Needs triage` and color `d4c5f9`, unless the maintainer chooses a different triage label.
-  - Docs: [Managing labels](https://docs.github.com/en/issues/using-labels-and-milestones-to-track-work/managing-labels). If this link breaks, search `manage labels GitHub issues` on `docs.github.com`.
-  - Evidence: `[date, actor, labels created/skipped, connector result, or maintainer note]`
+  - **Owner decision:** `[not yet asked, choice, or intentional deferral]`
+  - **Remote state verified:** `[labels observed, completeness, source, observation date, and diagnostics]` Check **Issues** > **Labels** where available. A partial list leaves omitted labels unverified.
+  - **Manual action required:** `[action, owner, target date or trigger, completion evidence, and issue-template status]` Review `triage` with description `Needs triage` and color `d4c5f9` unless the owner chooses a different label. Keep a deferred label pending until its trigger. Apply permission to render a future label only to that label's recorded decision.
+  - **Official documentation URL checked:** Unchecked. [Managing labels](https://docs.github.com/en/issues/using-labels-and-milestones-to-track-work/managing-labels) Record the actual URL and check date.
 - [ ] Default branch decision: `[keep recorded default branch, rename, or defer]`
-  - UI path: open **Settings** > **Branches**, then review the default branch selector before changing it.
-  - If the recorded default branch is not `main`, surface that as repository state and ask whether to keep or rename it without implying it is wrong.
-  - If renaming, update local clones, open PR bases, branch protection or rulesets, documentation, and CI references.
-  - Docs: [Changing the default branch](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-branches-in-your-repository/changing-the-default-branch). If this link breaks, search `change default branch GitHub repository` on `docs.github.com`.
-  - Evidence: `[date, actor, old branch, new branch, connector result, or maintainer note]`
+  - **Owner decision:** `[not yet asked, choice, or intentional deferral]`
+  - **Remote state verified:** `[default branch, completeness, source, observation date, and diagnostics]` Record the current branch without recommending a rename. On GitHub.com, use the repository branch dropdown, then **View all branches** > **All**. The default branch is listed first. If you can open repository **Settings**, you can also check **Default branch** there. For GitHub Enterprise Server, follow the deployed version's documentation.
+  - **Manual action required:** `[action, owner, target date or trigger, completion evidence, and dependent status]` Keep a deferral pending until its trigger. If the owner elects to rename, account for clones, open PRs, protection or rulesets, documentation, and CI references.
+  - **Official documentation URL checked:** Unchecked. [Viewing branches in your repository](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-branches-in-your-repository/viewing-branches-in-your-repository) or [Changing the default branch](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-branches-in-your-repository/changing-the-default-branch) Record the actual URL and check date.
 - [ ] Repository ruleset or branch-protection decision for the default branch: `[create ruleset, use classic branch protection, leave unchanged, or defer]`
-  - UI path: open **Settings** > **Rules** > **Rulesets**, then create or review rules for branch names such as `main` or the recorded default branch.
-  - Review required status checks, pull request review requirements, force-push restrictions, deletion restrictions, bypass roles, and enforcement mode.
-  - Docs: [Creating rulesets for a repository](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository). If this link breaks, search `create repository ruleset GitHub` on `docs.github.com`.
-  - Evidence: `[date, actor, ruleset name/link, connector result, or maintainer note]`
+  - **Owner decision:** `[not yet asked, choice, or intentional deferral]`
+  - **Remote state verified:** `[ruleset and protection observations, completeness, source, observation date, and diagnostics]` Check **Settings** > **Rules** where available.
+  - **Manual action required:** `[action, owner, target date or trigger, completion evidence, and workflow status]` Review required checks, reviews, push and deletion restrictions, bypass roles, and enforcement. If the owner chooses required CI checks, wait for the first applicable workflows to finish. Record the exact names of checks that ran and completed, including renamed checks, from a complete collection associated with the relevant run or revision. Count each selected context once and leave unmatched examples out. The owner selects and configures the required checks.
+  - **Official documentation URL checked:** Unchecked. [Creating rulesets for a repository](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository) or [Managing a classic branch protection rule](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/managing-a-branch-protection-rule) Record the actual URL and check date.
+
+Keep documentation check dates, host observation dates, and completed-action dates separate. Record UTC dates and resolve conflicting observations before finalizing work that depends on them. These visible fields guide the maintainer's checklist. Resume with the maintainer's existing notes and answers, and use the existing structured-state update option only for the owned state block. The fields provide no permissions to edit protected files or change GitHub settings.
 
 ## Maintainer Policy Decisions
 
@@ -244,6 +249,54 @@ Tag each unresolved item with exactly one deferral state:
 ```
 
 Downstream work may assume a checklist item is complete only after it is recorded as resolved, or after the owner intentionally chooses `asked and deferred` with dependent-file status, in `_TODO-repo-init.md`, `.template-sync/marker.yml`, or the equivalent committed adoption note named by this procedure. Items tagged `not yet asked` or `unavailable through current safe tooling / manual review required` keep dependent files unfinalized. If the owner prefers a different committed adoption note instead of `_TODO-repo-init.md`, name that note in the sync working notes and final sync summary.
+
+### Supply GitHub settings evidence
+
+You can supply observations you already collected as a UTF-8 JSON object on standard input. Pass `--github-settings-evidence-stdin` to either first-adoption command. Leave out `--include-github-metadata` to keep live lookup disabled. For a GitHub Enterprise Server target, also pass the explicit `--github-api-base` for its remote, such as `https://git.example.com/api/v3`. The flag identifies the remote locally in this mode. To identify the target before collecting evidence, supply `host` and `repository` with an empty `settings` object, for example `{"host":"git.example.com","repository":"example/project","settings":{}}`. The checklist leaves remote state unobserved.
+
+Set `host` and `repository` to match the downstream Git remote. The commands prefer `origin` when present and otherwise use eligible non-template remotes. Put any available records under `settings`, using `private_vulnerability_reporting`, `discussions`, `labels`, `default_branch`, or `branch_protection`. For example, save the following as `settings-evidence.json` after replacing the sample identity and entering the UTC date you actually checked the documentation.
+
+```json
+{
+  "host": "github.com",
+  "repository": "example/project",
+  "settings": {
+    "discussions": {
+      "documentation_check": {
+        "url": "https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/enabling-or-disabling-github-discussions-for-a-repository",
+        "checked_on": "2026-06-07"
+      }
+    }
+  }
+}
+```
+
+In Bash, preview the bootstrap checklist or the lower-level preflight report.
+
+```bash
+python .template-sync/scripts/bootstrap_first_adoption.py --github-settings-evidence-stdin < settings-evidence.json
+python .template-sync/scripts/generate_sync_candidates.py --preflight --github-settings-evidence-stdin < settings-evidence.json
+```
+
+In PowerShell 7, use a scoped UTF-8 pipeline. Use the second command from the Bash example with the same pipeline when you want the lower-level preflight report.
+
+```powershell
+& {
+    $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+    Get-Content -LiteralPath ./settings-evidence.json -Raw -Encoding utf8 |
+        python .template-sync/scripts/bootstrap_first_adoption.py --github-settings-evidence-stdin
+}
+```
+
+Use HTTPS on `docs.github.com`. For GitHub Enterprise Server, choose the documentation for the version actually deployed and use a URL with an `/enterprise-server@` path segment. For github.com, use a URL without that segment. Record the actual checked URL and a `YYYY-MM-DD` UTC date.
+
+Each settings entry accepts one `owner_confirmation` only. For `branch_protection`, that report can describe `rulesets` or classic `branch_protection`. Independently available provider observations can still describe both. Keep a recorded policy choice or completed action distinct from confirmed host state. An observation conflict keeps dependent work pending.
+
+A label confirmation covers the complete label inventory. A nonempty ruleset confirmation records the rulesets you observed and makes no claim about omitted rulesets. Use an empty array only to confirm that the collection is empty.
+
+For required CI checks, attach `completed_checks` to `branch_protection` with the full checked revision, source, UTC observation date, pagination state, `workflows_complete`, and the check entries. Each check needs a name, head SHA, status, conclusion, and offset-bearing start and completion timestamps. Only `success`, `failure`, `neutral`, `timed_out`, and `action_required` count as executed when the check completed on the selected revision within the observed time limits. The collection excludes completed `skipped` or `stale` checks and other revisions. It stays pending when an applicable check is `cancelled` or evidence is incomplete.
+
+Review the preview before adding `--write` to bootstrap. Leave unsupported or unavailable evidence unresolved. The [existing-repository guide’s settings example](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/GETTING_STARTED_EXISTING_REPO.md#supply-recorded-github-settings-evidence) describes the record types and shows a combined example.
 
 ## Step 1: Create a Sync Branch
 
@@ -861,7 +914,7 @@ To migrate a manifest from version 1 to version 2:
 5. Remove any `known_limitations` entry whose only purpose was to record a cross-module relation that is now expressed by `requires_any`.
 6. Validate the manifest with `pre-commit run validate-template-sync-manifest --all-files` and run [`tests/test_template_manifest.py`](tests/test_template_manifest.py).
 
-If a changed upstream path does not match the table, classify it as `UNMAPPED` in the sync working notes and ask the owner to assign a module before deciding whether to include it.
+If a changed upstream path does not match the table, classify it as `UNMAPPED` in the sync working notes. The exact paths `.github/workflows/pester-update.yml` and `docs/pester-release-watch.md` are upstream repository maintenance files. Record a deliberately excluded disposition for these paths without requesting a module assignment. For any other unmapped path, ask the owner to assign a module before deciding whether to include it.
 
 Retained Markdown documents, meaning `.md` or `.mdc` paths whose most-specific manifest mapping does not include `template-onboarding`, MUST NOT use relative Markdown links to `template-onboarding` files. Use an absolute upstream URL of the form `https://github.com/franklesniak/copilot-repo-template/blob/HEAD/<path>` when the reference remains useful after downstream onboarding files are removed, or use neutral wording with no link when the retained document does not need to navigate to the onboarding file.
 
@@ -962,6 +1015,10 @@ The current `*-reference-only` marker forms are Markdown-safe HTML comments:
 ```
 
 Most markers in both families use AND-retention; a single-module marker requires that module. The `schema-template-sync-support-only` marker requires both `schema` and `template-sync-support`. The `github-data-ci-reference-only` marker requires both `baseline` and `github-actions`, matching the data workflow's dependencies. Its delimiters are `<!-- template-sync: begin github-data-ci-reference-only -->` and `<!-- template-sync: end github-data-ci-reference-only -->`. The `baseline-reference-only` and `baseline-only` markers require `baseline`; the reference delimiters are `<!-- template-sync: begin baseline-reference-only -->` and `<!-- template-sync: end baseline-reference-only -->`.
+
+The `agent-instructions-reference-only` marker requires `agent-instructions`. In a retained source file, the materializer keeps the block when that module is selected and removes it otherwise. Before adding a relative link to the block, verify that the target's full manifest condition holds in every profile that retains both the source file and the block. If the target needs an additional module, move the link to a source or an applicable block that also guarantees that requirement.
+
+This marker guards Related metadata links in `.github/TEMPLATE_DESIGN_DECISIONS.md`, `TEMPLATE_MAINTENANCE.md`, `TEMPLATE_UPDATE_PROCEDURE.md`, `docs/terraform/TERRAFORM_COPILOT_INSTRUCTIONS_GUIDE.md`, `docs/terraform/TERRAFORM_LINTING_GUIDE.md`, `docs/terraform/TERRAFORM_TESTING_GUIDE.md`, and `schemas/README.md`.
 
 The `instruction-enforcement-only` and `instruction-enforcement-reference-only` markers require both `agent-instructions` and `instruction-enforcement`. The former guards the local `validate-instruction-profile` hook inside the baseline-owned pre-commit configuration; the latter guards optional enforcement guidance in retained documents. The `copilot-setup-reference-only` marker requires `agent-instructions`, `agent-copilot` and `github-actions`. The `claude-review-command-reference-only` marker requires `agent-instructions`, `agent-claude` and `github-actions` and guards the command section in `docs/PR_REVIEW_PROMPTS.md`. All use AND-retention.
 
@@ -1208,7 +1265,7 @@ For each path from `git diff --name-status -M`:
 2. Include the path in the per-file review table only if every `requires_all` module is present in `included_modules` and, when `requires_any` is present, at least one `requires_any` module is present.
 3. Exclude the path from the per-file review table if any `requires_all` module is absent, or if `requires_any` is present and none of its modules are included.
 4. Summarize excluded paths as unadopted-module activity by module in the sync summary.
-5. Surface unknown modules and unmapped paths for explicit owner review before completing the sync.
+5. Surface unknown modules and unmapped paths for explicit owner review before completing the sync. Record the two source-only Pester maintenance paths as excluded under [Path Mapping](#path-mapping). Candidate previews can still display their generic module assignment note.
 
 Unadopted-module activity and unknown modules are different cases:
 
@@ -1337,23 +1394,29 @@ git diff --cached --name-status
 
 If the downstream workflow does not stage changes during review, use an equivalent reviewable pass that shows which tracked files changed because of `.gitattributes`. Record the command or method in the sync working notes.
 
-The repository-wide commit-hygiene rule in [`.github/copilot-instructions.md`](.github/copilot-instructions.md) still forbids routine standalone formatting-only or lint-only commits. A separate normalization commit is allowed in this procedure when `.gitattributes` adoption causes broad mechanical line-ending churn and separating that churn materially improves reviewability. That commit MUST contain only the reviewed normalization effects caused by the `.gitattributes` change, MUST stay adjacent to the related sync change, and MUST be recorded in the sync summary. If the normalization is small, include it in the same substantive sync commit instead.
+The upstream template's repository-wide commit-hygiene rule in [`.github/copilot-instructions.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/copilot-instructions.md) still forbids routine standalone formatting-only or lint-only commits. A separate normalization commit is allowed in this procedure when `.gitattributes` adoption causes broad mechanical line-ending churn and separating that churn materially improves reviewability. That commit MUST contain only the reviewed normalization effects caused by the `.gitattributes` change, MUST stay adjacent to the related sync change, and MUST be recorded in the sync summary. If the normalization is small, include it in the same substantive sync commit instead.
 
 ## Step 9: Handle Protected Files
 
-Protected governance and instruction files require explicit authorization from the repository owner or a maintainer before editing. The "Protected Instruction Files" section of `.github/copilot-instructions.md` defines this authorization.
+Before creating, editing, deleting, renaming, or replacing a retained protected file, obtain explicit current-task authorization from the repository owner or a maintainer for the exact path and scope. Apply the full **Protected Instruction Files** rule in the retained local `.github/copilot-instructions.md`. If the profile omits that file, use the [upstream Protected Instruction Files rule](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/copilot-instructions.md#protected-instruction-files). For a pinned sync, replace `HEAD` with the verified template commit SHA under review and confirm that its version contains the section.
 
-Protected files include:
+Use the marker's reviewed module selection and the machine-readable `.template-sync/manifest.yml` selected in [Step 6](#step-6-use-the-authoritative-module-taxonomy) to identify which protected files the profile retains. The [Path Mapping table](#path-mapping) explains how to read the mappings. If the sync changes the manifest or selected modules, compare the current mappings and selection with the reviewed resulting mappings and selection. Check both the files already present and files the proposed sync would create. Apply the relevant mapping's `requires_all` and `requires_any` conditions. The following inventory covers the protected paths when retained.
 
-- `.github/copilot-instructions.md`
-- `.github/decision-making-process.md`
-- `.github/decision-making-stakeholders.md`
-- `.github/instructions/*.instructions.md`
-- `.cursor/rules/*`
-- `.hermes.md`
-- `AGENTS.md`
-- `CLAUDE.md`
-- `GEMINI.md`
+- The constitution `.github/copilot-instructions.md`, shared decision process `.github/decision-making-process.md`, and stakeholder list `.github/decision-making-stakeholders.md`.
+- Root agent entry points `.hermes.md`, `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md` retained by their agent selections.
+- Modular guidance files under `.github/instructions/` and Cursor project rules under `.cursor/rules/`.
+- The catalog `.template-sync/instruction-contracts.yml` retained by template-sync support.
+<!-- template-sync: begin instruction-enforcement-reference-only -->
+- The standalone catalog `.github/instruction-contracts.yml` and local profile `.github/instruction-profile.yml`.
+<!-- template-sync: end instruction-enforcement-reference-only -->
+<!-- template-sync: begin instruction-contract-schemas-reference-only -->
+- The instruction schemas `schemas/instruction-contracts.schema.json` and `schemas/instruction-profile.schema.json`. Both are retained by either template-sync support or instruction enforcement.
+<!-- template-sync: end instruction-contract-schemas-reference-only -->
+<!-- template-sync: begin github-actions-reference-only -->
+- The GitHub Actions workflow security contract `.github/workflow-security-contract.yml`.
+<!-- template-sync: end github-actions-reference-only -->
+
+After the inventory check succeeds, obtain and record the separate path-specific authorization described below before making a protected change. Obtain separate authorization for the exact edit before changing the canonical **Protected Instruction Files** rule.
 
 The default decision for protected-file changes is `PROTECTED-REVIEW`.
 
@@ -1563,6 +1626,14 @@ The running materializer loads executable helpers only from its own reviewed ins
 
 Use `--template-root` when a local source checkout already exists. When that root is the top level of a complete, clean Git worktree, the helper reports the observed source commit and source worktree root. That observed commit is not automatically reviewed state. After completing review, rerun with `--stamp-resolved-source-as-reviewed`, or pass `--last-reviewed-template-commit FULL_SHA`. The stamp flag asserts both review completion and intended upstream lineage; a complete, clean local `HEAD` proves local checkout state, not source lineage by itself.
 
+For an explicit or default local root with the reviewed commit unset, the materializer shows an unchecked source-review task. It reports an observed candidate HEAD and an unstampable reason separately when available. When you want to retain the task, select an existing operator-controlled state directory outside the source and adopter checkouts. Use a directory you trust to stay stable and where writers coordinate through the tool. Add `--source-review-state-dir "$ADOPTION_STATE_DIR"` and `--write-source-review-state` to the normal materializer invocation.
+
+The first option alone previews the state change without writing it. The second grants permission to write `source-review-state.json` in the selected directory. This is separate from the materializer's normal writes into the adopter. Paths with links, reparse points or ambiguous state are refused. Retain the state directory with the adopter's local review records across sessions and pruning. The state file holds separately keyed tasks, preserves existing notes and unrelated fields, and never edits the maintainer's checklist, journal, or marker. Cooperating writes use `.source-review-state.json.lock` and a fresh process checks the retained bytes before the update is reported as verified. If a lock remains after an interrupted run, confirm that no writer is active before clearing it. If publication or fresh readback is uncertain, the tool retains the prior bytes in a named recovery snapshot beside the state file when a prior file existed. Inspect that snapshot and the selected state before trying again.
+
+To continue in a new session, run the normal read-only bootstrap report for the same adopter with `--source-review-state-dir "$ADOPTION_STATE_DIR"`. The state binds the source directory and configured lineage, the adopter directory, and the selected state destination. When review is complete, rerun materialization with the applicable reviewed-commit assertion and the same selected state destination. A completed local materialization can resolve only its matching pending task, with the same explicit state-write option. Unrecorded conflicts still allow the unchecked reminder and its authorized state write when the reviewed commit is unset. They prevent retirement even when allowed for materialization. The accepted assertion and the durable task result are separate. Selecting a ref or revision leaves local-source tasks alone.
+
+If a later run supplies no assertion, the previously resolved task keeps its reviewed SHA. Check the current candidate HEAD and stampability separately before making an assertion for the new run.
+
 Local-root stampability covers tracked content and rejects dirty tracked files plus non-ignored untracked files; ignored untracked files are outside this gate. A `--template-root` that points at a subdirectory of a larger Git worktree is outside stampability and is not silently promoted to the worktree root. Sparse checkout, skip-worktree, and assume-unchanged states are outside stampability because tracked content can be absent or hidden while ordinary status output remains clean. On Git older than 2.36, or when the Git version cannot be parsed, configured `core.fsmonitor` makes a `--template-root` source not stampable because the helper requires Git detected as 2.36 or newer before it relies on `-c core.fsmonitor=false`; Git 2.35.1 and earlier treat `false` as a hook pathname rather than boolean false, and Git older than 2.26 can silently report incomplete status results. Use a Git executable detected as 2.36 or newer, or pass `--last-reviewed-template-commit FULL_SHA` after review. Template sources that record submodule gitlinks are not stampable, and are fatal for `--template-ref` / `--template-revision`, because the materializer neither initializes nor verifies submodules. Restore a full checkout of the template source before materializing from it when these gates fail.
 
 To materialize from a locally fetched upstream ref or a full upstream commit SHA without manually creating a source checkout, pass `--template-ref REF` or `--template-revision FULL_SHA`. The helper resolves that value against `--template-repo PATH` without fetching, pulling, merging, or rebasing; when `--template-repo` is omitted, it defaults to `--target-root` so locally fetched template refs in the downstream repository can be used. The helper creates a private detached worktree outside `--target-root`, forces that temporary checkout out of sparse-checkout mode, verifies the temporary checkout before trusting its contents, reports the supplied source ref or revision, resolved source SHA, source repository, diagnostic temporary checkout path, cleanup status, and target root, then removes the temporary worktree. Do not set `template_sync.last_reviewed_template_commit` merely because a ref was materialized; record it only after the review procedure is complete. If a reviewed SHA is supplied and it differs from the resolved source SHA, the helper rejects the run.
@@ -1749,7 +1820,7 @@ The sync summary MUST include:
 - upstream template commit range reviewed
 - included modules
 - unadopted-module activity summarized by module
-- unknown modules or unmapped paths surfaced for owner decision
+- unknown modules, unmapped paths surfaced for owner decision, and source-only paths recorded as excluded
 - files adopted unchanged
 - files manually merged
 - files skipped

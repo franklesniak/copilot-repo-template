@@ -465,6 +465,8 @@ Now that you have all the prerequisites installed, you can create your new repos
 1. Click the green **"Use this template"** button near the top of the page
 2. Select **"Create a new repository"** from the dropdown menu
 
+A raw GitHub template copy can include `.github/workflows/pester-update.yml` and `docs/pester-release-watch.md`. These two maintenance files serve the upstream repository. The workflow’s jobs skip in your repository. Include both paths in your initial cleanup review and remove them before enabling strict workflow-security validation.
+
 ### Step 3: Configure Your New Repository
 
 On the "Create a new repository" page:
@@ -690,6 +692,8 @@ The maintainer reviews the actual artifacts in every case.
 
 See the upstream template for more detail about the structured decision and ledger. [Review intended public artifacts for private context](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/GETTING_STARTED_EXISTING_REPO.md#review-intended-public-artifacts-for-private-context)
 
+The preflight and bootstrap commands can include [recorded GitHub settings evidence](GETTING_STARTED_EXISTING_REPO.md#supply-recorded-github-settings-evidence) when preparing a new checklist.
+
 Create `_TODO-repo-init.md` from this example and replace bracketed notes only after the maintainer confirms them:
 
 ```markdown
@@ -714,34 +718,35 @@ When a template-derived file depends on unknown governance, security, community,
 
 ## Manual GitHub Settings
 
-These settings may be completed through the GitHub UI even when `gh` is unavailable. If a GitHub connector or approved API call is used instead, record the action and evidence in the item.
+Use these fields after you identify a GitHub adoption target. If the host is still unknown, keep the five GitHub decisions pending until you identify it. Check the official documentation for the host and, for GitHub Enterprise Server, its deployed version. Use the GitHub UI for supported features when `gh` is unavailable. Use a connector or API only when that read is authorized and supported. Keep inaccessible and incomplete observations unresolved. A dated owner confirmation of a completed action counts as owner evidence. A choice to act or a local file edit supplies no evidence of a host change.
 
 - [ ] Private vulnerability reporting decision: `[enable, leave disabled, or not available]`
-  - UI path: open **Settings** > **Code security and analysis**, then review **Private vulnerability reporting**.
-  - After enabling, verify the **Security** tab and `SECURITY.md` private-reporting links.
-  - Docs: [Configuring private vulnerability reporting for a repository](https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/configure-vulnerability-reporting/configuring-private-vulnerability-reporting-for-a-repository). If this link breaks, search `private vulnerability reporting repository` on `docs.github.com`.
-  - Evidence: `[date, actor, screenshot/link, connector result, or maintainer note]`
+  - **Owner decision:** `[not yet asked, choice, or intentional deferral]`
+  - **Remote state verified:** `[value, completeness, source, observation date, and diagnostics]` Check **Settings** > **Advanced Security** where available.
+  - **Manual action required:** `[action, owner, target date or trigger, completion evidence, and SECURITY.md status]` After enabling, verify the reporting option and any related `SECURITY.md` links before finalizing them.
+  - **Official documentation URL checked:** Unchecked. [Configuring private vulnerability reporting for a repository](https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/configure-vulnerability-reporting/configure-for-a-repository) Record the actual URL and check date.
 - [ ] GitHub Discussions decision: `[enable or leave disabled]`
-  - UI path: open **Settings** > **General** > **Features**, then review **Discussions**.
-  - If enabled, verify the repository **Discussions** tab appears and decide whether issue templates should point users there.
-  - Docs: [Enabling or disabling GitHub Discussions for a repository](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/enabling-or-disabling-github-discussions-for-a-repository). If this link breaks, search `enable GitHub Discussions repository` on `docs.github.com`.
-  - Evidence: `[date, actor, screenshot/link, connector result, or maintainer note]`
+  - **Owner decision:** `[not yet asked, choice, or intentional deferral]`
+  - **Remote state verified:** `[value, completeness, source, observation date, and diagnostics]` Check **Settings** > **General** > **Features** where available.
+  - **Manual action required:** `[action, owner, target date or trigger, completion evidence, and issue-template status]` If the owner chooses a live Discussions link, ask them to enable Discussions first. Keep the link pending until enablement is verified.
+  - **Official documentation URL checked:** Unchecked. [Enabling or disabling GitHub Discussions for a repository](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/enabling-or-disabling-github-discussions-for-a-repository) Record the actual URL and check date.
 - [ ] Labels decision, including `triage`: `[create, skip, or already present]`
-  - UI path: open **Issues** > **Labels**, then create or edit labels required by issue templates and local triage policy.
-  - Minimum template label to review: `triage` with description `Needs triage` and color `d4c5f9`, unless the maintainer chooses a different triage label.
-  - Docs: [Managing labels](https://docs.github.com/en/issues/using-labels-and-milestones-to-track-work/managing-labels). If this link breaks, search `manage labels GitHub issues` on `docs.github.com`.
-  - Evidence: `[date, actor, labels created/skipped, connector result, or maintainer note]`
+  - **Owner decision:** `[not yet asked, choice, or intentional deferral]`
+  - **Remote state verified:** `[labels observed, completeness, source, observation date, and diagnostics]` Check **Issues** > **Labels** where available. A partial list leaves omitted labels unverified.
+  - **Manual action required:** `[action, owner, target date or trigger, completion evidence, and issue-template status]` Review `triage` with description `Needs triage` and color `d4c5f9` unless the owner chooses a different label. Keep a deferred label pending until its trigger. Apply permission to render a future label only to that label's recorded decision.
+  - **Official documentation URL checked:** Unchecked. [Managing labels](https://docs.github.com/en/issues/using-labels-and-milestones-to-track-work/managing-labels) Record the actual URL and check date.
 - [ ] Default branch decision: `[keep recorded default branch, rename, or defer]`
-  - UI path: open **Settings** > **Branches**, then review the default branch selector before changing it.
-  - If the recorded default branch is not `main`, surface that as repository state and ask whether to keep or rename it without implying it is wrong.
-  - If renaming, update local clones, open PR bases, branch protection or rulesets, documentation, and CI references.
-  - Docs: [Changing the default branch](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-branches-in-your-repository/changing-the-default-branch). If this link breaks, search `change default branch GitHub repository` on `docs.github.com`.
-  - Evidence: `[date, actor, old branch, new branch, connector result, or maintainer note]`
+  - **Owner decision:** `[not yet asked, choice, or intentional deferral]`
+  - **Remote state verified:** `[default branch, completeness, source, observation date, and diagnostics]` Record the current branch without recommending a rename. On GitHub.com, use the repository branch dropdown, then **View all branches** > **All**. The default branch is listed first. If you can open repository **Settings**, you can also check **Default branch** there. For GitHub Enterprise Server, follow the deployed version's documentation.
+  - **Manual action required:** `[action, owner, target date or trigger, completion evidence, and dependent status]` Keep a deferral pending until its trigger. If the owner elects to rename, account for clones, open PRs, protection or rulesets, documentation, and CI references.
+  - **Official documentation URL checked:** Unchecked. [Viewing branches in your repository](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-branches-in-your-repository/viewing-branches-in-your-repository) or [Changing the default branch](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-branches-in-your-repository/changing-the-default-branch) Record the actual URL and check date.
 - [ ] Repository ruleset or branch-protection decision for the default branch: `[create ruleset, use classic branch protection, leave unchanged, or defer]`
-  - UI path: open **Settings** > **Rules** > **Rulesets**, then create or review rules for branch names such as `main` or the recorded default branch.
-  - Review required status checks, pull request review requirements, force-push restrictions, deletion restrictions, bypass roles, and enforcement mode.
-  - Docs: [Creating rulesets for a repository](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository). If this link breaks, search `create repository ruleset GitHub` on `docs.github.com`.
-  - Evidence: `[date, actor, ruleset name/link, connector result, or maintainer note]`
+  - **Owner decision:** `[not yet asked, choice, or intentional deferral]`
+  - **Remote state verified:** `[ruleset and protection observations, completeness, source, observation date, and diagnostics]` Check **Settings** > **Rules** where available.
+  - **Manual action required:** `[action, owner, target date or trigger, completion evidence, and workflow status]` Review required checks, reviews, push and deletion restrictions, bypass roles, and enforcement. If the owner chooses required CI checks, wait for the first applicable workflows to finish. Record the exact names of checks that ran and completed, including renamed checks, from a complete collection associated with the relevant run or revision. Count each selected context once and leave unmatched examples out. The owner selects and configures the required checks.
+  - **Official documentation URL checked:** Unchecked. [Creating rulesets for a repository](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository) or [Managing a classic branch protection rule](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/managing-a-branch-protection-rule) Record the actual URL and check date.
+
+Keep documentation check dates, host observation dates, and completed-action dates separate. Record UTC dates and resolve conflicting observations before finalizing work that depends on them. These visible fields guide the maintainer's checklist. Resume with the maintainer's existing notes and answers, and use the existing structured-state update option only for the owned state block. The fields provide no permissions to edit protected files or change GitHub settings.
 
 ## Maintainer Policy Decisions
 
@@ -1868,11 +1873,11 @@ The template ships with a default JSON/YAML toolchain that already covers most r
 > **Do not duplicate full JSON/YAML policy here.** Follow the retained authoring guides. Read those files when authoring JSON or YAML.
 
 <!-- template-sync: begin json-reference-only -->
-JSON rules: [`.github/instructions/json.instructions.md`](.github/instructions/json.instructions.md).
+Upstream JSON rules: [`.github/instructions/json.instructions.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/instructions/json.instructions.md).
 <!-- template-sync: end json-reference-only -->
 
 <!-- template-sync: begin yaml-reference-only -->
-YAML rules: [`.github/instructions/yaml.instructions.md`](.github/instructions/yaml.instructions.md).
+Upstream YAML rules: [`.github/instructions/yaml.instructions.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/instructions/yaml.instructions.md).
 <!-- template-sync: end yaml-reference-only -->
 
 #### What to Keep
@@ -1901,7 +1906,7 @@ If you retain the template's aggregate pre-commit workflow (`.github/workflows/p
 
 #### Schemas: Worked Example Plus Opt-In for Load-Bearing Contracts
 
-The template ships a `schemas/` directory at the repository root for JSON Schemas that describe **load-bearing** JSON or YAML files (files whose shape is depended on by build, deploy, runtime, release automation, or downstream consumers). It is **not** scaffold-only: a worked example schema (`schemas/example-config.schema.json`), valid and invalid example fixtures under `schemas/examples/example-config/`, two pre-commit hooks (`check-jsonschema` for valid examples, `check-metaschema` for the schema itself), and a pytest contract at [`tests/test_schema_examples.py`](tests/test_schema_examples.py) ship enabled by default so the validation pipeline is exercised end to end out of the box.
+The template ships a `schemas/` directory at the repository root for JSON Schemas that describe **load-bearing** JSON or YAML files (files whose shape is depended on by build, deploy, runtime, release automation, or downstream consumers). It is **not** scaffold-only: a worked example schema (`schemas/example-config.schema.json`), valid and invalid example fixtures under `schemas/examples/example-config/`, two pre-commit hooks (`check-jsonschema` for valid examples, `check-metaschema` for the schema itself), and a pytest contract at [`tests/test_schema_examples.py`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/tests/test_schema_examples.py) ship enabled by default so the validation pipeline is exercised end to end out of the box.
 
 How schema-backed validation works in this repo:
 
@@ -1912,11 +1917,11 @@ How schema-backed validation works in this repo:
 - The dedicated [`.github/workflows/data-ci.yml`](.github/workflows/data-ci.yml) workflow re-runs the same data-file hooks so JSON/YAML/Actions enforcement can be required via branch protection.
 <!-- template-sync: end github-data-ci-reference-only -->
 
-To **adapt the worked example** for your own contract, follow the schema authoring conventions in [`schemas/README.md`](schemas/README.md) (Draft 2020-12, `.schema.json` naming, `additionalProperties: false` for closed contracts, `schemas/examples/<name>/{valid,invalid}/` layout) rather than restating those conventions here.
+To **adapt the worked example** for your own contract, follow the upstream schema authoring conventions in [`schemas/README.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/schemas/README.md) (Draft 2020-12, `.schema.json` naming, `additionalProperties: false` for closed contracts, `schemas/examples/<name>/{valid,invalid}/` layout) rather than restating those conventions here.
 
-To **add a new schema-backed file family**, add **one `check-jsonschema` hook per real schema-backed file family**, scoped to the files that family covers (for example, `^config/.*\.json$`). Do not add placeholder hooks for schemas that do not yet exist, and do not validate every JSON or YAML file by default. See [`schemas/README.md`](schemas/README.md) for an illustrative hook configuration.
+To **add a new schema-backed file family**, add **one `check-jsonschema` hook per real schema-backed file family**, scoped to the files that family covers (for example, `^config/.*\.json$`). Do not add placeholder hooks for schemas that do not yet exist, and do not validate every JSON or YAML file by default. See [`schemas/README.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/schemas/README.md) for an illustrative hook configuration.
 
-To **remove the worked example** in a downstream repository (or to remove `schemas/` entirely if no schema-backed files are needed), follow the canonical [downstream removal checklist](schemas/README.md#downstream-removal-checklist) in `schemas/README.md` rather than improvising the steps here.
+To **remove the worked example** in a downstream repository (or to remove `schemas/` entirely if no schema-backed files are needed), follow the canonical [downstream removal checklist](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/schemas/README.md#downstream-removal-checklist) in `schemas/README.md` rather than improvising the steps here.
 
 #### Formatting: Prettier and JSON5 Are Not in the Default Toolchain
 
