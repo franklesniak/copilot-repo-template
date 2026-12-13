@@ -5,6 +5,8 @@ from pathlib import Path
 
 import instruction_contract_core as core
 
+INVALID_PATH_COMPONENTS = frozenset({b"", b".", b".."})
+
 
 class SelectedInventory:
     """Accumulate evidence only for exact files and directory targets in the request."""
@@ -14,11 +16,14 @@ class SelectedInventory:
         self.spellings = {os.fsencode(path): path for path in files | directories}
         self.capacity = max(map(len, self.spellings), default=0) + 1
         self.pending = bytearray()
+        self.component_prefix = b""
         self.matched: set[bytes] = set()
 
     def record(self, prefix: bytes) -> None:
         if not prefix:
             raise ValueError("Git inventory contained an empty path record.")
+        if self.component_prefix in INVALID_PATH_COMPONENTS:
+            raise ValueError("Git inventory contained an invalid path component.")
         if prefix in self.spellings:
             self.matched.add(prefix)
         while b"/" in prefix:
@@ -26,13 +31,29 @@ class SelectedInventory:
             if prefix in self.directories:
                 self.matched.add(prefix)
 
+    def consume_fragment(self, piece: bytes) -> None:
+        """Validate complete path components, even beyond the matching prefix."""
+        self.pending.extend(piece[: self.capacity - len(self.pending)])
+        components = piece.split(b"/")
+        # Three bytes distinguish a valid long component from an empty, dot, or dot-dot component.
+        first = (self.component_prefix + components[0][:3])[:3]
+        if len(components) == 1:
+            self.component_prefix = first
+            return
+        if first in INVALID_PATH_COMPONENTS or any(
+            component in INVALID_PATH_COMPONENTS for component in components[1:-1]
+        ):
+            raise ValueError("Git inventory contained an invalid path component.")
+        self.component_prefix = components[-1][:3]
+
     def consume(self, chunk: bytes) -> None:
         pieces = chunk.split(b"\0")
         for piece in pieces[:-1]:
-            self.pending.extend(piece[: self.capacity - len(self.pending)])
+            self.consume_fragment(piece)
             self.record(bytes(self.pending))
             self.pending.clear()
-        self.pending.extend(pieces[-1][: self.capacity - len(self.pending)])
+            self.component_prefix = b""
+        self.consume_fragment(pieces[-1])
 
     def finish(self) -> set[str]:
         if self.pending:

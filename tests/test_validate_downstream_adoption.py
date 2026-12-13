@@ -887,6 +887,33 @@ def test_selected_inventory_streams_exact_paths_and_directory_boundaries(
         inventory.consume(b"\0")
 
 
+@pytest.mark.parametrize(
+    "record",
+    [
+        b"/example.md",
+        b"docs//example.md",
+        b"./example.md",
+        b"docs/../example.md",
+        b"docs/example.md/",
+        b"docs/" + b"x" * 128 + b"/./example.md",
+    ],
+    ids=["rooted", "empty", "dot", "dot-dot", "trailing-slash", "beyond-matching-prefix"],
+)
+def test_selected_inventory_rejects_invalid_components_across_chunks(
+    monkeypatch: MonkeyPatch, record: bytes
+) -> None:
+    """Reject a complete malformed record regardless of how it spans input chunks."""
+    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
+    import_module("validate_downstream_adoption")
+    inventory_module = import_module("selected_link_inventory")
+    framed = record + b"\0"
+    for split in range(len(framed) + 1):
+        inventory = inventory_module.SelectedInventory(set(), {"docs"})
+        with pytest.raises(ValueError, match="invalid path component"):
+            inventory.consume(framed[:split])
+            inventory.consume(framed[split:])
+
+
 @pytest.mark.parametrize("failure", ["wrong-root", "relative-root", "nonzero-exit", "unterminated"])
 def test_selected_inventory_rejects_unverified_process_output(
     tmp_path: Path, monkeypatch: MonkeyPatch, failure: str
@@ -1073,7 +1100,9 @@ def test_aggregate_link_fences_preserve_live_rows_after_initial_bom(
         assert f"README.md:5: {excluded} -> {excluded}" in excluded_rows[0]
 
 
-@pytest.mark.parametrize("failed_inventory", ["working-tree", "source", "target"])
+@pytest.mark.parametrize(
+    "failed_inventory", ["working-tree", "source", "target", "malformed-target"]
+)
 def test_retained_inventory_failure_preserves_independent_findings(
     tmp_path: Path, monkeypatch: MonkeyPatch, capsys: CaptureFixture[str], failed_inventory: str
 ) -> None:
@@ -1096,6 +1125,16 @@ def test_retained_inventory_failure_preserves_independent_findings(
     legacy: Callable[[Path], tuple[str, ...]] = validator.validate_marker.git_present_paths
     calls: list[str] = []
     legacy_calls = 0
+    native_popen = subprocess.Popen
+
+    def malformed_inventory_process(
+        command: list[str], **kwargs: Any
+    ) -> subprocess.Popen[str] | subprocess.Popen[bytes]:
+        if "ls-files" in command:
+            stdout = b"README.md\0docs//example.md\0"
+            fixture = f"import sys; sys.stdout.buffer.write({stdout!r})"
+            command = [sys.executable, "-I", "-c", fixture]
+        return native_popen(command, **kwargs)
 
     def fail_legacy_population(root: Path) -> tuple[str, ...]:
         nonlocal legacy_calls
@@ -1109,6 +1148,10 @@ def test_retained_inventory_failure_preserves_independent_findings(
     def fail_selected_inventory(root: Path, files: set[str], directories: set[str]) -> set[str]:
         phase = "target" if target in directories else "source"
         calls.append(phase)
+        if phase == "target" and failed_inventory == "malformed-target":
+            with monkeypatch.context() as scoped:
+                scoped.setattr(subprocess, "Popen", malformed_inventory_process)
+                return inventory(root, files, directories)
         if phase == failed_inventory:
             raise validator.instruction_contract_core.InstructionContractValidationError(
                 "Fixture inventory did not finish."
@@ -1120,10 +1163,16 @@ def test_retained_inventory_failure_preserves_independent_findings(
     assert validator.main(["--repo-root", str(tmp_path), "--require-marker"]) == 1
     output = capsys.readouterr().out
     assert legacy_calls == 2
-    assert calls == (["source", "target"] if failed_inventory == "target" else ["source"])
+    failed_at_target = failed_inventory in {"target", "malformed-target"}
+    assert calls == (["source", "target"] if failed_at_target else ["source"])
     diagnostic = "Fixture inventory did not finish."
     if failed_inventory == "working-tree":
         diagnostic = f"Working-tree Git inventory: {diagnostic}"
+    elif failed_inventory == "malformed-target":
+        diagnostic = (
+            "Git could not verify the requested template link inventory. "
+            "Git inventory path records could not be processed."
+        )
     assert f"Retained Markdown Git inventory failed: {diagnostic}" in output
     assert "Retained Markdown source read failed: A.md:" in output
     assert "Retained Markdown relative link targets excluded module(s): README.md:5:" in output
