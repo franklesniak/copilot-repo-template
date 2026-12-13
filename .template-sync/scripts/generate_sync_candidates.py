@@ -5021,7 +5021,9 @@ def format_manual_github_observation(metadata: GitHubMetadata, setting: str) -> 
             caveat = " Unreturned rulesets and unobserved fields remain unverified."
         elif partial:
             caveat = " Unobserved ruleset fields remain unverified."
-        if isinstance(observation.value, list) and comparable_rulesets(observation.value) is None:
+        if isinstance(observation.value, list) and not rulesets_have_unique_names(
+            rulesets_by_name(observation.value)
+        ):
             caveat += " Some returned rulesets lack a unique name for comparison."
     return f"{value}. {state}. {evidence}.{caveat}"
 
@@ -5117,18 +5119,28 @@ def validate_cited_rulesets(values: list[object]) -> None:
         seen.add(identity)
 
 
-def comparable_rulesets(values: JsonValue) -> dict[str, JsonObject] | None:
-    """Index comparable collection evidence by an unambiguous ruleset name."""
+def ruleset_name(record: JsonObject) -> str | None:
+    """Return the supplied name when it contains non-whitespace text."""
+    name = json_string_field(record, "name")
+    return name if name and name.strip() else None
+
+
+def rulesets_by_name(values: JsonValue) -> dict[str, list[JsonObject]] | None:
+    """Group rulesets by name when every entry has one."""
     if not isinstance(values, list):
         return None
-    result: dict[str, JsonObject] = {}
+    result: dict[str, list[JsonObject]] = {}
     for value in values:
         record = ruleset_record(value)
-        name = json_string_field(record, "name") if record is not None else None
-        if record is None or not name or not name.strip() or name in result:
+        if record is None or (name := ruleset_name(record)) is None:
             return None
-        result[name] = record
+        result.setdefault(name, []).append(record)
     return result
+
+
+def rulesets_have_unique_names(groups: dict[str, list[JsonObject]] | None) -> bool:
+    """Check whether each name refers to one record."""
+    return groups is not None and all(len(group) == 1 for group in groups.values())
 
 
 def ruleset_listing_complete(observation: GitHubObservation) -> bool:
@@ -5147,10 +5159,11 @@ def ruleset_listing_complete(observation: GitHubObservation) -> bool:
     )
 
 
-def ruleset_membership_known(observation: GitHubObservation) -> bool:
-    """Require a complete listing with rulesets identifiable by unique name."""
-    return (
-        ruleset_listing_complete(observation) and comparable_rulesets(observation.value) is not None
+def returned_ruleset_has_identity(value: JsonValue) -> bool:
+    """Check whether a returned entry establishes that a ruleset exists."""
+    record = ruleset_record(value)
+    return record is not None and (
+        ruleset_name(record) is not None or valid_ruleset_field("id", record.get("id"))
     )
 
 
@@ -5159,26 +5172,34 @@ def ruleset_confirmation_conflicts(value: JsonValue, api: GitHubObservation) -> 
     if (
         value == []
         and isinstance(api.value, list)
-        and any(comparable_rulesets([entry]) for entry in api.value)
+        and any(returned_ruleset_has_identity(entry) for entry in api.value)
     ):
         return True
 
-    observed_rulesets = comparable_rulesets(api.value)
-    cited_rulesets = comparable_rulesets(value)
+    observed_rulesets = rulesets_by_name(api.value)
+    cited_rulesets = rulesets_by_name(value)
     if observed_rulesets is None or cited_rulesets is None:
         return None
 
-    if ruleset_membership_known(api) and cited_rulesets.keys() - observed_rulesets.keys():
+    if ruleset_listing_complete(api) and cited_rulesets.keys() - observed_rulesets.keys():
         return True
 
-    return any(
-        valid_ruleset_field(field, observed.get(field))
-        and valid_ruleset_field(field, supplied.get(field))
-        and observed[field] != supplied[field]
-        for name, observed in observed_rulesets.items()
-        if (supplied := cited_rulesets.get(name)) is not None
-        for field in RULESET_COMPARISON_FIELDS
-    )
+    if not rulesets_have_unique_names(observed_rulesets) or not rulesets_have_unique_names(
+        cited_rulesets
+    ):
+        return None
+
+    for name in observed_rulesets.keys() & cited_rulesets.keys():
+        observed = observed_rulesets[name][0]
+        supplied = cited_rulesets[name][0]
+        if any(
+            valid_ruleset_field(field, observed.get(field))
+            and valid_ruleset_field(field, supplied.get(field))
+            and observed[field] != supplied[field]
+            for field in RULESET_COMPARISON_FIELDS
+        ):
+            return True
+    return False
 
 
 def format_owner_confirmation(

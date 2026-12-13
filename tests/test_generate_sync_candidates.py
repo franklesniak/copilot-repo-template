@@ -2185,8 +2185,14 @@ def test_dropped_ruleset_row_keeps_membership_unverified() -> None:
     assert sync_candidates.ruleset_confirmation_conflicts(["Missing"], observation) is False
 
 
-@pytest.mark.parametrize("name", ("Build", None), ids=("duplicate-name", "missing-name"))
-def test_complete_ruleset_listing_reports_name_ambiguity_separately(name: str | None) -> None:
+@pytest.mark.parametrize(
+    ("name", "absent_name_conflicts"),
+    (("Build", True), (None, None)),
+    ids=("duplicate-name", "missing-name"),
+)
+def test_complete_ruleset_listing_reports_name_ambiguity_separately(
+    name: str | None, absent_name_conflicts: bool | None
+) -> None:
     """Complete enumeration can leave returned rulesets incomparable by name."""
     observation = sync_candidates.collection_observation_from_items(
         setting="rulesets",
@@ -2206,11 +2212,88 @@ def test_complete_ruleset_listing_reports_name_ambiguity_separately(name: str | 
     assert "observed complete" in shown
     assert "Some returned rulesets lack a unique name for comparison." in shown
     assert "Unreturned rulesets" not in shown
-    assert sync_candidates.ruleset_confirmation_conflicts(["Missing"], observation) is None
+    assert (
+        sync_candidates.ruleset_confirmation_conflicts(["Missing"], observation)
+        is absent_name_conflicts
+    )
+    assert sync_candidates.ruleset_confirmation_conflicts(["Build"], observation) is None
     assert sync_candidates.ruleset_confirmation_conflicts([], observation) is True
 
 
-def test_complete_ruleset_pagination_with_unknown_partial_cause_cannot_prove_absence() -> None:
+@pytest.mark.parametrize(
+    ("observed", "pagination", "expected"),
+    [
+        ((), "complete", True),
+        (({"name": "Release", "id": 3},), "complete", True),
+        (({"name": "Release", "id": 3}, {"name": "Release", "id": 4}), "complete", True),
+        (({"name": "Build", "id": 1, "enforcement": "disabled"},), "complete", None),
+        ((), "partial", None),
+        (({"id": 3},), "complete", None),
+    ],
+    ids=(
+        "confirmed-empty",
+        "complete-absent",
+        "duplicate-provider-absent",
+        "shared-ambiguous-name",
+        "partial-empty",
+        "unnameable-provider",
+    ),
+)
+def test_ruleset_presence_conflict_with_repeated_cited_names(
+    observed: tuple[object, ...], pagination: str, expected: bool | None
+) -> None:
+    """Known absence does not require identifying which repeated entry matches."""
+    observation = sync_candidates.collection_observation_from_items(
+        setting="rulesets",
+        basis="rest",
+        source="rulesets lookup",
+        observed_at="2026-06-07T10:00:00Z",
+        pagination=pagination,
+        items=observed,
+    )
+    cited = [{"name": "Build", "id": 1, "enforcement": "active"}, {"name": "Build", "id": 2}]
+
+    assert sync_candidates.ruleset_confirmation_conflicts(cited, observation) is expected
+
+
+@pytest.mark.parametrize(
+    ("identity", "pagination", "expected"),
+    [
+        ({"id": 7}, "complete", True),
+        ({"id": 7}, "partial", True),
+        ({}, "complete", None),
+        ({"id": True}, "complete", None),
+        ({"id": 0}, "complete", None),
+        ({"id": -1}, "complete", None),
+        ({"id": "7"}, "complete", None),
+    ],
+    ids=("valid-id", "partial-valid-id", "opaque", "boolean", "zero", "negative", "string"),
+)
+def test_ruleset_positive_id_disproves_confirmed_empty_without_name(
+    identity: object, pagination: str, expected: bool | None
+) -> None:
+    """A named comparison stays pending when only a ruleset ID is available."""
+    observation = sync_candidates.collection_observation_from_items(
+        setting="rulesets",
+        basis="rest",
+        source="rulesets lookup",
+        observed_at="2026-06-07T10:00:00Z",
+        pagination=pagination,
+        items=(identity,),
+    )
+
+    assert sync_candidates.ruleset_confirmation_conflicts([], observation) is expected
+    assert sync_candidates.ruleset_confirmation_conflicts(["Missing"], observation) is None
+
+
+@pytest.mark.parametrize(
+    ("pagination", "partial"),
+    (("complete", True), ("not-applicable", False)),
+    ids=("unknown-partial-cause", "unspecified-pagination"),
+)
+def test_ruleset_listing_without_complete_membership_cannot_prove_absence(
+    pagination: str, partial: bool
+) -> None:
     """Page completion cannot establish membership when the partial cause is unknown."""
     observation = sync_candidates.GitHubObservation(
         setting="rulesets",
@@ -2219,12 +2302,12 @@ def test_complete_ruleset_pagination_with_unknown_partial_cause_cannot_prove_abs
         basis="rest",
         source="rulesets lookup",
         observed_at="2026-06-07T10:00:00Z",
-        pagination="complete",
-        partial=True,
+        pagination=pagination,
+        partial=partial,
     )
     metadata = sync_candidates.GitHubMetadata(requested=True, observations=(observation,))
 
-    assert not sync_candidates.ruleset_membership_known(observation)
+    assert not sync_candidates.ruleset_listing_complete(observation)
     assert sync_candidates.ruleset_confirmation_conflicts(["Missing"], observation) is False
     assert "Unreturned rulesets" in sync_candidates.format_manual_github_observation(
         metadata, "rulesets"
@@ -3420,14 +3503,27 @@ def test_github_metadata_rest_failed_version_header_retry_is_unavailable(
     assert len(rest_client.requests) == 2
 
 
+@pytest.mark.parametrize(
+    ("membership_complete", "expected_caution"),
+    (
+        (True, "Unobserved ruleset fields remain unverified."),
+        (False, "Unreturned rulesets and unobserved fields remain unverified."),
+    ),
+    ids=("normal-pages", "dropped-row"),
+)
 def test_github_metadata_rest_paginates_collections_and_marks_rulesets_partial(
-    tmp_path: Path,
+    tmp_path: Path, membership_complete: bool, expected_caution: str
 ) -> None:
     """REST collection pagination follows Link evidence and marks partial objects."""
 
     def runner(repo_root: Path, command: list[str]) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(command, 1, stdout="", stderr="gh unavailable\n")
 
+    last_ruleset_page: list[object] = [
+        {"id": 2, "name": "protect-release", "enforcement": "active"}
+    ]
+    if not membership_complete:
+        last_ruleset_page.append(5)
     rest_client = FakeRestClient(
         [
             _rest_result(
@@ -3464,7 +3560,7 @@ def test_github_metadata_rest_paginates_collections_and_marks_rulesets_partial(
                     ("Link", '<https://api.github.com/repositories/1/rulesets?page=2>; rel="next"'),
                 ),
             ),
-            _rest_result(200, [{"id": 2, "name": "protect-release", "enforcement": "active"}]),
+            _rest_result(200, last_ruleset_page),
             _rest_result(200, {"required_status_checks": {"contexts": []}}),
             _rest_result(200, {"enabled": False}),
         ]
@@ -3491,11 +3587,14 @@ def test_github_metadata_rest_paginates_collections_and_marks_rulesets_partial(
 
     assert rulesets.pagination == "complete"
     assert rest_client.requests[4].url.endswith("/rulesets?per_page=100&page=2")
-    assert sync_candidates.ruleset_membership_known(rulesets)
-    assert sync_candidates.ruleset_confirmation_conflicts(["not-returned"], rulesets) is True
+    assert sync_candidates.ruleset_listing_complete(rulesets) is membership_complete
+    assert (
+        sync_candidates.ruleset_confirmation_conflicts(["not-returned"], rulesets)
+        is membership_complete
+    )
     assert sync_candidates.ruleset_confirmation_conflicts(["protect-release"], rulesets) is False
-    assert "Unobserved ruleset fields remain unverified." in (
-        sync_candidates.format_manual_github_observation(metadata, "rulesets")
+    assert expected_caution in sync_candidates.format_manual_github_observation(
+        metadata, "rulesets"
     )
 
 
