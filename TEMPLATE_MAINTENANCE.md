@@ -6,9 +6,13 @@
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-01
+- **Last Updated:** 2026-12-13
 - **Scope:** Periodic maintenance procedures for the `franklesniak/copilot-repo-template` repository, including dependency review cadence, pre-commit hook upkeep, Terraform/TFLint version reviews, schema and worked-example reviews, template sync taxonomy upkeep, and validation steps for template-only changes. Does not cover repositories created FROM this template; consumers of the template should follow [OPTIONAL_CONFIGURATIONS.md](OPTIONAL_CONFIGURATIONS.md#ongoing-maintenance) instead.
-- **Related:** [Repository Copilot Instructions](.github/copilot-instructions.md), [Optional Configurations](OPTIONAL_CONFIGURATIONS.md), [upstream Contributing](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/CONTRIBUTING.md)
+- **Related:**
+  <!-- template-sync: begin agent-instructions-reference-only -->
+  - [Repository Copilot Instructions](.github/copilot-instructions.md)
+  <!-- template-sync: end agent-instructions-reference-only -->
+  - [Optional Configurations](OPTIONAL_CONFIGURATIONS.md), [upstream Contributing](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/CONTRIBUTING.md)
 
 This guide is for **maintainers of the `franklesniak/copilot-repo-template` repository**. It documents periodic maintenance tasks to keep the template current and functional.
 
@@ -78,7 +82,7 @@ The direct pin does not lock transitive dependencies or prove package authentici
 
 This template uses a layered cadence for pre-commit hook maintenance:
 
-- **Routine (weekly, automated).** [Dependabot](.github/dependabot.yml)'s `pre-commit` ecosystem opens grouped pull requests for minor and patch updates to hooks pinned in `.pre-commit-config.yaml`. These PRs SHOULD be reviewed and merged routinely; CI exercises the updated hooks via `pre-commit run --all-files` in `.github/workflows/precommit-ci.yml`.
+- **Routine (weekly, automated).** [Dependabot](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/dependabot.yml)'s `pre-commit` ecosystem opens grouped pull requests for minor and patch updates to hooks pinned in `.pre-commit-config.yaml`. These PRs SHOULD be reviewed and merged routinely; CI exercises the updated hooks via `pre-commit run --all-files` in `.github/workflows/precommit-ci.yml`.
 - **Major-version refreshes (manual).** Maintainers MAY run `pre-commit autoupdate` manually to refresh major versions, or for an explicit quarterly maintenance pass. Major version bumps are not handled by the grouped Dependabot configuration and require an intentional review.
 - **Changelog review.** Before accepting any major hook update (whether from `pre-commit autoupdate` or a Dependabot PR), maintainers MUST review the upstream changelog or release notes for breaking changes. See [Breaking Change Considerations](#breaking-change-considerations) for tool-specific notes.
 - **Validation.** After any update — Dependabot-driven or manual — maintainers MUST run `pre-commit run --all-files` locally and confirm a clean pass.
@@ -221,7 +225,7 @@ The template ships a worked-example JSON Schema (`schemas/example-config.schema.
 2. The worked-example fixtures still demonstrate the contract clearly — at minimum, `valid/minimal.json`, `valid/full.json`, `invalid/missing-required.json`, `invalid/wrong-type.json`, and `invalid/extra-property.json` should each still illustrate a distinct schema behavior.
 3. `pytest tests/test_schema_examples.py -v` still passes (every `valid/` fixture exits `0`; every `invalid/` fixture exits non-zero).
 4. The `.github/workflows/data-ci.yml` workflow continues to invoke `check-json`, `check-yaml`, `yamllint`, `actionlint`, `check-jsonschema`, and `check-metaschema`, and its top-of-file comment still accurately describes how it differs from `auto-fix-precommit.yml`.
-5. The canonical [downstream removal checklist](schemas/README.md#downstream-removal-checklist) in `schemas/README.md` still matches the actual files and hook IDs that ship with the worked example.
+5. The canonical [downstream removal checklist](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/schemas/README.md#downstream-removal-checklist) in `schemas/README.md` still matches the actual files and hook IDs that ship with the worked example.
 
 **When to update:**
 
@@ -232,7 +236,7 @@ The template ships a worked-example JSON Schema (`schemas/example-config.schema.
 
 ## Reviewing the Template Sync Module Taxonomy
 
-The downstream sync procedure uses [`.template-sync/manifest.yml`](.template-sync/manifest.yml) as the source of truth for module definitions, path mappings, and filtering semantics. The Module Definitions and Path Mapping tables in [TEMPLATE_UPDATE_PROCEDURE.md](TEMPLATE_UPDATE_PROCEDURE.md#step-6-use-the-authoritative-module-taxonomy) are the rendered human view of that manifest.
+The downstream sync procedure uses [`.template-sync/manifest.yml`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.template-sync/manifest.yml) as the source of truth for module definitions, path mappings, and filtering semantics. The Module Definitions and Path Mapping tables in [TEMPLATE_UPDATE_PROCEDURE.md](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/TEMPLATE_UPDATE_PROCEDURE.md#step-6-use-the-authoritative-module-taxonomy) are the rendered human view of that manifest.
 
 Update that taxonomy whenever a template-managed file is:
 

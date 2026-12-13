@@ -12,7 +12,10 @@ import shutil
 import subprocess
 import sys
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import dataclass
+from functools import lru_cache
+from itertools import combinations
 from pathlib import Path
 from typing import Any, Protocol, cast
 from urllib.parse import unquote, urlsplit
@@ -54,23 +57,36 @@ COPY_READY_REFERENCE_FILES = (
 if str(TEMPLATE_SYNC_SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(TEMPLATE_SYNC_SCRIPT_DIR))
 
+import materialize_downstream_adoption as MATERIALIZER  # noqa: E402
 import report_excluded_module_references as EXCLUDED_MODULE_REPORTER  # noqa: E402
+import validate_downstream_adoption as DOWNSTREAM_ADOPTION  # noqa: E402
 import validate_instruction_contracts as INSTRUCTION_CONTRACTS  # noqa: E402
 import validate_marker as VALIDATE_MARKER  # noqa: E402
 from template_sync_materialization_helpers import (  # noqa: E402
     INLINE_BLOCK_ANY_MODULES,
     INLINE_BLOCK_MARKER_RE,
     INLINE_BLOCK_MODULES,
+    InlineBlockError,
+    ManifestCompatibilityAlternative,
+    ManifestCompatibilityGroup,
+    ManifestMapping,
     MismatchedInlineBlockError,
     MissingExpectedInlineBlockError,
     NestedInlineBlockError,
+    PathRelation,
     UnclosedInlineBlockError,
     UnknownInlineBlockMarkerError,
     UnmatchedInlineBlockEndError,
+    classify_repository_file,
+    inline_block_pruning_order,
+    markdown_lines,
+    module_compatibility_requirements,
     parse_manifest_compatibility_groups,
     remove_inline_block_family,
     remove_inline_blocks_for_modules,
+    resolve_safe_repository_target_path,
     selected_relation_for_path,
+    validate_inline_block_markers,
     validate_module_compatibility,
 )
 
@@ -332,6 +348,15 @@ CLAUDE_HOOK_TERRAFORM_TOKENS = (
     "releases.hashicorp.com/terraform",
 )
 REFERENCE_ONLY_INLINE_BLOCK_COUNTS = {
+    "agent-instructions-reference-only": {
+        ".github/TEMPLATE_DESIGN_DECISIONS.md": 1,
+        "TEMPLATE_MAINTENANCE.md": 1,
+        "TEMPLATE_UPDATE_PROCEDURE.md": 1,
+        "docs/terraform/TERRAFORM_COPILOT_INSTRUCTIONS_GUIDE.md": 1,
+        "docs/terraform/TERRAFORM_LINTING_GUIDE.md": 1,
+        "docs/terraform/TERRAFORM_TESTING_GUIDE.md": 1,
+        "schemas/README.md": 1,
+    },
     "markdown-reference-only": {
         "CONTRIBUTING.md": 3,
         ".github/copilot-instructions.md": 3,
@@ -474,6 +499,7 @@ REFERENCE_ONLY_INLINE_BLOCK_COUNTS = {
 # AND-retention reference-only markers. Each block is stripped unless every
 # named module is included.
 REFERENCE_ONLY_MARKER_MODULES = {
+    "agent-instructions-reference-only": ("agent-instructions",),
     "baseline-reference-only": ("baseline",),
     "github-data-ci-reference-only": ("baseline", "github-actions"),
     "markdown-reference-only": ("markdown",),
@@ -505,10 +531,15 @@ PROTECTED_ENTRY_POINT_REFERENCE_PATHS = (
     "GEMINI.md",
 )
 REFERENCE_ONLY_MANIFEST_PATTERNS = {
+    ".github/TEMPLATE_DESIGN_DECISIONS.md": ".github/TEMPLATE_DESIGN_DECISIONS.md",
+    "TEMPLATE_MAINTENANCE.md": "TEMPLATE_MAINTENANCE.md",
+    "TEMPLATE_UPDATE_PROCEDURE.md": "TEMPLATE_UPDATE_PROCEDURE.md",
     ".github/instructions/json.instructions.md": ".github/instructions/json.instructions.md",
     ".github/instructions/yaml.instructions.md": ".github/instructions/yaml.instructions.md",
     "GETTING_STARTED_EXISTING_REPO.md": "GETTING_STARTED_EXISTING_REPO.md",
+    "docs/terraform/TERRAFORM_COPILOT_INSTRUCTIONS_GUIDE.md": "docs/terraform/**",
     "docs/terraform/TERRAFORM_LINTING_GUIDE.md": "docs/terraform/**",
+    "docs/terraform/TERRAFORM_TESTING_GUIDE.md": "docs/terraform/**",
     ".github/copilot-instructions.md": ".github/copilot-instructions.md",
     ".cursor/rules/repository-instructions.mdc": ".cursor/rules/**",
     ".hermes.md": ".hermes.md",
@@ -3674,6 +3705,446 @@ def test_pr_template_reference_pruning_follows_module_boundaries() -> None:
     assert "Schema-Specific" in schema_actions_text
     assert "GitHub Actions-Specific" in schema_actions_text
     assert "actionlint" in schema_actions_text
+
+
+_ModuleSet = frozenset[str]
+_MARKDOWN_CORE = EXCLUDED_MODULE_REPORTER.instruction_contract_core
+
+
+@dataclass(frozen=True)
+class _ModuleConstraints:
+    """Select a member of each required set and avoid every forbidden subset."""
+
+    required: frozenset[_ModuleSet] = frozenset()
+    forbidden: frozenset[_ModuleSet] = frozenset()
+
+    def require(self, all_of: _ModuleSet, any_of: _ModuleSet) -> _ModuleConstraints:
+        required = self.required.union(frozenset({module}) for module in all_of)
+        if any_of:
+            required = required | {any_of}
+        return _ModuleConstraints(required, self.forbidden)
+
+    def forbid(self, *subsets: _ModuleSet) -> _ModuleConstraints:
+        return _ModuleConstraints(self.required, self.forbidden.union(subsets))
+
+
+class _SupportedModuleSelections:
+    """Find a concrete admitted selection satisfying a projection's conditions."""
+
+    def __init__(self, modules: _ModuleSet, groups: tuple[ManifestCompatibilityGroup, ...]) -> None:
+        self.modules = modules
+        self.groups = groups
+        self.requirements = module_compatibility_requirements(modules)
+        self.witness = lru_cache(maxsize=32_768)(self._find_witness)
+        conflicting_pairs: list[_ModuleSet] = []
+        for group in groups:
+            if group.mixed_hosts != "allowed":
+                for first, second in combinations(group.alternatives, 2):
+                    conflicting_pairs.extend(
+                        frozenset({left, right})
+                        for left in first.modules
+                        for right in second.modules
+                    )
+        self.constraints = _ModuleConstraints().forbid(*conflicting_pairs)
+
+    def _find_witness(self, constraints: _ModuleConstraints) -> _ModuleSet | None:
+        pending: list[_ModuleSet] = [frozenset()]
+        searched: set[_ModuleSet] = set()
+        while pending:
+            selected = pending.pop()
+            if selected in searched or any(
+                blocked <= selected for blocked in constraints.forbidden
+            ):
+                continue
+            searched.add(selected)
+            required = constraints.required.union(
+                rule.prerequisites for rule in self.requirements if rule.triggers & selected
+            )
+            missing = [
+                choices & self.modules for choices in required if choices.isdisjoint(selected)
+            ]
+            if not missing:
+                return selected
+            # Any valid superset must add from this set. A forbidden subset
+            # cannot become valid by adding modules, so no other branch is needed.
+            choices = min(missing, key=lambda options: (len(options), sorted(options)))
+            pending.extend(selected | {module} for module in sorted(choices, reverse=True))
+        return None
+
+    def witness_excluding(
+        self, constraints: _ModuleConstraints, target: PathRelation
+    ) -> _ModuleSet | None:
+        """Find a selection that fails at least one clause of the target relation."""
+        alternatives: list[tuple[_ModuleSet, ...]] = [
+            (frozenset({module}),) for module in sorted(target.requires_all)
+        ]
+        if target.requires_any:
+            alternatives.append(tuple(frozenset({module}) for module in target.requires_any))
+        for forbidden in alternatives:
+            selected = self.witness(constraints.forbid(*forbidden))
+            if selected is not None:
+                return selected
+        return None
+
+
+def _tracked_markdown_sources(
+    repo_root: Path, mappings: tuple[ManifestMapping, ...]
+) -> Iterator[str]:
+    """Yield Git-selected, manifest-managed regular Markdown sources."""
+    entries = subprocess.check_output(
+        ["git", "ls-files", "--stage", "-z", "--", "*.md", "*.mdc"], cwd=repo_root
+    )
+    for entry in entries.split(b"\0"):
+        if not entry:
+            continue
+        metadata, raw_path = entry.split(b"\t", 1)
+        relative_path = raw_path.decode("utf-8")
+        if (
+            Path(relative_path).suffix not in DOWNSTREAM_ADOPTION.MARKDOWN_FILE_SUFFIXES
+            or selected_relation_for_path(relative_path, mappings) is None
+        ):
+            continue
+        mode, _, stage = metadata.split()
+        assert (
+            mode in {b"100644", b"100755"} and stage == b"0"
+        ), f"Expected a regular stage-zero Git entry for {relative_path}, got {metadata!r}"
+        path = resolve_safe_repository_target_path(repo_root, relative_path)
+        for component in (path, *path.parents):
+            if component == repo_root:
+                break
+            assert (
+                not component.is_junction()
+            ), f"Tracked Markdown crosses a junction: {relative_path}"
+        yield relative_path
+
+
+def _markdown_projections(
+    text: str,
+    relative_path: str,
+    constraints: _ModuleConstraints,
+    supported: _SupportedModuleSelections,
+    *,
+    should_prune: bool,
+) -> Iterator[tuple[str, _ModuleConstraints]]:
+    """Follow feasible keep/drop branches in the materializer's sequential order."""
+    if supported.witness(constraints) is None:
+        return
+    if not should_prune:
+        yield text, constraints
+        return
+    validate_inline_block_markers(text, relative_path=relative_path)
+    families = tuple(family for family in inline_block_pruning_order(()) if family in text)
+    pending = [(0, text, constraints)]
+    while pending:
+        index, text, constraints = pending.pop()
+        if index == len(families):
+            yield text, constraints
+            continue
+        family = families[index]
+        if family not in text:
+            pending.append((index + 1, text, constraints))
+            continue
+        if family in INLINE_BLOCK_ANY_MODULES:
+            options = INLINE_BLOCK_ANY_MODULES[family]
+            kept = constraints.require(frozenset(), options)
+            dropped = constraints.forbid(*(frozenset({module}) for module in options))
+        else:
+            required = INLINE_BLOCK_MODULES[family]
+            kept = constraints.require(required, frozenset())
+            dropped = constraints.forbid(required)
+        witness = supported.witness(dropped)
+        if witness is None:
+            pending.append((index + 1, text, constraints))
+            continue
+        try:
+            pruned = remove_inline_block_family(
+                text, family, relative_path=relative_path, require_seen=False
+            )
+        except InlineBlockError as error:
+            profile = ", ".join(sorted(witness))
+            raise AssertionError(
+                f"{relative_path} after pruning for modules [{profile}]: {error}"
+            ) from error
+        if pruned == text:
+            # No live occurrence. Both decisions produce this same next state.
+            pending.append((index + 1, text, constraints))
+            continue
+        pending.append((index + 1, pruned, dropped))
+        if supported.witness(kept) is not None:
+            pending.append((index + 1, text, kept))
+
+
+def _origin_rows(
+    text: str, projected: str, relative_path: str, selection: _ModuleSet
+) -> dict[int, int]:
+    """Replay a failing selection to recover line numbers in the original source."""
+    rows = {row: row for row, _ in enumerate(markdown_lines(text), 1)}
+    if text == projected:
+        return rows
+    for family in inline_block_pruning_order(selection):
+        if family not in text:
+            continue
+        pruned = remove_inline_block_family(
+            text, family, relative_path=relative_path, require_seen=False
+        )
+        if pruned != text:
+            rows = EXCLUDED_MODULE_REPORTER.project_link_origins(
+                text, pruned, rows, relative_path=relative_path, family=family
+            )
+            text = pruned
+    assert text == projected, relative_path
+    return rows
+
+
+def _excluded_markdown_link_failures(
+    repo_root: Path, mappings: tuple[ManifestMapping, ...], supported: _SupportedModuleSelections
+) -> list[str]:
+    """Find live links from retained sources to excluded manifest paths."""
+
+    @lru_cache(maxsize=4096)
+    def lookup(path: str) -> PathRelation | None:
+        return selected_relation_for_path(path, mappings)
+
+    @lru_cache(maxsize=4096)
+    def local_target(source: str, raw: str) -> tuple[str, PathRelation] | None:
+        path = DOWNSTREAM_ADOPTION.resolve_relative_markdown_target(source, raw)
+        if path is not None and (relation := lookup(path)) is not None:
+            return path, relation
+        return None
+
+    failures: dict[tuple[str, int, str], str] = {}
+    for source in _tracked_markdown_sources(repo_root, mappings):
+        owner = lookup(source)
+        assert owner is not None
+        constraints = supported.constraints.require(owner.requires_all, owner.requires_any)
+        classification = classify_repository_file(repo_root, source)
+        # UTF-8 with a NUL is copied byte-for-byte, including marker blocks.
+        # Ordinary downstream Markdown parsing still reads those bytes as UTF-8.
+        try:
+            original = classification.bytes_content.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise AssertionError(f"{source}: invalid UTF-8 at byte offset {error.start}") from error
+        category = EXCLUDED_MODULE_REPORTER.finding_category_for_path(
+            source, EXCLUDED_MODULE_REPORTER.CATEGORY_REQUIRED
+        )
+        for projected, conditions in _markdown_projections(
+            original,
+            source,
+            constraints,
+            supported,
+            should_prune=classification.is_transformable_text,
+        ):
+            origins = None
+            for row, raw in _MARKDOWN_CORE.markdown_link_targets_from_text(projected):
+                resolved = local_target(source, raw)
+                if resolved is None:
+                    continue
+                target, relation = resolved
+                witness = supported.witness_excluding(conditions, relation)
+                if witness is None:
+                    continue
+                if origins is None:
+                    origins = _origin_rows(original, projected, source, witness)
+                source_row = origins[row]
+                key = (source, source_row, raw)
+                if key in failures:
+                    continue
+                assert not validate_module_compatibility(witness, supported.groups), sorted(witness)
+                assert owner.is_retained_by(witness) and not relation.is_retained_by(witness), key
+                profile = ", ".join(sorted(witness))
+                failures[key] = (
+                    f"{source}:{source_row} | {category} | {raw} resolves to excluded {target} "
+                    f"({relation.description}) with modules [{profile}]"
+                )
+    return [failures[key] for key in sorted(failures)]
+
+
+def test_retained_markdown_links_survive_supported_module_selections() -> None:
+    """All tracked template-managed Markdown must link only to retained managed paths."""
+    manifest, module_names, mappings = MATERIALIZER.load_validated_manifest_context(REPO_ROOT)
+    modules = frozenset(module_names)
+    assert modules == frozenset(_module_enum_from_marker_schema())
+    groups = parse_manifest_compatibility_groups(manifest, module_names=modules)
+    failures = _excluded_markdown_link_failures(
+        REPO_ROOT, mappings, _SupportedModuleSelections(modules, groups)
+    )
+    assert not failures, "Retained Markdown links to excluded module paths:\n" + "\n".join(failures)
+
+
+def test_retained_markdown_link_gate_honors_module_admission() -> None:
+    """Consider each supported CI route and omit forbidden mixed-host selections."""
+    modules = frozenset(
+        {
+            "instruction-enforcement",
+            "agent-codex",
+            "agent-instructions",
+            "github-actions",
+            "azure-pipelines",
+            "baseline",
+        }
+    )
+    groups = (
+        ManifestCompatibilityGroup(
+            "ci-host",
+            "CI host choice",
+            frozenset(),
+            (
+                ManifestCompatibilityAlternative("github", frozenset({"github-actions"})),
+                ManifestCompatibilityAlternative("azure", frozenset({"azure-pipelines"})),
+            ),
+            "forbidden",
+        ),
+    )
+    supported = _SupportedModuleSelections(modules, groups)
+    selected = frozenset({"instruction-enforcement", "agent-codex"})
+    constraints = supported.constraints.require(selected, frozenset())
+    for route in ("baseline", "github-actions", "azure-pipelines"):
+        blocked_routes = {"baseline", "github-actions", "azure-pipelines"} - {route}
+        witness = supported.witness(
+            constraints.forbid(*(frozenset({blocked}) for blocked in blocked_routes))
+        )
+        assert witness is not None
+        assert witness == selected | {"agent-instructions", route}
+        assert not validate_module_compatibility(witness, groups)
+    required_hosts = frozenset({"github-actions", "azure-pipelines"})
+    assert supported.witness(constraints.require(required_hosts, frozenset())) is None
+
+
+def test_retained_markdown_link_gate_detects_marker_mapping_and_byte_changes(
+    tmp_path: Path,
+) -> None:
+    """Detect protected dangling links after edits to guards, ownership, or copy mode."""
+    modules = frozenset({"agent-codex", "agent-instructions", "json", "markdown", "yaml"})
+    supported = _SupportedModuleSelections(modules, ())
+    source = tmp_path / "AGENTS.md"
+    source_text = (
+        "# Instructions\n\n"
+        "[Required](instruction.md)\n"
+        "<!-- template-sync: begin json-reference-only -->\n"
+        "[Guarded](./optional/reference.md)\n"
+        "<!-- template-sync: end json-reference-only -->\n"
+    )
+    source.write_text(source_text, encoding="utf-8")
+    (tmp_path / "untracked.md").write_text("[Dangling](optional/reference.md)\n", encoding="utf-8")
+    for args in (("init", "--quiet"), ("add", "--", "AGENTS.md")):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+    mappings = (
+        ManifestMapping("*.md", frozenset(), frozenset({"agent-codex", "agent-instructions"})),
+        ManifestMapping("AGENTS.md", frozenset({"agent-codex"}), frozenset()),
+        ManifestMapping("instruction.md", frozenset({"agent-instructions"}), frozenset()),
+        ManifestMapping("optional/reference.md", frozenset(), frozenset({"json", "yaml"})),
+    )
+    assert not _excluded_markdown_link_failures(tmp_path, mappings, supported)
+
+    def assert_protected_failure(candidate_mappings: tuple[ManifestMapping, ...]) -> None:
+        failures = _excluded_markdown_link_failures(tmp_path, candidate_mappings, supported)
+        assert len(failures) == 1, failures
+        assert failures[0].startswith("AGENTS.md:5 | protected_file_authorization_needed |")
+        assert "./optional/reference.md resolves to excluded optional/reference.md" in failures[0]
+
+    # Change only the selected target relation, without changing the source bytes.
+    remapped = ManifestMapping("optional/reference.md", frozenset({"yaml"}), frozenset())
+    assert_protected_failure((*mappings[:-1], remapped))
+    # Change only the two marker names, without changing the link.
+    source.write_text(
+        source_text.replace("json-reference-only", "markdown-reference-only"), encoding="utf-8"
+    )
+    assert_protected_failure(mappings)
+    # Restore the correct guard and make the file byte-only.
+    source.write_bytes(source_text.encode("utf-8") + b"\nByte-only: \x00\n")
+    assert_protected_failure(mappings)
+
+
+def test_retained_markdown_link_gate_reports_the_original_projected_link_row(
+    tmp_path: Path,
+) -> None:
+    """Reparse newly live Markdown and report its tracked source coordinate."""
+    source = tmp_path / "Guide.mdc"
+    source_text = (
+        "# Guide\n\n"
+        "<!-- template-sync: begin json-reference-only -->\n"
+        "<div>\n"
+        "<!-- template-sync: end json-reference-only -->\n"
+        "[Only visible after pruning](target.md)\n"
+    )
+    source.write_text(source_text, encoding="utf-8")
+    assert not DOWNSTREAM_ADOPTION.markdown_link_targets_outside_fences(source)
+    for args in (("init", "--quiet"), ("add", "--", "Guide.mdc")):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+    supported = _SupportedModuleSelections(frozenset({"baseline", "json"}), ())
+    mappings = (
+        ManifestMapping("Guide.mdc", frozenset({"baseline"}), frozenset()),
+        ManifestMapping("target.md", frozenset({"json"}), frozenset()),
+    )
+    failures = _excluded_markdown_link_failures(tmp_path, mappings, supported)
+    expected_failure = (
+        "Guide.mdc:6 | required_cleanup | target.md resolves to excluded target.md "
+        "(requires all: json) with modules [baseline]"
+    )
+    assert failures == [expected_failure]
+    actual = remove_inline_blocks_for_modules(source_text, {"baseline"}, relative_path="Guide.mdc")
+    source.write_text(actual, encoding="utf-8")
+    downstream_failures = DOWNSTREAM_ADOPTION.validate_retained_markdown_links(
+        tmp_path, ("Guide.mdc",), mappings, {"baseline"}, ()
+    )
+    assert [(failure.line_number, failure.target_path) for failure in downstream_failures] == [
+        (3, "target.md")
+    ]
+
+
+def test_retained_markdown_link_gate_uses_both_runtime_readings(tmp_path: Path) -> None:
+    """Detect either supported destination and keep guarded or fenced examples quiet."""
+    guide = tmp_path / "Guide.mdc"
+    github_link = r'[GitHub](github.md "Caption\")'
+    commonmark_link = r'[CommonMark](commonmark.md "Caption\\") then "suffix"'
+    fence = "```"
+    source_lines = (
+        github_link,
+        "",
+        commonmark_link,
+        "",
+        fence + "md",
+        "[Fenced](example.md)",
+        fence,
+        "",
+        "[Malformed](malformed.md (nested (title)))",
+    )
+    guide.write_bytes(("\r\n".join(source_lines) + "\r\n").encode("utf-8"))
+    for args in (("init", "--quiet"), ("add", "--", "Guide.mdc")):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+
+    supported = _SupportedModuleSelections(frozenset({"baseline", "json"}), ())
+    mappings = (
+        ManifestMapping("Guide.mdc", frozenset({"baseline"}), frozenset()),
+        ManifestMapping("*.md", frozenset({"json"}), frozenset()),
+    )
+    downstream = DOWNSTREAM_ADOPTION.validate_retained_markdown_links(
+        tmp_path, ("Guide.mdc",), mappings, {"baseline"}, ()
+    )
+    assert [(item.line_number, item.target_path) for item in downstream] == [
+        (1, "github.md"),
+        (3, "commonmark.md"),
+    ]
+    github_failure = (
+        "Guide.mdc:1 | required_cleanup | github.md resolves to excluded github.md "
+        "(requires all: json) with modules [baseline]"
+    )
+    commonmark_failure = (
+        "Guide.mdc:3 | required_cleanup | commonmark.md resolves to excluded commonmark.md "
+        "(requires all: json) with modules [baseline]"
+    )
+    assert _excluded_markdown_link_failures(tmp_path, mappings, supported) == [
+        github_failure,
+        commonmark_failure,
+    ]
+
+    guarded = (
+        "<!-- template-sync: begin json-reference-only -->",
+        *source_lines,
+        "<!-- template-sync: end json-reference-only -->",
+    )
+    guide.write_bytes(("\r\n".join(guarded) + "\r\n").encode("utf-8"))
+    assert not _excluded_markdown_link_failures(tmp_path, mappings, supported)
 
 
 def test_partial_reference_stripping_leaves_protected_docs_clean() -> None:

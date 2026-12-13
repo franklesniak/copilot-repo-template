@@ -264,7 +264,7 @@ The maintainer reviews the actual artifacts in all four cases.
 
 #### Inspect adoption state and prepare the candidate
 
-If you want an AI coding agent to help run this discovery step, use [Prompt 0: Existing Repository Adoption Preflight](COPILOT_CHAT_PROMPTS.md#prompt-0-existing-repository-adoption-preflight) in `COPILOT_CHAT_PROMPTS.md`. The prompt is an operator aid for collecting preflight facts and questions; this guide and [TEMPLATE_UPDATE_PROCEDURE.md](TEMPLATE_UPDATE_PROCEDURE.md) remain the authoritative adoption and sync procedures.
+If you want an AI coding agent to help run this discovery step, use [Prompt 0: Existing Repository Adoption Preflight](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/COPILOT_CHAT_PROMPTS.md#prompt-0-existing-repository-adoption-preflight) in `COPILOT_CHAT_PROMPTS.md`. The prompt is an operator aid for collecting preflight facts and questions; this guide and [TEMPLATE_UPDATE_PROCEDURE.md](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/TEMPLATE_UPDATE_PROCEDURE.md) remain the authoritative adoption and sync procedures.
 
 After copying `.template-sync/manifest.yml`, `.template-sync/scripts/generate_sync_candidates.py`, `.template-sync/scripts/validate_marker.py`, and the template-sync schemas, run the read-only preflight mode before finalizing `_TODO-repo-init.md` or policy-dependent files:
 
@@ -506,7 +506,7 @@ Inspect at least these repository surfaces:
 - Docs location: README, contributing docs, runbooks, ADRs, generated docs, and command references.
 - Generated-output patterns: ignored build outputs, generated reports, lock files, schema examples, and cache directories.
 - Language-specific conventions: the repository's established ecosystem norms for test names, module roots, fixture placement, lock files, and config locations.
-- Template-module assumptions: retained modules from the [Stack Selection Cleanup Checklist](#stack-selection-cleanup-checklist), the module taxonomy in [TEMPLATE_UPDATE_PROCEDURE.md](TEMPLATE_UPDATE_PROCEDURE.md#step-6-use-the-authoritative-module-taxonomy), and any `.template-sync/marker.yml` local overrides or protected-file decisions.
+- Template-module assumptions: retained modules from the [Stack Selection Cleanup Checklist](#stack-selection-cleanup-checklist), the module taxonomy in [TEMPLATE_UPDATE_PROCEDURE.md](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/TEMPLATE_UPDATE_PROCEDURE.md#step-6-use-the-authoritative-module-taxonomy), and any `.template-sync/marker.yml` local overrides or protected-file decisions.
 
 For each structural question, list the realistic options and score them from 1 to 5 against this lightweight rubric:
 
@@ -553,9 +553,9 @@ For any move or rename, record which reason applies:
 - **Recommended by convention:** The ecosystem normally expects the path, but retained tooling already works with the downstream layout. Include only when the change is low-risk and owner-approved for adoption scope.
 - **Deferred as post-adoption cleanup:** The change is useful modernization but not needed for the adopted template modules. Draft a follow-up issue instead of bundling it.
 
-When a downstream repository intentionally keeps a different layout, record the deviation through `.template-sync/marker.yml` `local_overrides` if template sync support is retained. Use the existing local-override mechanism described in [TEMPLATE_UPDATE_PROCEDURE.md](TEMPLATE_UPDATE_PROCEDURE.md#local-overrides); do not invent a second override file or hidden exception list. The override reason should name the local layout decision, the affected path, and the default future sync disposition.
+When a downstream repository intentionally keeps a different layout, record the deviation through `.template-sync/marker.yml` `local_overrides` if template sync support is retained. Use the existing local-override mechanism described in [TEMPLATE_UPDATE_PROCEDURE.md](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/TEMPLATE_UPDATE_PROCEDURE.md#local-overrides); do not invent a second override file or hidden exception list. The override reason should name the local layout decision, the affected path, and the default future sync disposition.
 
-Line-ending and `.gitattributes` effects are separate from content moves. If adoption changes `.gitattributes` or introduces new EOL attributes for retained files, follow the Step 8 normalization guidance in [TEMPLATE_UPDATE_PROCEDURE.md](TEMPLATE_UPDATE_PROCEDURE.md#normalize-line-endings-after-gitattributes-changes) and record normalization separately from structural moves or content edits.
+Line-ending and `.gitattributes` effects are separate from content moves. If adoption changes `.gitattributes` or introduces new EOL attributes for retained files, follow the Step 8 normalization guidance in [TEMPLATE_UPDATE_PROCEDURE.md](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/TEMPLATE_UPDATE_PROCEDURE.md#normalize-line-endings-after-gitattributes-changes) and record normalization separately from structural moves or content edits.
 
 Whenever adopted structure changes a user-facing command, update the affected docs and workflows in the same adoption change. Examples include changing a test root referenced by CI, moving schema examples, renaming workflow files, changing package scripts, or replacing a copied template command with the downstream repository's command.
 
@@ -1092,7 +1092,7 @@ Dependabot automatically creates pull requests to update retained dependency and
 
 **Location:** `.github/dependabot.yml`
 
-`.github/dependabot.yml` itself is owned by the `github-platform` module in [`.template-sync/manifest.yml`](.template-sync/manifest.yml). The ecosystem entries inside it scan files owned by other modules. Use the manifest as the source of truth for file/module ownership, then keep each ecosystem only when the scanned manifest, lock file, configuration file, or workflow surface remains in your adopted repository. Remove any ecosystem whose scanned surface was not retained.
+`.github/dependabot.yml` itself is owned by the `github-platform` module in [`.template-sync/manifest.yml`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.template-sync/manifest.yml). The ecosystem entries inside it scan files owned by other modules. Use the upstream manifest as the source of truth for template file/module ownership, then keep each ecosystem only when the scanned manifest, lock file, configuration file, or workflow surface remains in your adopted repository. Remove any ecosystem whose scanned surface was not retained.
 
 The [Stack Selection Cleanup Checklist](#stack-selection-cleanup-checklist) calls out stack-level cleanup for the `pip` ecosystem and any downstream Terraform ecosystem. Use this matrix for the per-ecosystem keep/remove decision:
 
@@ -2106,11 +2106,11 @@ If you are adopting the template's JSON/YAML support into an existing repository
 > **Do not duplicate full JSON/YAML policy here.** Follow the retained authoring guides. Link to those files from your own documentation rather than copying their contents.
 
 <!-- template-sync: begin json-reference-only -->
-JSON rules: [`.github/instructions/json.instructions.md`](.github/instructions/json.instructions.md).
+Upstream JSON rules: [`.github/instructions/json.instructions.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/instructions/json.instructions.md).
 <!-- template-sync: end json-reference-only -->
 
 <!-- template-sync: begin yaml-reference-only -->
-YAML rules: [`.github/instructions/yaml.instructions.md`](.github/instructions/yaml.instructions.md).
+Upstream YAML rules: [`.github/instructions/yaml.instructions.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/instructions/yaml.instructions.md).
 <!-- template-sync: end yaml-reference-only -->
 
 ### Default Template Behavior
@@ -2194,9 +2194,9 @@ If your repository has any GitHub Actions workflow files (`.github/workflows/*.y
 
 Schemas are opt-in and **should be added gradually**, only for **load-bearing** files (files whose shape is depended on by build, deploy, runtime, release automation, or downstream consumers).
 
-- Copy the `schemas/` directory (including `schemas/README.md`) only if you intend to define real schemas. The template ships `schemas/` with one clearly removable worked example (`example-config.schema.json` plus example data under `schemas/examples/example-config/`) wired into pre-commit and `data-ci.yml`. If you are not adopting schema-backed validation, follow the [downstream removal checklist](schemas/README.md#downstream-removal-checklist) in `schemas/README.md` to take the worked example out, or skip copying the directory entirely.
+- Copy the `schemas/` directory (including `schemas/README.md`) only if you intend to define real schemas. The template ships `schemas/` with one clearly removable worked example (`example-config.schema.json` plus example data under `schemas/examples/example-config/`) wired into pre-commit and `data-ci.yml`. If you are not adopting schema-backed validation, follow the [downstream removal checklist](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/schemas/README.md#downstream-removal-checklist) in `schemas/README.md` to take the worked example out, or skip copying the directory entirely.
 - If you want starter content instead of the active worked example, copy from `templates/json/` and adapt the files into your own `schemas/` directory.
-- When you add a real schema, add **one `check-jsonschema` hook per real schema-backed file family**, scoped to the files that family covers (for example, `^config/.*\.json$`). See [`schemas/README.md`](schemas/README.md) for an illustrative hook example.
+- When you add a real schema, add **one `check-jsonschema` hook per real schema-backed file family**, scoped to the files that family covers (for example, `^config/.*\.json$`). See [`schemas/README.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/schemas/README.md) for an illustrative hook example.
 - Do **not** add placeholder hooks for schemas that do not yet exist, and do **not** validate every JSON or YAML file by default. `check-json` and `check-yaml` already cover syntax; `check-jsonschema` is for contract checks against specific file families.
 
 > **No docs should imply that all JSON/YAML files require schemas.** Schemas are reserved for load-bearing contracts; most fixtures, examples, and ad-hoc configs do not need them.
@@ -2445,7 +2445,7 @@ python_functions = ["test_*"]
 **Caveat — `check-jsonschema` and `check-metaschema` steps run unconditionally.** `data-ci.yml` invokes `pre-commit run check-jsonschema --all-files` and `pre-commit run check-metaschema --all-files` as dedicated steps. If you adopt `data-ci.yml` but do **not** keep both hook IDs configured in `.pre-commit-config.yaml`, those steps will fail with `pre-commit: No hook with id ...`. Two safe paths forward:
 
 1. **Keep schema validation:** retain (or repurpose) the `check-jsonschema` and `check-metaschema` hooks in `.pre-commit-config.yaml`, and provide your own schema(s) and example fixture(s) at `schemas/<name>.schema.json` plus `schemas/examples/<name>/{valid,invalid}/`.
-2. **Drop schema validation entirely:** remove the `check-jsonschema` and `check-metaschema` steps from `data-ci.yml` (and the corresponding hooks from `.pre-commit-config.yaml`) so the workflow does not invoke missing hook IDs. See [`schemas/README.md`](schemas/README.md) for the canonical removal checklist for the worked example.
+2. **Drop schema validation entirely:** remove the `check-jsonschema` and `check-metaschema` steps from `data-ci.yml` (and the corresponding hooks from `.pre-commit-config.yaml`) so the workflow does not invoke missing hook IDs. See [`schemas/README.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/schemas/README.md) for the canonical removal checklist for the worked example.
 
 `check-json`, `check-yaml`, `yamllint`, and `actionlint` are repository-agnostic and remain useful even without a worked-example schema, so the corresponding `data-ci.yml` steps can be kept regardless of which path above you take.
 
@@ -2688,7 +2688,7 @@ For a first-sync delta review where `.template-sync/marker.yml` does not yet set
 python .template-sync/scripts/generate_sync_candidates.py --range-base RANGE_BASE_SHA --range-head RANGE_HEAD_SHA
 ```
 
-Expected result: The helper validates `.template-sync/marker.yml` and `.template-sync/manifest.yml`, evaluates `RANGE_BASE_SHA..RANGE_HEAD_SHA`, and prints a Markdown table that flags retained/excluded paths, local overrides, deferred protected candidates, protected instruction/governance files, unmapped paths, unknown modules, cross-module mappings, inline-block notes, and renames. It is read-only and does not replace the manual review process in [TEMPLATE_UPDATE_PROCEDURE.md](TEMPLATE_UPDATE_PROCEDURE.md).
+Expected result: The helper validates `.template-sync/marker.yml` and `.template-sync/manifest.yml`, evaluates `RANGE_BASE_SHA..RANGE_HEAD_SHA`, and prints a Markdown table that flags retained/excluded paths, local overrides, deferred protected candidates, protected instruction/governance files, unmapped paths, unknown modules, cross-module mappings, inline-block notes, and renames. It is read-only and does not replace the manual review process in [TEMPLATE_UPDATE_PROCEDURE.md](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/TEMPLATE_UPDATE_PROCEDURE.md).
 
 **7. Markdown linting (if adopted):**
 

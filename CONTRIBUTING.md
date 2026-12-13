@@ -136,10 +136,10 @@ This repository uses pre-commit for git hooks. Configured hooks include:
 **`check-json` validates strict `.json` only.** It does **not** validate `.jsonc`. JSONC files are allowed only when the consuming tool supports JSONC; downstream repositories that need stricter `.jsonc` enforcement should add JSONC-aware tooling rather than retrofitting `check-json`.
 
 <!-- template-sync: begin json-reference-only -->
-See [`.github/instructions/json.instructions.md`](.github/instructions/json.instructions.md) for the full JSON/JSONC dialect policy.
+See [`.github/instructions/json.instructions.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/instructions/json.instructions.md) for the upstream JSON/JSONC dialect policy.
 <!-- template-sync: end json-reference-only -->
 <!-- template-sync: begin yaml-reference-only -->
-See [`.github/instructions/yaml.instructions.md`](.github/instructions/yaml.instructions.md) for YAML authoring standards.
+See [`.github/instructions/yaml.instructions.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/instructions/yaml.instructions.md) for the upstream YAML authoring standards.
 <!-- template-sync: end yaml-reference-only -->
 
 **`actionlint` first-run-on-restricted-networks caveat.** The `actionlint` pre-commit hook builds the `actionlint` binary from source on first install, which downloads a Go toolchain. On networks that block Go module downloads, the first-run install can fail. CI is the shared enforcement environment, so contributors who hit a network restriction locally can rely on CI to enforce this hook. The same caveat is documented inline in `.pre-commit-config.yaml` and in [`.github/TEMPLATE_DESIGN_DECISIONS.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/TEMPLATE_DESIGN_DECISIONS.md).
@@ -263,25 +263,25 @@ CI is a safety net, not a substitute for local checks.
 
 ### Language-Specific Guidelines
 
-This repository includes coding standards for retained languages and data file formats:
+These links point to the upstream writing guides for retained languages and data file formats:
 
 <!-- template-sync: begin markdown-reference-only -->
 - **JavaScript:** When agent instructions are retained, apply `.github/instructions/javascript.instructions.md` in code review and use script-specific `node:test` cases to verify the behavior under review.
 <!-- template-sync: end markdown-reference-only -->
-- **Markdown/Documentation:** [`.github/instructions/docs.instructions.md`](.github/instructions/docs.instructions.md)
-- **PowerShell:** [`.github/instructions/powershell.instructions.md`](.github/instructions/powershell.instructions.md)
-- **Git attributes:** [`.github/instructions/gitattributes.instructions.md`](.github/instructions/gitattributes.instructions.md)
+- **Markdown/Documentation:** [`.github/instructions/docs.instructions.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/instructions/docs.instructions.md)
+- **PowerShell:** [`.github/instructions/powershell.instructions.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/instructions/powershell.instructions.md)
+- **Git attributes:** [`.github/instructions/gitattributes.instructions.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/instructions/gitattributes.instructions.md)
 <!-- template-sync: begin python-reference-only -->
-- **Python:** [`.github/instructions/python.instructions.md`](.github/instructions/python.instructions.md)
+- **Python:** [`.github/instructions/python.instructions.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/instructions/python.instructions.md)
 <!-- template-sync: end python-reference-only -->
 <!-- template-sync: begin terraform-reference-only -->
-- **Terraform:** [`.github/instructions/terraform.instructions.md`](.github/instructions/terraform.instructions.md)
+- **Terraform:** [`.github/instructions/terraform.instructions.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/instructions/terraform.instructions.md)
 <!-- template-sync: end terraform-reference-only -->
 <!-- template-sync: begin json-reference-only -->
-- **JSON/JSONC:** [`.github/instructions/json.instructions.md`](.github/instructions/json.instructions.md)
+- **JSON/JSONC:** [`.github/instructions/json.instructions.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/instructions/json.instructions.md)
 <!-- template-sync: end json-reference-only -->
 <!-- template-sync: begin yaml-reference-only -->
-- **YAML:** [`.github/instructions/yaml.instructions.md`](.github/instructions/yaml.instructions.md)
+- **YAML:** [`.github/instructions/yaml.instructions.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/instructions/yaml.instructions.md)
 <!-- template-sync: end yaml-reference-only -->
 
 These standards apply to contributions in the retained file families. Pre-commit hooks and CI workflows check the requirements for which the repository has automated checks.
@@ -334,7 +334,7 @@ The **Auto-fix Pre-commit** workflow is scoped specifically to the GitHub Copilo
 
 ### Workflow Version Pinning
 
-When editing files under `.github/workflows/`, follow the [**Workflow Version Pinning**](.github/copilot-instructions.md#workflow-version-pinning) rule in the repo-wide constitution. In short:
+When editing files under `.github/workflows/`, follow the [**Workflow Version Pinning**](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/copilot-instructions.md#workflow-version-pinning) rule in the upstream template constitution. In short:
 
 - Keep third-party action versions directly in `uses:` lines so Dependabot can update them.
 - Do **not** mirror a `uses:` version into a workflow-level `env:` variable, comment, cache key, file path, or shell literal.
