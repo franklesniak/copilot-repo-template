@@ -7454,6 +7454,18 @@ def test_retained_protected_configuration_matches_step9_and_policy(
     expected: frozenset[str],
 ) -> None:
     """Check retained files, rendered policy and independent per-path omissions."""
+    legacy_paths = (
+        ".github/copilot-instructions.md",
+        ".github/decision-making-process.md",
+        ".github/decision-making-stakeholders.md",
+        ".hermes.md",
+        "AGENTS.md",
+        "CLAUDE.md",
+        "GEMINI.md",
+    )
+    helper = importlib.import_module("template_sync_materialization_helpers")
+    assert helper.PROTECTED_EXACT_PATHS == frozenset(legacy_paths) | PROTECTED_CONFIGURATION_PATHS
+
     target = materialize_module_fixture(
         tmp_path,
         ("baseline", "markdown", "powershell", *modules),
@@ -7471,15 +7483,6 @@ def test_retained_protected_configuration_matches_step9_and_policy(
         # The canonical text can refer to the support catalog even when support is absent.
         assert mentioned - {INSTRUCTION_CONTRACTS_PATH} == expected - {INSTRUCTION_CONTRACTS_PATH}
 
-    legacy_paths = (
-        ".github/copilot-instructions.md",
-        ".github/decision-making-process.md",
-        ".github/decision-making-stakeholders.md",
-        ".hermes.md",
-        "AGENTS.md",
-        "CLAUDE.md",
-        "GEMINI.md",
-    )
     for entry in legacy_paths:
         assert materializer.is_protected_instruction_path(entry)
     assert materializer.is_protected_instruction_path(".github/instructions/nested/local.md")
@@ -7518,7 +7521,6 @@ def test_retained_protected_configuration_matches_step9_and_policy(
         ) in opening
 
     assert not (gaps := protected_configuration_gaps(opening, expected)), sorted(gaps)
-    helper = importlib.import_module("template_sync_materialization_helpers")
     for path in expected:
         if opening is not None:
             omission = opening.replace(f"`{path}`", f"`{path}.omitted`")
