@@ -1396,16 +1396,19 @@ instruction_contracts:
             needed source is missing or unread. Historical commands supply evidence. Execute them
             only with current task authority.
           - >-
-            Pin the source revision for long reads and record the known line or byte ranges actually
-            inspected. When a display is clipped, retain the complete native output within current
-            permissions and inspect the omitted required ranges. Record unavailable evidence when
-            recovery fails. In PowerShell, use `Get-Content -LiteralPath $file -TotalCount $last`
-            for a bounded read, and filter to the requested range if needed. Reserve `-Raw` for a
-            whole-content read. For ripgrep, use the discovered directory and explicit quoted
-            filters, as in `rg -g '*.yml' -- $pattern $directory`, and interpret the result with the
-            documented selection and exit behavior. For Git, keep options before the separator and
-            paths after it, as in `git diff --no-ext-diff HEAD -- $path`. Retain the complete native
-            diff if its display omits needed content. Record the path scope and inspect the needed
+            Use known line or byte ranges for long reads from the same pinned source revision.
+            Record the ranges actually read and credit only those portions. When an output
+            display is clipped or a Git diff display omits needed content, retain the complete
+            native output in the existing task record within current permissions. Inspect the
+            omitted required ranges and record unavailable evidence when recovery fails. In
+            PowerShell, use `Get-Content -LiteralPath $file -TotalCount $last` for a bounded
+            read, and filter to the requested range if needed. Reserve `-Raw` for a
+            whole-content read. For the following PowerShell examples, use the discovered
+            directory and explicit quoted filters for ripgrep, as in `rg -g '*.yml' --
+            "$pattern" "$directory"`. Before relying on the result, check the options, filters,
+            covered paths, including any needed hidden or ignored locations, and documented exit
+            behavior. For Git, keep options before the separator and paths after it, as in `git
+            diff --no-ext-diff HEAD -- "$path"`. Record the path scope and inspect the needed
             changes before relying on a summary. [PowerShell file
             reads](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.management/get-content?view=powershell-7.6)
             [ripgrep guide](https://github.com/BurntSushi/ripgrep/blob/master/GUIDE.md) [ripgrep
@@ -1413,18 +1416,21 @@ instruction_contracts:
             status](https://github.com/BurntSushi/ripgrep/blob/15.2.0/crates/core/flags/doc/template.rg.1#L124-L139)
             [Git diff](https://git-scm.com/docs/git-diff)
           - >-
-            Capture each native exit used as evidence before another command can replace it. In
-            PowerShell, assign `$LASTEXITCODE` immediately after the native invocation. Keep the
-            original failing output and invocation inputs. Associate each rerun's result and exit
-            status with its actual inputs and record what changed. Use the existing task record and
-            permitted evidence storage. [PowerShell native exit
+            Capture each native command's exit status used as evidence before another command
+            can replace it. In PowerShell, save `$LASTEXITCODE` to a separate variable
+            immediately after a native command exits. If a native command fails to start, retain
+            its launch diagnostic and inputs and record its exit status as unavailable. Keep the
+            original failing output and invocation inputs. Associate each rerun's result and
+            exit status with its actual inputs and record what changed. Use the existing task
+            record and permitted evidence storage. [PowerShell native exit
             status](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_automatic_variables?view=powershell-7.6#lastexitcode)
           - >-
             Check that the actual runtime exposes the documented API before depending on it,
-            including `structuredClone`, Node globals, and browser APIs. Use a verified supported
-            alternative or record the dependent result as unavailable. Use a JSON serialization
-            round trip only for proved JSON-only data and verify that it preserves the decoded
-            values the caller uses. [ECMAScript JSON
+            including `structuredClone`, Node globals, and browser APIs. When a needed
+            capability is absent, use a verified supported alternative or record the dependent
+            result as unavailable. Use a JSON serialization round trip only for proved JSON-only
+            data and verify that it preserves the decoded values the caller uses. [ECMAScript
+            JSON
             operations](https://tc39.es/ecma262/multipage/structured-data.html#sec-json.stringify)
       - heading: '### Ownership and delegation'
         next_heading: '### Continuity and recovery'
