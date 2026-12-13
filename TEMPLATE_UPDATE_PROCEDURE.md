@@ -1,7 +1,7 @@
 <!-- markdownlint-disable MD013 -->
 # Downstream Template Update Procedure
 
-**Version:** 1.3.20261213.5
+**Version:** 1.3.20261213.6
 
 ## Metadata
 
@@ -757,6 +757,8 @@ To explicitly dismiss a deferred protected candidate:
 1. Remove that candidate from `.template-sync/marker.yml`.
 2. Record the dismissed candidate's `path`, `source_commit`, and dismissal rationale in the sync PR description or a linked comment of the repository owner or a maintainer.
 3. Allow later upstream changes to the same protected path to surface a new candidate during a future sync.
+
+Before requesting a decision on a protected candidate in a later sync, check the available authorized sync audit for an applicable dismissal, even if the generated ledger shows no earlier dismissal. A completed, reasonable lookup resolves the applicability of any apparent dismissal that could cover the current candidate, including a record from an earlier pin. Disregard a record verified to concern only a different repository or candidate. A different upstream pin alone does not establish a different candidate. If a completed, reasonable lookup finds no indication of an applicable dismissal, follow [Step 9](#step-9-handle-protected-files). If the audit indicates a dismissal, confirm the upstream repository, path, source commit, and rationale from the authorized audit and use its associated sync PR context when needed. Verify that the repository matches the upstream confirmed in Step 2 and that the recorded source commit is an ancestor of the current pinned upstream commit. Trace the explicit decision to the repository owner or a maintainer authorized to make it. Use the latest attributable decision that applies to the exact candidate. If the latest applicable decision replaces the dismissal with a different outcome, follow [Step 9](#step-9-handle-protected-files) for that decision and the current candidate. Any protected edit requires explicit current-task authorization for its exact path and scope. If the latest applicable decision dismisses the candidate, verify the complete Git path history from the dismissed candidate’s recorded source commit through the current pinned upstream commit, including merged history and changes before the current preview range. Check for changes to the path’s Git tree entry, including a mode change or a rename away and back. When verified history shows the path stayed unchanged throughout, honor the dismissal and make no new request for that candidate. For any verified later change, follow Step 9 using the current marker record, if any. Preserve the intervening evidence even when a later change restored the earlier entry. Preserve any distinct pending candidate on the same path, including its source and authority. If the required source ancestry does not hold, a known relevant audit source or record is inaccessible, the lookup fails, or the applicability, authority, recorded details, required source ancestry, or complete relevant history of a potentially applicable decision cannot be verified, seek applicable evidence, leave the case unresolved, and preserve current marker records.
 
 ## Step 6: Use the Authoritative Module Taxonomy
 
