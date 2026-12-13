@@ -308,7 +308,7 @@ Use `owner_decision` for the recorded `choice` and `source`. Use `owner_confirma
 | `branch_protection` | `rulesets` | Array of observed names or objects with a `name` and any observed `id`, `target`, `enforcement`, or `bypass_actors_count` fields |
 | `branch_protection` | `branch_protection` | A Boolean, an object of observed protection details, or `null` for confirmed absence |
 
-Use an empty array only for a confirmed empty collection. Leave an unavailable observation unresolved. When observed states disagree, keep dependent work pending while you reconcile them.
+Use an empty array only for a confirmed empty collection. A nonempty ruleset list reports the rulesets you observed. Omitted names in that list do not establish absence. If two observed rulesets share a name, include their distinct positive integer IDs. Use nonnegative integers for bypass actor counts. Leave an unavailable observation unresolved. When observed states disagree, keep dependent work pending while you reconcile them.
 
 Use `action_completion` to name an action the owner reports completing. Include `action`, `actor`, `confirmed_on`, and `source`. Record any remaining action and dependent status separately. Use `documentation_check` for the actual official `url` and `checked_on` date.
 

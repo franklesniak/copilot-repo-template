@@ -5055,20 +5055,95 @@ def optional_evidence_record(
 RULESET_COMPARISON_FIELDS = {"id", "target", "enforcement", "bypass_actors_count"}
 
 
+def ruleset_record(value: object) -> JsonObject | None:
+    """Read either representation accepted for a named ruleset."""
+    return {"name": value} if isinstance(value, str) else json_object(value)
+
+
+def valid_ruleset_field(field: str, value: object) -> bool:
+    """Check the evidence type without restricting provider enum values."""
+    if field == "id":
+        return type(value) is int and value > 0
+    if field == "bypass_actors_count":
+        return type(value) is int and value >= 0
+    return isinstance(value, str) and bool(value.strip())
+
+
+def validate_cited_rulesets(values: list[object]) -> None:
+    """Require meaningful owner evidence even when provider data is unavailable."""
+    identities: dict[str, set[int | None]] = {}
+    for value in values:
+        entry = ruleset_record(value)
+        if entry is None:
+            raise CandidateGenerationError(
+                "Owner ruleset confirmation requires names or named objects."
+            )
+        if entry.keys() - (RULESET_COMPARISON_FIELDS | {"name"}):
+            raise CandidateGenerationError(
+                "Owner ruleset confirmation contains an unsupported field."
+            )
+        name = json_string_field(entry, "name")
+        if not name or not name.strip():
+            raise CandidateGenerationError("Owner ruleset confirmation requires a nonempty name.")
+        for field in entry.keys() & RULESET_COMPARISON_FIELDS:
+            if not valid_ruleset_field(field, entry[field]):
+                raise CandidateGenerationError(
+                    f"Owner ruleset confirmation has an invalid {field}."
+                )
+        identity = cast(int | None, entry.get("id"))
+        seen = identities.setdefault(name, set())
+        if seen and (identity is None or None in seen or identity in seen):
+            raise CandidateGenerationError("Repeated owner ruleset names require distinct IDs.")
+        seen.add(identity)
+
+
 def comparable_rulesets(values: JsonValue) -> dict[str, JsonObject] | None:
     """Index comparable collection evidence by an unambiguous ruleset name."""
     if not isinstance(values, list):
         return None
     result: dict[str, JsonObject] = {}
     for value in values:
-        record: JsonObject | None = (
-            {"name": value} if isinstance(value, str) else json_object(value)
-        )
+        record = ruleset_record(value)
         name = json_string_field(record, "name") if record is not None else None
-        if record is None or not name or name in result:
+        if record is None or not name or not name.strip() or name in result:
             return None
         result[name] = record
     return result
+
+
+def ruleset_confirmation_conflicts(value: JsonValue, api: GitHubObservation) -> bool | None:
+    """Compare ruleset presence and known fields within their evidence boundaries."""
+    if (
+        value == []
+        and isinstance(api.value, list)
+        and any(comparable_rulesets([entry]) for entry in api.value)
+    ):
+        return True
+
+    observed_rulesets = comparable_rulesets(api.value)
+    cited_rulesets = comparable_rulesets(value)
+    if observed_rulesets is None or cited_rulesets is None:
+        return None
+
+    membership_complete = (
+        api.pagination == "complete"
+        and (not api.partial or set(api.partial_fields) == {"rulesets[].bypass_actors"})
+        and not any(
+            kind == "message" and detail.startswith("ruleset item ")
+            for kind, detail in api.diagnostics
+        )
+    )
+    if membership_complete and cited_rulesets.keys() - observed_rulesets.keys():
+        return True
+
+    return any(
+        valid_ruleset_field(field, observed.get(field))
+        and valid_ruleset_field(field, supplied.get(field))
+        and observed[field] != supplied[field]
+        for name, observed in observed_rulesets.items()
+        if (supplied := cited_rulesets.get(name)) is not None
+        for field in RULESET_COMPARISON_FIELDS
+    )
 
 
 def format_owner_confirmation(
@@ -5101,12 +5176,7 @@ def format_owner_confirmation(
             "Owner confirmation requires an actual state value for its setting."
         )
     if setting == "rulesets":
-        for item in cast(list[object], value):
-            entry = json_object(item)
-            if entry is not None and entry.keys() - (RULESET_COMPARISON_FIELDS | {"name"}):
-                raise CandidateGenerationError(
-                    "Owner ruleset confirmation contains an unsupported field."
-                )
+        validate_cited_rulesets(cast(list[object], value))
     actor = evidence_text(record, "actor")
     reference = evidence_text(record, "source")
     confirmed_on = evidence_date(record, "confirmed_on", today)
@@ -5127,21 +5197,13 @@ def format_owner_confirmation(
                 not api_labels.issubset(owner_labels) if incomplete else api_labels != owner_labels
             )
         elif setting == "rulesets":
-            api_rulesets = comparable_rulesets(api_value)
-            owner_rulesets = comparable_rulesets(value)
-            if api_rulesets is None or owner_rulesets is None:
+            outcome = ruleset_confirmation_conflicts(value, api)
+            if outcome is None:
                 return (
                     rendered
                     + " Ruleset observations cannot be compared by unique name. Keep affected work pending."
                 )
-            differs = (not incomplete and api_rulesets.keys() != owner_rulesets.keys()) or any(
-                observed.get(field) is not None
-                and supplied.get(field) is not None
-                and observed[field] != supplied[field]
-                for name, observed in api_rulesets.items()
-                if (supplied := owner_rulesets.get(name)) is not None
-                for field in RULESET_COMPARISON_FIELDS
-            )
+            differs = outcome
         elif incomplete:
             return rendered
         elif (
@@ -5405,7 +5467,8 @@ def format_manual_github_settings(
         )
         if scope != (host.lower(), repository.lower()):
             raise CandidateGenerationError(
-                "GitHub settings evidence does not match the adoption target."
+                "GitHub settings evidence does not match the adoption target. "
+                "Check the evidence identity against the downstream Git remote."
             )
         manual = optional_evidence_record(supplied, "settings") or {}
         valid_settings = {keys[-1] for _, keys, _, _ in MANUAL_GITHUB_SETTINGS}

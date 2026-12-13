@@ -1664,6 +1664,7 @@ def test_preflight_rejects_settings_evidence_scoped_to_another_repository(tmp_pa
 
     assert result.returncode == 1
     assert "GitHub settings evidence does not match the adoption target." in result.stderr
+    assert "Check the evidence identity against the downstream Git remote." in result.stderr
 
 
 def test_preflight_ghes_accepts_host_matched_evidence_without_opt_in_lookup(tmp_path: Path) -> None:
@@ -1932,7 +1933,11 @@ def test_preflight_keeps_local_default_for_unknown_remote(
             False,
             "Observations differ",
         ),
-        (["Deployment", "Deployment"], False, "cannot be compared by unique name"),
+        (
+            [{"name": "Deployment", "id": 2}, {"name": "Deployment", "id": 3}],
+            False,
+            "cannot be compared by unique name",
+        ),
         (["Different"], True, None),
     ],
 )
@@ -1977,18 +1982,19 @@ def test_ruleset_confirmation_compares_only_observed_facts(
 
 @pytest.mark.parametrize("pagination", ["complete", "partial"])
 @pytest.mark.parametrize(
-    ("owner_value", "conflict"),
+    ("owner_value", "complete_conflict", "partial_conflict"),
     [
-        ([{"name": "Build", "enforcement": "active"}], True),
-        ([{"name": "Build", "enforcement": "disabled", "bypass_actors_count": 0}], False),
-        (["Build", "Independent observation"], False),
-        ([], False),
+        ([{"name": "Build", "enforcement": "active"}], True, True),
+        ([{"name": "Build", "enforcement": "disabled", "bypass_actors_count": 0}], False, False),
+        (["Build", "Independent observation"], True, False),
+        ([], True, True),
     ],
 )
 def test_partial_ruleset_confirmation_compares_known_fields_only(
-    pagination: str, owner_value: Any, conflict: bool
+    pagination: str, owner_value: Any, complete_conflict: bool, partial_conflict: bool
 ) -> None:
-    """A partial result can establish a field conflict for a known ruleset."""
+    """A partial result can still establish a contradiction from known evidence."""
+    conflict = complete_conflict if pagination == "complete" else partial_conflict
     values, partial_fields, diagnostics = sync_candidates.ruleset_summaries(
         ({"id": 1, "name": "Build", "enforcement": "disabled"},)
     )
@@ -2029,10 +2035,13 @@ def test_partial_ruleset_confirmation_compares_known_fields_only(
     )
 
 
-def test_truncated_ruleset_list_compares_explicit_zero_bypass_count() -> None:
-    """Zero returned bypass actors is an observed value that can disagree."""
+@pytest.mark.parametrize(("observed_count", "cited_count"), [(0, 1), (1, 0)])
+def test_truncated_ruleset_list_compares_explicit_zero_bypass_count(
+    observed_count: int, cited_count: int
+) -> None:
+    """Zero bypass actors can disagree with a different observed count from either source."""
     values, _, _ = sync_candidates.ruleset_summaries(
-        ({"name": "Build", "enforcement": "active", "bypass_actors": []},)
+        ({"name": "Build", "enforcement": "active", "bypass_actors": [{}] * observed_count},)
     )
     metadata = sync_candidates.GitHubMetadata(
         requested=True,
@@ -2051,7 +2060,7 @@ def test_truncated_ruleset_list_compares_explicit_zero_bypass_count() -> None:
     )
     confirmation = {
         "setting": "rulesets",
-        "value": [{"name": "Build", "bypass_actors_count": 1}],
+        "value": [{"name": "Build", "bypass_actors_count": cited_count}],
         "actor": "maintainer",
         "source": "manual observation",
         "confirmed_on": "2026-06-07",
@@ -2062,25 +2071,102 @@ def test_truncated_ruleset_list_compares_explicit_zero_bypass_count() -> None:
     assert "Observations differ" in rendered
 
 
-def test_offline_ruleset_confirmation_rejects_unknown_fields() -> None:
-    """A misspelled field is a malformed confirmation even without provider data."""
+@pytest.mark.parametrize(
+    ("owner_value", "error"),
+    [
+        ([{"name": "Build", "enforcment": "active"}], "unsupported field"),
+        ([{"name": "Build", "bypass_actors_count": False}], "invalid bypass_actors_count"),
+        ([{"name": "Build", "bypass_actors_count": -1}], "invalid bypass_actors_count"),
+        ([{"name": "Build", "id": True}], "invalid id"),
+        ([{"name": "Build", "id": 0}], "invalid id"),
+        ([{"name": "Build", "target": ""}], "invalid target"),
+        ([{"enforcement": "active"}], "requires a nonempty name"),
+        ([""], "requires a nonempty name"),
+        ([1], "requires names or named objects"),
+        ([None], "requires names or named objects"),
+        ([["Build"]], "requires names or named objects"),
+        (["Build", "Build"], "require distinct IDs"),
+    ],
+)
+def test_offline_ruleset_confirmation_rejects_invalid_entries(owner_value: Any, error: str) -> None:
+    """Invalid recorded settings are rejected even without provider data."""
     confirmation = {
         "setting": "rulesets",
-        "value": [{"name": "Build", "enforcment": "active"}],
+        "value": owner_value,
         "actor": "maintainer",
         "source": "manual observation",
         "confirmed_on": "2026-06-07",
     }
 
-    with pytest.raises(
-        sync_candidates.CandidateGenerationError, match="ruleset confirmation contains"
-    ):
+    with pytest.raises(sync_candidates.CandidateGenerationError, match=error):
         sync_candidates.format_owner_confirmation(
             confirmation,
             ("rulesets",),
             sync_candidates.GitHubMetadata(requested=False),
             today=datetime(2026, 6, 8, tzinfo=UTC).date(),
         )
+
+
+@pytest.mark.parametrize(
+    ("items", "diagnostics", "owner_names", "conflict"),
+    [
+        ([{"name": "Build"}, {"name": "Release"}], [], ["Build"], False),
+        ([{"name": "Build"}], [("pagination", "Fetched the next page")], ["Missing"], True),
+        (
+            [{"name": "Build"}],
+            [("message", "GitHub API version header was omitted on retry")],
+            ["Missing"],
+            True,
+        ),
+        ([{"name": "Build"}, 5], [], ["Missing"], False),
+        ([{"name": "Build"}, {"name": "Build"}], [], [], True),
+        ([{"name": "Build"}, {}], [], [], True),
+        (
+            [{"name": "Build", "enforcement": False}],
+            [],
+            [{"name": "Build", "enforcement": "active"}],
+            False,
+        ),
+        ([{"name": "Build", "id": True}], [], [{"name": "Build", "id": 2}], False),
+    ],
+)
+def test_ruleset_membership_uses_only_supported_observations(
+    items: Any, diagnostics: list[tuple[str, str]], owner_names: Any, conflict: bool
+) -> None:
+    """Missing bypass details do not make a complete named collection incomplete."""
+    values, partial_fields, dropped = sync_candidates.ruleset_summaries(tuple(items))
+    api = sync_candidates.GitHubObservation(
+        setting="rulesets",
+        value=values,
+        observed=True,
+        basis="rest",
+        source="repository rulesets",
+        observed_at="2026-06-07T10:00:00Z",
+        pagination="complete",
+        partial=bool(partial_fields),
+        partial_fields=partial_fields,
+        diagnostics=tuple(diagnostics) + dropped,
+    )
+
+    assert sync_candidates.ruleset_confirmation_conflicts(owner_names, api) is conflict
+
+
+def test_preflight_requires_a_downstream_remote_for_settings_evidence(tmp_path: Path) -> None:
+    """An evidence identity alone cannot establish the adoption target."""
+    _init_repo(tmp_path)
+    result = _run_generator(
+        tmp_path,
+        "--preflight",
+        "--github-settings-evidence-stdin",
+        stdin_text=json.dumps(
+            {"host": "github.com", "repository": "example/project", "settings": {}}
+        ),
+    )
+
+    assert result.returncode == 1
+    assert "requires an identified GitHub target" in result.stderr
+    assert "Check the downstream Git remote" in result.stderr
+    assert not (tmp_path / "_TODO-repo-init.md").exists()
 
 
 @pytest.mark.parametrize(
@@ -2360,6 +2446,7 @@ def test_preflight_distinguishes_unknown_and_identified_azure_targets(
     assert "**Remote state verified:**" not in settings
     assert ("identified Azure Repos target" in settings) is is_azure
     assert ("Keep the legacy checklist entries for reference" in settings) is is_azure
+    assert ("from the downstream Git remote." in settings) is not is_azure
     tasks = [line for line in settings.splitlines() if line.startswith("- [ ] ")]
     assert len(tasks) == 5
     assert "Private vulnerability reporting" in tasks[0]
