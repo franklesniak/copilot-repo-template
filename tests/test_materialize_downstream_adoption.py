@@ -7369,6 +7369,228 @@ def test_byte_only_files_are_not_sent_to_placeholder_helper(tmp_path: Path) -> N
     assert "SECURITY.md" in result.stdout
 
 
+PROTECTED_CONFIGURATION_PATHS = frozenset(
+    {
+        ".template-sync/instruction-contracts.yml",
+        ".github/instruction-contracts.yml",
+        ".github/instruction-profile.yml",
+        "schemas/instruction-contracts.schema.json",
+        "schemas/instruction-profile.schema.json",
+        ".github/workflow-security-contract.yml",
+    }
+)
+RETAINED_INSTRUCTION_SCHEMAS = frozenset(
+    {"schemas/instruction-contracts.schema.json", "schemas/instruction-profile.schema.json"}
+)
+
+
+def protected_configuration_gaps(
+    step: str | None, expected: frozenset[str]
+) -> set[tuple[str, str]]:
+    """Identify retained configuration paths omitted from the classifier or a rendered Step 9."""
+    missing = {
+        ("classifier", path)
+        for path in expected
+        if not materializer.is_protected_instruction_path(path)
+    }
+    if step is not None:
+        missing.update(("Step 9", path) for path in expected if f"`{path}`" not in step)
+    return missing
+
+
+@pytest.mark.upstream_template_only
+@pytest.mark.parametrize(
+    ("modules", "expected"),
+    [
+        pytest.param(
+            ("agent-instructions", "template-sync-support"),
+            RETAINED_INSTRUCTION_SCHEMAS | {INSTRUCTION_CONTRACTS_PATH},
+            id="support-with-agent-instructions-without-enforcement",
+        ),
+        pytest.param(
+            ("template-sync-support",),
+            RETAINED_INSTRUCTION_SCHEMAS | {INSTRUCTION_CONTRACTS_PATH},
+            id="support-without-constitution",
+        ),
+        pytest.param(
+            ("agent-instructions",),
+            frozenset(),
+            id="instructions-without-optional-protection-owners",
+        ),
+        pytest.param(
+            ("agent-instructions", "instruction-enforcement"),
+            RETAINED_INSTRUCTION_SCHEMAS
+            | {".github/instruction-contracts.yml", ".github/instruction-profile.yml"},
+            id="standalone-without-template-sync-support",
+        ),
+        pytest.param(
+            (
+                "agent-instructions",
+                "agent-codex",
+                "agent-cursor",
+                "template-sync-support",
+                "instruction-enforcement",
+            ),
+            RETAINED_INSTRUCTION_SCHEMAS
+            | {
+                INSTRUCTION_CONTRACTS_PATH,
+                ".github/instruction-contracts.yml",
+                ".github/instruction-profile.yml",
+            },
+            id="support-with-standalone-and-agent-entry-points",
+        ),
+        pytest.param(
+            ("agent-instructions", "template-sync-support", "github-actions"),
+            RETAINED_INSTRUCTION_SCHEMAS
+            | {INSTRUCTION_CONTRACTS_PATH, ".github/workflow-security-contract.yml"},
+            id="support-with-workflow-security-contract",
+        ),
+    ],
+)
+def test_retained_protected_configuration_matches_step9_and_policy(
+    tmp_path: Path,
+    monkeypatch: Any,
+    modules: tuple[str, ...],
+    expected: frozenset[str],
+) -> None:
+    """Check retained files, rendered policy and independent per-path omissions."""
+    legacy_paths = (
+        ".github/copilot-instructions.md",
+        ".github/decision-making-process.md",
+        ".github/decision-making-stakeholders.md",
+        ".hermes.md",
+        "AGENTS.md",
+        "CLAUDE.md",
+        "GEMINI.md",
+    )
+    helper = importlib.import_module("template_sync_materialization_helpers")
+    assert helper.PROTECTED_EXACT_PATHS == frozenset(legacy_paths) | PROTECTED_CONFIGURATION_PATHS
+
+    target = materialize_module_fixture(
+        tmp_path,
+        ("baseline", "markdown", "powershell", *modules),
+        authorize_protected_files=True,
+    )
+    actual = frozenset(path for path in PROTECTED_CONFIGURATION_PATHS if (target / path).is_file())
+    assert actual == expected
+    constitution = target / ".github/copilot-instructions.md"
+    assert constitution.is_file() == ("agent-instructions" in modules)
+    if constitution.is_file():
+        policy = read_file(constitution).split("\n## Protected Instruction Files\n", 1)[1]
+        policy = policy.split("\n## ", 1)[0]
+        mentioned = {path for path in PROTECTED_CONFIGURATION_PATHS if f"`{path}`" in policy}
+        assert expected <= mentioned, sorted(expected - mentioned)
+        # The canonical text can refer to the support catalog even when support is absent.
+        assert mentioned - {INSTRUCTION_CONTRACTS_PATH} == expected - {INSTRUCTION_CONTRACTS_PATH}
+
+    for entry in legacy_paths:
+        assert materializer.is_protected_instruction_path(entry)
+    assert materializer.is_protected_instruction_path(".github/instructions/nested/local.md")
+    assert materializer.is_protected_instruction_path(".cursor/rules/nested/local.mdc")
+    for selected, retained in (
+        ("agent-codex", "AGENTS.md"),
+        ("agent-cursor", ".cursor/rules/repository-instructions.mdc"),
+    ):
+        assert (target / retained).is_file() == (selected in modules)
+        assert materializer.is_protected_instruction_path(retained)
+
+    procedure = target / "TEMPLATE_UPDATE_PROCEDURE.md"
+    assert procedure.is_file() == ("template-sync-support" in modules)
+    opening = None
+    if procedure.is_file():
+        section = read_file(procedure).split("\n## Step 9: Handle Protected Files\n", 1)[1]
+        opening = section.split("\nThe default decision for protected-file changes", 1)[0]
+        assert {
+            path for path in PROTECTED_CONFIGURATION_PATHS if f"`{path}`" in opening
+        } == expected
+        assert all(f"`{entry}`" in opening for entry in legacy_paths)
+        assert "`.github/instructions/`" in opening and "`.cursor/rules/`" in opening
+        assert (
+            "https://github.com/franklesniak/copilot-repo-template/blob/HEAD/"
+            ".github/copilot-instructions.md#protected-instruction-files"
+        ) in opening
+        assert "explicit current-task authorization" in opening
+        assert "exact path and scope" in opening
+        assert "separate path-specific authorization" in opening
+        assert "machine-readable `.template-sync/manifest.yml`" in opening
+        assert "[Step 6](#step-6-use-the-authoritative-module-taxonomy)" in opening
+        assert "reviewed resulting mappings and selection" in opening
+        assert (
+            "Obtain separate authorization for the exact edit before changing "
+            "the canonical **Protected Instruction Files** rule."
+        ) in opening
+
+    assert not (gaps := protected_configuration_gaps(opening, expected)), sorted(gaps)
+    for path in expected:
+        if opening is not None:
+            omission = opening.replace(f"`{path}`", f"`{path}.omitted`")
+            assert protected_configuration_gaps(omission, expected) == {("Step 9", path)}
+        with monkeypatch.context() as patch:
+            patch.setattr(helper, "PROTECTED_EXACT_PATHS", helper.PROTECTED_EXACT_PATHS - {path})
+            assert protected_configuration_gaps(opening, expected) == {("classifier", path)}
+
+
+@pytest.mark.parametrize("existing_content", [None, '{"title": "Local schema"}\n'])
+def test_retained_instruction_schema_requires_its_own_authorization(
+    tmp_path: Path, existing_content: str | None
+) -> None:
+    """An applicable protected mapping and authorization for another path confer no grant."""
+    source = tmp_path / "template"
+    target = tmp_path / "target"
+    target.mkdir()
+    schema_path = "schemas/instruction-contracts.schema.json"
+    other_schema = "schemas/instruction-profile.schema.json"
+    prepare_template(
+        source,
+        [
+            {"pattern": path, "requires_all": ["template-sync-support"]}
+            for path in (schema_path, other_schema)
+        ],
+    )
+    reviewed_bytes = '{"title": "Reviewed schema"}\n'
+    for path in (schema_path, other_schema):
+        write_file(source / path, reviewed_bytes)
+    if existing_content is not None:
+        write_file(target / schema_path, existing_content)
+    decisions = target / "decisions.yml"
+    unrelated = {
+        "path": other_schema,
+        "decision": "TAKE",
+        "adoption_mode": "minimal-preservation",
+        "authorization_basis": "Fixture owner authorized the profile schema.",
+        "authorized_scope": "The profile schema only.",
+    }
+    write_yaml(
+        decisions,
+        marker_document(["template-sync-support"], protected_file_decisions=[unrelated]),
+    )
+
+    rejected = run_materialize(source, target, "--decisions-file", "decisions.yml")
+    assert rejected.returncode == 2, rejected.stdout + rejected.stderr
+    assert schema_path in rejected.stdout
+    assert "unrecorded protected-file decision required" in rejected.stdout
+    if existing_content is None:
+        assert not (target / schema_path).exists()
+    else:
+        assert read_file(target / schema_path) == existing_content
+
+    authorized = {
+        **unrelated,
+        "path": schema_path,
+        "authorization_basis": "Fixture owner authorized the contracts schema.",
+        "authorized_scope": "The contracts schema only.",
+    }
+    write_yaml(
+        decisions,
+        marker_document(
+            ["template-sync-support"], protected_file_decisions=[unrelated, authorized]
+        ),
+    )
+    accepted = run_materialize(source, target, "--decisions-file", "decisions.yml")
+    assert accepted.returncode == 0, accepted.stdout + accepted.stderr
+    assert read_file(target / schema_path) == reviewed_bytes
+
+
 def test_protected_files_require_concrete_decisions_before_write(tmp_path: Path) -> None:
     """Protected files are conflicts until a path-scoped TAKE decision exists."""
     template_root = tmp_path / "template"
