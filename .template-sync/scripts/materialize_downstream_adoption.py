@@ -23,6 +23,11 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from instruction_profile_migration import render_instruction_profile  # noqa: E402
+from source_review_state import (  # noqa: E402
+    ReviewObservation,
+    format_source_diagnostic,
+    report_source_review,
+)
 from template_sync_materialization_helpers import (  # noqa: E402
     DEFAULT_MANIFEST_PATH,
     DEFAULT_MANIFEST_SCHEMA_PATH,
@@ -404,6 +409,7 @@ class SourceSummary:
     source_worktree_root: str | None = None
     source_not_stampable_reason: str | None = None
     accepted_reviewed_commit: str | None = None
+    source_lineage: str = ""
     reviewed_commit_source: str | None = None
     source_cross_check_note: str | None = None
     source_repository: str | None = None
@@ -763,6 +769,16 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--target-root",
         default=None,
         help="Downstream repository root that receives the staged materialization.",
+    )
+    parser.add_argument(
+        "--source-review-state-dir",
+        type=Path,
+        help="Existing operator-owned source-review state directory outside both checkouts.",
+    )
+    parser.add_argument(
+        "--write-source-review-state",
+        action="store_true",
+        help="Authorize writing source-review state and recovery data in that selected directory.",
     )
     parser.add_argument(
         "--template-repo",
@@ -1871,7 +1887,8 @@ def apply_reviewed_source_assertion(
         if trusted_source_sha is None:
             reason = summary.source_not_stampable_reason or "no trusted source SHA is available"
             raise MaterializationError(
-                f"--stamp-resolved-source-as-reviewed requires a trusted source SHA; {reason}."
+                "--stamp-resolved-source-as-reviewed requires a trusted source SHA; "
+                f"{format_source_diagnostic(reason)}."
             )
         decisions = decisions_with_reviewed_commit(decisions, trusted_source_sha)
         summary.reviewed_commit_source = "--stamp-resolved-source-as-reviewed"
@@ -3185,27 +3202,28 @@ def print_source_summary(source: SourceSummary | None) -> None:
         if source.source_worktree_root is not None:
             print(f"  - source worktree root: {source.source_worktree_root}")
         if source.observed_source_sha is not None:
+            observed_sha = format_source_diagnostic(source.observed_source_sha)
             if source.resolved_source_sha is not None:
                 print(
                     "  - source commit: "
-                    f"observed {source.observed_source_sha}; accepted for reviewed-state "
+                    f"observed {observed_sha}; accepted for reviewed-state "
                     "assertion"
                 )
             elif source.source_not_stampable_reason is not None:
                 print(
                     "  - source commit: "
-                    f"observed {source.observed_source_sha}; not stampable "
-                    f"({source.source_not_stampable_reason})"
+                    f"observed {observed_sha}; not stampable "
+                    f"({format_source_diagnostic(source.source_not_stampable_reason)})"
                 )
             else:
                 print(
                     "  - source commit: "
-                    f"observed {source.observed_source_sha}; not accepted as "
+                    f"observed {observed_sha}; not accepted as "
                     "reviewed state"
                 )
         else:
             reason = source.source_not_stampable_reason or "not discovered"
-            print(f"  - source commit: not stampable ({reason})")
+            print(f"  - source commit: not stampable ({format_source_diagnostic(reason)})")
     else:
         print(f"  - resolved source SHA: {source.resolved_source_sha or '(not resolved)'}")
     if source.accepted_reviewed_commit is None:
@@ -3222,7 +3240,9 @@ def print_source_summary(source: SourceSummary | None) -> None:
             f"{source.accepted_reviewed_commit} ({reviewed_source})"
         )
     if source.source_cross_check_note is not None:
-        print(f"  - source cross-check note: {source.source_cross_check_note}")
+        print(
+            f"  - source cross-check note: {format_source_diagnostic(source.source_cross_check_note)}"
+        )
     print(f"  - source repository: {source.source_repository or '(not used)'}")
     print(f"  - temporary checkout path: {source.temporary_checkout_path or '(not used)'}")
     print(f"  - cleanup status: {source.cleanup_status}")
@@ -3293,6 +3313,7 @@ def materialize(args: argparse.Namespace) -> Summary:
         license_preservation = resolve_license_preservation(args, target_root=target_root)
         if license_preservation is not None:
             decisions = append_license_preservation_override(decisions, license_preservation)
+        source_checkout.summary.source_lineage = decisions.source_repo
         decisions = apply_reviewed_source_assertion(args, decisions, source_checkout)
         validate_reviewed_commit_matches_source(decisions, source_checkout)
 
@@ -3407,16 +3428,35 @@ def main(argv: Sequence[str] | None = None) -> int:
         return EXIT_RUNTIME_FAILURE
 
     print_summary(summary)
-    if summary.source is not None and summary.source.cleanup_status == "failed":
+    source = summary.source
+    if source is not None and source.source_mode == "template-root":
+        observation = ReviewObservation(
+            source_root=Path(source.template_root),
+            adopter_root=Path(source.target_root),
+            source_lineage=source.source_lineage,
+            reviewed_sha=source.accepted_reviewed_commit,
+            assertion_source=source.reviewed_commit_source,
+            observed_head=source.observed_source_sha,
+            unstamped_reason=source.source_not_stampable_reason,
+            cross_check_note=source.source_cross_check_note,
+        )
+        # A computed assertion can be visible while conflicts still prevent completion.
+        source_review = report_source_review(
+            observation,
+            args.source_review_state_dir,
+            write=args.write_source_review_state,
+            completed=source.cleanup_status == "not required" and not summary.unrecorded_conflicts,
+        )
+        for line in source_review:
+            print(line)
+    if source is not None and source.cleanup_status == "failed":
         print(
             format_cleanup_failure_diagnostic(
                 CleanupFailure(
-                    detail=summary.source.cleanup_failure or "cleanup failed",
-                    residual_worktree_path=Path(
-                        summary.source.temporary_checkout_path or "(unknown)"
-                    ),
-                    source_repository=Path(summary.source.source_repository or "(unknown)"),
-                    manual_cleanup_command=summary.source.manual_cleanup_command
+                    detail=source.cleanup_failure or "cleanup failed",
+                    residual_worktree_path=Path(source.temporary_checkout_path or "(unknown)"),
+                    source_repository=Path(source.source_repository or "(unknown)"),
+                    manual_cleanup_command=source.manual_cleanup_command
                     or "git worktree remove --force <temporary-checkout-path>",
                 ),
                 materialization_succeeded=True,
