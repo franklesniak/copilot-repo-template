@@ -577,6 +577,35 @@ def test_bootstrap_unknown_target_keeps_tasks_without_unscoped_evidence(
     assert todo.read_bytes() == before
 
 
+@pytest.mark.parametrize(
+    ("origin", "message"),
+    [
+        (None, "requires an identified GitHub target"),
+        ("https://github.com/example/different.git", "does not match the adoption target"),
+    ],
+)
+def test_bootstrap_unbound_github_evidence_leaves_managed_files_untouched(
+    tmp_path: Path, monkeypatch: Any, capsys: Any, origin: str | None, message: str
+) -> None:
+    """Rejected evidence cannot create the checklist or adoption journal."""
+    _init_fixture_repo(tmp_path)
+    if origin is not None:
+        _run_git(tmp_path, "remote", "add", "origin", origin)
+    payload = json.dumps({"host": "github.com", "repository": "example/project", "settings": {}})
+    with io.TextIOWrapper(io.BytesIO(payload.encode()), encoding="utf-8") as evidence:
+        monkeypatch.setattr(sys, "stdin", evidence)
+        with pytest.raises(SystemExit) as error:
+            _run_bootstrap(
+                tmp_path, "--github-settings-evidence-stdin", "--draft-marker", "never", "--write"
+            )
+
+    assert error.value.code == 1
+    diagnostic = capsys.readouterr().err
+    assert message in diagnostic and "downstream Git remote" in diagnostic
+    assert not (tmp_path / "_TODO-repo-init.md").exists()
+    assert not (tmp_path / "_ADOPTION-DIFFICULTIES.md").exists()
+
+
 def test_bootstrap_preview_keeps_owner_discussions_choice_separate_from_remote_state(
     tmp_path: Path, monkeypatch: Any
 ) -> None:

@@ -2479,6 +2479,9 @@ def branch_protection_summary(value: object) -> dict[str, JsonValue] | None:
     }
 
 
+RULESET_DROPPED_ITEM_PREFIX = "ruleset item "
+
+
 def ruleset_summaries(
     values: tuple[object, ...],
 ) -> tuple[list[JsonValue], tuple[str, ...], tuple[tuple[str, str], ...]]:
@@ -2494,7 +2497,9 @@ def ruleset_summaries(
     for index, raw_ruleset in enumerate(values):
         ruleset = json_object(raw_ruleset)
         if ruleset is None:
-            diagnostics.append(("message", f"ruleset item {index + 1} was not an object"))
+            diagnostics.append(
+                ("message", f"{RULESET_DROPPED_ITEM_PREFIX}{index + 1} was not an object")
+            )
             continue
         summary: dict[str, JsonValue] = {}
         for field_name in ("id", "name", "target", "enforcement"):
@@ -4992,7 +4997,10 @@ def format_manual_github_observation(metadata: GitHubMetadata, setting: str) -> 
     if observation is None:
         return "Unobserved (no setting observation). Manual review remains available."
     state = format_github_observation_state(observation, literal=checklist_literal)
-    partial = observation.partial or observation.pagination == "partial"
+    membership_incomplete = (
+        setting == "rulesets" and observation.observed and not ruleset_membership_known(observation)
+    )
+    partial = observation.partial or observation.pagination == "partial" or membership_incomplete
     if observation.observed and partial:
         state = f"observed partial ({checklist_literal(observation.basis)})"
     value = format_github_observation_value(observation, literal=checklist_literal, complete=True)
@@ -5006,8 +5014,11 @@ def format_manual_github_observation(metadata: GitHubMetadata, setting: str) -> 
         caveat = " Manual review remains required."
     elif setting == "labels" and partial:
         caveat = " Labels missing from this partial result remain unverified."
-    elif setting == "rulesets" and partial:
-        caveat = " Unreturned rulesets and unobserved fields remain unverified."
+    elif setting == "rulesets":
+        if membership_incomplete:
+            caveat = " Unreturned rulesets and unobserved fields remain unverified."
+        elif partial:
+            caveat = " Unobserved ruleset fields remain unverified."
     return f"{value}. {state}. {evidence}.{caveat}"
 
 
@@ -5072,6 +5083,7 @@ def valid_ruleset_field(field: str, value: object) -> bool:
 def validate_cited_rulesets(values: list[object]) -> None:
     """Require meaningful owner evidence even when provider data is unavailable."""
     identities: dict[str, set[int | None]] = {}
+    known_ids: set[int] = set()
     for value in values:
         entry = ruleset_record(value)
         if entry is None:
@@ -5094,6 +5106,10 @@ def validate_cited_rulesets(values: list[object]) -> None:
         seen = identities.setdefault(name, set())
         if seen and (identity is None or None in seen or identity in seen):
             raise CandidateGenerationError("Repeated owner ruleset names require distinct IDs.")
+        if identity is not None:
+            if identity in known_ids:
+                raise CandidateGenerationError("Owner ruleset IDs must be unique.")
+            known_ids.add(identity)
         seen.add(identity)
 
 
@@ -5111,6 +5127,22 @@ def comparable_rulesets(values: JsonValue) -> dict[str, JsonObject] | None:
     return result
 
 
+def ruleset_membership_known(observation: GitHubObservation) -> bool:
+    """Require complete names separately from optional ruleset details."""
+    return (
+        observation.pagination == "complete"
+        and (
+            not observation.partial
+            or set(observation.partial_fields) == {"rulesets[].bypass_actors"}
+        )
+        and not any(
+            kind == "message" and detail.startswith(RULESET_DROPPED_ITEM_PREFIX)
+            for kind, detail in observation.diagnostics
+        )
+        and comparable_rulesets(observation.value) is not None
+    )
+
+
 def ruleset_confirmation_conflicts(value: JsonValue, api: GitHubObservation) -> bool | None:
     """Compare ruleset presence and known fields within their evidence boundaries."""
     if (
@@ -5125,15 +5157,7 @@ def ruleset_confirmation_conflicts(value: JsonValue, api: GitHubObservation) -> 
     if observed_rulesets is None or cited_rulesets is None:
         return None
 
-    membership_complete = (
-        api.pagination == "complete"
-        and (not api.partial or set(api.partial_fields) == {"rulesets[].bypass_actors"})
-        and not any(
-            kind == "message" and detail.startswith("ruleset item ")
-            for kind, detail in api.diagnostics
-        )
-    )
-    if membership_complete and cited_rulesets.keys() - observed_rulesets.keys():
+    if ruleset_membership_known(api) and cited_rulesets.keys() - observed_rulesets.keys():
         return True
 
     return any(
@@ -5468,7 +5492,8 @@ def format_manual_github_settings(
         if scope != (host.lower(), repository.lower()):
             raise CandidateGenerationError(
                 "GitHub settings evidence does not match the adoption target. "
-                "Check the evidence identity against the downstream Git remote."
+                "Check the evidence identity against the downstream Git remote and the "
+                "GitHub Enterprise Server API base, if applicable."
             )
         manual = optional_evidence_record(supplied, "settings") or {}
         valid_settings = {keys[-1] for _, keys, _, _ in MANUAL_GITHUB_SETTINGS}

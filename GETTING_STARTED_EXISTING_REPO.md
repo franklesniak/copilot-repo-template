@@ -303,7 +303,7 @@ Use `owner_decision` for the recorded `choice` and `source`. Use `owner_confirma
 | --- | --- | --- |
 | `private_vulnerability_reporting` | `private_vulnerability_reporting` | `true` or `false` |
 | `discussions` | `discussions` | `true` or `false` |
-| `labels` | `labels` | Array of label names |
+| `labels` | `labels` | Complete array of label names for an owner confirmation |
 | `default_branch` | `default_branch` | Nonempty branch name |
 | `branch_protection` | `rulesets` | Array of observed names or objects with a `name` and any observed `id`, `target`, `enforcement`, or `bypass_actors_count` fields |
 | `branch_protection` | `branch_protection` | A Boolean, an object of observed protection details, or `null` for confirmed absence |

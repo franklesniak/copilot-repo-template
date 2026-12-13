@@ -1664,7 +1664,8 @@ def test_preflight_rejects_settings_evidence_scoped_to_another_repository(tmp_pa
 
     assert result.returncode == 1
     assert "GitHub settings evidence does not match the adoption target." in result.stderr
-    assert "Check the evidence identity against the downstream Git remote." in result.stderr
+    assert "Check the evidence identity against the downstream Git remote" in result.stderr
+    assert "GitHub Enterprise Server API base" in result.stderr
 
 
 def test_preflight_ghes_accepts_host_matched_evidence_without_opt_in_lookup(tmp_path: Path) -> None:
@@ -2030,9 +2031,12 @@ def test_partial_ruleset_confirmation_compares_known_fields_only(
 
     assert ("Observations differ" in rendered) is conflict
     assert ("Keep affected work pending" in rendered) is conflict
-    assert "Unreturned rulesets and unobserved fields remain unverified" in (
-        sync_candidates.format_manual_github_observation(metadata, "rulesets")
-    )
+    observation_text = sync_candidates.format_manual_github_observation(metadata, "rulesets")
+    if pagination == "complete":
+        assert "Unobserved ruleset fields remain unverified." in observation_text
+        assert "Unreturned rulesets" not in observation_text
+    else:
+        assert "Unreturned rulesets and unobserved fields remain unverified." in observation_text
 
 
 @pytest.mark.parametrize(("observed_count", "cited_count"), [(0, 1), (1, 0)])
@@ -2086,6 +2090,7 @@ def test_truncated_ruleset_list_compares_explicit_zero_bypass_count(
         ([None], "requires names or named objects"),
         ([["Build"]], "requires names or named objects"),
         (["Build", "Build"], "require distinct IDs"),
+        ([{"name": "Build", "id": 1}, {"name": "Release", "id": 1}], "IDs must be unique"),
     ],
 )
 def test_offline_ruleset_confirmation_rejects_invalid_entries(owner_value: Any, error: str) -> None:
@@ -2149,6 +2154,52 @@ def test_ruleset_membership_uses_only_supported_observations(
     )
 
     assert sync_candidates.ruleset_confirmation_conflicts(owner_names, api) is conflict
+
+
+def test_dropped_ruleset_row_keeps_membership_unverified() -> None:
+    """A complete page with a discarded row cannot establish absence."""
+    values, fields, diagnostics = sync_candidates.ruleset_summaries(
+        ({"name": "Build", "bypass_actors": []}, 5)
+    )
+    assert not fields
+    observation = sync_candidates.GitHubObservation(
+        setting="rulesets",
+        value=values,
+        observed=True,
+        basis="rest",
+        source="rulesets lookup",
+        observed_at="2026-06-07T10:00:00Z",
+        pagination="complete",
+        diagnostics=diagnostics,
+    )
+    metadata = sync_candidates.GitHubMetadata(requested=True, observations=(observation,))
+
+    shown = sync_candidates.format_manual_github_observation(metadata, "rulesets")
+
+    assert "observed partial" in shown
+    assert "Unreturned rulesets and unobserved fields remain unverified." in shown
+    assert sync_candidates.ruleset_confirmation_conflicts(["Missing"], observation) is False
+
+
+def test_complete_ruleset_pagination_with_unknown_partial_cause_cannot_prove_absence() -> None:
+    """Page completion cannot establish membership when the partial cause is unknown."""
+    observation = sync_candidates.GitHubObservation(
+        setting="rulesets",
+        value=[{"name": "Build"}],
+        observed=True,
+        basis="rest",
+        source="rulesets lookup",
+        observed_at="2026-06-07T10:00:00Z",
+        pagination="complete",
+        partial=True,
+    )
+    metadata = sync_candidates.GitHubMetadata(requested=True, observations=(observation,))
+
+    assert not sync_candidates.ruleset_membership_known(observation)
+    assert sync_candidates.ruleset_confirmation_conflicts(["Missing"], observation) is False
+    assert "Unreturned rulesets" in sync_candidates.format_manual_github_observation(
+        metadata, "rulesets"
+    )
 
 
 def test_preflight_requires_a_downstream_remote_for_settings_evidence(tmp_path: Path) -> None:
@@ -3380,7 +3431,11 @@ def test_github_metadata_rest_paginates_collections_and_marks_rulesets_partial(
                         "enforcement": "active",
                     }
                 ],
+                headers=(
+                    ("Link", '<https://api.github.com/repositories/1/rulesets?page=2>; rel="next"'),
+                ),
             ),
+            _rest_result(200, [{"id": 2, "name": "protect-release", "enforcement": "active"}]),
             _rest_result(200, {"required_status_checks": {"contexts": []}}),
             _rest_result(200, {"enabled": False}),
         ]
@@ -3404,6 +3459,15 @@ def test_github_metadata_rest_paginates_collections_and_marks_rulesets_partial(
     assert rest_client.requests[2].url.endswith("/labels?per_page=100&page=2")
     assert rulesets.partial is True
     assert rulesets.partial_fields == ("rulesets[].bypass_actors",)
+
+    assert rulesets.pagination == "complete"
+    assert rest_client.requests[4].url.endswith("/rulesets?per_page=100&page=2")
+    assert sync_candidates.ruleset_membership_known(rulesets)
+    assert sync_candidates.ruleset_confirmation_conflicts(["not-returned"], rulesets) is True
+    assert sync_candidates.ruleset_confirmation_conflicts(["protect-release"], rulesets) is False
+    assert "Unobserved ruleset fields remain unverified." in (
+        sync_candidates.format_manual_github_observation(metadata, "rulesets")
+    )
 
 
 def test_github_metadata_rest_marks_collection_partial_after_late_page_failure(
