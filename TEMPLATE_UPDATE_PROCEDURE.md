@@ -1,7 +1,7 @@
 <!-- markdownlint-disable MD013 -->
 # Downstream Template Update Procedure
 
-**Version:** 1.3.20261213.2
+**Version:** 1.3.20261213.3
 
 ## Metadata
 
@@ -178,34 +178,35 @@ When a template-derived file depends on unknown governance, security, community,
 
 ## Manual GitHub Settings
 
-These settings may be completed through the GitHub UI even when `gh` is unavailable. If a GitHub connector or approved API call is used instead, record the action and evidence in the item.
+Use these fields after you identify a GitHub adoption target. If the host is still unknown, keep the five GitHub decisions pending until you identify it. Check the official documentation for the host and, for GitHub Enterprise Server, its deployed version. Use the GitHub UI for supported features when `gh` is unavailable. Use a connector or API only when that read is authorized and supported. Keep inaccessible and incomplete observations unresolved. A dated owner confirmation of a completed action counts as owner evidence. A choice to act or a local file edit supplies no evidence of a host change.
 
 - [ ] Private vulnerability reporting decision: `[enable, leave disabled, or not available]`
-  - UI path: open **Settings** > **Code security and analysis**, then review **Private vulnerability reporting**.
-  - After enabling, verify the **Security** tab and `SECURITY.md` private-reporting links.
-  - Docs: [Configuring private vulnerability reporting for a repository](https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/configure-vulnerability-reporting/configuring-private-vulnerability-reporting-for-a-repository). If this link breaks, search `private vulnerability reporting repository` on `docs.github.com`.
-  - Evidence: `[date, actor, screenshot/link, connector result, or maintainer note]`
+  - **Owner decision:** `[not yet asked, choice, or intentional deferral]`
+  - **Remote state verified:** `[value, completeness, source, observation date, and diagnostics]` Check **Settings** > **Advanced Security** where available.
+  - **Manual action required:** `[action, owner, target date or trigger, completion evidence, and SECURITY.md status]` After enabling, verify the reporting option and any related `SECURITY.md` links before finalizing them.
+  - **Official documentation URL checked:** Unchecked. [Configuring private vulnerability reporting for a repository](https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/configure-vulnerability-reporting/configure-for-a-repository) Record the actual URL and check date.
 - [ ] GitHub Discussions decision: `[enable or leave disabled]`
-  - UI path: open **Settings** > **General** > **Features**, then review **Discussions**.
-  - If enabled, verify the repository **Discussions** tab appears and decide whether issue templates should point users there.
-  - Docs: [Enabling or disabling GitHub Discussions for a repository](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/enabling-or-disabling-github-discussions-for-a-repository). If this link breaks, search `enable GitHub Discussions repository` on `docs.github.com`.
-  - Evidence: `[date, actor, screenshot/link, connector result, or maintainer note]`
+  - **Owner decision:** `[not yet asked, choice, or intentional deferral]`
+  - **Remote state verified:** `[value, completeness, source, observation date, and diagnostics]` Check **Settings** > **General** > **Features** where available.
+  - **Manual action required:** `[action, owner, target date or trigger, completion evidence, and issue-template status]` If the owner chooses a live Discussions link, ask them to enable Discussions first. Keep the link pending until enablement is verified.
+  - **Official documentation URL checked:** Unchecked. [Enabling or disabling GitHub Discussions for a repository](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/enabling-or-disabling-github-discussions-for-a-repository) Record the actual URL and check date.
 - [ ] Labels decision, including `triage`: `[create, skip, or already present]`
-  - UI path: open **Issues** > **Labels**, then create or edit labels required by issue templates and local triage policy.
-  - Minimum template label to review: `triage` with description `Needs triage` and color `d4c5f9`, unless the maintainer chooses a different triage label.
-  - Docs: [Managing labels](https://docs.github.com/en/issues/using-labels-and-milestones-to-track-work/managing-labels). If this link breaks, search `manage labels GitHub issues` on `docs.github.com`.
-  - Evidence: `[date, actor, labels created/skipped, connector result, or maintainer note]`
+  - **Owner decision:** `[not yet asked, choice, or intentional deferral]`
+  - **Remote state verified:** `[labels observed, completeness, source, observation date, and diagnostics]` Check **Issues** > **Labels** where available. A partial list leaves omitted labels unverified.
+  - **Manual action required:** `[action, owner, target date or trigger, completion evidence, and issue-template status]` Review `triage` with description `Needs triage` and color `d4c5f9` unless the owner chooses a different label. Keep a deferred label pending until its trigger. Apply permission to render a future label only to that label's recorded decision.
+  - **Official documentation URL checked:** Unchecked. [Managing labels](https://docs.github.com/en/issues/using-labels-and-milestones-to-track-work/managing-labels) Record the actual URL and check date.
 - [ ] Default branch decision: `[keep recorded default branch, rename, or defer]`
-  - UI path: open **Settings** > **Branches**, then review the default branch selector before changing it.
-  - If the recorded default branch is not `main`, surface that as repository state and ask whether to keep or rename it without implying it is wrong.
-  - If renaming, update local clones, open PR bases, branch protection or rulesets, documentation, and CI references.
-  - Docs: [Changing the default branch](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-branches-in-your-repository/changing-the-default-branch). If this link breaks, search `change default branch GitHub repository` on `docs.github.com`.
-  - Evidence: `[date, actor, old branch, new branch, connector result, or maintainer note]`
+  - **Owner decision:** `[not yet asked, choice, or intentional deferral]`
+  - **Remote state verified:** `[default branch, completeness, source, observation date, and diagnostics]` Record the current branch without recommending a rename. On GitHub.com, use the repository branch dropdown, then **View all branches** > **All**. The default branch is listed first. If you can open repository **Settings**, you can also check **Default branch** there. For GitHub Enterprise Server, follow the deployed version's documentation.
+  - **Manual action required:** `[action, owner, target date or trigger, completion evidence, and dependent status]` Keep a deferral pending until its trigger. If the owner elects to rename, account for clones, open PRs, protection or rulesets, documentation, and CI references.
+  - **Official documentation URL checked:** Unchecked. [Viewing branches in your repository](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-branches-in-your-repository/viewing-branches-in-your-repository) or [Changing the default branch](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-branches-in-your-repository/changing-the-default-branch) Record the actual URL and check date.
 - [ ] Repository ruleset or branch-protection decision for the default branch: `[create ruleset, use classic branch protection, leave unchanged, or defer]`
-  - UI path: open **Settings** > **Rules** > **Rulesets**, then create or review rules for branch names such as `main` or the recorded default branch.
-  - Review required status checks, pull request review requirements, force-push restrictions, deletion restrictions, bypass roles, and enforcement mode.
-  - Docs: [Creating rulesets for a repository](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository). If this link breaks, search `create repository ruleset GitHub` on `docs.github.com`.
-  - Evidence: `[date, actor, ruleset name/link, connector result, or maintainer note]`
+  - **Owner decision:** `[not yet asked, choice, or intentional deferral]`
+  - **Remote state verified:** `[ruleset and protection observations, completeness, source, observation date, and diagnostics]` Check **Settings** > **Rules** where available.
+  - **Manual action required:** `[action, owner, target date or trigger, completion evidence, and workflow status]` Review required checks, reviews, push and deletion restrictions, bypass roles, and enforcement. If the owner chooses required CI checks, wait for the first applicable workflows to finish. Record the exact names of checks that ran and completed, including renamed checks, from a complete collection associated with the relevant run or revision. Count each selected context once and leave unmatched examples out. The owner selects and configures the required checks.
+  - **Official documentation URL checked:** Unchecked. [Creating rulesets for a repository](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository) or [Managing a classic branch protection rule](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/managing-a-branch-protection-rule) Record the actual URL and check date.
+
+Keep documentation check dates, host observation dates, and completed-action dates separate. Record UTC dates and resolve conflicting observations before finalizing work that depends on them. These visible fields guide the maintainer's checklist. Resume with the maintainer's existing notes and answers, and use the existing structured-state update option only for the owned state block. The fields provide no permissions to edit protected files or change GitHub settings.
 
 ## Maintainer Policy Decisions
 
@@ -248,6 +249,54 @@ Tag each unresolved item with exactly one deferral state:
 ```
 
 Downstream work may assume a checklist item is complete only after it is recorded as resolved, or after the owner intentionally chooses `asked and deferred` with dependent-file status, in `_TODO-repo-init.md`, `.template-sync/marker.yml`, or the equivalent committed adoption note named by this procedure. Items tagged `not yet asked` or `unavailable through current safe tooling / manual review required` keep dependent files unfinalized. If the owner prefers a different committed adoption note instead of `_TODO-repo-init.md`, name that note in the sync working notes and final sync summary.
+
+### Supply GitHub settings evidence
+
+You can supply observations you already collected as a UTF-8 JSON object on standard input. Pass `--github-settings-evidence-stdin` to either first-adoption command. Leave out `--include-github-metadata` to keep live lookup disabled. For a GitHub Enterprise Server target, also pass the explicit `--github-api-base` for its remote, such as `https://git.example.com/api/v3`. The flag identifies the remote locally in this mode. To identify the target before collecting evidence, supply `host` and `repository` with an empty `settings` object, for example `{"host":"git.example.com","repository":"example/project","settings":{}}`. The checklist leaves remote state unobserved.
+
+Set `host` and `repository` to match the downstream Git remote. The commands prefer `origin` when present and otherwise use eligible non-template remotes. Put any available records under `settings`, using `private_vulnerability_reporting`, `discussions`, `labels`, `default_branch`, or `branch_protection`. For example, save the following as `settings-evidence.json` after replacing the sample identity and entering the UTC date you actually checked the documentation.
+
+```json
+{
+  "host": "github.com",
+  "repository": "example/project",
+  "settings": {
+    "discussions": {
+      "documentation_check": {
+        "url": "https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/enabling-or-disabling-github-discussions-for-a-repository",
+        "checked_on": "2026-06-07"
+      }
+    }
+  }
+}
+```
+
+In Bash, preview the bootstrap checklist or the lower-level preflight report.
+
+```bash
+python .template-sync/scripts/bootstrap_first_adoption.py --github-settings-evidence-stdin < settings-evidence.json
+python .template-sync/scripts/generate_sync_candidates.py --preflight --github-settings-evidence-stdin < settings-evidence.json
+```
+
+In PowerShell 7, use a scoped UTF-8 pipeline. Use the second command from the Bash example with the same pipeline when you want the lower-level preflight report.
+
+```powershell
+& {
+    $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+    Get-Content -LiteralPath ./settings-evidence.json -Raw -Encoding utf8 |
+        python .template-sync/scripts/bootstrap_first_adoption.py --github-settings-evidence-stdin
+}
+```
+
+Use HTTPS on `docs.github.com`. For GitHub Enterprise Server, choose the documentation for the version actually deployed and use a URL with an `/enterprise-server@` path segment. For github.com, use a URL without that segment. Record the actual checked URL and a `YYYY-MM-DD` UTC date.
+
+Each settings entry accepts one `owner_confirmation` only. For `branch_protection`, that report can describe `rulesets` or classic `branch_protection`. Independently available provider observations can still describe both. Keep a recorded policy choice or completed action distinct from confirmed host state. An observation conflict keeps dependent work pending.
+
+A label confirmation covers the complete label inventory. A nonempty ruleset confirmation records the rulesets you observed and makes no claim about omitted rulesets. Use an empty array only to confirm that the collection is empty.
+
+For required CI checks, attach `completed_checks` to `branch_protection` with the full checked revision, source, UTC observation date, pagination state, `workflows_complete`, and the check entries. Each check needs a name, head SHA, status, conclusion, and offset-bearing start and completion timestamps. Only `success`, `failure`, `neutral`, `timed_out`, and `action_required` count as executed when the check completed on the selected revision within the observed time limits. The collection excludes completed `skipped` or `stale` checks and other revisions. It stays pending when an applicable check is `cancelled` or evidence is incomplete.
+
+Review the preview before adding `--write` to bootstrap. Leave unsupported or unavailable evidence unresolved. The [existing-repository guide’s settings example](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/GETTING_STARTED_EXISTING_REPO.md#supply-recorded-github-settings-evidence) describes the record types and shows a combined example.
 
 ## Step 1: Create a Sync Branch
 
