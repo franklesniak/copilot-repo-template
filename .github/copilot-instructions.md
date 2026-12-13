@@ -1,7 +1,7 @@
 <!-- markdownlint-disable MD013 -->
 # Repository Copilot Instructions (Repo-Wide Constitution)
 
-**Version:** 1.7.20261213.0
+**Version:** 1.8.20261213.0
 
 ## Metadata
 
@@ -465,6 +465,14 @@ When explicitly authorized to modify high-priority shared guidance in `.github/c
 These rules apply to authorized agent work. Use the actual runtime's capabilities and preserve the instruction hierarchy, task scope, and platform-specific approval and stopping rules.
 
 After an authorized remote mutation, agents MUST verify the intended resulting state through authenticated evidence before claiming success. This applies to issue or comment edits, review-thread state, and other remote writes. Reuse reliable returned final-state evidence when it establishes the result; otherwise read the affected object. A delivery acknowledgment alone is insufficient. Reconcile an uncertain, failed, or mismatched result before retrying. Preserve the specific placement and review protocols. Do not require separate per-command receipts or local-edit readbacks.
+
+**Source discovery and command evidence.** For authorized investigation and validation, including adoption, record the actual runtime in the existing task record. Establish the supported query, actual file or directory, and applicable structured key before relying on an empty result. Report absence only when the documented result confirms no match within that scope. Keep failed lookups, unverified paths or keys, and uncovered sources pending. Use primary documentation for behavior claims and leave claims pending when the needed source is missing or unread. Historical commands supply evidence. Execute them only with current task authority.
+
+Pin the source revision for long reads and record the known line or byte ranges actually inspected. When a display is clipped, retain the complete native output within current permissions and inspect the omitted required ranges. Record unavailable evidence when recovery fails. In PowerShell, use `Get-Content -LiteralPath $file -TotalCount $last` for a bounded read, and filter to the requested range if needed. Reserve `-Raw` for a whole-content read. For ripgrep, use the discovered directory and explicit quoted filters, as in `rg -g '*.yml' -- $pattern $directory`, and interpret the result with the documented selection and exit behavior. For Git, keep options before the separator and paths after it, as in `git diff --no-ext-diff HEAD -- $path`. Retain the complete native diff if its display omits needed content. Record the path scope and inspect the needed changes before relying on a summary. [PowerShell file reads](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.management/get-content?view=powershell-7.6) [ripgrep guide](https://github.com/BurntSushi/ripgrep/blob/master/GUIDE.md) [ripgrep exit status](https://github.com/BurntSushi/ripgrep/blob/15.2.0/crates/core/flags/doc/template.rg.1#L124-L139) [Git diff](https://git-scm.com/docs/git-diff)
+
+Capture each native exit used as evidence before another command can replace it. In PowerShell, assign `$LASTEXITCODE` immediately after the native invocation. Keep the original failing output and invocation inputs. Associate each rerun's result and exit status with its actual inputs and record what changed. Use the existing task record and permitted evidence storage. [PowerShell native exit status](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_automatic_variables?view=powershell-7.6#lastexitcode)
+
+Check that the actual runtime exposes the documented API before depending on it, including `structuredClone`, Node globals, and browser APIs. Use a verified supported alternative or record the dependent result as unavailable. Use a JSON serialization round trip only for proved JSON-only data and verify that it preserves the decoded values the caller uses. [ECMAScript JSON operations](https://tc39.es/ecma262/multipage/structured-data.html#sec-json.stringify)
 
 ### Ownership and delegation
 
