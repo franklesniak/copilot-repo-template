@@ -1440,7 +1440,7 @@ def test_preflight_evidence_preserves_owner_confirmation_and_observed_check_cont
     revision = "a" * 40
     check = {
         "name": "Renamed Python check",
-        "head_sha": revision,
+        "head_sha": revision.upper(),
         "status": "completed",
         "conclusion": "success",
         "started_at": "2026-06-04T10:00:00Z",
@@ -1528,7 +1528,7 @@ def test_preflight_evidence_preserves_owner_confirmation_and_observed_check_cont
         assert "source `Recorded configuration change`" in manual_settings
     else:
         assert "Owner completion evidence:" not in manual_settings
-        assert "Record completion evidence." in manual_settings
+        assert "When an action is complete, record its completion evidence." in manual_settings
     assert "Check collection for" in manual_settings
     assert "Source includes workflow attempt one." in manual_settings
     if pagination == "complete" and collection == "finished":
@@ -1699,6 +1699,56 @@ def test_preflight_ghes_accepts_host_matched_evidence_without_opt_in_lookup(tmp_
     )
 
 
+def test_preflight_ghes_accepts_identity_without_claiming_observations(tmp_path: Path) -> None:
+    """An offline adopter can identify the target before obtaining any observations."""
+    _init_repo(tmp_path)
+    _git(tmp_path, "remote", "add", "origin", "https://git.example.test/example/project.git")
+
+    result = _run_generator(
+        tmp_path,
+        "--preflight",
+        "--github-api-base",
+        "https://git.example.test/api/v3",
+        "--github-settings-evidence-stdin",
+        stdin_text=json.dumps(
+            {"host": "git.example.test", "repository": "example/project", "settings": {}}
+        ),
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "GitHub metadata: not requested" in result.stdout
+    assert result.stdout.count("**Owner decision:**") == 5
+    assert "**Remote state verified:**" in result.stdout
+    assert "Unobserved (not requested)" in result.stdout
+
+
+def test_preflight_rejects_unknown_nested_evidence_field(tmp_path: Path) -> None:
+    """A mistyped field in a new evidence object must not vanish silently."""
+    _init_repo(tmp_path)
+    _git(tmp_path, "remote", "add", "origin", "https://github.com/example/project.git")
+    evidence = {
+        "host": "github.com",
+        "repository": "example/project",
+        "settings": {
+            "discussions": {
+                "owner_decision": {
+                    "choice": "leave disabled",
+                    "source": "owner",
+                    "trigger_date": "later",
+                }
+            }
+        },
+    }
+
+    result = _run_generator(
+        tmp_path, "--preflight", "--github-settings-evidence-stdin", stdin_text=json.dumps(evidence)
+    )
+
+    assert result.returncode == 1
+    assert "owner_decision contains an unsupported field" in result.stderr
+    assert not (tmp_path / "_TODO-repo-init.md").exists()
+
+
 @pytest.mark.parametrize(
     ("basis", "value", "observed", "expected"),
     [
@@ -1780,6 +1830,146 @@ def test_checklist_prefers_adoption_origin_to_other_github_observations(
     assert reported_repo not in starter
     assert "other-target-only" not in starter
     assert "`false` (disabled, observed)" not in starter
+
+
+@pytest.mark.parametrize("use_local_origin", [False, True])
+def test_preflight_reports_metadata_mismatch_without_reusing_its_branch(
+    tmp_path: Path, monkeypatch: Any, capsys: Any, use_local_origin: bool
+) -> None:
+    """The adoption summary and questionnaire agree with the starter's target."""
+    _init_repo(tmp_path)
+    _git(tmp_path, "remote", "add", "aaa-mirror", "https://github.com/example/mirror.git")
+    _git(tmp_path, "remote", "add", "origin", "https://github.com/example/project.git")
+    revision = _commit_all(tmp_path, "Create fixture")
+    if use_local_origin:
+        _git(tmp_path, "update-ref", "refs/remotes/origin/local-default", revision)
+        _git(
+            tmp_path,
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/local-default",
+        )
+    observations = tuple(
+        sync_candidates.GitHubObservation(
+            setting=setting,
+            value=value,
+            observed=True,
+            basis="rest",
+            source="other repository metadata",
+            observed_at="2026-06-09T10:00:00Z",
+        )
+        for setting, value in (
+            ("repository", "example/mirror"),
+            ("default_branch", "mirror-default"),
+        )
+    )
+    monkeypatch.setattr(
+        sync_candidates,
+        "discover_github_metadata",
+        lambda *_args, **_kwargs: sync_candidates.GitHubMetadata(
+            requested=True, observations=observations
+        ),
+    )
+
+    assert (
+        sync_candidates.main(
+            ["--repo-root", str(tmp_path), "--preflight", "--include-github-metadata"]
+        )
+        == 0
+    )
+    rendered = capsys.readouterr().out
+    assert "- Repository owner/name: `example/project`" in rendered
+    diagnostic = rendered.index("GitHub metadata did not match the adoption target")
+    assert rendered.index("mirror-default") > diagnostic
+    questionnaire = rendered.split("## Maintainer Questionnaire\n", 1)[1].split(
+        "## Module-Selection Decision Aid\n", 1
+    )[0]
+    assert "mirror-default" not in questionnaire
+    if use_local_origin:
+        assert "Likely default branch: `local-default`" in rendered
+        assert "Should the default branch remain `local-default`" in questionnaire
+        assert "Repository default branch recorded: `local-default`" in questionnaire
+    else:
+        assert "Likely default branch: `manual review required`" in rendered
+        assert "Should the default branch remain `[recorded default branch]`" in questionnaire
+
+
+@pytest.mark.parametrize("include_metadata", [False, True])
+def test_preflight_keeps_local_default_for_unknown_remote(
+    tmp_path: Path, monkeypatch: Any, capsys: Any, include_metadata: bool
+) -> None:
+    """Unavailable provider attribution does not discard a real local Git hint."""
+    _init_repo(tmp_path)
+    _git(tmp_path, "remote", "add", "origin", "https://git.example.test/example/project.git")
+    revision = _commit_all(tmp_path, "Create fixture")
+    _git(tmp_path, "update-ref", "refs/remotes/origin/local-default", revision)
+    _git(tmp_path, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/local-default")
+    monkeypatch.setattr(
+        sync_candidates,
+        "discover_github_metadata",
+        lambda *_args, **_kwargs: sync_candidates.GitHubMetadata(requested=include_metadata),
+    )
+    arguments = ["--repo-root", str(tmp_path), "--preflight"]
+    if include_metadata:
+        arguments.append("--include-github-metadata")
+
+    assert sync_candidates.main(arguments) == 0
+    rendered = capsys.readouterr().out
+    assert "Repository default branch recorded: `local-default`" in rendered
+    assert "Should the default branch remain `local-default`" in rendered
+    assert "**Remote state verified:**" not in rendered
+
+
+@pytest.mark.parametrize(
+    ("rulesets", "partial", "message"),
+    [
+        (["Deployment", "Build"], False, None),
+        (
+            [{"name": "Build", "enforcement": "evaluate"}, {"name": "Deployment"}],
+            False,
+            "Observations differ",
+        ),
+        (["Deployment", "Deployment"], False, "cannot be compared by unique name"),
+        (["Different"], True, None),
+    ],
+)
+def test_ruleset_confirmation_compares_only_observed_facts(
+    rulesets: Any, partial: bool, message: str | None
+) -> None:
+    """Equivalent names and provider summaries do not report false conflicts."""
+    metadata = sync_candidates.GitHubMetadata(
+        requested=True,
+        observations=(
+            sync_candidates.GitHubObservation(
+                setting="rulesets",
+                value=[
+                    {"id": 1, "name": "Build", "enforcement": "active"},
+                    {"id": 2, "name": "Deployment", "enforcement": "active"},
+                ],
+                observed=True,
+                basis="rest",
+                source="repository rulesets",
+                observed_at="2026-06-07T10:00:00Z",
+                partial=partial,
+            ),
+        ),
+    )
+    confirmation = {
+        "setting": "rulesets",
+        "value": rulesets,
+        "actor": "maintainer",
+        "source": "manual observation",
+        "confirmed_on": "2026-06-07",
+    }
+
+    rendered = sync_candidates.format_owner_confirmation(
+        confirmation, ("rulesets",), metadata, today=datetime(2026, 6, 8, tzinfo=UTC).date()
+    )
+
+    if message is not None:
+        assert message in rendered
+    else:
+        assert "Keep affected work pending" not in rendered
 
 
 @pytest.mark.parametrize(
@@ -1996,7 +2186,7 @@ def test_preflight_omits_github_setting_fields_for_azure_with_github_template_re
 def test_preflight_distinguishes_unknown_and_identified_azure_targets(
     tmp_path: Path, remotes: tuple[tuple[str, str], ...], is_azure: bool
 ) -> None:
-    """Only a positively identified non-GitHub target suppresses pending decisions."""
+    """An identified Azure target marks retained GitHub tasks as inapplicable."""
     _init_repo(tmp_path)
     for name, url in remotes:
         _git(tmp_path, "remote", "add", name, url)
@@ -2012,13 +2202,12 @@ def test_preflight_distinguishes_unknown_and_identified_azure_targets(
     assert "**Remote state verified:**" not in settings
     assert ("identified Azure Repos target" in settings) is is_azure
     tasks = [line for line in settings.splitlines() if line.startswith("- [ ] ")]
-    assert len(tasks) == (0 if is_azure else 5)
-    if not is_azure:
-        assert "Private vulnerability reporting" in tasks[0]
-        assert "GitHub Discussions" in tasks[1]
-        assert "Labels decision" in tasks[2]
-        assert "Default branch" in tasks[3]
-        assert "Repository ruleset or branch-protection" in tasks[4]
+    assert len(tasks) == 5
+    assert "Private vulnerability reporting" in tasks[0]
+    assert "GitHub Discussions" in tasks[1]
+    assert "Labels decision" in tasks[2]
+    assert "Default branch" in tasks[3]
+    assert "Repository ruleset or branch-protection" in tasks[4]
     assert not (tmp_path / "_TODO-repo-init.md").exists()
 
 
@@ -2105,23 +2294,25 @@ def test_preflight_rejects_future_dates_for_supplied_evidence(
     _init_repo(tmp_path)
     _git(tmp_path, "remote", "add", "origin", "https://github.com/example/project.git")
     future = (datetime.now(UTC).date() + timedelta(days=2)).isoformat()
+    records: dict[str, dict[str, object]] = {
+        "owner_confirmation": {
+            "setting": setting,
+            "value": False,
+            "source": "Owner's note",
+            "actor": "Owner",
+        },
+        "action_completion": {
+            "action": "Disabled Discussions",
+            "source": "Owner's note",
+            "actor": "Owner",
+        },
+        "documentation_check": {"url": "https://docs.github.com/en/discussions"},
+        "completed_checks": {"source": "Owner's note", "revision": "a" * 40},
+    }
     supplied = {
         "host": "github.com",
         "repository": "example/project",
-        "settings": {
-            setting: {
-                record: {
-                    "setting": setting,
-                    "value": False,
-                    "action": "Disabled Discussions",
-                    "source": "Owner's note",
-                    "actor": "Owner",
-                    "url": "https://docs.github.com/en/discussions",
-                    "revision": "a" * 40,
-                    field: future,
-                },
-            },
-        },
+        "settings": {setting: {record: {**records[record], field: future}}},
     }
     result = _run_generator(
         tmp_path, "--preflight", "--github-settings-evidence-stdin", stdin_text=json.dumps(supplied)

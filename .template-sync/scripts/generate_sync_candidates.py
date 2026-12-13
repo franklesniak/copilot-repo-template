@@ -572,6 +572,7 @@ class RepositoryDiscovery:
     adoption_note_present: bool
     github_metadata: GitHubMetadata
     github_api_host: str | None = None
+    local_default_branch: str | None = None
 
 
 CommandRunner = Callable[[Path, list[str]], subprocess.CompletedProcess[str]]
@@ -3415,8 +3416,8 @@ def current_branch(repo_root: Path) -> str | None:
     return None
 
 
-def likely_default_branch(repo_root: Path, github_metadata: GitHubMetadata) -> str | None:
-    """Return the likely default branch from local remote refs or metadata."""
+def local_origin_default_branch(repo_root: Path) -> str | None:
+    """Return the local origin default branch without consulting the host."""
     result = run_git(
         repo_root,
         ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"],
@@ -3425,7 +3426,7 @@ def likely_default_branch(repo_root: Path, github_metadata: GitHubMetadata) -> s
     remote_head = result.stdout.strip()
     if result.returncode == 0 and remote_head:
         return remote_head.split("/", maxsplit=1)[-1]
-    return github_metadata.default_branch
+    return None
 
 
 def working_tree_entries(repo_root: Path) -> tuple[str, ...]:
@@ -3555,11 +3556,13 @@ def discover_repository_state(
         clock=clock,
     )
     workflows = discover_workflows(repo_root)
+    local_default = local_origin_default_branch(repo_root)
     return RepositoryDiscovery(
         owner_name=github_metadata.repository or owner_name,
         remotes=remotes,
         current_branch=current_branch(repo_root),
-        likely_default_branch=likely_default_branch(repo_root, github_metadata),
+        likely_default_branch=local_default or github_metadata.default_branch,
+        local_default_branch=local_default,
         working_tree_entries=working_tree_entries(repo_root),
         workflows=workflows,
         issue_templates=discover_issue_templates(repo_root),
@@ -4882,7 +4885,9 @@ def format_validation_plan(rows: tuple[LedgerRow, ...]) -> str:
 
 def format_maintainer_questionnaire(discovery: RepositoryDiscovery) -> str:
     """Render maintainer questions for policy values that must not be guessed."""
-    default_branch = discovery.likely_default_branch or "[recorded default branch]"
+    target = github_checklist_target(discovery, checklist_target_remotes(discovery))
+    metadata = github_checklist_metadata(discovery, target)
+    default_branch = checklist_default_branch(discovery, metadata) or "[recorded default branch]"
     return "\n".join(
         [
             "- [ ] Which manifest modules should this repository retain?",
@@ -4895,7 +4900,7 @@ def format_maintainer_questionnaire(discovery: RepositoryDiscovery) -> str:
                 "- [ ] Should private vulnerability reporting be enabled, left disabled, or marked "
                 "not available?"
             ),
-            f"- [ ] Should the default branch remain `{default_branch}`, be renamed, or be deferred?",
+            f"- [ ] Should the default branch remain {checklist_literal(default_branch)}, be renamed, or be deferred?",
             (
                 "- [ ] Should the default branch use a ruleset, classic branch protection, or no "
                 "new protection?"
@@ -5001,6 +5006,8 @@ def format_manual_github_observation(metadata: GitHubMetadata, setting: str) -> 
         caveat = " Manual review remains required."
     elif setting == "labels" and partial:
         caveat = " Labels missing from this partial result remain unverified."
+    elif setting == "rulesets" and partial:
+        caveat = " Unreturned rulesets and unobserved fields remain unverified."
     return f"{value}. {state}. {evidence}.{caveat}"
 
 
@@ -5029,14 +5036,36 @@ def evidence_date(record: JsonObject, field: str, today: date) -> str:
     return value
 
 
-def optional_evidence_record(record: JsonObject, field: str) -> JsonObject | None:
+def optional_evidence_record(
+    record: JsonObject, field: str, allowed_fields: set[str] | None = None
+) -> JsonObject | None:
     """Return an optional object, rejecting an ambiguous supplied value."""
     if field not in record:
         return None
     value = json_object(record[field])
     if value is None:
         raise CandidateGenerationError(f"GitHub settings evidence {field} must be an object.")
+    if allowed_fields is not None and value.keys() - allowed_fields:
+        raise CandidateGenerationError(
+            f"GitHub settings evidence {field} contains an unsupported field."
+        )
     return value
+
+
+def comparable_rulesets(values: JsonValue) -> dict[str, JsonObject] | None:
+    """Index comparable collection evidence by an unambiguous ruleset name."""
+    if not isinstance(values, list):
+        return None
+    result: dict[str, JsonObject] = {}
+    for value in values:
+        record: JsonObject | None = (
+            {"name": value} if isinstance(value, str) else json_object(value)
+        )
+        name = json_string_field(record, "name") if record is not None else None
+        if record is None or not name or name in result:
+            return None
+        result[name] = record
+    return result
 
 
 def format_owner_confirmation(
@@ -5089,6 +5118,23 @@ def format_owner_confirmation(
             )
         elif incomplete:
             return rendered
+        elif setting == "rulesets":
+            api_rulesets = comparable_rulesets(api_value)
+            owner_rulesets = comparable_rulesets(value)
+            if api_rulesets is None or owner_rulesets is None:
+                return (
+                    rendered
+                    + " Ruleset observations cannot be compared by unique name. Keep affected work pending."
+                )
+            comparable_fields = {"id", "target", "enforcement", "bypass_actors_count"}
+            differs = api_rulesets.keys() != owner_rulesets.keys() or any(
+                observed.get(field) is not None
+                and supplied.get(field) is not None
+                and observed[field] != supplied[field]
+                for name, observed in api_rulesets.items()
+                if (supplied := owner_rulesets.get(name)) is not None
+                for field in comparable_fields
+            )
         elif (
             setting == "branch_protection"
             and isinstance(api_value, dict)
@@ -5164,7 +5210,7 @@ def check_finished_at_valid_times(check: JsonObject, observed_on: date, now: dat
 def format_supplied_completed_checks(record: JsonObject, now: datetime) -> str:
     """Use completed contexts from an explicitly scoped, complete observation."""
     reference = evidence_text(record, "source")
-    revision = evidence_text(record, "revision")
+    revision = evidence_text(record, "revision").lower()
     if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", revision) is None:
         raise CandidateGenerationError("Completed-check evidence requires the full revision SHA.")
     observed_on = evidence_date(record, "observed_on", now.date())
@@ -5183,9 +5229,22 @@ def format_supplied_completed_checks(record: JsonObject, now: datetime) -> str:
         check = json_object(entry)
         if check is None:
             raise CandidateGenerationError("Each supplied check must be an object.")
+        if check.keys() - {
+            "name",
+            "status",
+            "head_sha",
+            "conclusion",
+            "started_at",
+            "completed_at",
+        }:
+            raise CandidateGenerationError(
+                "Completed-check evidence contains an unsupported check field."
+            )
         name = evidence_text(check, "name")
         status = evidence_text(check, "status")
-        head = evidence_text(check, "head_sha")
+        head = evidence_text(check, "head_sha").lower()
+        if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head) is None:
+            raise CandidateGenerationError("Completed-check evidence requires the full head SHA.")
         conclusion = json_string_field(check, "conclusion")
         if head != revision:
             continue
@@ -5281,6 +5340,15 @@ def github_checklist_metadata(
     return metadata
 
 
+def checklist_default_branch(
+    discovery: RepositoryDiscovery, metadata: GitHubMetadata
+) -> str | None:
+    """Retain local branch evidence when provider observations are out of scope."""
+    if metadata is discovery.github_metadata:
+        return discovery.likely_default_branch
+    return discovery.local_default_branch
+
+
 def format_manual_github_settings(
     target: tuple[str, str] | None,
     metadata: GitHubMetadata,
@@ -5297,11 +5365,15 @@ def format_manual_github_settings(
             raise CandidateGenerationError(
                 "GitHub settings evidence requires an identified GitHub target."
             )
-        if target_is_azure:
-            return "GitHub settings do not apply to the identified Azure Repos target."
+        applicability = (
+            "GitHub settings do not apply to the identified Azure Repos target. "
+            "Keep the legacy checklist entries for reference."
+            if target_is_azure
+            else "If this is a GitHub adoption, keep these decisions pending until the target is identified."
+        )
         return "\n".join(
             (
-                "If this is a GitHub adoption, keep these decisions pending until the target is identified.",
+                applicability,
                 "",
                 *(f"- [ ] {task}" for task, _, _, _ in MANUAL_GITHUB_SETTINGS),
             )
@@ -5363,7 +5435,9 @@ def format_manual_github_settings(
                 choice += f" {checklist_literal(answer)}"
             if evidence := json_string_field(decision, "evidence"):
                 choice += f" Decision evidence: {checklist_literal(evidence)}."
-        supplied_choice = optional_evidence_record(manual_record, "owner_decision")
+        supplied_choice = optional_evidence_record(
+            manual_record, "owner_decision", {"choice", "source"}
+        )
         if supplied_choice is not None:
             answer = evidence_text(supplied_choice, "choice")
             reference = evidence_text(supplied_choice, "source")
@@ -5394,7 +5468,19 @@ def format_manual_github_settings(
                 action += f" {label}: {checklist_literal(evidence_text(manual_record, field))}."
         if status == "asked_and_deferred":
             action += " The recorded deferral stays pending until its trigger."
-        checks = optional_evidence_record(manual_record, "completed_checks")
+        checks = optional_evidence_record(
+            manual_record,
+            "completed_checks",
+            {
+                "source",
+                "revision",
+                "observed_on",
+                "pagination",
+                "checks",
+                "workflows_complete",
+                "diagnostics",
+            },
+        )
         if checks is not None:
             if key != "branch_protection":
                 raise CandidateGenerationError(
@@ -5411,14 +5497,20 @@ def format_manual_github_settings(
                 " Could not match GitHub metadata to this adoption target. "
                 "Verify the remote and GitHub API host."
             )
-        confirmation = optional_evidence_record(manual_record, "owner_confirmation")
+        confirmation = optional_evidence_record(
+            manual_record,
+            "owner_confirmation",
+            {"setting", "value", "actor", "source", "confirmed_on"},
+        )
         if confirmation is not None:
             verified += " " + format_owner_confirmation(
                 confirmation, observations, metadata, today=today
             )
-        completion = optional_evidence_record(manual_record, "action_completion")
+        completion = optional_evidence_record(
+            manual_record, "action_completion", {"action", "actor", "confirmed_on", "source"}
+        )
         if completion is None:
-            action += " Record completion evidence."
+            action += " When an action is complete, record its completion evidence."
         else:
             action += " " + format_action_completion(completion, today)
         if key == "default_branch":
@@ -5445,7 +5537,9 @@ def format_manual_github_settings(
                 "documentation](https://docs.github.com/en/enterprise-server@latest)."
             )
         )
-        documentation = optional_evidence_record(manual_record, "documentation_check")
+        documentation = optional_evidence_record(
+            manual_record, "documentation_check", {"url", "checked_on"}
+        )
         if documentation is None:
             if host == "github.com" and key == "default_branch":
                 document += (
@@ -5470,8 +5564,8 @@ def format_manual_github_settings(
                 f"  - **Owner decision:** {choice}",
                 f"  - **Remote state verified:** {verified}",
                 (
-                    f"  - **Manual action required:** {action} Record the action owner, target date "
-                    "or trigger, and dependent file or workflow status."
+                    f"  - **Manual action required:** {action} For outstanding work, record the action "
+                    "owner, target date or trigger, and dependent file or workflow status."
                 ),
                 f"  - **Official documentation URL checked:** {document}",
             )
@@ -5495,7 +5589,7 @@ def format_todo_starter(
     owner_name = target[1] if target is not None else "OWNER/REPO"
     metadata = github_checklist_metadata(discovery, target)
     provider_mismatch = metadata is not discovery.github_metadata
-    branch_hint = None if provider_mismatch else discovery.likely_default_branch
+    branch_hint = checklist_default_branch(discovery, metadata)
     default_branch = branch_hint or "[recorded default branch]"
     visibility = metadata.visibility or "[public, private, or internal]"
     marker_status = "found" if discovery.marker_present else "not found"
@@ -5690,6 +5784,16 @@ def format_preflight_report(
     marker_relative = repository_relative_path(marker_path, repo_root)
     manifest_relative = repository_relative_path(manifest_path, repo_root)
     todo_relative = repository_relative_path(todo_path, repo_root)
+    target = github_checklist_target(discovery, checklist_target_remotes(discovery))
+    metadata = github_checklist_metadata(discovery, target)
+    owner_name = target[1] if target is not None else "unknown"
+    default_branch = checklist_default_branch(discovery, metadata) or "manual review required"
+    provider_report = format_github_metadata(discovery.github_metadata)
+    if metadata is not discovery.github_metadata:
+        provider_report = (
+            "- GitHub metadata did not match the adoption target. "
+            "Use this output to diagnose the remote or API host.\n" + provider_report
+        )
 
     lines = [
         "# First-Adoption Preflight Report",
@@ -5702,10 +5806,10 @@ def format_preflight_report(
         "",
         "## Repository Discovery",
         "",
-        f"- Repository owner/name: `{discovery.owner_name or 'unknown'}`",
+        f"- Repository owner/name: {checklist_literal(owner_name)}",
         f"- Remotes: {format_remotes(discovery.remotes)}",
         f"- Current branch: `{discovery.current_branch or 'unknown'}`",
-        f"- Likely default branch: `{discovery.likely_default_branch or 'manual review required'}`",
+        f"- Likely default branch: {checklist_literal(default_branch)}",
         f"- Working tree: {format_working_tree(discovery.working_tree_entries)}",
         f"- Workflows: {format_limited_path_list(discovery.workflows, 'none found')}",
         (
@@ -5731,7 +5835,7 @@ def format_preflight_report(
             f"({'found' if discovery.adoption_note_present else 'not found'})"
         ),
         "",
-        format_github_metadata(discovery.github_metadata),
+        provider_report,
         "",
         "## Raw First-Adoption State",
         "",

@@ -566,7 +566,7 @@ def test_bootstrap_unknown_target_keeps_tasks_without_unscoped_evidence(
     before = todo.read_bytes()
     settings = _section(todo.read_text(encoding="utf-8"), "Manual GitHub Settings")
     assert settings in preview
-    assert settings.count("\n- [ ] ") == (0 if is_azure else 5)
+    assert settings.count("\n- [ ] ") == 5
     assert "**Remote state verified:**" not in settings
     assert ("identified Azure Repos target" in settings) is is_azure
 
