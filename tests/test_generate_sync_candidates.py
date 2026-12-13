@@ -2119,7 +2119,15 @@ def test_offline_ruleset_confirmation_rejects_invalid_entries(owner_value: Any, 
         ([{"name": "Build"}], [("pagination", "Fetched the next page")], ["Missing"], True),
         (
             [{"name": "Build"}],
-            [("message", "GitHub API version header was omitted on retry")],
+            [
+                (
+                    "message",
+                    (
+                        "REST rulesets metadata rejected the GitHub API version header; "
+                        "retried the same read-only endpoint without it."
+                    ),
+                )
+            ],
             ["Missing"],
             True,
         ),
@@ -2158,20 +2166,16 @@ def test_ruleset_membership_uses_only_supported_observations(
 
 def test_dropped_ruleset_row_keeps_membership_unverified() -> None:
     """A complete page with a discarded row cannot establish absence."""
-    values, fields, diagnostics = sync_candidates.ruleset_summaries(
-        ({"name": "Build", "bypass_actors": []}, 5)
-    )
-    assert not fields
-    observation = sync_candidates.GitHubObservation(
+    observation = sync_candidates.collection_observation_from_items(
         setting="rulesets",
-        value=values,
-        observed=True,
         basis="rest",
         source="rulesets lookup",
         observed_at="2026-06-07T10:00:00Z",
         pagination="complete",
-        diagnostics=diagnostics,
+        items=({"name": "Build", "bypass_actors": []}, 5),
     )
+    assert ("message", "ruleset item 2 was not an object") in observation.diagnostics
+    assert not observation.partial_fields
     metadata = sync_candidates.GitHubMetadata(requested=True, observations=(observation,))
 
     shown = sync_candidates.format_manual_github_observation(metadata, "rulesets")
@@ -2179,6 +2183,31 @@ def test_dropped_ruleset_row_keeps_membership_unverified() -> None:
     assert "observed partial" in shown
     assert "Unreturned rulesets and unobserved fields remain unverified." in shown
     assert sync_candidates.ruleset_confirmation_conflicts(["Missing"], observation) is False
+
+
+@pytest.mark.parametrize("name", ("Build", None), ids=("duplicate-name", "missing-name"))
+def test_complete_ruleset_listing_reports_name_ambiguity_separately(name: str | None) -> None:
+    """Complete enumeration can leave returned rulesets incomparable by name."""
+    observation = sync_candidates.collection_observation_from_items(
+        setting="rulesets",
+        basis="rest",
+        source="rulesets lookup",
+        observed_at="2026-06-07T10:00:00Z",
+        pagination="complete",
+        items=(
+            {"name": "Build", "id": 1, "bypass_actors": []},
+            {"name": name, "id": 2, "bypass_actors": []},
+        ),
+    )
+    metadata = sync_candidates.GitHubMetadata(requested=True, observations=(observation,))
+
+    shown = sync_candidates.format_manual_github_observation(metadata, "rulesets")
+
+    assert "observed complete" in shown
+    assert "Some returned rulesets lack a unique name for comparison." in shown
+    assert "Unreturned rulesets" not in shown
+    assert sync_candidates.ruleset_confirmation_conflicts(["Missing"], observation) is None
+    assert sync_candidates.ruleset_confirmation_conflicts([], observation) is True
 
 
 def test_complete_ruleset_pagination_with_unknown_partial_cause_cannot_prove_absence() -> None:

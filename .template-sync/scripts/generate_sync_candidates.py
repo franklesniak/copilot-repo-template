@@ -4997,10 +4997,12 @@ def format_manual_github_observation(metadata: GitHubMetadata, setting: str) -> 
     if observation is None:
         return "Unobserved (no setting observation). Manual review remains available."
     state = format_github_observation_state(observation, literal=checklist_literal)
-    membership_incomplete = (
-        setting == "rulesets" and observation.observed and not ruleset_membership_known(observation)
+    ruleset_listing_incomplete = (
+        setting == "rulesets" and observation.observed and not ruleset_listing_complete(observation)
     )
-    partial = observation.partial or observation.pagination == "partial" or membership_incomplete
+    partial = (
+        observation.partial or observation.pagination == "partial" or ruleset_listing_incomplete
+    )
     if observation.observed and partial:
         state = f"observed partial ({checklist_literal(observation.basis)})"
     value = format_github_observation_value(observation, literal=checklist_literal, complete=True)
@@ -5015,10 +5017,12 @@ def format_manual_github_observation(metadata: GitHubMetadata, setting: str) -> 
     elif setting == "labels" and partial:
         caveat = " Labels missing from this partial result remain unverified."
     elif setting == "rulesets":
-        if membership_incomplete:
+        if ruleset_listing_incomplete:
             caveat = " Unreturned rulesets and unobserved fields remain unverified."
         elif partial:
             caveat = " Unobserved ruleset fields remain unverified."
+        if isinstance(observation.value, list) and comparable_rulesets(observation.value) is None:
+            caveat += " Some returned rulesets lack a unique name for comparison."
     return f"{value}. {state}. {evidence}.{caveat}"
 
 
@@ -5127,10 +5131,11 @@ def comparable_rulesets(values: JsonValue) -> dict[str, JsonObject] | None:
     return result
 
 
-def ruleset_membership_known(observation: GitHubObservation) -> bool:
-    """Require complete names separately from optional ruleset details."""
+def ruleset_listing_complete(observation: GitHubObservation) -> bool:
+    """Check the extent of the returned listing independently of name matching."""
     return (
         observation.pagination == "complete"
+        and isinstance(observation.value, list)
         and (
             not observation.partial
             or set(observation.partial_fields) == {"rulesets[].bypass_actors"}
@@ -5139,7 +5144,13 @@ def ruleset_membership_known(observation: GitHubObservation) -> bool:
             kind == "message" and detail.startswith(RULESET_DROPPED_ITEM_PREFIX)
             for kind, detail in observation.diagnostics
         )
-        and comparable_rulesets(observation.value) is not None
+    )
+
+
+def ruleset_membership_known(observation: GitHubObservation) -> bool:
+    """Require a complete listing with rulesets identifiable by unique name."""
+    return (
+        ruleset_listing_complete(observation) and comparable_rulesets(observation.value) is not None
     )
 
 
@@ -5422,7 +5433,7 @@ def github_checklist_target(
 def github_checklist_metadata(
     discovery: RepositoryDiscovery, target: tuple[str, str] | None
 ) -> GitHubMetadata:
-    """Keep observations from a different repository or host out of the checklist."""
+    """Filter metadata using the expected API host and repository identity."""
     metadata = discovery.github_metadata
     if not metadata.requested:
         return metadata

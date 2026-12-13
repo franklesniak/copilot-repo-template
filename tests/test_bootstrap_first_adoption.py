@@ -577,6 +577,7 @@ def test_bootstrap_unknown_target_keeps_tasks_without_unscoped_evidence(
     assert todo.read_bytes() == before
 
 
+@pytest.mark.parametrize("resume", (False, True), ids=("new", "existing"))
 @pytest.mark.parametrize(
     ("origin", "message"),
     [
@@ -585,24 +586,40 @@ def test_bootstrap_unknown_target_keeps_tasks_without_unscoped_evidence(
     ],
 )
 def test_bootstrap_unbound_github_evidence_leaves_managed_files_untouched(
-    tmp_path: Path, monkeypatch: Any, capsys: Any, origin: str | None, message: str
+    tmp_path: Path, monkeypatch: Any, capsys: Any, origin: str | None, message: str, resume: bool
 ) -> None:
-    """Rejected evidence cannot create the checklist or adoption journal."""
+    """Rejected evidence stops before creating or updating the managed files."""
     _init_fixture_repo(tmp_path)
     if origin is not None:
         _run_git(tmp_path, "remote", "add", "origin", origin)
+    checklist = tmp_path / "_TODO-repo-init.md"
+    flags = ["--github-settings-evidence-stdin", "--draft-marker", "never", "--write"]
+    if resume:
+        state = bootstrap.default_bootstrap_state(
+            ledger_rows=(), marker_data=bootstrap.sync_candidates.empty_marker_data()
+        )
+        checklist.write_text(
+            "# Maintainer checklist\n\nKeep this note.\n\n"
+            + bootstrap.bootstrap_contract_section(state),
+            encoding="utf-8",
+        )
+        flags.append("--update-existing-todo-state")
+    before = checklist.read_bytes() if checklist.exists() else None
+    monkeypatch.setattr(
+        bootstrap,
+        "perform_writes",
+        lambda *args, **kwargs: pytest.fail("Rejected evidence reached writes."),
+    )
     payload = json.dumps({"host": "github.com", "repository": "example/project", "settings": {}})
     with io.TextIOWrapper(io.BytesIO(payload.encode()), encoding="utf-8") as evidence:
         monkeypatch.setattr(sys, "stdin", evidence)
         with pytest.raises(SystemExit) as error:
-            _run_bootstrap(
-                tmp_path, "--github-settings-evidence-stdin", "--draft-marker", "never", "--write"
-            )
+            _run_bootstrap(tmp_path, *flags)
 
     assert error.value.code == 1
     diagnostic = capsys.readouterr().err
     assert message in diagnostic and "downstream Git remote" in diagnostic
-    assert not (tmp_path / "_TODO-repo-init.md").exists()
+    assert (checklist.read_bytes() if checklist.exists() else None) == before
     assert not (tmp_path / "_ADOPTION-DIFFICULTIES.md").exists()
 
 

@@ -292,6 +292,8 @@ Use HTTPS on `docs.github.com`. For GitHub Enterprise Server, choose the documen
 
 Each settings entry accepts one `owner_confirmation` only. For `branch_protection`, that report can describe `rulesets` or classic `branch_protection`. Independently available provider observations can still describe both. Keep a recorded policy choice or completed action distinct from confirmed host state. An observation conflict keeps dependent work pending.
 
+A label confirmation covers the complete label inventory. A nonempty ruleset confirmation records the rulesets you observed and makes no claim about omitted rulesets. Use an empty array only to confirm that the collection is empty.
+
 For required CI checks, attach `completed_checks` to `branch_protection` with the full checked revision, source, UTC observation date, pagination state, `workflows_complete`, and the check entries. Each check needs a name, head SHA, status, conclusion, and offset-bearing start and completion timestamps. Only `success`, `failure`, `neutral`, `timed_out`, and `action_required` count as executed when the check completed on the selected revision within the observed time limits. The collection excludes completed `skipped` or `stale` checks and other revisions. It stays pending when an applicable check is `cancelled` or evidence is incomplete.
 
 Review the preview before adding `--write` to bootstrap. Leave unsupported or unavailable evidence unresolved. The [existing-repository guide’s settings example](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/GETTING_STARTED_EXISTING_REPO.md#supply-recorded-github-settings-evidence) describes the record types and shows a combined example.
