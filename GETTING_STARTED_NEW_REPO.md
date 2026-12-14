@@ -12,6 +12,7 @@ This guide walks you through creating a brand-new repository using `franklesniak
 
 - [What This Template Provides](#what-this-template-provides)
   - [Repo Layout Examples](#repo-layout-examples)
+- [Optional Agent-Assisted First Adoption](#optional-agent-assisted-first-adoption)
 - [Prerequisites](#prerequisites)
   - [Windows Setup](#windows-setup)
   - [macOS Setup](#macos-setup)
@@ -105,6 +106,24 @@ my-modules/
 ```
 
 Choose the structure that best fits your project when customizing the template.
+
+---
+
+## Optional Agent-Assisted First Adoption
+
+Start here if you want an agent to help with first adoption. You can also follow the [plain manual route](#creating-your-repository-on-github) and [optional CLI bootstrap](#first-adoption-preflight-checklist).
+
+1. **Plan.** We recommend a short specification for agent-assisted initialization or for nontrivial structure or policy. A simple manual adoption may omit it. Use `docs/spec/` as the default working location and see the [canonical specification guidance](OPTIONAL_CONFIGURATIONS.md#customizing-canonical-source-of-truth). Give a coding agent the [initialization prompt](docs/new-repo/agent-init-prompt.md) and any supplied specification to tailor the prompt and fill in the pre-run checklist. A supplied specification stays read-only throughout initialization.
+2. **Set up as maintainer.** Use the [pre-run checklist](docs/new-repo/pre-run-setup.md) to create the repository from the template. Set the description and topics from settled specification values and ask about missing or conflicting values. Place the optional specification and maintainer-owned `_TODO-repo-init.md` in the new repository. Commit the supplied inputs there before handoff. The maintainer owns identity, metadata, host settings, and checklist entries. To return to manual setup or use read-only CLI proposals, follow the [existing first-adoption instructions](#first-adoption-preflight-checklist). If you selected a custom journal, pass its repository-relative path with `--journal-path` in the CLI preview and any approved write invocation. Only the maintainer or a separately authorized setup operator using bootstrap can seed the missing checklist. Follow the existing explicit write and draft-marker opt-ins. The bootstrap preserves any existing marker.
+3. **Initialize.** Give the tailored prompt to an agent working in the new repository. Its first response inspects the repository and specification, reports settled facts, missing inputs, decisions and manual actions, then stops. A missing first-adoption marker is expected. The agent leaves files, index, and marker untouched and installs no dependencies. During preflight, the initializing agent leaves bootstrap execution to the maintainer. After preflight, the agent may use read-only bootstrap when the authorized scope calls for it. For the durable adoption state used by the tailored prompt, including `.template-sync/marker.yml` when retained, see the [First-Adoption Preflight Checklist](#first-adoption-preflight-checklist). Follow the tailored prompt's inspection and owner-request rules during the first response. Later initialization requires settled decisions and permissions for the agreed scope.
+
+### Owner response and handoff
+
+Use the [prompt's copy-and-return Q&A form](docs/new-repo/agent-init-prompt.md#owner-questions-and-authorization). The maintainer reviews, may edit, and returns one prefilled block of up to three distinct response requests. Later questions stay queued in the durable inventory. Use the repository's accepted canonical decision and owner-request process at its applicable steps. When a required check prevents display, record the missing evidence, affected work, responsible party if known, and condition for display as status in the decision and authorization inventory. Omit the request itself from the entire report, including drafts, summaries, and next steps. Put requests for an answer, missing evidence, or review help only in the active Q&A. At an authorization-only checkpoint, keep the selected action fixed and ask for the exact grant. Wait for attributable answers or explicit dispositions for each current item before asking a new batch. A partial response leaves unanswered items pending. A deferral blocks dependent work unless the scope changes and remaining dependencies permit that work. Continue independent authorized work. On resume, reread the full inventory, verified prior answers, applicable grants, and outstanding prerequisites. A recommendation, silence, timeout, restart, or broad adoption-mode selection supplies no additional grant. Reviewing or approving only the wording of a request, or displaying or reusing it, supplies no grant for the action.
+
+Review the [prompt's Repository Metadata handoff](docs/new-repo/agent-init-prompt.md#repository-metadata-handoff). The agent proposes a checklist item only when the supplied specification has a settled **Repository Metadata** section and any separately supplied description and topics agree with it. The item quotes the complete description and every topic verbatim and cites the specification path and heading. Where retained, check that repository-host metadata, README wording, package metadata, and module-manifest metadata convey the same meaning. Record settled table-only values without asking again. If the agreed work requires the cited checklist item, record a missing specification as pending. Keep missing or conflicting metadata pending when planning or alignment is in scope or the scope is unconfirmed. Mark planning inapplicable only when the verified handoff excludes it. Record a deferral of host changes separately from the status of metadata planning.
+
+The maintainer applies proposed checklist additions. The initializing agent must never create, edit, rewrite, or reformat `_TODO-repo-init.md`, including after a bootstrap seeds it or when work resumes. During initialization, the agent must never use bootstrap write flags. After preflight, put authorized observations only in the selected adoption journal. Before the first entry in a missing journal, verify a grant that covers creation at the selected path. If no such grant is recorded, the maintainer can create it or grant permission. Use `_ADOPTION-DIFFICULTIES.md` by default and keep an existing custom choice and file on resume. Protected-file edits or deletions, upstream changes, and public host settings require separate authorization.
 
 ---
 
@@ -446,6 +465,8 @@ Now that you have all the prerequisites installed, you can create your new repos
 1. Click the green **"Use this template"** button near the top of the page
 2. Select **"Create a new repository"** from the dropdown menu
 
+A raw GitHub template copy can include `.github/workflows/pester-update.yml` and `docs/pester-release-watch.md`. These two maintenance files serve the upstream repository. The workflow’s jobs skip in your repository. Include both paths in your initial cleanup review and remove them before enabling strict workflow-security validation.
+
 ### Step 3: Configure Your New Repository
 
 On the "Create a new repository" page:
@@ -604,6 +625,8 @@ Use `npm install --ignore-scripts` or `npm update --ignore-scripts` only for int
 
 ## First-Adoption Preflight Checklist
 
+If you are importing or generating planning documents, [classify them before import](GETTING_STARTED_EXISTING_REPO.md#classify-planning-documents-before-import). Before including Markdown of uncertain origin or material with private content, local paths, or sensitive identifiers in public adoption output, review its provenance and obtain the required owner and source permissions.
+
 Before editing files whose contents depend on maintainer choices, create a root `_TODO-repo-init.md` checklist in the downstream repository. Discovery and non-content setup may happen before this checklist exists, but agents and maintainers MUST NOT invent contact emails, reporting channels, branch protection policy, or GitHub repository settings to continue setup.
 
 When governance, security, community, CODEOWNERS, issue-template, PR-template, or other template-derived file content depends on unknown owner policy, ask the owner a concrete question before finalizing that file. The checklist records the answer or deferral state; it does not replace asking, and generated or adopted files MUST NOT ship unresolved placeholders or misleading policy defaults.
@@ -612,7 +635,7 @@ This preflight is for first-time template adoption only. Do not recreate it or r
 
 Use repository files and Git metadata for discoverable facts, such as the repository name, default branch, current placeholder values, and existing files. Use the checklist for manual GitHub settings and maintainer policy decisions that cannot be inferred safely from files, such as private vulnerability reporting, Discussions, branch protection, label availability, conduct reporting, security reporting, CODEOWNERS identity, GHES host override, and any explicit opt-in to broader rewriting of template-derived files. The checklist also tracks protected-file adoption decisions, unresolved settings with deferral states, and resolution evidence.
 
-The default adoption mode for protected files and template-derived governance, community, process, workflow, and collaboration files is `minimal-preservation`: keep upstream wording and structure, substitute placeholders, trim sections owned by unadopted manifest modules, fix broken links, and record required local overrides in `.template-sync/marker.yml` when template sync support is retained. Select `tailored` only when the maintainer explicitly wants broader downstream rewriting for a specific file or file set. Record that choice before editing so agents do not repeatedly prompt when the default applies.
+The default adoption mode for protected files and template-derived governance, community, process, workflow, and collaboration files is `minimal-preservation`: keep upstream wording and structure, substitute placeholders, trim sections owned by unadopted manifest modules, fix broken links, and record required local overrides in `.template-sync/marker.yml` when template sync support is retained. Select `tailored` only when the maintainer explicitly approves an edit beyond `minimal-preservation`, such as one new local rule or a broader rewrite, for a specific file or file set. Record that choice before editing so agents do not repeatedly prompt when the default applies.
 
 When the `.template-sync` helpers are still present, run the bootstrap command before pruning or finalizing policy-dependent files:
 
@@ -629,6 +652,47 @@ python .template-sync/scripts/bootstrap_first_adoption.py --write
 ```
 
 Use `--update-existing-todo-state` only when you want the command to insert or refresh the bootstrap-owned structured state block inside an existing `_TODO-repo-init.md`; free-form Markdown notes outside that block are preserved. Use `--write-draft-marker` only when you intentionally want to create a missing validated draft marker. Existing marker content is never overwritten by the bootstrap command.
+
+### Review intended public artifacts for private context
+
+Bootstrap, read-only preflight, and the first-adoption ledger and summary reports stop when the authoritative structured state block is malformed or has an unsupported schema version. Have the maintainer correct the state before rerunning the helper.
+
+For a separate first-adoption ledger, run `python .template-sync/scripts/generate_sync_candidates.py --ledger-only --first-adoption`. Replace `--ledger-only` with `--summary` for a concise first-adoption handoff.
+
+Identify the audience and everything you intend to share. Include selected existing content and new output, such as the README, code comments, tests, fixtures, contribution guidance, issue templates and drafts, and generated reports. Include examples, fenced text, and ignored files selected for sharing. Use the intended audience to set review scope independently of Git ignore rules and parser exclusions. If you will share the specification or checklist publicly during handoff, have the maintainer review that exact content before sharing it.
+
+Private context includes material unsuitable for the destination and explanations that rely on sources the audience cannot access. Examples include private paths, tenant or device identifiers, customer identities or data, and unpublished roadmap, presentation, or event plans. Before writing for a public audience, turn any necessary private planning fact into a requirement readers can verify from the repository or cite a public reference they can inspect. Verify authorization and suitability for that destination before including any such material. Assess suitability independently of syntax validity or escaping.
+
+If a fact cannot be expressed safely, leave the material out and ask the maintainer a question safe for that audience. Name the decision needed without requesting or repeating the private source. Keep affected work open and continue independent authorized work.
+
+Have the maintainer review the actual intended public artifacts before final validation. This review is required even if the authors report using only public inputs. If the material changes, obtain a fresh review and decision for the affected content before completion. Only the maintainer makes the decision. An authorized agent may record it with attribution to the maintainer. A saved resolution, checkbox, or tool result cannot stand in for the current review.
+
+If preparing the checklist by hand, use the item under **First-Adoption Privacy Review** in the example below. Record the decision by updating its visible `State` value in `_TODO-repo-init.md`. Start with `not_yet_asked`. Use `asked_and_deferred` for a deliberate postponement or `unavailable_manual_review_required` when available safe tools or context cannot support completion. Use `resolved` after the maintainer reviews the current artifacts and confirms that all known private dependencies were removed or safely replaced. Keep affected work open while the decision is unresolved. The maintainer can return the item to an unresolved state.
+
+If you adopt the helpers later, have the maintainer or an explicitly authorized agent transfer the confirmed decision to the bootstrap-owned structured record under the same key. Set `status` to the confirmed state. For `resolved`, set both `answer` and `dependent_file_status` to `reviewed`. For an unresolved state, keep `answer` empty and set `dependent_file_status` to `not_finalized`. The helpers do not infer this state from the visible text or checkbox. The structured `owner` and `evidence` fields may be empty. Confirm maintainer attribution independently and confirm that the review covers the current artifacts before finalizing.
+
+If the selected workflow reserves `_TODO-repo-init.md` for the maintainer, the initializing agent gives the maintainer the proposed checklist item or structured update to apply. The initializing agent leaves the checklist untouched and does not use bootstrap to change it. The privacy decision supplies no edit authority. Obtain protected-file authorization separately.
+
+Use the structured record to check the current stored value in a bootstrap-managed checklist. The generated visible status shows the value at generation time.
+
+Keep process notes in the adoption journal. Record that private planning context was omitted, a neutral category when safe, the remaining public requirement, the review state, and a safe follow-up. Keep raw values, private excerpts and paths, raw scan markers, and hashes of private values out of decisions, journals, and reports. Review existing state, free text, and generated reports for the intended audience before sharing.
+
+Manual review works without helpers or scanning. If you choose a local scan, run it on the final intended artifacts before final validation and repeat affected checks after content or scan configuration changes. Record the scan separately in public-safe prose, outside the structured decision.
+
+- **performed** for a completed scan. Describe its limited scope without including raw markers.
+- **not run** if you did not run a scan.
+- **not applicable** if the scan does not fit the artifacts. Give a reason safe for the audience.
+- **incomplete** if the scan was partial or failed.
+
+The maintainer reviews the actual artifacts in every case.
+
+- **Translation.** For a fictional tile game, publish “When the tile bag is empty, skip the draw step,” and add a matching test. Omit the private planning detail.
+- **Deferral.** Leave the illustration out of the fictional fixture and ask, “Can we use an original drawing for the empty-bag fixture?” Keep the work open until the replacement and review are complete.
+- **Optional scan.** For the fictional instructions, record, “Scan not applicable because this example has no suitable marker set. The maintainer reviewed the intended text.” Review any later addition before completion.
+
+See the upstream template for more detail about the structured decision and ledger. [Review intended public artifacts for private context](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/GETTING_STARTED_EXISTING_REPO.md#review-intended-public-artifacts-for-private-context)
+
+The preflight and bootstrap commands can include [recorded GitHub settings evidence](GETTING_STARTED_EXISTING_REPO.md#supply-recorded-github-settings-evidence) when preparing a new checklist.
 
 Create `_TODO-repo-init.md` from this example and replace bracketed notes only after the maintainer confirms them:
 
@@ -654,34 +718,35 @@ When a template-derived file depends on unknown governance, security, community,
 
 ## Manual GitHub Settings
 
-These settings may be completed through the GitHub UI even when `gh` is unavailable. If a GitHub connector or approved API call is used instead, record the action and evidence in the item.
+Use these fields after you identify a GitHub adoption target. If the host is still unknown, keep the five GitHub decisions pending until you identify it. Check the official documentation for the host and, for GitHub Enterprise Server, its deployed version. Use the GitHub UI for supported features when `gh` is unavailable. Use a connector or API only when that read is authorized and supported. Keep inaccessible and incomplete observations unresolved. A dated owner confirmation of a completed action counts as owner evidence. A choice to act or a local file edit supplies no evidence of a host change.
 
 - [ ] Private vulnerability reporting decision: `[enable, leave disabled, or not available]`
-  - UI path: open **Settings** > **Code security and analysis**, then review **Private vulnerability reporting**.
-  - After enabling, verify the **Security** tab and `SECURITY.md` private-reporting links.
-  - Docs: [Configuring private vulnerability reporting for a repository](https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/configure-vulnerability-reporting/configuring-private-vulnerability-reporting-for-a-repository). If this link breaks, search `private vulnerability reporting repository` on `docs.github.com`.
-  - Evidence: `[date, actor, screenshot/link, connector result, or maintainer note]`
+  - **Owner decision:** `[not yet asked, choice, or intentional deferral]`
+  - **Remote state verified:** `[value, completeness, source, observation date, and diagnostics]` Check **Settings** > **Advanced Security** where available.
+  - **Manual action required:** `[action, owner, target date or trigger, completion evidence, and SECURITY.md status]` After enabling, verify the reporting option and any related `SECURITY.md` links before finalizing them.
+  - **Official documentation URL checked:** Unchecked. [Configuring private vulnerability reporting for a repository](https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/configure-vulnerability-reporting/configure-for-a-repository) Record the actual URL and check date.
 - [ ] GitHub Discussions decision: `[enable or leave disabled]`
-  - UI path: open **Settings** > **General** > **Features**, then review **Discussions**.
-  - If enabled, verify the repository **Discussions** tab appears and decide whether issue templates should point users there.
-  - Docs: [Enabling or disabling GitHub Discussions for a repository](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/enabling-or-disabling-github-discussions-for-a-repository). If this link breaks, search `enable GitHub Discussions repository` on `docs.github.com`.
-  - Evidence: `[date, actor, screenshot/link, connector result, or maintainer note]`
+  - **Owner decision:** `[not yet asked, choice, or intentional deferral]`
+  - **Remote state verified:** `[value, completeness, source, observation date, and diagnostics]` Check **Settings** > **General** > **Features** where available.
+  - **Manual action required:** `[action, owner, target date or trigger, completion evidence, and issue-template status]` If the owner chooses a live Discussions link, ask them to enable Discussions first. Keep the link pending until enablement is verified.
+  - **Official documentation URL checked:** Unchecked. [Enabling or disabling GitHub Discussions for a repository](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/enabling-or-disabling-github-discussions-for-a-repository) Record the actual URL and check date.
 - [ ] Labels decision, including `triage`: `[create, skip, or already present]`
-  - UI path: open **Issues** > **Labels**, then create or edit labels required by issue templates and local triage policy.
-  - Minimum template label to review: `triage` with description `Needs triage` and color `d4c5f9`, unless the maintainer chooses a different triage label.
-  - Docs: [Managing labels](https://docs.github.com/en/issues/using-labels-and-milestones-to-track-work/managing-labels). If this link breaks, search `manage labels GitHub issues` on `docs.github.com`.
-  - Evidence: `[date, actor, labels created/skipped, connector result, or maintainer note]`
+  - **Owner decision:** `[not yet asked, choice, or intentional deferral]`
+  - **Remote state verified:** `[labels observed, completeness, source, observation date, and diagnostics]` Check **Issues** > **Labels** where available. A partial list leaves omitted labels unverified.
+  - **Manual action required:** `[action, owner, target date or trigger, completion evidence, and issue-template status]` Review `triage` with description `Needs triage` and color `d4c5f9` unless the owner chooses a different label. Keep a deferred label pending until its trigger. Apply permission to render a future label only to that label's recorded decision.
+  - **Official documentation URL checked:** Unchecked. [Managing labels](https://docs.github.com/en/issues/using-labels-and-milestones-to-track-work/managing-labels) Record the actual URL and check date.
 - [ ] Default branch decision: `[keep recorded default branch, rename, or defer]`
-  - UI path: open **Settings** > **Branches**, then review the default branch selector before changing it.
-  - If the recorded default branch is not `main`, surface that as repository state and ask whether to keep or rename it without implying it is wrong.
-  - If renaming, update local clones, open PR bases, branch protection or rulesets, documentation, and CI references.
-  - Docs: [Changing the default branch](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-branches-in-your-repository/changing-the-default-branch). If this link breaks, search `change default branch GitHub repository` on `docs.github.com`.
-  - Evidence: `[date, actor, old branch, new branch, connector result, or maintainer note]`
+  - **Owner decision:** `[not yet asked, choice, or intentional deferral]`
+  - **Remote state verified:** `[default branch, completeness, source, observation date, and diagnostics]` Record the current branch without recommending a rename. On GitHub.com, use the repository branch dropdown, then **View all branches** > **All**. The default branch is listed first. If you can open repository **Settings**, you can also check **Default branch** there. For GitHub Enterprise Server, follow the deployed version's documentation.
+  - **Manual action required:** `[action, owner, target date or trigger, completion evidence, and dependent status]` Keep a deferral pending until its trigger. If the owner elects to rename, account for clones, open PRs, protection or rulesets, documentation, and CI references.
+  - **Official documentation URL checked:** Unchecked. [Viewing branches in your repository](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-branches-in-your-repository/viewing-branches-in-your-repository) or [Changing the default branch](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-branches-in-your-repository/changing-the-default-branch) Record the actual URL and check date.
 - [ ] Repository ruleset or branch-protection decision for the default branch: `[create ruleset, use classic branch protection, leave unchanged, or defer]`
-  - UI path: open **Settings** > **Rules** > **Rulesets**, then create or review rules for branch names such as `main` or the recorded default branch.
-  - Review required status checks, pull request review requirements, force-push restrictions, deletion restrictions, bypass roles, and enforcement mode.
-  - Docs: [Creating rulesets for a repository](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository). If this link breaks, search `create repository ruleset GitHub` on `docs.github.com`.
-  - Evidence: `[date, actor, ruleset name/link, connector result, or maintainer note]`
+  - **Owner decision:** `[not yet asked, choice, or intentional deferral]`
+  - **Remote state verified:** `[ruleset and protection observations, completeness, source, observation date, and diagnostics]` Check **Settings** > **Rules** where available.
+  - **Manual action required:** `[action, owner, target date or trigger, completion evidence, and workflow status]` Review required checks, reviews, push and deletion restrictions, bypass roles, and enforcement. If the owner chooses required CI checks, wait for the first applicable workflows to finish. Record the exact names of checks that ran and completed, including renamed checks, from a complete collection associated with the relevant run or revision. Count each selected context once and leave unmatched examples out. The owner selects and configures the required checks.
+  - **Official documentation URL checked:** Unchecked. [Creating rulesets for a repository](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository) or [Managing a classic branch protection rule](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/managing-a-branch-protection-rule) Record the actual URL and check date.
+
+Keep documentation check dates, host observation dates, and completed-action dates separate. Record UTC dates and resolve conflicting observations before finalizing work that depends on them. These visible fields guide the maintainer's checklist. Resume with the maintainer's existing notes and answers, and use the existing structured-state update option only for the owned state block. The fields provide no permissions to edit protected files or change GitHub settings.
 
 ## Maintainer Policy Decisions
 
@@ -695,9 +760,14 @@ These settings may be completed through the GitHub UI even when `gh` is unavaila
 ## Protected-File Adoption Decisions
 
 - [ ] Protected instruction files identified before editing: `.github/copilot-instructions.md`, `.github/instructions/*.instructions.md`, `.cursor/rules/*.mdc`, `.hermes.md`, `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md`.
+- [ ] When `agent-instructions` is retained, `.github/decision-making-process.md` and `.github/decision-making-stakeholders.md` identified as separate protected paths before editing.
 - [ ] Protected-file edits authorized by maintainer: `[none, path-scoped authorization, or deferred]`
 - [ ] Protected-file removals authorized by maintainer: `[none, path-scoped authorization, or deferred]`
 - [ ] `.template-sync/marker.yml` protected-file decisions updated if template sync support is retained.
+
+## First-Adoption Privacy Review
+
+- [ ] Has the maintainer reviewed the intended public artifacts for private context? Decision key: `privacy.private_context_quarantine`. State: `not_yet_asked`.
 
 ## Unresolved Settings
 
@@ -739,7 +809,7 @@ This template uses placeholder values that you **must** replace with your actual
 | `.github/CODEOWNERS` | `@OWNER` (appears five times) |
 | `CODE_OF_CONDUCT.md` | `[INSERT CONTACT METHOD]` (enforcement contact for code of conduct violations) |
 | `CONTRIBUTING.md` | `OWNER/REPO` (appears in clone URL and issues URL) |
-| `LICENSE` | `Frank Lesniak` (copyright holder name — replace with your name or organization) |
+| `LICENSE` | `Frank Lesniak` (replace the copyright holder when the owner chooses to keep the template's MIT terms and the replacement is authorized) |
 | `SECURITY.md` | `[security contact email]` and the security-contact `TODO: Replace` marker when using contact-based reporting, plus the `OWNER/REPO` placeholder in the direct private-reporting URL when using GitHub private vulnerability reporting |
 | `.vscode/settings.json` | `window.title` value (replace with your repository name) |
 
@@ -749,7 +819,7 @@ This template uses placeholder values that you **must** replace with your actual
 - **`REPO`:** Your repository name (e.g., `my-new-project`)
 - **`OWNER/REPO`:** Combined format used in GitHub URLs (e.g., `franklesniak/my-new-project`)
 - **`@OWNER`:** GitHub username with @ prefix for CODEOWNERS file (e.g., `@franklesniak`)
-- **`Frank Lesniak`:** The template author's name in the LICENSE file. Replace with your name or organization name (the copyright holder for your project).
+- **`Frank Lesniak`:** The template author's name in `LICENSE`. When the owner chooses to keep the template's MIT terms, verify the authorized copyright holder before replacing the name.
 - **`[INSERT CONTACT METHOD]`:** A method for reporting code of conduct violations (e.g., an email address, a form URL, or instructions to contact maintainers). This should be actively monitored and capable of receiving sensitive reports.
 - **`[security contact email]`:** A monitored security contact method used when your selected security-reporting mode includes contact-based reporting
 - **`window.title` in `.vscode/settings.json`:** The VS Code window title that appears in the title bar when working in this repository. Replace the instruction text with your repository name for easy identification.
@@ -818,11 +888,13 @@ For GitHub Enterprise Server, add `"github_host": "github.company.com"` to the a
 
 For simple values, direct flags remain supported. CLI flags take precedence over values from `--args-file`, so you can override one field without editing the file.
 
-The helper does not edit `LICENSE`, because `Frank Lesniak` is not a pattern-based placeholder. Update that file manually with your name or organization name.
+The helper leaves `LICENSE` untouched. When the owner chooses to keep the template's MIT terms, make the authorized copyright notice changes manually. For owner-supplied content terms, begin the [content license and attribution review](OPTIONAL_CONFIGURATIONS.md#review-content-license-and-attribution-changes) before changing any affected material.
 
 ### Option B: Exact Find and Replace Fallbacks
 
 The platform-specific commands below remain available as visible fallbacks. Keep them scoped to the exact placeholders shown here; do not run a broad replacement for `REPO`, because that can corrupt normal words such as `REPORT`, `REPOSITORY`, and `REPOSITORIES`. For GHES host substitution, prefer Option A with `--github-host`. If you use Option B on GHES, run the *GHES Host Substitution (GHES Adopters Only)* commands below after the platform-specific commands; they rewrite only the approved `https://github.com/OWNER/REPO...` URLs the template emits, never every `github.com` occurrence in a file. Option B's commands assume contact-based security reporting and use a single contact value for both the `[INSERT CONTACT METHOD]` Code of Conduct placeholder and the `[security contact email]` placeholder; if you want `github-private-only` or a distinct Code of Conduct contact, prefer Option A.
+
+When the owner chooses to keep the template's MIT terms, update the copyright holder and year only as authorized. For owner-supplied content terms, follow the [content license and attribution review](OPTIONAL_CONFIGURATIONS.md#review-content-license-and-attribution-changes).
 
 #### Windows (PowerShell)
 
@@ -869,8 +941,6 @@ $SecurityEmail = "security@example.com"
 #### macOS/Linux/FreeBSD (Bash)
 
 Open Terminal in your repository directory and run the commands below. Replace the placeholder values with your actual information.
-
-> **Note:** The `LICENSE` file contains the template author's name (`Frank Lesniak`) in the copyright notice. This is not a pattern-based placeholder, so you'll need to manually update it with your own name or organization. Optionally update the copyright year to the current year or your project's start year.
 
 **Step 1: Define your values** (all platforms):
 
@@ -1047,9 +1117,8 @@ If you prefer, you can open each file in a text editor and manually find and rep
    - Replace with: your repository name (e.g., `my-awesome-project`)
 
 9. **`LICENSE`:**
-   - Find: `Frank Lesniak`
-   - Replace with: your name or organization name (the copyright holder)
-   - Optionally update the copyright year to the current year or your project's start year
+   - When the owner chooses to keep the template's MIT terms, verify the authorized replacement for `Frank Lesniak` in the copyright notice. Apply that replacement and any authorized year change.
+   - When adopting owner-supplied terms for content, complete the [content license and attribution review](OPTIONAL_CONFIGURATIONS.md#review-content-license-and-attribution-changes) before changing the license or related notices.
 
 ### Understanding the CODEOWNERS File
 
@@ -1676,7 +1745,7 @@ Edit `.pre-commit-config.yaml` to remove Python-specific hooks. Delete or commen
 ```yaml
 # Remove or comment out these sections:
 #  - repo: https://github.com/psf/black
-#    rev: 26.5.1
+#    rev: 26.10.1
 #    hooks:
 #      - id: black
 #        args: [--line-length=100]
@@ -1804,11 +1873,11 @@ The template ships with a default JSON/YAML toolchain that already covers most r
 > **Do not duplicate full JSON/YAML policy here.** Follow the retained authoring guides. Read those files when authoring JSON or YAML.
 
 <!-- template-sync: begin json-reference-only -->
-JSON rules: [`.github/instructions/json.instructions.md`](.github/instructions/json.instructions.md).
+Upstream JSON rules: [`.github/instructions/json.instructions.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/instructions/json.instructions.md).
 <!-- template-sync: end json-reference-only -->
 
 <!-- template-sync: begin yaml-reference-only -->
-YAML rules: [`.github/instructions/yaml.instructions.md`](.github/instructions/yaml.instructions.md).
+Upstream YAML rules: [`.github/instructions/yaml.instructions.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/instructions/yaml.instructions.md).
 <!-- template-sync: end yaml-reference-only -->
 
 #### What to Keep
@@ -1837,7 +1906,7 @@ If you retain the template's aggregate pre-commit workflow (`.github/workflows/p
 
 #### Schemas: Worked Example Plus Opt-In for Load-Bearing Contracts
 
-The template ships a `schemas/` directory at the repository root for JSON Schemas that describe **load-bearing** JSON or YAML files (files whose shape is depended on by build, deploy, runtime, release automation, or downstream consumers). It is **not** scaffold-only: a worked example schema (`schemas/example-config.schema.json`), valid and invalid example fixtures under `schemas/examples/example-config/`, two pre-commit hooks (`check-jsonschema` for valid examples, `check-metaschema` for the schema itself), and a pytest contract at [`tests/test_schema_examples.py`](tests/test_schema_examples.py) ship enabled by default so the validation pipeline is exercised end to end out of the box.
+The template ships a `schemas/` directory at the repository root for JSON Schemas that describe **load-bearing** JSON or YAML files (files whose shape is depended on by build, deploy, runtime, release automation, or downstream consumers). It is **not** scaffold-only: a worked example schema (`schemas/example-config.schema.json`), valid and invalid example fixtures under `schemas/examples/example-config/`, two pre-commit hooks (`check-jsonschema` for valid examples, `check-metaschema` for the schema itself), and a pytest contract at [`tests/test_schema_examples.py`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/tests/test_schema_examples.py) ship enabled by default so the validation pipeline is exercised end to end out of the box.
 
 How schema-backed validation works in this repo:
 
@@ -1848,11 +1917,11 @@ How schema-backed validation works in this repo:
 - The dedicated [`.github/workflows/data-ci.yml`](.github/workflows/data-ci.yml) workflow re-runs the same data-file hooks so JSON/YAML/Actions enforcement can be required via branch protection.
 <!-- template-sync: end github-data-ci-reference-only -->
 
-To **adapt the worked example** for your own contract, follow the schema authoring conventions in [`schemas/README.md`](schemas/README.md) (Draft 2020-12, `.schema.json` naming, `additionalProperties: false` for closed contracts, `schemas/examples/<name>/{valid,invalid}/` layout) rather than restating those conventions here.
+To **adapt the worked example** for your own contract, follow the upstream schema authoring conventions in [`schemas/README.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/schemas/README.md) (Draft 2020-12, `.schema.json` naming, `additionalProperties: false` for closed contracts, `schemas/examples/<name>/{valid,invalid}/` layout) rather than restating those conventions here.
 
-To **add a new schema-backed file family**, add **one `check-jsonschema` hook per real schema-backed file family**, scoped to the files that family covers (for example, `^config/.*\.json$`). Do not add placeholder hooks for schemas that do not yet exist, and do not validate every JSON or YAML file by default. See [`schemas/README.md`](schemas/README.md) for an illustrative hook configuration.
+To **add a new schema-backed file family**, add **one `check-jsonschema` hook per real schema-backed file family**, scoped to the files that family covers (for example, `^config/.*\.json$`). Do not add placeholder hooks for schemas that do not yet exist, and do not validate every JSON or YAML file by default. See [`schemas/README.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/schemas/README.md) for an illustrative hook configuration.
 
-To **remove the worked example** in a downstream repository (or to remove `schemas/` entirely if no schema-backed files are needed), follow the canonical [downstream removal checklist](schemas/README.md#downstream-removal-checklist) in `schemas/README.md` rather than improvising the steps here.
+To **remove the worked example** in a downstream repository (or to remove `schemas/` entirely if no schema-backed files are needed), follow the canonical [downstream removal checklist](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/schemas/README.md#downstream-removal-checklist) in `schemas/README.md` rather than improvising the steps here.
 
 #### Formatting: Prettier and JSON5 Are Not in the Default Toolchain
 
@@ -2140,19 +2209,24 @@ The `.github/copilot-instructions.md` file contains repository-wide coding stand
 
 ### Protected-File Adoption Step
 
-The template protects `.github/copilot-instructions.md`, files under `.github/instructions/`, `.cursor/rules/`, and root agent files such as `.hermes.md`, `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md`. Stack selection usually requires legitimate updates to those files, but make those updates deliberately:
+The template protects `.github/copilot-instructions.md`, `.github/decision-making-process.md`, `.github/decision-making-stakeholders.md`, files under `.github/instructions/`, `.cursor/rules/`, and root agent files such as `.hermes.md`, `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md`. Stack selection usually requires legitimate updates to those files, but make those updates deliberately:
 
 1. Perform non-protected cleanup first, such as deleting unused workflows, templates, source files, and lint configuration.
-2. Record the adoption mode for the protected files that remain. Use `minimal-preservation` by default; choose `tailored` only when the maintainer explicitly approves broader rewriting for named files.
+2. Record the adoption mode for the protected files that remain. Use `minimal-preservation` by default; choose `tailored` only when the maintainer explicitly approves an edit beyond `minimal-preservation`, such as one new local rule or a broader rewrite, for named files.
 3. Record the protected-file edits that remain, including removed tool references, changed validation commands, and language-table updates.
 4. Obtain explicit maintainer authorization for the protected-file cleanup. `minimal-preservation` limits the scope of an authorized edit but does not authorize protected-file changes by itself.
-5. Update `.github/copilot-instructions.md`, any remaining root agent files, and relevant `.github/instructions/*.instructions.md` files so they no longer reference deleted tools or stacks.
+5. Update `.github/copilot-instructions.md`, any remaining root agent files, and relevant `.github/instructions/*.instructions.md` files so they no longer reference deleted tools or stacks. When `.template-sync/marker.yml` will exist after the change, make the applicable marker record updates in the same change as the cleanup and any protected edits or removals. Use the local Template Sync Marker Records subsection when available, or the [upstream subsection](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/copilot-instructions.md#template-sync-marker-records). If the marker after the change has a `last_reviewed_template_commit` that contains the subsection, replace `HEAD` in the link with that commit. Apply this rule to the named edits and removals in the stack and agent setup steps as well.
 6. Bump `Last Updated` and `Version` metadata in protected files that carry those fields.
 7. Use durable adoption language. Avoid temporary implementation notes such as "for this migration" in governance docs that downstream maintainers will keep.
 
+When you retain `agent-instructions`, authorize the reviewed process and either
+the default stakeholder list or an exact tailored list as separate protected
+paths. If you retain template sync support, follow the separate roster decision
+in Same-Sync Protected Edits in `TEMPLATE_UPDATE_PROCEDURE.md` for subsequent syncs.
+
 ### Customizing the Source of Truth Section
 
-Edit `.github/copilot-instructions.md` and update the "Source of Truth" section to point to your project's specification or design documents:
+After obtaining explicit authorization, edit `.github/copilot-instructions.md` to point the "Source of Truth" section to your project's specification or design documents. Follow the marker record rule in [Protected-File Adoption Step](#protected-file-adoption-step) for this edit.
 
 ```markdown
 ## Source of Truth
@@ -2341,6 +2415,8 @@ For detailed guidance on branch ruleset setup, see the "Branch Ruleset Setup" se
 ---
 
 ## Validation and Testing
+
+Complete the [maintainer privacy review](#review-intended-public-artifacts-for-private-context) before final validation of affected material.
 
 Before committing your changes, validate that everything is configured correctly.
 

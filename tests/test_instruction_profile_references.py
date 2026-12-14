@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import subprocess
 import sys
@@ -55,9 +56,9 @@ def reference_fixture(root: Path, kind: str) -> tuple[dict[str, Any], str]:
 
 
 def append_reference(root: Path, prose: str) -> None:
-    """Add fixture prose without changing the required anchor controls."""
+    """Append a separate paragraph so the reference cannot change phrase eligibility."""
     path = root / "AGENTS.md"
-    write(root, "AGENTS.md", path.read_text(encoding="utf-8") + f"See {prose}.\n")
+    write(root, "AGENTS.md", path.read_text(encoding="utf-8") + f"\nSee {prose}.\n")
 
 
 def require_reference_failure(root: Path) -> None:
@@ -290,8 +291,11 @@ def test_deployed_multiline_reference_fails_without_sync_and_exact_exception_pas
     assert "Exception does not match" in rejected.stderr
 
 
-def test_multiline_link_parser_mutations_have_independent_native_oracles(tmp_path: Path) -> None:
+def test_multiline_link_parser_mutations_have_independent_native_oracles(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
     """Restore the previous parser and remove each boundary separately."""
+    monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
     reference_fixture(tmp_path, "markdown-relative-link")
     body = MULTILINE_LINK_CASES[0]
     append_reference(tmp_path, body)
@@ -318,7 +322,7 @@ def test_multiline_link_parser_mutations_have_independent_native_oracles(tmp_pat
     assert missed.returncode == 0, missed.stdout + missed.stderr
     for guard, replacement, fragment in (
         ("line_number != previous_line + 1", "False", NON_LINK_CASES[1]),
-        (r'if not content.strip(" \t"):', "if False:", NON_LINK_CASES[2]),
+        ("if blank:", "if False:", NON_LINK_CASES[2]),
     ):
         boundary_start = source.index("def markdown_link_spans(")
         boundary_stop = source.index("def markdown_delimiter_pairs(", boundary_start)
@@ -327,7 +331,7 @@ def test_multiline_link_parser_mutations_have_independent_native_oracles(tmp_pat
         write(
             tmp_path,
             "AGENTS.md",
-            "Agents MUST validate.\nAgents MUST preserve authority.\n" + fragment,
+            "Agents MUST validate.\nAgents MUST preserve authority.\n\n" + fragment,
         )
         path.write_text(source, encoding="utf-8", newline="\n")
         positive = run(tmp_path)
@@ -341,6 +345,7 @@ def test_multiline_link_parser_mutations_have_independent_native_oracles(tmp_pat
         synthetic = run(tmp_path)
         assert synthetic.returncode == 1, synthetic.stdout + synthetic.stderr
         assert "Stale protected-guide references" in synthetic.stdout
+    assert not list((path.parent / "__pycache__").glob("instruction_contract_core.*.pyc"))
 
 
 def test_multiline_reference_migration_keeps_exact_identity_and_noop(tmp_path: Path) -> None:
@@ -432,20 +437,28 @@ def test_multiline_link_destinations_have_independent_fixed_oracles(
 def restore_raw_link_candidate_scanner(source: str) -> str:
     """Restore pre-code-context bracket enumeration in an isolated mutant only."""
     candidate_start = source.index("def markdown_link_candidates(")
-    candidate_stop = source.index("\ndef markdown_span_link_targets(", candidate_start)
-    raw_candidates = """def markdown_link_candidates(text, starts, whitespace, reference_labels=None, definition_starts=None):
+    guard = "    active_span = span_work if span_work is not None else MarkdownSpanWork(text)\n"
+    assert source.count(guard) == 1
+    raw_candidates = """def raw_link_candidates(text, starts, whitespace, github, span_work):
     labels, closes = markdown_delimiter_pairs(text)
     candidates = []
     for opening, closing in labels:
         component = markdown_link_component(
             text, opening, closing, closes, whitespace,
-            starts[bisect_right(starts, opening) - 1])
+            starts[bisect_right(starts, opening) - 1], github=github, work=span_work)
         if component is not None:
             candidates.append((opening, *component))
     return candidates
-
 """
-    return source[:candidate_start] + raw_candidates + source[candidate_stop:]
+    replacement = (
+        "    if authoring_tokens is None:\n"
+        "        return raw_link_candidates(text, starts, whitespace, github, span_work)\n" + guard
+    )
+    return (
+        source[:candidate_start]
+        + raw_candidates
+        + source[candidate_start:].replace(guard, replacement, 1)
+    )
 
 
 def test_multiline_link_output_is_bounded_and_guard_mutant_is_caught(tmp_path: Path) -> None:
@@ -595,7 +608,7 @@ def test_deployed_code_span_link_has_native_outcome_without_sync(
     assert result.returncode == expected_exit, result.stdout + result.stderr
     assert ("Stale protected-guide references" in result.stdout) is (expected_exit == 1)
     if expected_exit == 1:
-        assert "AGENTS.md:3:" in result.stdout
+        assert "AGENTS.md:4:" in result.stdout
 
 
 def test_code_span_link_exception_and_retained_module_remain_scoped(tmp_path: Path) -> None:
@@ -630,7 +643,7 @@ def test_code_span_skip_removal_has_independent_native_oracles(
         write(
             tmp_path,
             "AGENTS.md",
-            "Agents MUST validate.\nAgents MUST preserve authority.\n" + body,
+            "Agents MUST validate.\nAgents MUST preserve authority.\n\n" + body,
         )
         path.write_text(source, encoding="utf-8", newline="\n")
         normal = run(tmp_path)
@@ -766,7 +779,9 @@ def test_escaped_bang_native_mutants_have_independent_oracles(tmp_path: Path) ->
     for guard, replacement, body, expected_exit, mutant_exit in cases:
         assert source.count(guard) == 1
         write(
-            tmp_path, "AGENTS.md", "Agents MUST validate.\nAgents MUST preserve authority.\n" + body
+            tmp_path,
+            "AGENTS.md",
+            "Agents MUST validate.\nAgents MUST preserve authority.\n\n" + body,
         )
         path.write_text(source, encoding="utf-8", newline="\n")
         normal = run(tmp_path)
@@ -1278,8 +1293,15 @@ def test_indented_code_context_removal_and_blanket_skip_mutants(tmp_path: Path) 
     reference_fixture(tmp_path, "markdown-relative-link")
     path = tmp_path / ".github/scripts/instruction_contract_core.py"
     source = path.read_text(encoding="utf-8")
-    start = source.index("def markdown_indented_code_lines(")
-    stop = source.index("\ndef markdown_reference_definition_ends(", start)
+    function = next(
+        node
+        for node in ast.parse(source).body
+        if isinstance(node, ast.FunctionDef) and node.name == "markdown_indented_code_lines"
+    )
+    lines = source.splitlines(keepends=True)
+    body_start = function.body[0].lineno - 1
+    body_end = function.end_lineno
+    assert body_end is not None
     for body, expected_exit, replacement in (
         ("    [x](docs/azure-devops-support.md)\n", 0, "return set()"),
         (
@@ -1299,16 +1321,13 @@ def test_indented_code_context_removal_and_blanket_skip_mutants(tmp_path: Path) 
         path.write_text(source, encoding="utf-8", newline="\n")
         positive = run(tmp_path)
         assert positive.returncode == expected_exit, positive.stdout + positive.stderr
-        mutant = (
-            source[:start]
-            + "def markdown_indented_code_lines(text, definition_ends=None, *, include_indented=True, active_definitions=None, content_columns=None):\n    "
-            + replacement
-            + "\n\n"
-            + source[stop:]
-        )
+        mutant = "".join([*lines[:body_start], f"    {replacement}\n", *lines[body_end:]])
         path.write_text(mutant, encoding="utf-8", newline="\n")
         negative = run(tmp_path)
+        assert "Traceback" not in negative.stderr
         assert negative.returncode == 1 - expected_exit, negative.stdout + negative.stderr
+        if negative.returncode:
+            assert "Stale protected-guide references" in negative.stdout
         with pytest.raises(AssertionError):
             assert negative.returncode == expected_exit
 
@@ -1402,7 +1421,7 @@ def test_definition_boundary_removal_and_inventory_removal_have_native_oracles(
     )
     positive = run(tmp_path)
     assert positive.returncode == 0, positive.stdout + positive.stderr
-    guard = "definition_ends = markdown_reference_definition_ends(spans)"
+    guard = "definition_ends = markdown_reference_definition_ends(spans, github=github, work=work)"
     assert source.count(guard) == 1
     path.write_text(source.replace(guard, "definition_ends = {}"), encoding="utf-8", newline="\n")
     mutant = run(tmp_path)
@@ -1483,23 +1502,23 @@ def test_raw_html_preserves_live_links_components_and_original_lines(
 
 
 @pytest.mark.parametrize(
-    ("body", "expected_exit"),
+    ("body", "has_stale_reference", "raw_html_columns"),
     [
-        ("<!-- [x](target.md) -->\n", 0),
-        ("<pre>\n[x](target.md)\n</pre>\n", 0),
-        ("<div>\n[x](target.md)\n\n", 0),
-        ("Text <!-- [x](target.md) -->\n", 0),
-        ('Text <span title="[x](target.md)"> ordinary text</span>\n', 0),
-        ("<span>[x](target.md)</span>\n", 1),
-        ("[A <!-- ] --> B](target.md)\n", 1),
-        ('[A <span title="]"> B](target.md)\n', 1),
-        ("<!--\n```\n-->\n[x](target.md)\n", 1),
+        ("<!-- [x](target.md) -->\n", False, ()),
+        ("<pre>\n[x](target.md)\n</pre>\n", False, (1,)),
+        ("<div>\n[x](target.md)\n\n", False, (1,)),
+        ("Text <!-- [x](target.md) -->\n", False, ()),
+        ('Text <span title="[x](target.md)"> ordinary text</span>\n', False, (6, 74)),
+        ("<span>[x](target.md)</span>\n", True, (1, 46)),
+        ("[A <!-- ] --> B](target.md)\n", True, ()),
+        ('[A <span title="]"> B](target.md)\n', True, (4,)),
+        ("<!--\n```\n-->\n[x](target.md)\n", True, ()),
     ],
 )
 def test_deployed_html_context_has_fixed_native_result_without_sync(
-    tmp_path: Path, body: str, expected_exit: int
+    tmp_path: Path, body: str, has_stale_reference: bool, raw_html_columns: tuple[int, ...]
 ) -> None:
-    """The installed checker accepts literals and rejects independently live links."""
+    """Check independently live links and raw HTML in the installed validator."""
     reference_fixture(tmp_path, "markdown-relative-link")
     write(
         tmp_path,
@@ -1508,31 +1527,37 @@ def test_deployed_html_context_has_fixed_native_result_without_sync(
         + body.replace("target.md", TOKENS["markdown-relative-link"]),
     )
     result = run(tmp_path)
-    assert result.returncode == expected_exit, result.stdout + result.stderr
-    if expected_exit:
-        assert "Stale protected-guide references" in result.stdout
+    assert result.returncode == int(has_stale_reference or bool(raw_html_columns)), (
+        result.stdout + result.stderr
+    )
+    assert ("Stale protected-guide references" in result.stdout) is has_stale_reference
+    assert result.stdout.count(": raw-html:") == len(raw_html_columns)
+    for column in raw_html_columns:
+        assert f"AGENTS.md:4:{column}: raw-html:" in result.stdout
     assert not (tmp_path / ".template-sync").exists()
 
 
 def test_html_block_and_inline_guard_removal_have_native_oracles(tmp_path: Path) -> None:
-    """Removing either literal boundary violates a fixed deployed success oracle."""
+    """Removing either boundary changes the deployed reference finding."""
     reference_fixture(tmp_path, "markdown-relative-link")
     path = tmp_path / ".github/scripts/instruction_contract_core.py"
     source = path.read_text(encoding="utf-8")
-    start = source.index("def markdown_link_html_block_end(")
-    stop = source.index("\ndef markdown_thematic_suffix(", start)
-    block_mutant = (
-        source[:start]
-        + "def markdown_link_html_block_end(content, *, paragraph_active):\n    return None\n\n"
-        + source[stop:]
+    block_guard = (
+        '    """Recognize the seven raw block families without changing policy grammar."""\n'
     )
+    assert source.count(block_guard) == 1
+    block_mutant = source.replace(block_guard, block_guard + "    return None\n")
     inline_guard = '        if character == "<" and index in html_ends:\n'
     assert source.count(inline_guard) == 1
-    for body, mutant in (
-        ("<div>\n[x](docs/azure-devops-support.md)\n", block_mutant),
+    for body, mutant, has_raw_html in (
+        ("<div>\n[x](docs/azure-devops-support.md)\n", block_mutant, True),
         (
             "Text <!-- [x](docs/azure-devops-support.md) -->\n",
-            source.replace(inline_guard, "        if False:\n"),
+            source.replace(
+                inline_guard,
+                '        if character == "<" and index in html_ends and authoring_tokens is not None:\n',
+            ),
+            False,
         ),
     ):
         write(
@@ -1542,13 +1567,14 @@ def test_html_block_and_inline_guard_removal_have_native_oracles(tmp_path: Path)
         )
         path.write_text(source, encoding="utf-8", newline="\n")
         correct = run(tmp_path)
-        assert correct.returncode == 0, correct.stdout + correct.stderr
+        assert correct.returncode == int(has_raw_html), correct.stdout + correct.stderr
+        assert "Stale protected-guide references" not in correct.stdout
+        assert ("Raw HTML authoring errors" in correct.stdout) is has_raw_html
         path.write_text(mutant, encoding="utf-8", newline="\n")
         incorrect = run(tmp_path)
         assert incorrect.returncode == 1, incorrect.stdout + incorrect.stderr
         assert "Stale protected-guide references" in incorrect.stdout
-        with pytest.raises(AssertionError):
-            assert incorrect.returncode == 0
+        assert ("Raw HTML authoring errors" in incorrect.stdout) is has_raw_html
 
 
 def test_html_token_and_block_work_remains_bounded_near_input_limit() -> None:
@@ -1594,12 +1620,18 @@ def test_html_opacity_and_overbroad_element_mutants_keep_live_native_oracles(
         guard,
         "        lines_outside_markdown_fences(text, fence_context=fence_context)\n",
     )
-    inline_guard = "            index = html_ends[index]\n"
+    inline_guard = (
+        "                authoring_tokens.append((index, end))\n            index = end\n"
+    )
     assert source.count(inline_guard) == 1
-    hidden_text = source.replace(inline_guard, "            index = len(text)\n")
-    for body, mutant in (
-        ("<!--\n```\n-->\n[x](docs/azure-devops-support.md)\n", leaked_fence),
-        ("<span>[x](docs/azure-devops-support.md)</span>\n", hidden_text),
+    hidden_text = source.replace(
+        inline_guard,
+        "                authoring_tokens.append((index, end))\n"
+        "            index = len(text) if authoring_tokens is None else end\n",
+    )
+    for body, mutant, has_raw_html in (
+        ("<!--\n```\n-->\n[x](docs/azure-devops-support.md)\n", leaked_fence, False),
+        ("<span>[x](docs/azure-devops-support.md)</span>\n", hidden_text, True),
     ):
         write(
             tmp_path,
@@ -1610,11 +1642,12 @@ def test_html_opacity_and_overbroad_element_mutants_keep_live_native_oracles(
         correct = run(tmp_path)
         assert correct.returncode == 1, correct.stdout + correct.stderr
         assert "Stale protected-guide references" in correct.stdout
+        assert ("Raw HTML authoring errors" in correct.stdout) is has_raw_html
         path.write_text(mutant, encoding="utf-8", newline="\n")
         incorrect = run(tmp_path)
-        assert incorrect.returncode == 0, incorrect.stdout + incorrect.stderr
-        with pytest.raises(AssertionError):
-            assert incorrect.returncode == 1
+        assert incorrect.returncode == int(has_raw_html), incorrect.stdout + incorrect.stderr
+        assert "Stale protected-guide references" not in incorrect.stdout
+        assert ("Raw HTML authoring errors" in incorrect.stdout) is has_raw_html
 
 
 NESTED_LINK_CASES = (
@@ -2655,8 +2688,11 @@ def test_deployed_nested_definition_containers_have_fixed_native_outcomes(
     )
     (tmp_path / "AGENTS.md").write_bytes(text.replace("\n", ending).encode("utf-8"))
     result = run(tmp_path)
-    assert result.returncode == int(bool(expected)), result.stdout + result.stderr
+    has_raw_html = body.startswith("- - <div>")
+    assert result.returncode == int(bool(expected) or has_raw_html), result.stdout + result.stderr
     assert "Traceback" not in result.stderr
+    assert ("Stale protected-guide references" in result.stdout) is bool(expected)
+    assert ("AGENTS.md:4:5: raw-html: <div>." in result.stdout) is has_raw_html
     if expected:
         assert "Stale protected-guide references" in result.stdout
         assert f"AGENTS.md:{expected[0][0] + 3}: azure-reference:" in result.stdout
@@ -2685,6 +2721,32 @@ def test_nested_definition_source_columns_preserve_raw_content(
     assert core.markdown_source_content(line, column) == expected
 
 
+@pytest.mark.parametrize(
+    ("line", "column", "expand_remaining_indent", "expected"),
+    [
+        ("é\t[Guide]: <folder\tname>", 3, True, "[Guide]: <folder\tname>"),
+        ("é\t[Guide]: <folder\tname>", 2, True, " [Guide]: <folder\tname>"),
+        ("漢\t[Guide]: <folder\tname>", 2, True, "[Guide]: <folder\tname>"),
+        ("😀\t[Guide]: <folder\tname>", 3, True, "  [Guide]: <folder\tname>"),
+        ("\0\t[Guide]: <folder\tname>", 2, True, "[Guide]: <folder\tname>"),
+        ("\ud800\t[Guide]: <folder\tname>", 2, True, "[Guide]: <folder\tname>"),
+        ("é\t漢\t[Guide]: <folder\tname>", 5, True, "[Guide]: <folder\tname>"),
+        ("é\t \t[Guide]: <folder\tname>", 2, False, "  \t[Guide]: <folder\tname>"),
+    ],
+)
+def test_multibyte_source_offsets_preserve_raw_suffix(
+    line: str, column: int, expand_remaining_indent: bool, expected: str
+) -> None:
+    """A structural offset can end inside a tab without changing the raw payload."""
+    sys.path.insert(0, str(ROOT / ".github/scripts"))
+    import instruction_contract_core as core
+
+    assert (
+        core.markdown_source_content(line, column, expand_remaining_indent=expand_remaining_indent)
+        == expected
+    )
+
+
 @pytest.mark.parametrize("mutation", ["handoff", "raw-offset"])
 def test_nested_definition_container_mutants_have_independent_native_oracles(
     tmp_path: Path, monkeypatch: Any, mutation: str
@@ -2701,16 +2763,23 @@ def test_nested_definition_container_mutants_have_independent_native_oracles(
         + "[Guide]: docs/azure-devops-support.md\n\n[Guide]\n",
     )
     require_reference_failure(tmp_path)
-    path = tmp_path / ".github/scripts/instruction_contract_core.py"
+    module = (
+        "instruction_contract_core.py"
+        if mutation == "handoff"
+        else "instruction_contract_support.py"
+    )
+    path = tmp_path / ".github/scripts" / module
     source = path.read_text(encoding="utf-8")
     if mutation == "handoff":
         guard = (
-            "            if content_columns is not None:\n"
-            "                content = markdown_source_content(line, content_columns.get(line_number, 0))\n"
+            "        if not blank and content_columns is not None:\n"
+            "            content = markdown_source_content(\n"
+            "                line,\n"
+            "                content_columns.get(line_number, 0),\n"
         )
-        replacement = guard.replace("if content_columns is not None:", "if False:")
+        replacement = guard.replace("if not blank and content_columns is not None:", "if False:")
     else:
-        guard = '    return " " * max(0, consumed - column) + line[offset:]\n'
+        guard = '    return " " * max(0, expanded_offset - column) + line[offset:]\n'
         replacement = "    return line[column:]\n"
     assert source.count(guard) == 1
     path.write_text(source.replace(guard, replacement), encoding="utf-8", newline="\n")
@@ -2719,7 +2788,7 @@ def test_nested_definition_container_mutants_have_independent_native_oracles(
     assert "Traceback" not in mutant.stderr
     with pytest.raises(AssertionError):
         require_reference_failure(tmp_path)
-    assert not list((path.parent / "__pycache__").glob("instruction_contract_core.*.pyc"))
+    assert not list((path.parent / "__pycache__").glob(f"{path.stem}.*.pyc"))
 
 
 @pytest.mark.parametrize("change", ["none", "content", "path", "key", "kind", "target", "retained"])
@@ -2845,3 +2914,30 @@ def test_nested_definition_container_scanning_remains_bounded() -> None:
         timeout=20,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    ("body", "line"),
+    [
+        (r'[Guide](target.md "Caption\")', 4),
+        ('[Other]: kept.md "Caption\\"\n[Guide]: target.md', 5),
+        (r'[Guide](target.md "Caption\\") then "suffix"', 4),
+    ],
+)
+def test_deployed_component_reading_preserves_physical_findings(
+    tmp_path: Path, body: str, line: int
+) -> None:
+    """The copied standalone checker preserves newly recognizable targets and lines."""
+    reference_fixture(tmp_path, "markdown-relative-link")
+    target = TOKENS["markdown-relative-link"]
+    write(
+        tmp_path,
+        "AGENTS.md",
+        "Agents MUST validate.\nAgents MUST preserve authority.\n\n"
+        + body.replace("target.md", target)
+        + "\n",
+    )
+    result = run(tmp_path)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert f"AGENTS.md:{line}: azure-reference: markdown-relative-link: {target}" in result.stdout
+    assert not (tmp_path / ".template-sync").exists()
