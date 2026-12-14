@@ -767,6 +767,7 @@ def materialize_module_fixture(
     return target_root
 
 
+@pytest.mark.upstream_template_only
 @pytest.mark.parametrize(
     ("modules", "unsafe_terraform_link"),
     [
