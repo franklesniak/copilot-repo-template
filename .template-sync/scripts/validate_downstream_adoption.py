@@ -451,18 +451,11 @@ def retained_relation(
 def retained_markdown_spelling(
     source_path: str, mappings: tuple[ManifestMapping, ...], included_modules: set[str]
 ) -> str | None:
-    """Find Markdown for either the legacy or retained-target check."""
+    """Return the retained Markdown source's exact Git path spelling."""
     if Path(source_path).suffix not in MARKDOWN_FILE_SUFFIXES:
         return None
     spelling = git_path_spelling(source_path)
-    if retained_relation(spelling, mappings, included_modules) is not None:
-        return spelling
-    if (
-        spelling != source_path
-        and retained_relation(source_path, mappings, included_modules) is not None
-    ):
-        return spelling
-    return None
+    return spelling if retained_relation(spelling, mappings, included_modules) is not None else None
 
 
 def iter_present_safe_files(
@@ -659,18 +652,11 @@ def validate_retained_markdown_links(
     """Report excluded links and collect links that need retained-target inventory."""
     failures: list[MarkdownLinkFailure] = []
     for relative_path in relative_paths:
-        if Path(relative_path).suffix not in MARKDOWN_FILE_SUFFIXES:
+        source_spelling = retained_markdown_spelling(relative_path, mappings, included_modules)
+        if source_spelling is None:
             continue
-        check_excluded = (
-            not validate_marker.is_locally_overridden(relative_path, local_overrides)
-            and retained_relation(relative_path, mappings, included_modules) is not None
-        )
-        source_spelling = git_path_spelling(relative_path)
-        check_retained = (
-            pending_retained_targets is not None
-            and retained_relation(source_spelling, mappings, included_modules) is not None
-        )
-        if not check_excluded and not check_retained:
+        check_excluded = not validate_marker.is_locally_overridden(source_spelling, local_overrides)
+        if not check_excluded and pending_retained_targets is None:
             continue
 
         try:
@@ -685,7 +671,7 @@ def validate_retained_markdown_links(
             error_summary = f"{type(error).__name__}: {error.strerror or 'I/O error'}"
             failures.append(
                 MarkdownLinkFailure(
-                    path=relative_path,
+                    path=source_spelling,
                     line_number=0,
                     target="<unreadable>",
                     target_path=f"Unable to read retained Markdown file: {error_summary}",
@@ -708,7 +694,7 @@ def validate_retained_markdown_links(
                 or target.startswith("#")
             ):
                 continue
-            if check_retained and pending_retained_targets is not None:
+            if pending_retained_targets is not None:
                 retained = retained_protected_target(
                     source_spelling, destination, mappings, included_modules
                 )
@@ -716,7 +702,7 @@ def validate_retained_markdown_links(
                     retained_path, relation = retained
                     pending_retained_targets.append(
                         MarkdownLinkFailure(
-                            path=relative_path,
+                            path=source_spelling,
                             line_number=line_number,
                             target=target,
                             target_path=retained_path,
@@ -725,7 +711,7 @@ def validate_retained_markdown_links(
                     )
             if not check_excluded:
                 continue
-            target_path = resolve_relative_markdown_target(relative_path, target)
+            target_path = resolve_relative_markdown_target(source_spelling, target)
             if target_path is None:
                 continue
             target_relation = validate_marker.selected_relation_for_path(target_path, mappings)
@@ -733,7 +719,7 @@ def validate_retained_markdown_links(
                 continue
             failures.append(
                 MarkdownLinkFailure(
-                    path=relative_path,
+                    path=source_spelling,
                     line_number=line_number,
                     target=target,
                     target_path=target_path,
@@ -798,17 +784,14 @@ def scan_adoption_sources(
             )
             if text is None:
                 raise DownstreamAdoptionValidationError("Source is no longer present.")
-            if (
-                "\0" in text
-                and retained_relation(source_spelling, mappings, included_modules) is not None
-            ):
+            if "\0" in text:
                 raise DownstreamAdoptionValidationError(
                     "Retained Markdown contains a NUL character."
                 )
         except OSError as error:
             read_failures.append(
                 markdown_read_failure(
-                    relative_path, instruction_contract_support.os_error_summary(error)
+                    source_spelling, instruction_contract_support.os_error_summary(error)
                 )
             )
             continue
@@ -823,17 +806,16 @@ def scan_adoption_sources(
                 if isinstance(cause, OSError)
                 else str(error)
             )
-            read_failures.append(markdown_read_failure(relative_path, detail))
+            read_failures.append(markdown_read_failure(source_spelling, detail))
             continue
         prepared = {relative_path: text.removeprefix("\ufeff")}
-        inline_failures.extend(
-            validate_inline_blocks(
-                repo_root,
-                (relative_path,),
-                included_modules,
-                prepared_sources=prepared,
-            )
+        source_inline = validate_inline_blocks(
+            repo_root,
+            (relative_path,),
+            included_modules,
+            prepared_sources=prepared,
         )
+        inline_failures.extend(replace(failure, path=source_spelling) for failure in source_inline)
         link_failures.extend(
             validate_retained_markdown_links(
                 repo_root,

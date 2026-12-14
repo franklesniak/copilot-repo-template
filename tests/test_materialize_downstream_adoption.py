@@ -2766,28 +2766,34 @@ def test_materialized_markdown_links_preserve_protected_decisions(
     index_only = run_materialized_downstream_adoption_validator(downstream)
     assert index_only.returncode == 0, index_only.stdout + index_only.stderr
 
+    link_sources = (
+        (".github/instructions/yaml.instructions.md", "./json.instructions.md"),
+        (".cursor/rules/repository-instructions.mdc", "../../" + guide),
+        (".hermes.md", guide),
+        ("AGENTS.md", guide),
+        ("CLAUDE.md", guide),
+        ("GEMINI.md", guide),
+        ("README.md", guide),
+        ("README.md", "/" + guide),
+    )
+    expected_missing: set[str] = set()
+    for source, destination in link_sources:
+        (line_number,) = (
+            number
+            for number, line in enumerate(read_file(downstream / source).splitlines(), 1)
+            if f"]({destination})" in line
+        )
+        expected_missing.add(
+            f"{retained_finding}: {source}:{line_number}: {destination} -> {guide} "
+            "(requires all: agent-instructions, json)"
+        )
+    assert len(expected_missing) == len(link_sources)
+
     run_git(downstream, "rm", "--cached", "--", guide)
     deferred = run_materialized_downstream_adoption_validator(downstream)
     assert deferred.returncode == 1, deferred.stdout + deferred.stderr
-    deferred_rows = section_entries(deferred.stdout, "Failures")
-    assert len(deferred_rows) == 8
-    assert all(retained_finding in row and f" -> {guide} " in row for row in deferred_rows)
-    assert excluded_finding not in deferred.stdout
-    required_sources = {
-        ".github/instructions/yaml.instructions.md",
-        ".cursor/rules/repository-instructions.mdc",
-        ".hermes.md",
-        "AGENTS.md",
-        "CLAUDE.md",
-        "GEMINI.md",
-    }
-    guide_findings = [
-        line
-        for line in deferred.stdout.splitlines()
-        if retained_finding in line and f" -> {guide} " in line
-    ]
-    assert all(any(f"{source}:" in line for line in guide_findings) for source in required_sources)
-    assert sum("README.md:3:" in line for line in guide_findings) == 2
+    assert not deferred.stderr
+    assert section_entries(deferred.stdout, "Failures") == expected_missing
 
     marker_state["local_overrides"] = [target_override, source_override]
     write_yaml(marker_path, marker)
@@ -2795,24 +2801,16 @@ def test_materialized_markdown_links_preserve_protected_decisions(
     write_file(target, "# Ignored JSON guide\n")
     ignored = run_materialized_downstream_adoption_validator(downstream)
     assert ignored.returncode == 1, ignored.stdout + ignored.stderr
-    ignored_rows = section_entries(ignored.stdout, "Failures")
-    assert len(ignored_rows) == 8
-    assert all(retained_finding in row and f" -> {guide} " in row for row in ignored_rows)
-    assert any(
-        "README.md:3:" in line and retained_finding in line for line in ignored.stdout.splitlines()
-    )
+    assert not ignored.stderr
+    assert section_entries(ignored.stdout, "Failures") == expected_missing
 
     target.unlink()
     (downstream / ".git" / "info" / "exclude").unlink()
     write_file(target / "child.txt", "A visible child does not satisfy the concrete row.\n")
     concrete = run_materialized_downstream_adoption_validator(downstream)
     assert concrete.returncode == 1, concrete.stdout + concrete.stderr
-    concrete_rows = section_entries(concrete.stdout, "Failures")
-    assert len(concrete_rows) == 8
-    assert all(retained_finding in row and f" -> {guide} " in row for row in concrete_rows)
-    assert any(
-        "README.md:3:" in line and retained_finding in line for line in concrete.stdout.splitlines()
-    )
+    assert not concrete.stderr
+    assert section_entries(concrete.stdout, "Failures") == expected_missing
 
 
 @pytest.mark.upstream_template_only

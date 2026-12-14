@@ -1446,6 +1446,90 @@ for row in pending:
     assert validate() == [f"1 {target}", f"2 {target}"]
 
 
+@pytest.mark.skipif(os.name != "posix", reason="The C locale selects the POSIX filesystem codec")
+@pytest.mark.parametrize(
+    ("source", "mapping", "destination", "excluded_pattern", "expected_target", "override"),
+    [
+        (
+            "Guía.md",
+            "*.md",
+            "templates/json/fixture.json",
+            "templates/json/**",
+            "templates/json/fixture.json",
+            True,
+        ),
+        (
+            "Guía.md",
+            "Guía.md",
+            "templates/json/fixture.json",
+            "templates/json/**",
+            "templates/json/fixture.json",
+            False,
+        ),
+        (
+            "docs/Grupé/README.md",
+            "docs/**",
+            "optional.json",
+            "docs/Grupé/optional.json",
+            "docs/Grupé/optional.json",
+            False,
+        ),
+    ],
+    ids=["unicode-override", "concrete-source", "relative-parent"],
+)
+def test_excluded_links_use_the_exact_markdown_source_in_both_filesystem_modes(
+    tmp_path: Path,
+    source: str,
+    mapping: str,
+    destination: str,
+    excluded_pattern: str,
+    expected_target: str,
+    override: bool,
+) -> None:
+    """The same Markdown source and marker decision apply in both POSIX modes."""
+    overrides = (
+        [{"path": source, "default_decision": "SKIP", "reason": "Fixture owns this source."}]
+        if override
+        else []
+    )
+    _write_common_downstream_repo(tmp_path, marker=_marker(local_overrides=overrides))
+    _write_text(tmp_path, source, f"[Optional]({destination})\n")
+    manifest = _manifest()
+    manifest["template_manifest"]["path_mappings"] += [
+        {"pattern": mapping, "requires_all": ["baseline"]},
+        {"pattern": excluded_pattern, "requires_all": ["json"]},
+    ]
+    _write_yaml(tmp_path, ".template-sync/manifest.yml", manifest)
+    _run_git(tmp_path, "add", "--", source)
+    label = "Retained Markdown relative link targets excluded module(s)"
+    expected = (
+        set()
+        if override
+        else {f"{label}: {source}:1: {destination} -> {expected_target} (requires all: json)"}
+    )
+    for utf8_mode in ("0", "1"):
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT_PATH), "--repo-root", str(tmp_path), "--require-marker"],
+            env={
+                **os.environ,
+                "LC_ALL": "C",
+                "PYTHONCOERCECLOCALE": "0",
+                "PYTHONUTF8": utf8_mode,
+                "PYTHONIOENCODING": "utf-8:strict",
+            },
+            capture_output=True,
+            check=False,
+            encoding="utf-8",
+        )
+        assert not result.stderr, result.stdout + result.stderr
+        failures = _section_entries(result.stdout, "Failures")
+        assert {row for row in failures if row.startswith(label)} == expected
+        if override:
+            assert result.returncode == 0 and not failures
+        else:
+            assert result.returncode == 1
+
+
 @pytest.mark.parametrize("source", ["README.md", "Guía.md"])
 def test_malformed_external_authorities_preserve_local_link_findings(
     tmp_path: Path, source: str
@@ -1675,10 +1759,20 @@ def test_git_visible_unicode_markdown_keeps_ordinary_file_discovery(
     target = ".github/instructions/fixture.instructions.md"
     _write_text(tmp_path, source, f"[Retained]({target})\n")
     (tmp_path / "Résumé.png").write_bytes(b"\xff")
+    ignored_path = None
     if os.name != "nt":
+        raw_name = b"ignored-\xff.mdc"
+        ignored_path = os.fsdecode(raw_name)
         _write_text(tmp_path, ".git/info/exclude", "/ignored-*\n")
-        with open(os.fsencode(tmp_path) + b"/ignored-\xff.md", "wb") as ignored:
-            ignored.write(b"\xff")
+        (tmp_path / ignored_path).write_bytes(b"\xff")
+        ignored_by_git = subprocess.run(
+            ["git", "check-ignore", "--stdin", "-z"],
+            input=raw_name + b"\0",
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+        )
+        assert ignored_by_git.stdout == raw_name + b"\0"
     manifest = _manifest()
     manifest["template_manifest"]["path_mappings"] += [
         {"pattern": "*.mdc", "requires_all": ["baseline"]},
@@ -1700,6 +1794,15 @@ def test_git_visible_unicode_markdown_keeps_ordinary_file_discovery(
     assert not failures
     assert [(finding.path, finding.target_path) for finding in pending] == [(source, target)]
     assert (tmp_path / "Résumé.png").read_bytes() == b"\xff"
+
+    if ignored_path is not None:
+        _write_text(tmp_path, ".git/info/exclude", "# No fixture exclusions\n")
+        paths, errors = validator.iter_present_safe_files(tmp_path, mappings, modules)
+        assert errors == () and ignored_path in paths
+        _, failures, _ = validator.scan_adoption_sources(tmp_path, paths, mappings, modules, ())
+        assert len(failures) == 1
+        assert failures[0].path == ignored_path
+        assert failures[0].source_read_error is not None
 
 
 def test_blockquote_fence_closure_keeps_later_markdown_link_live(
