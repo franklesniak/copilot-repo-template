@@ -756,11 +756,13 @@ def test_retained_markdown_source_read_failure(
     read_rows = [line for line in output.splitlines() if line.startswith(f"  - {read_prefix}")]
     assert read_rows == [f"  - {read_entry}"]
     assert "C:/private-example/source.md" not in output
-    assert any(
-        entry.startswith("Retained Markdown relative link targets excluded module(s): ")
-        and "README.md:3: templates/json/example.json -> templates/json/example.json" in entry
-        for entry in failures
-    )
+    assert failures == {
+        read_entry,
+        (
+            "Retained Markdown relative link targets excluded module(s): "
+            "README.md:3: templates/json/example.json -> templates/json/example.json (requires all: json)"
+        ),
+    }
 
 
 def test_markdown_link_target_sentinel_is_still_a_link(
