@@ -71,7 +71,7 @@ class InlineBlockFailure:
 
 @dataclass(frozen=True)
 class MarkdownLinkFailure:
-    """An unreadable retained Markdown source or a link to an excluded target."""
+    """A retained source read failure, excluded link, or missing protected target."""
 
     path: str
     line_number: int
@@ -451,8 +451,8 @@ def iter_present_safe_files(
     repo_root: Path,
     mappings: tuple[ManifestMapping, ...],
     included_modules: set[str],
-) -> tuple[tuple[str, ...], str | None]:
-    """Return safely discoverable files and any exact-inventory error."""
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Return safely discoverable files and the independent inventory errors."""
     errors: list[str] = []
     try:
         present_paths = set(validate_marker.git_present_paths(repo_root))
@@ -480,7 +480,7 @@ def iter_present_safe_files(
         present_paths.update(exact_markdown_sources)
     return (
         tuple(path for path in repository_files if path in present_paths),
-        "\n".join(errors) or None,
+        tuple(errors),
     )
 
 
@@ -630,7 +630,7 @@ def validate_retained_markdown_links(
     prepared_sources: dict[str, str] | None = None,
     pending_retained_targets: list[MarkdownLinkFailure] | None = None,
 ) -> tuple[MarkdownLinkFailure, ...]:
-    """Validate retained Markdown links do not point to excluded template files."""
+    """Report excluded links and collect links that need retained-target inventory."""
     failures: list[MarkdownLinkFailure] = []
     for relative_path in relative_paths:
         if Path(relative_path).suffix not in MARKDOWN_FILE_SUFFIXES:
@@ -647,7 +647,7 @@ def validate_retained_markdown_links(
                 targets = markdown_link_targets_outside_fences(path)
             else:
                 targets = instruction_contract_core.markdown_link_targets_from_text(
-                    prepared_sources[relative_path].removeprefix("\ufeff")
+                    prepared_sources[relative_path]
                 )
         except OSError as error:
             error_summary = f"{type(error).__name__}: {error.strerror or 'I/O error'}"
@@ -704,7 +704,16 @@ def validate_retained_markdown_links(
 
 def markdown_read_display_text(text: str) -> str:
     """Keep the path and reason of a read diagnostic on one terminal line."""
-    return "".join(char if char.isprintable() else f"\\x{ord(char):02x}" for char in text)
+    pieces: list[str] = []
+    for char in text:
+        if char.isprintable():
+            pieces.append(char.replace("\\", "\\\\"))
+        elif ord(char) <= 0xFF:
+            pieces.append(f"\\x{ord(char):02x}")
+        else:
+            pieces.append(char.encode("unicode_escape").decode("ascii"))
+    encoding = sys.stdout.encoding or "utf-8"
+    return "".join(pieces).encode(encoding, errors="backslashreplace").decode(encoding)
 
 
 def markdown_read_failure(relative_path: str, detail: str) -> MarkdownLinkFailure:
@@ -771,7 +780,7 @@ def scan_adoption_sources(
             )
             read_failures.append(markdown_read_failure(relative_path, detail))
             continue
-        prepared = {relative_path: text}
+        prepared = {relative_path: text.removeprefix("\ufeff")}
         inline_failures.extend(
             validate_inline_blocks(
                 repo_root,
@@ -1064,7 +1073,7 @@ def build_report(
     ) as error:
         failures.append(f"Downstream instruction-contract validation: {error}")
 
-    present_files, inventory_error = iter_present_safe_files(repo_root, mappings, included_modules)
+    present_files, inventory_errors = iter_present_safe_files(repo_root, mappings, included_modules)
     inline_failures, markdown_link_failures, pending = scan_adoption_sources(
         repo_root,
         present_files,
@@ -1073,7 +1082,7 @@ def build_report(
         local_overrides,
     )
     pending_targets = {item.target_path for item in pending}
-    if pending_targets and inventory_error is None:
+    if pending_targets and not inventory_errors:
         concrete = {mapping.pattern for mapping in mappings if mapping.is_concrete}
         try:
             visible_targets = selected_git_paths(
@@ -1082,20 +1091,22 @@ def build_report(
                 pending_targets - concrete,
             )
         except instruction_contract_core.InstructionContractValidationError as error:
-            inventory_error = str(error)
+            inventory_errors += (str(error),)
         else:
             markdown_link_failures += tuple(
                 replace(item, missing_target=True)
                 for item in pending
                 if item.target_path not in visible_targets
             )
-    if inventory_error is not None:
+    for inventory_error in inventory_errors:
         failures.append(
             f"Retained Markdown Git inventory failed: {markdown_read_display_text(inventory_error)}"
         )
     for failure in inline_failures:
         line = f":{failure.line_number}" if failure.line_number else ""
-        failures.append(f"Inline-block consistency: {failure.path}{line}: {failure.message}")
+        path = markdown_read_display_text(failure.path)
+        message = markdown_read_display_text(failure.message)
+        failures.append(f"Inline-block consistency: {path}{line}: {message}")
 
     for link_failure in markdown_link_failures:
         if link_failure.source_read_error is not None:

@@ -870,15 +870,15 @@ def test_selected_inventory_streams_exact_paths_and_directory_boundaries(
     inventory = inventory_module.SelectedInventory({exact}, {directory})
     sibling = f"{directory}-other/file.mdc"
     long_child = f"{directory}/" + "a" * 240
-    inventory.consume(os.fsencode(sibling) + b"\0")
-    inventory.consume(os.fsencode(exact + "/child") + b"\0")
+    inventory.consume(b"? " + os.fsencode(sibling) + b"\0")
+    inventory.consume(b"H " + os.fsencode(exact + "/child") + b"\0")
     assert not inventory.finish()
     for number in range(512):
         paths = [f"vendors/fixture-{number}-{item:03d}.txt" for item in range(180)]
-        inventory.consume(b"\0".join(map(os.fsencode, paths)) + b"\0")
-    encoded = os.fsencode(exact)
+        inventory.consume(b"\0".join(b"? " + os.fsencode(path) for path in paths) + b"\0")
+    encoded = b"H " + os.fsencode(exact)
     inventory.consume(encoded[:13])
-    inventory.consume(encoded[13:] + b"\0" + os.fsencode(long_child))
+    inventory.consume(encoded[13:] + b"\0H " + os.fsencode(long_child))
     with pytest.raises(ValueError, match="terminated"):
         inventory.finish()
     inventory.consume(b"\0")
@@ -906,12 +906,91 @@ def test_selected_inventory_rejects_invalid_components_across_chunks(
     monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
     import_module("validate_downstream_adoption")
     inventory_module = import_module("selected_link_inventory")
-    framed = record + b"\0"
+    framed = b"H " + record + b"\0"
     for split in range(len(framed) + 1):
         inventory = inventory_module.SelectedInventory(set(), {"docs"})
         with pytest.raises(ValueError, match="invalid path component"):
             inventory.consume(framed[:split])
             inventory.consume(framed[split:])
+
+
+@pytest.mark.parametrize("record", [b"H", b"H ", b"? "])
+def test_selected_inventory_rejects_unterminated_tags(
+    monkeypatch: MonkeyPatch, record: bytes
+) -> None:
+    """A record that stops at or inside the tag has not completed."""
+    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
+    import_module("validate_downstream_adoption")
+    inventory_cls = import_module("selected_link_inventory").SelectedInventory
+    inventory = inventory_cls({"readme.md"}, set())
+
+    inventory.consume(record)
+
+    with pytest.raises(ValueError, match="terminated"):
+        inventory.finish()
+
+
+@pytest.mark.parametrize(
+    ("record", "diagnostic"),
+    [
+        (b"H\0", "incomplete path status tag"),
+        (b"H/readme.md\0", "invalid path status tag"),
+        (b"X readme.md\0", "invalid path status tag"),
+        (b"? \0", "empty path record"),
+        (b"? docs//\0", "invalid path component"),
+        (b"? docs/../\0", "invalid path component"),
+    ],
+)
+def test_selected_inventory_rejects_malformed_tags_and_opaque_paths(
+    monkeypatch: MonkeyPatch, record: bytes, diagnostic: str
+) -> None:
+    """Never reinterpret a malformed tag or directory record as file evidence."""
+    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
+    import_module("validate_downstream_adoption")
+    inventory_cls = import_module("selected_link_inventory").SelectedInventory
+
+    for split in range(len(record) + 1):
+        inventory = inventory_cls({"readme.md"}, {"docs"})
+        with pytest.raises(ValueError, match=diagnostic):
+            inventory.consume(record[:split])
+            inventory.consume(record[split:])
+
+
+def test_selected_inventory_ignores_opaque_untracked_directories_across_chunks(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Classify the full record while retaining only the requested matching prefix."""
+    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
+    import_module("validate_downstream_adoption")
+    inventory_cls = import_module("selected_link_inventory").SelectedInventory
+    records = (
+        b"? docs/nested/\0? older/" + b"x" * 220 + b"/\0H  prefixed.md\0S skip.md\0M staged.md\0"
+    )
+    for split in range(len(records) + 1):
+        inventory = inventory_cls(
+            {"docs/nested", " prefixed.md", "skip.md", "staged.md"}, {"docs", "older"}
+        )
+        inventory.consume(records[:split])
+        inventory.consume(records[split:])
+
+        assert inventory.finish() == {" prefixed.md", "skip.md", "staged.md"}
+
+
+def test_selected_inventory_accepts_real_nested_repository_entries(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    """A legitimate untracked embedded repo is neither fatal nor a reported child."""
+    _run_git(tmp_path, "init")
+    nested = tmp_path / "docs" / "nested"
+    nested.mkdir(parents=True)
+    _run_git(nested, "init")
+    _write_text(nested, "README.md")
+    _write_text(tmp_path, "visible.md")
+    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
+    validator = import_module("validate_downstream_adoption")
+    paths = {"visible.md", "docs/nested", "docs/nested/README.md"}
+
+    assert validator.selected_git_paths(tmp_path, paths, {"docs"}) == {"visible.md"}
 
 
 @pytest.mark.parametrize("failure", ["wrong-root", "relative-root", "nonzero-exit", "unterminated"])
@@ -940,8 +1019,8 @@ def test_selected_inventory_rejects_unverified_process_output(
         if failure == "nonzero-exit":
             return native(root, ["rev-parse", "--verify", "refs/heads/absent-fixture"], **kwargs)
         receive = kwargs["receive_stdout"]
-        receive(os.fsencode(target) + b"\0")
-        receive(b"incomplete-fixture-record")
+        receive(b"H " + os.fsencode(target) + b"\0")
+        receive(b"? incomplete-fixture-record")
         return b""
 
     monkeypatch.setattr(core, "run_bounded_git", inventory_result)
@@ -967,7 +1046,7 @@ def test_selected_inventory_rejects_success_with_diagnostics(
     native = subprocess.Popen
     fixture = (
         "import sys\n"
-        "sys.stdout.buffer.write(b'fixture.md\\0')\n"
+        "sys.stdout.buffer.write(b'? fixture.md\\0')\n"
         "sys.stderr.write('warning: fixture could not read part of the tree\\n')\n"
     )
 
@@ -979,11 +1058,53 @@ def test_selected_inventory_rejects_success_with_diagnostics(
         return native(command, **kwargs)
 
     monkeypatch.setattr(core.subprocess, "Popen", run_inventory_fixture)
-    assert core.run_bounded_git(tmp_path, ["ls-files", "-z"]) == b"fixture.md\0"
+    assert core.run_bounded_git(tmp_path, ["ls-files", "-t", "-z"]) == b"? fixture.md\0"
     with pytest.raises(
         core.InstructionContractValidationError, match="warning: fixture could not read"
     ):
         validator.selected_git_paths(tmp_path, {"fixture.md"}, set())
+
+
+@pytest.mark.parametrize("case", ("large-stdout", "large-stderr", "nonzero"))
+def test_selected_inventory_keeps_stream_and_capture_limits_separate(
+    tmp_path: Path, monkeypatch: MonkeyPatch, case: str
+) -> None:
+    """Protect the stream, buffered capture, and process error paths through the real runner."""
+    _run_git(tmp_path, "init")
+    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
+    validator = import_module("validate_downstream_adoption")
+    core = validator.instruction_contract_core
+    original_popen = subprocess.Popen
+    scripts = {
+        "large-stdout": (
+            "import sys\n"
+            "for i in range(10000):\n"
+            "    sys.stdout.buffer.write(f'? ignored/{i:05d}'.encode() + b'x' * 100 + b'\\0')\n"
+            "sys.stdout.buffer.write(b'H docs/visible.md\\0')\n"
+        ),
+        "large-stderr": "import sys; sys.stderr.buffer.write(b'x' * (1024 * 1024 + 1))",
+        "nonzero": "import sys; sys.stdout.buffer.write(b'H docs/visible.md\\0'); sys.exit(23)",
+    }
+
+    def run_inventory_fixture(
+        command: list[str], **kwargs: Any
+    ) -> subprocess.Popen[str] | subprocess.Popen[bytes]:
+        if "ls-files" in command:
+            command = [sys.executable, "-I", "-c", scripts[case]]
+        return original_popen(command, **kwargs)
+
+    monkeypatch.setattr(core.subprocess, "Popen", run_inventory_fixture)
+    if case == "large-stdout":
+        assert validator.selected_git_paths(tmp_path, {"docs/visible.md"}, {"docs"}) == {
+            "docs/visible.md",
+            "docs",
+        }
+        with pytest.raises(core.InstructionContractValidationError, match="one-mebibyte"):
+            core.run_bounded_git(tmp_path, ["ls-files", "-z"])
+    else:
+        reason = "one-mebibyte" if case == "large-stderr" else "exit code 23"
+        with pytest.raises(core.InstructionContractValidationError, match=reason):
+            validator.selected_git_paths(tmp_path, {"docs/visible.md"}, {"docs"})
 
 
 def test_protected_directory_links_use_retained_manifest_relations(
@@ -1100,8 +1221,148 @@ def test_aggregate_link_fences_preserve_live_rows_after_initial_bom(
         assert f"README.md:5: {excluded} -> {excluded}" in excluded_rows[0]
 
 
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
+@pytest.mark.parametrize("initial", ["", "\ufeff"], ids=["plain", "initial-bom"])
+def test_retained_inline_blocks_keep_fences_and_live_markers_with_optional_bom(
+    tmp_path: Path, newline: str, initial: str
+) -> None:
+    """The shared retained snapshot recognizes a first-line fence for both consumers."""
+    _write_common_downstream_repo(tmp_path)
+    fence = chr(96) * 3
+    lines = [
+        f"{initial}{fence}markdown",
+        "<!-- template-sync: begin python-only -->",
+        "Example only.",
+        "<!-- template-sync: end python-only -->",
+        fence,
+        "",
+        "<!-- template-sync: begin json-only -->",
+        "Live excluded block.",
+        "<!-- template-sync: end json-only -->",
+    ]
+    original = (newline.join(lines) + newline).encode("utf-8")
+    readme = tmp_path / "README.md"
+    readme.write_bytes(original)
+
+    result = _run_validator(tmp_path, "--require-marker")
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert readme.read_bytes() == original
+    failures = _section_entries(result.stdout, "Failures")
+    assert len(failures) == 1
+    (only,) = failures
+    assert "Inline-block consistency: README.md:7:" in only
+    assert "json-only" in only and "python-only" not in only
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
+def test_retained_inline_block_accepts_initial_bom_before_live_marker(
+    tmp_path: Path, newline: str
+) -> None:
+    """A BOM cannot hide a live opening inline block marker."""
+    _write_common_downstream_repo(tmp_path)
+    text = newline.join(
+        (
+            "\ufeff<!-- template-sync: begin python-only -->",
+            "Live excluded block.",
+            "<!-- template-sync: end python-only -->",
+            "",
+        )
+    )
+    (tmp_path / "README.md").write_bytes(text.encode("utf-8"))
+
+    result = _run_validator(tmp_path, "--require-marker")
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    (only,) = _section_entries(result.stdout, "Failures")
+    assert "Inline-block consistency: README.md:1:" in only
+    assert "python-only remains" in only
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX filenames can contain non-UTF-8 bytes")
 @pytest.mark.parametrize(
-    "failed_inventory", ["working-tree", "source", "target", "malformed-target"]
+    ("filename", "display"),
+    [(b"fixture\nname.md", r"fixture\x0aname.md"), (b"fixture-\xff.md", r"fixture-\udcff.md")],
+    ids=["newline", "undecodable-byte"],
+)
+def test_inline_block_reports_show_retained_posix_filenames_on_one_line(
+    tmp_path: Path, monkeypatch: MonkeyPatch, filename: bytes, display: str
+) -> None:
+    """The same retained source identity must survive strict UTF-8 diagnostics."""
+    _write_common_downstream_repo(tmp_path)
+    manifest = _manifest()
+    manifest["template_manifest"]["path_mappings"].append(
+        {"pattern": "*.md", "requires_all": ["baseline"]}
+    )
+    _write_yaml(tmp_path, ".template-sync/manifest.yml", manifest)
+    with open(os.fsencode(tmp_path) + b"/" + filename, "wb") as destination:
+        destination.write(
+            b"<!-- template-sync: begin python-only -->\nLive.\n<!-- template-sync: end python-only -->\n"
+        )
+    monkeypatch.setenv("PYTHONIOENCODING", "utf-8:strict")
+
+    result = _run_validator(tmp_path, "--require-marker")
+
+    assert result.returncode == 1 and not result.stderr
+    (only,) = _section_entries(result.stdout, "Failures")
+    assert f"Inline-block consistency: {display}:1:" in only
+    assert "python-only remains" in only
+
+
+@pytest.mark.skipif(
+    os.name != "posix", reason="The explicit C locale selects a POSIX filesystem codec"
+)
+def test_unrepresentable_target_retains_independent_adoption_failures(tmp_path: Path) -> None:
+    """The named inventory failure supplies no false missing-target evidence."""
+    target = ".github/instructions/Gu\u00eda.instructions.md"
+    _write_common_downstream_repo(
+        tmp_path,
+        readme_text=(
+            f"[Retained]({target})\n[Excluded](templates/json/fixture.json)\n"
+            "<!-- template-sync: begin python-only -->\nLive.\n<!-- template-sync: end python-only -->\n"
+        ),
+    )
+    manifest = _manifest()
+    manifest["template_manifest"]["path_mappings"] += [
+        {"pattern": ".github/instructions/*.instructions.md", "requires_all": ["baseline"]},
+        {"pattern": "invalid.md", "requires_all": ["baseline"]},
+    ]
+    _write_yaml(tmp_path, ".template-sync/manifest.yml", manifest)
+    _write_text(tmp_path, target)
+    (tmp_path / "invalid.md").write_bytes(b"\xff")
+    env = {
+        **os.environ,
+        "LC_ALL": "C",
+        "PYTHONCOERCECLOCALE": "0",
+        "PYTHONUTF8": "0",
+        "PYTHONIOENCODING": "ascii:strict",
+    }
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT_PATH), "--repo-root", str(tmp_path), "--require-marker"],
+        cwd=tmp_path,
+        env=env,
+        check=False,
+        capture_output=True,
+        encoding="ascii",
+    )
+
+    assert result.returncode == 1 and not result.stderr
+    assert (
+        "Git inventory could not encode a requested path in the filesystem encoding."
+        in result.stdout
+    )
+    assert (
+        "Retained Markdown relative link targets excluded module(s): README.md:2:" in result.stdout
+    )
+    assert "Retained Markdown source read failed: invalid.md:" in result.stdout
+    assert "Inline-block consistency: README.md:3:" in result.stdout
+    assert "targets absent protected path" not in result.stdout
+    assert "Traceback" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    "failed_inventory",
+    ["working-tree", "source", "target", "malformed-target", "working-tree-and-source"],
 )
 def test_retained_inventory_failure_preserves_independent_findings(
     tmp_path: Path, monkeypatch: MonkeyPatch, capsys: CaptureFixture[str], failed_inventory: str
@@ -1131,7 +1392,7 @@ def test_retained_inventory_failure_preserves_independent_findings(
         command: list[str], **kwargs: Any
     ) -> subprocess.Popen[str] | subprocess.Popen[bytes]:
         if "ls-files" in command:
-            stdout = b"README.md\0docs//example.md\0"
+            stdout = b"? README.md\0? docs//example.md\0"
             fixture = f"import sys; sys.stdout.buffer.write({stdout!r})"
             command = [sys.executable, "-I", "-c", fixture]
         return native_popen(command, **kwargs)
@@ -1139,7 +1400,7 @@ def test_retained_inventory_failure_preserves_independent_findings(
     def fail_legacy_population(root: Path) -> tuple[str, ...]:
         nonlocal legacy_calls
         legacy_calls += 1
-        if failed_inventory == "working-tree" and legacy_calls == 2:
+        if failed_inventory in {"working-tree", "working-tree-and-source"} and legacy_calls == 2:
             raise validator.validate_marker.MarkerValidationError(
                 "Fixture inventory did not finish."
             )
@@ -1152,7 +1413,9 @@ def test_retained_inventory_failure_preserves_independent_findings(
             with monkeypatch.context() as scoped:
                 scoped.setattr(subprocess, "Popen", malformed_inventory_process)
                 return inventory(root, files, directories)
-        if phase == failed_inventory:
+        if phase == failed_inventory or (
+            phase == "source" and failed_inventory == "working-tree-and-source"
+        ):
             raise validator.instruction_contract_core.InstructionContractValidationError(
                 "Fixture inventory did not finish."
             )
@@ -1166,16 +1429,22 @@ def test_retained_inventory_failure_preserves_independent_findings(
     failed_at_target = failed_inventory in {"target", "malformed-target"}
     assert calls == (["source", "target"] if failed_at_target else ["source"])
     diagnostic = "Fixture inventory did not finish."
-    if failed_inventory == "working-tree":
+    if failed_inventory in {"working-tree", "working-tree-and-source"}:
         diagnostic = f"Working-tree Git inventory: {diagnostic}"
     elif failed_inventory == "malformed-target":
         diagnostic = (
             "Git could not verify the requested template link inventory. "
-            "Git inventory path records could not be processed."
+            "Git inventory path records could not be processed. Git inventory contained an invalid path component."
         )
     assert f"Retained Markdown Git inventory failed: {diagnostic}" in output
-    assert "Retained Markdown source read failed: A.md:" in output
-    assert "Retained Markdown relative link targets excluded module(s): README.md:5:" in output
+    if failed_inventory == "working-tree-and-source":
+        rows = _section_entries(output, "Failures")
+        prefix = "Retained Markdown Git inventory failed: "
+        assert sum(row.startswith(prefix) for row in rows) == 2
+        assert any(row == prefix + "Fixture inventory did not finish." for row in rows)
+    else:
+        assert "Retained Markdown source read failed: A.md:" in output
+        assert "Retained Markdown relative link targets excluded module(s): README.md:5:" in output
     assert "Retained Markdown relative link targets absent protected path" not in output
 
 
@@ -1196,9 +1465,9 @@ def test_exact_markdown_inventory_replaces_only_legacy_markdown_population(
         validator.validate_marker, "git_present_paths", lambda _root: (source, baseline_file)
     )
 
-    paths, error = validator.iter_present_safe_files(tmp_path, mappings, set(PARTIAL_MODULES))
+    paths, errors = validator.iter_present_safe_files(tmp_path, mappings, set(PARTIAL_MODULES))
 
-    assert error is None
+    assert errors == ()
     assert paths == (baseline_file, "AGENTS.md")
 
 
@@ -1228,8 +1497,8 @@ def test_git_visible_unicode_markdown_keeps_ordinary_file_discovery(
         tmp_path, tmp_path / ".template-sync/manifest.yml", MANIFEST_SCHEMA_PATH
     )
     modules = set(PARTIAL_MODULES)
-    paths, error = validator.iter_present_safe_files(tmp_path, mappings, modules)
-    assert error is None
+    paths, errors = validator.iter_present_safe_files(tmp_path, mappings, modules)
+    assert errors == ()
     assert [path for path in paths if path.endswith((".mdc", ".png"))] == [source]
     assert not any(path.startswith("ignored-") for path in paths)
     _, failures, pending = validator.scan_adoption_sources(tmp_path, paths, mappings, modules, ())

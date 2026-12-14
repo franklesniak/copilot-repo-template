@@ -2758,7 +2758,10 @@ def test_materialized_markdown_links_preserve_protected_decisions(
 
     run_git(downstream, "rm", "--cached", "--", guide)
     deferred = run_materialized_downstream_adoption_validator(downstream)
-    assert deferred.returncode == 1 and retained_finding in deferred.stdout
+    assert deferred.returncode == 1, deferred.stdout + deferred.stderr
+    deferred_rows = section_entries(deferred.stdout, "Failures")
+    assert len(deferred_rows) == 8
+    assert all(retained_finding in row and f" -> {guide} " in row for row in deferred_rows)
     assert excluded_finding not in deferred.stdout
     required_sources = {
         ".github/instructions/yaml.instructions.md",
@@ -2781,7 +2784,10 @@ def test_materialized_markdown_links_preserve_protected_decisions(
     write_file(downstream / ".git" / "info" / "exclude", f"{guide}\n")
     write_file(target, "# Ignored JSON guide\n")
     ignored = run_materialized_downstream_adoption_validator(downstream)
-    assert ignored.returncode == 1 and retained_finding in ignored.stdout
+    assert ignored.returncode == 1, ignored.stdout + ignored.stderr
+    ignored_rows = section_entries(ignored.stdout, "Failures")
+    assert len(ignored_rows) == 8
+    assert all(retained_finding in row and f" -> {guide} " in row for row in ignored_rows)
     assert any(
         "README.md:3:" in line and retained_finding in line for line in ignored.stdout.splitlines()
     )
@@ -2790,7 +2796,10 @@ def test_materialized_markdown_links_preserve_protected_decisions(
     (downstream / ".git" / "info" / "exclude").unlink()
     write_file(target / "child.txt", "A visible child does not satisfy the concrete row.\n")
     concrete = run_materialized_downstream_adoption_validator(downstream)
-    assert concrete.returncode == 1 and retained_finding in concrete.stdout
+    assert concrete.returncode == 1, concrete.stdout + concrete.stderr
+    concrete_rows = section_entries(concrete.stdout, "Failures")
+    assert len(concrete_rows) == 8
+    assert all(retained_finding in row and f" -> {guide} " in row for row in concrete_rows)
     assert any(
         "README.md:3:" in line and retained_finding in line for line in concrete.stdout.splitlines()
     )
