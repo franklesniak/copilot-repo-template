@@ -9,6 +9,7 @@ import sys
 from collections.abc import Callable
 from dataclasses import replace
 from importlib import import_module
+from io import BytesIO, TextIOWrapper
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -665,30 +666,34 @@ def test_retained_markdown_relative_link_to_excluded_module_is_reported(
     )
 
 
-@pytest.mark.parametrize("check_report", (False, True), ids=("record", "report"))
+@pytest.mark.parametrize(
+    "output_view", ("record", "plain-report", "escaped-utf8-report", "escaped-ascii-report")
+)
 def test_retained_markdown_source_read_failure(
     tmp_path: Path,
     monkeypatch: MonkeyPatch,
-    capsys: CaptureFixture[str],
-    check_report: bool,
+    output_view: str,
 ) -> None:
     """Classify a source read failure separately and continue collecting real links."""
     _write_common_downstream_repo(
         tmp_path,
         readme_text="# Downstream\n\nSee [JSON starter](templates/json/example.json).\n",
     )
+    escaped = output_view.startswith("escaped-")
+    fixture_name = "CODE_OF_CONDUCT-é\u2028.md" if escaped else "CODE_OF_CONDUCT.md"
     manifest = _manifest()
+    pattern = "CODE_OF_CONDUCT-*.md" if escaped else fixture_name
     manifest["template_manifest"]["path_mappings"].append(
-        {"pattern": "CODE_OF_CONDUCT.md", "requires_all": ["baseline"]}
+        {"pattern": pattern, "requires_all": ["baseline"]}
     )
     _write_yaml(tmp_path, ".template-sync/manifest.yml", manifest)
-    _write_text(tmp_path, "CODE_OF_CONDUCT.md", "# Code of Conduct\n")
+    _write_text(tmp_path, fixture_name, "# Code of Conduct\n")
     monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
     validator = import_module("validate_downstream_adoption")
     _, mappings = validator.load_validated_manifest_context(
         tmp_path, tmp_path / ".template-sync/manifest.yml", MANIFEST_SCHEMA_PATH
     )
-    sources = ("CODE_OF_CONDUCT.md", "README.md")
+    sources = (fixture_name, "README.md")
     modules = set(PARTIAL_MODULES)
     baseline = validator.validate_retained_markdown_links(tmp_path, sources, mappings, modules, ())
     assert [failure.path for failure in baseline] == ["README.md"]
@@ -699,19 +704,19 @@ def test_retained_markdown_source_read_failure(
 
     def read_markdown_source(path: Path) -> tuple[tuple[int, str], ...]:
         """Fail only the selected retained source read."""
-        if path == tmp_path / "CODE_OF_CONDUCT.md":
+        if path == tmp_path / fixture_name:
             raise PermissionError(13, "Permission denied", "C:/private-example/source.md")
         return read_targets(path)
 
     monkeypatch.setattr(validator, "markdown_link_targets_outside_fences", read_markdown_source)
 
-    if not check_report:
+    if output_view == "record":
         read_failure, link_failure = validator.validate_retained_markdown_links(
             tmp_path, sources, mappings, modules, ()
         )
         assert read_failure.source_read_error == "PermissionError: Permission denied"
         assert (read_failure.path, read_failure.line_number, read_failure.target) == (
-            "CODE_OF_CONDUCT.md",
+            fixture_name,
             0,
             "<unreadable>",
         )
@@ -723,18 +728,33 @@ def test_retained_markdown_source_read_failure(
         return
 
     native_open = Path.open
+    reason = "one\ntwo\x1b[31m\t\\tail é" if escaped else "Permission denied"
 
     def open_fixture(path: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
-        if path == tmp_path / "CODE_OF_CONDUCT.md" and mode == "rb":
-            raise PermissionError(13, "Permission denied", "C:/private-example/source.md")
+        if path == tmp_path / fixture_name and mode == "rb":
+            raise PermissionError(13, reason, "C:/private-example/source.md")
         return native_open(path, mode, *args, **kwargs)
 
     monkeypatch.setattr(Path, "open", open_fixture)
-    assert validator.main(["--repo-root", str(tmp_path), "--require-marker"]) == 1
-    output = capsys.readouterr().out
+    encoding = "ascii" if output_view == "escaped-ascii-report" else "utf-8"
+    with (
+        BytesIO() as buffer,
+        TextIOWrapper(buffer, encoding=encoding, write_through=True) as stdout,
+    ):
+        with monkeypatch.context() as capture:
+            capture.setattr(sys, "stdout", stdout)
+            assert validator.main(["--repo-root", str(tmp_path), "--require-marker"]) == 1
+        output = buffer.getvalue().decode(encoding)
     failures = _section_entries(output, "Failures")
-    read_entry = "Retained Markdown source read failed: CODE_OF_CONDUCT.md: PermissionError: Permission denied"
-    assert {entry for entry in failures if "CODE_OF_CONDUCT.md" in entry} == {read_entry}
+    read_prefix = "Retained Markdown source read failed: "
+    accent = r"\xe9" if encoding == "ascii" else "é"
+    read_entry = read_prefix + (
+        rf"CODE_OF_CONDUCT-{accent}\u2028.md: PermissionError: one\x0atwo\x1b[31m\x09\\tail {accent}"
+        if escaped
+        else "CODE_OF_CONDUCT.md: PermissionError: Permission denied"
+    )
+    read_rows = [line for line in output.splitlines() if line.startswith(f"  - {read_prefix}")]
+    assert read_rows == [f"  - {read_entry}"]
     assert "C:/private-example/source.md" not in output
     assert any(
         entry.startswith("Retained Markdown relative link targets excluded module(s): ")
@@ -1567,9 +1587,9 @@ def test_retained_link_percent_bytes_distinguish_index_names(tmp_path: Path) -> 
     """Raw, UTF-8-surrogate and U+FFFD index paths remain distinct."""
     prefix = ".github/instructions/raw"
     suffix = ".instructions.md"
-    names = ("%FF", "%ED%B3%BF", "%EF%BF%BD")
+    spellings = {"%FF": r"\udcff", "%ED%B3%BF": r"\udced\udcb3\udcbf", "%EF%BF%BD": "\ufffd"}
     _write_common_downstream_repo(
-        tmp_path, readme_text="".join(f"[Target]({prefix}{name}{suffix})\n" for name in names)
+        tmp_path, readme_text="".join(f"[Target]({prefix}{name}{suffix})\n" for name in spellings)
     )
     manifest = _manifest()
     manifest["template_manifest"]["path_mappings"].append(
@@ -1585,15 +1605,12 @@ def test_retained_link_percent_bytes_distinguish_index_names(tmp_path: Path) -> 
         assert result.returncode == (1 if expected else 0), result.stdout + result.stderr
         assert not result.stderr
         failures = _section_entries(result.stdout, "Failures")
-        assert len(failures) == len(expected)
-        assert {
-            name
-            for name in names
-            if any(
-                f"{prefix}{name}{suffix}" in row and "targets absent protected path" in row
-                for row in failures
-            )
-        } == expected
+        assert failures == {
+            "Retained Markdown relative link targets absent protected path: "
+            f"README.md:{line}: {prefix}{name}{suffix} -> {prefix}{spelling}{suffix} (requires all: baseline)"
+            for line, (name, spelling) in enumerate(spellings.items(), start=1)
+            if name in expected
+        }
 
     for index, middle in enumerate((b"\xef\xbf\xbd", b"\xed\xb3\xbf", b"\xff")):
         target = prefix.encode() + middle + suffix.encode()
@@ -1604,7 +1621,27 @@ def test_retained_link_percent_bytes_distinguish_index_names(tmp_path: Path) -> 
             check=True,
             capture_output=True,
         )
-        assert_missing_names(set(names[: 2 - index]))
+        assert_missing_names(set(tuple(spellings)[: 2 - index]))
+
+
+def test_retained_link_target_control_is_printed_on_one_line(tmp_path: Path) -> None:
+    """The absent target row keeps the destination control escaped."""
+    destination = ".github/instructions/a&#10;b.instructions.md"
+    _write_common_downstream_repo(tmp_path, readme_text=f"[Retained]({destination})\n")
+    manifest = _manifest()
+    manifest["template_manifest"]["path_mappings"].append(
+        {"pattern": ".github/instructions/*.instructions.md", "requires_all": ["baseline"]}
+    )
+    _write_yaml(tmp_path, ".template-sync/manifest.yml", manifest)
+
+    result = _run_validator(tmp_path, "--require-marker")
+    assert result.returncode == 1 and not result.stderr, result.stdout + result.stderr
+    expected = (
+        "Retained Markdown relative link targets absent protected path: "
+        f"README.md:1: {destination} -> "
+        r".github/instructions/a\x0ab.instructions.md (requires all: baseline)"
+    )
+    assert _section_entries(result.stdout, "Failures") == {expected}
 
 
 def test_raw_retained_link_preserves_independent_legacy_exclusion(
@@ -1681,7 +1718,7 @@ def test_retained_inventory_failure_preserves_independent_findings(
         legacy_calls += 1
         if failed_inventory in {"working-tree", "working-tree-and-source"} and legacy_calls == 2:
             raise validator.validate_marker.MarkerValidationError(
-                "Fixture inventory did not finish."
+                "Fixture inventory stalled.\nNo paths were verified."
             )
         return legacy(root)
 
@@ -1696,7 +1733,7 @@ def test_retained_inventory_failure_preserves_independent_findings(
             phase == "source" and failed_inventory == "working-tree-and-source"
         ):
             raise validator.instruction_contract_core.InstructionContractValidationError(
-                "Fixture inventory did not finish."
+                "Fixture inventory stalled.\nNo paths were verified."
             )
         return inventory(root, files, directories)
 
@@ -1707,7 +1744,7 @@ def test_retained_inventory_failure_preserves_independent_findings(
     assert legacy_calls == 2
     failed_at_target = failed_inventory in {"target", "malformed-target"}
     assert calls == (["source", "target"] if failed_at_target else ["source"])
-    diagnostic = "Fixture inventory did not finish."
+    diagnostic = r"Fixture inventory stalled.\x0aNo paths were verified."
     if failed_inventory in {"working-tree", "working-tree-and-source"}:
         diagnostic = f"Working-tree Git inventory: {diagnostic}"
     elif failed_inventory == "malformed-target":
@@ -1715,12 +1752,14 @@ def test_retained_inventory_failure_preserves_independent_findings(
             "Git could not verify the requested template link inventory. "
             "Git inventory path records could not be processed. Git inventory contained an invalid path component."
         )
-    assert f"Retained Markdown Git inventory failed: {diagnostic}" in output
+    rows = _section_entries(output, "Failures")
+    prefix = "Retained Markdown Git inventory failed: "
+    assert prefix + diagnostic in rows
     if failed_inventory == "working-tree-and-source":
-        rows = _section_entries(output, "Failures")
-        prefix = "Retained Markdown Git inventory failed: "
         assert sum(row.startswith(prefix) for row in rows) == 2
-        assert any(row == prefix + "Fixture inventory did not finish." for row in rows)
+        assert any(
+            row == prefix + r"Fixture inventory stalled.\x0aNo paths were verified." for row in rows
+        )
     else:
         assert "Retained Markdown source read failed: A.md:" in output
         assert "Retained Markdown relative link targets excluded module(s): README.md:5:" in output
