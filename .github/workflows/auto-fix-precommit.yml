@@ -33,8 +33,9 @@ jobs:
       contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # Scope the preview to Copilot pushes; the actor is not a trust boundary.
-    if: github.actor == 'copilot-swe-agent[bot]'
+    # Route the preview by the original Copilot run actor.
+    # Copilot commits in the observed runs use copilot-swe-agent[bot] as the Git author name.
+    if: github.actor == 'Copilot'
 
     steps:
       - name: Checkout code

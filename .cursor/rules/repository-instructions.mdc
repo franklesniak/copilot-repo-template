@@ -7,13 +7,13 @@ alwaysApply: true
 
 # Agent Instructions for Cursor Agent
 
-**Version:** 1.1.20261203.0
+**Version:** 1.1.20261209.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-03
+- **Last Updated:** 2026-12-09
 - **Scope:** Agent-specific project rule for Cursor Agent and compatible AI coding agents operating in this repository. Mirrors a minimal inline summary of the highest-priority shared rules; `.github/copilot-instructions.md` remains the canonical source of truth.
 <!-- template-sync: begin markdown-reference-only -->
 - **Related:** [Repository Copilot Instructions](../../.github/copilot-instructions.md), [Documentation Writing Style](../../.github/instructions/docs.instructions.md)
@@ -29,13 +29,15 @@ This file intentionally keeps only a minimal inline summary of the highest-prior
 
 **Thin entry point classification:** A thin entry point keeps shared repository rules brief; it does not mean platform-specific or required protocol sections may be discarded. Sections explicitly labeled as platform protocol or required protocol must be preserved unless the repository owner explicitly waives that protocol for the retained agent platform.
 
+Use the [shared decision-making process](../../.github/decision-making-process.md) and [configured stakeholder needs](../../.github/decision-making-stakeholders.md) under [Shared Review Governance](../../.github/copilot-instructions.md#shared-review-governance). Apply [Owner decisions and authorization requests](../../.github/copilot-instructions.md#owner-decisions-and-authorization-requests) before referring a choice or requesting permission. Reuse verified authority and keep each pending answer tied to its dependent work.
+
 ## Protected Instruction Files
 
 Instruction files, style guides, the instruction-contract catalogs and profile (when retained), and the workflow security contract (when retained) are protected governance files. The canonical [Protected Instruction Files](../../.github/copilot-instructions.md#protected-instruction-files) rule is authoritative for these files and other protected paths.
 
 In this repository, protected governance files include the following paths.
 
-- `.github/copilot-instructions.md`, files under `.github/instructions/`, files under `.cursor/rules/`, and root agent instruction files (`.hermes.md`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`).
+- `.github/copilot-instructions.md`, `.github/decision-making-process.md`, `.github/decision-making-stakeholders.md`, files under `.github/instructions/`, files under `.cursor/rules/`, and root agent instruction files (`.hermes.md`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`).
   <!-- template-sync: begin template-sync-support-reference-only -->
 - The template-sync instruction catalog (`.template-sync/instruction-contracts.yml`).
   <!-- template-sync: end template-sync-support-reference-only -->
@@ -53,7 +55,7 @@ Do not create, edit, delete, rename, or otherwise change any path listed above o
 
 If a style-guide update appears warranted but has not been explicitly authorized, propose it separately and wait for approval before editing protected instruction files.
 
-During downstream template adoption and stack selection, perform non-protected cleanup first, record the protected instruction-file edits needed to remove references to deleted tools or stacks, obtain explicit maintainer authorization, then update `.github/copilot-instructions.md`, remaining root agent files, and relevant `.github/instructions/*.instructions.md` files. Bump `Last Updated` and `Version` metadata where present, and avoid temporary migration wording in durable governance docs.
+During downstream template adoption and stack selection, perform non-protected cleanup first, record the protected instruction-file edits needed to remove references to deleted tools or stacks, obtain explicit maintainer authorization, then update `.github/copilot-instructions.md`, remaining root agent files, and relevant `.github/instructions/*.instructions.md` files. With the cleanup and with each update, make the record updates that [Template Sync Marker Records](../../.github/copilot-instructions.md#template-sync-marker-records) requires, in the same change. Bump `Last Updated` and `Version` metadata where present, and avoid temporary migration wording in durable governance docs.
 
 ## Essential Repository Summary
 
