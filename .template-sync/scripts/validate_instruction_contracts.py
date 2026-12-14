@@ -19,6 +19,7 @@ if str(_SHARED_SCRIPTS) not in sys.path:
 from instruction_contract_core import (
     CLAUDE_IMPORT_PATTERN,
     GIT_TIMEOUT_SECONDS,
+    INSTRUCTION_PROFILE_PATH,
     MAXIMUM_CLAUDE_CONTAINER_STEPS,
     MAXIMUM_GIT_OUTPUT_BYTES,
     MAXIMUM_INPUT_BYTES,
@@ -48,6 +49,7 @@ from instruction_contract_core import (
     PolicyLineIndex,
     ProtectedGuideReferenceObligation,
     ProtectedGuideSectionObligation,
+    RequiredPhraseMode,
     RequiredSection,
     RequiredTable,
     SkippedContract,
@@ -73,6 +75,7 @@ from instruction_contract_core import (
     index_policy_lines,
     is_policy_heading,
     is_policy_thematic_break,
+    load_instruction_profile,
     load_schema_validated_yaml,
     mask_matched_claude_code_spans,
     normalize_policy_paragraph,
@@ -82,6 +85,7 @@ from instruction_contract_core import (
     parse_policy_body,
     parse_protected_guide_reference_obligations,
     parse_protected_guide_section_obligations,
+    parse_required_phrase_mode,
     parse_required_sections,
     policy_code_span_ends,
     policy_html_block_end,
@@ -429,22 +433,41 @@ def load_marker_for_downstream(
     )
 
 
+def load_marker_instruction_profile(repo_root: Path) -> dict[str, Any] | None:
+    """Read retained profile authority while allowing legacy sync-only validation."""
+    declared_path = repo_root / INSTRUCTION_PROFILE_PATH
+    path = validate_marker.resolve_repo_path(repo_root, INSTRUCTION_PROFILE_PATH)
+    if not path.exists() and not declared_path.is_symlink():
+        if (repo_root / ".github/scripts/validate_instruction_profile.py").is_file():
+            raise InstructionContractValidationError(
+                f"The retained instruction profile is required at {INSTRUCTION_PROFILE_PATH}."
+            )
+        return None
+    profile = load_instruction_profile(repo_root)
+    if profile["mode"] != "marker":
+        raise InstructionContractValidationError(
+            "Conflicting modes: the marker adapter cannot run an active standalone profile."
+        )
+    return profile
+
+
+def marker_required_phrase_mode(profile: dict[str, Any] | None, context: str) -> RequiredPhraseMode:
+    """Reject a competing adapter context before selecting phrase evaluation."""
+    if profile is None:
+        return "structural"
+    if profile["context"] != context:
+        raise InstructionContractValidationError(
+            "Conflicting modes: the marker adapter context disagrees with the instruction profile."
+        )
+    return parse_required_phrase_mode(profile.get("required_phrase_mode", "structural"))
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run instruction-contract validation."""
     args = parse_args(sys.argv[1:] if argv is None else argv)
     try:
         repo_root = validate_marker.resolve_repo_root(args.repo_root)
-        profile_path = validate_marker.resolve_repo_path(
-            repo_root, ".github/instruction-profile.yml"
-        )
-        if profile_path.exists():
-            profile = validate_marker.load_yaml_mapping(
-                profile_path, repo_root, maximum_bytes=MAXIMUM_INPUT_BYTES
-            )
-            if profile.get("mode") != "marker":
-                raise InstructionContractValidationError(
-                    "Conflicting modes: the marker adapter cannot run an active standalone profile."
-                )
+        profile = load_marker_instruction_profile(repo_root)
         contracts_path = validate_marker.resolve_repo_path(repo_root, args.contracts)
         contracts_schema_path = validate_marker.resolve_repo_path(repo_root, args.contracts_schema)
         marker_path = validate_marker.resolve_repo_path(repo_root, args.marker)
@@ -452,9 +475,18 @@ def main(argv: list[str] | None = None) -> int:
         manifest_path = validate_marker.resolve_repo_path(repo_root, args.manifest)
         manifest_schema_path = validate_marker.resolve_repo_path(repo_root, args.manifest_schema)
 
+        if (
+            profile is not None
+            and profile["context"] == "upstream-template"
+            and marker_path.exists()
+        ):
+            raise InstructionContractValidationError(
+                "Conflicting modes: the upstream-template profile cannot coexist with a downstream marker."
+            )
+
         if args.mode == "downstream" and not marker_path.exists():
             marker_relative_path = validate_marker.repository_relative_path(marker_path, repo_root)
-            if args.require_marker:
+            if args.require_marker or (profile is not None and profile["context"] == "downstream"):
                 raise InstructionContractValidationError(
                     f"Marker is required but was not found at {marker_relative_path}."
                 )
@@ -463,6 +495,16 @@ def main(argv: list[str] | None = None) -> int:
                 "instruction-contract validation skipped."
             )
             return 0
+
+        if not (
+            args.mode == "upstream-template"
+            and args.skip_if_marker_present
+            and marker_path.exists()
+        ):
+            phrase_mode = marker_required_phrase_mode(profile, args.mode)
+        else:
+            # This inactive hook keeps its existing skip after validating inputs.
+            phrase_mode = "structural"
 
         manifest_modules = load_manifest_modules(manifest_path, manifest_schema_path, repo_root)
         contracts_document = load_schema_validated_yaml(
@@ -499,6 +541,7 @@ def main(argv: list[str] | None = None) -> int:
                 contracts=contracts,
                 protected_guide_section_obligations=protected_guide_section_obligations,
                 warnings=warnings,
+                required_phrase_mode=phrase_mode,
             )
         else:
             (
@@ -543,6 +586,7 @@ def main(argv: list[str] | None = None) -> int:
                 protected_decisions=protected_decisions,
                 waivers=waivers,
                 protected_guide_waivers=protected_guide_waivers,
+                required_phrase_mode=phrase_mode,
             )
     except (
         InstructionContractValidationError,
