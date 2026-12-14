@@ -778,7 +778,18 @@ def test_markdown_link_target_sentinel_is_still_a_link(
 @pytest.mark.parametrize("override", [None, "SKIP", "MERGE"])
 @pytest.mark.parametrize(
     "source_state",
-    ["under-limit", "at-limit", "over-limit", "invalid-utf8", "utf16", "missing", "directory"],
+    [
+        "under-limit",
+        "at-limit",
+        "over-limit",
+        "invalid-utf8",
+        "utf16",
+        "utf16-le",
+        "utf16-be",
+        "literal-nul",
+        "missing",
+        "directory",
+    ],
 )
 def test_retained_markdown_source_uses_one_bounded_read(
     tmp_path: Path, monkeypatch: MonkeyPatch, override: str | None, source_state: str
@@ -812,8 +823,10 @@ def test_retained_markdown_source_uses_one_bounded_read(
         payload = contents.encode()
         if source_state == "invalid-utf8":
             payload += b"\xff"
-        elif source_state == "utf16":
-            payload = contents.encode("utf-16")
+        elif source_state in {"utf16", "utf16-le", "utf16-be"}:
+            payload = contents.encode(source_state.replace("utf16", "utf-16"))
+        elif source_state == "literal-nul":
+            payload += b"\0"
         else:
             delta = {"under-limit": -1, "at-limit": 0, "over-limit": 1}[source_state]
             payload += b" " * (limit + delta - len(payload))
@@ -856,6 +869,10 @@ def test_retained_markdown_source_uses_one_bounded_read(
         assert len(link_failures) == 2
         assert link_failures[0].path == source
         assert link_failures[0].source_read_error
+        if source_state in {"utf16-le", "utf16-be", "literal-nul"}:
+            assert (
+                link_failures[0].source_read_error == "Retained Markdown contains a NUL character."
+            )
 
 
 def test_selected_inventory_streams_exact_paths_and_directory_boundaries(
@@ -1312,8 +1329,8 @@ def test_inline_block_reports_show_retained_posix_filenames_on_one_line(
 @pytest.mark.skipif(
     os.name != "posix", reason="The explicit C locale selects a POSIX filesystem codec"
 )
-def test_unrepresentable_target_retains_independent_adoption_failures(tmp_path: Path) -> None:
-    """The named inventory failure supplies no false missing-target evidence."""
+def test_utf8_git_target_retains_independent_failures_in_ascii_locale(tmp_path: Path) -> None:
+    """A portable Git target does not depend on the POSIX locale codec."""
     target = ".github/instructions/Gu\u00eda.instructions.md"
     _write_common_downstream_repo(
         tmp_path,
@@ -1347,10 +1364,7 @@ def test_unrepresentable_target_retains_independent_adoption_failures(tmp_path: 
     )
 
     assert result.returncode == 1 and not result.stderr
-    assert (
-        "Git inventory could not encode a requested path in the filesystem encoding."
-        in result.stdout
-    )
+    assert "Retained Markdown Git inventory failed:" not in result.stdout
     assert (
         "Retained Markdown relative link targets excluded module(s): README.md:2:" in result.stdout
     )
@@ -1358,6 +1372,187 @@ def test_unrepresentable_target_retains_independent_adoption_failures(tmp_path: 
     assert "Inline-block consistency: README.md:3:" in result.stdout
     assert "targets absent protected path" not in result.stdout
     assert "Traceback" not in result.stdout
+
+
+def test_legacy_source_root_and_relative_target_preserve_git_bytes(tmp_path: Path) -> None:
+    """Check a native Unicode root, a concrete source, and its relative target."""
+    repo_root = tmp_path / "Racine-é"
+    repo_root.mkdir()
+    _write_common_downstream_repo(repo_root)
+    source = ".github/instructions/Diré/nested.md"
+    leaf = "Guía.instructions.md"
+    target = f".github/instructions/Diré/{leaf}"
+    _write_text(repo_root, source, f"[Relative]({leaf})\n[Root](/{target})\n")
+    _write_text(repo_root, target)
+    manifest = _manifest()
+    manifest["template_manifest"]["path_mappings"] += [
+        {"pattern": source, "requires_all": ["baseline"]},
+        {"pattern": ".github/instructions/*/*.instructions.md", "requires_all": ["baseline"]},
+    ]
+    _write_yaml(repo_root, ".template-sync/manifest.yml", manifest)
+    _run_git(repo_root, "add", "--", source, target)
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8:strict"}
+    if os.name == "nt":
+        env["PYTHONLEGACYWINDOWSFSENCODING"] = "1"
+    else:
+        env.update(LC_ALL="C", PYTHONCOERCECLOCALE="0", PYTHONUTF8="0")
+
+    program = """
+import sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+from validate_downstream_adoption import (
+    iter_present_safe_files, load_validated_manifest_context, scan_adoption_sources, selected_git_paths,
+)
+
+root = Path(sys.argv[2])
+modules = set(sys.argv[3:])
+_, mappings = load_validated_manifest_context(
+    root, root / ".template-sync/manifest.yml", root / "schemas/template-sync-manifest.schema.json"
+)
+paths, errors = iter_present_safe_files(root, mappings, modules)
+assert not errors, errors
+inline, link_errors, pending = scan_adoption_sources(root, paths, mappings, modules, ())
+assert not inline and not link_errors, (inline, link_errors)
+assert len(pending) == 2, pending
+targets = {row.target_path for row in pending}
+visible = selected_git_paths(root, set(), targets)
+for row in pending:
+    if row.target_path not in visible:
+        print(row.line_number, row.target_path)
+"""
+
+    def validate() -> list[str]:
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                program,
+                str(SCRIPT_PATH.parent),
+                str(repo_root),
+                *PARTIAL_MODULES,
+            ],
+            env=env,
+            check=False,
+            capture_output=True,
+            encoding="utf-8",
+        )
+        assert result.returncode == 0 and not result.stderr, result.stdout + result.stderr
+        return result.stdout.splitlines()
+
+    assert not validate()
+    _run_git(repo_root, "rm", "-f", "--", target)
+    assert validate() == [f"1 {target}", f"2 {target}"]
+
+
+@pytest.mark.parametrize("source", ["README.md", "Guía.md"])
+def test_malformed_external_authorities_preserve_local_link_findings(
+    tmp_path: Path, source: str
+) -> None:
+    """Malformed external destinations do not hide valid local path checks."""
+    _write_common_downstream_repo(tmp_path)
+    target = ".github/instructions/fixture[guide].instructions.md"
+    _write_text(
+        tmp_path,
+        source,
+        "[Malformed](//[)\n"
+        "[Malformed absolute](https://[)\n"
+        "[Encoded authority](&sol;&sol;[)\n"
+        "[External](https://[::1]/)\n"
+        f"[Retained]({target})\n"
+        "[Excluded](templates/json/fixture.json)\n"
+        "<!-- template-sync: begin python-only -->\nLive.\n"
+        "<!-- template-sync: end python-only -->\n",
+    )
+    manifest = _manifest()
+    manifest["template_manifest"]["path_mappings"] += [
+        {"pattern": "*.md", "requires_all": ["baseline"]},
+        {"pattern": ".github/instructions/*.instructions.md", "requires_all": ["baseline"]},
+    ]
+    _write_yaml(tmp_path, ".template-sync/manifest.yml", manifest)
+    result = _run_validator(tmp_path, "--require-marker")
+    assert result.returncode == 1 and not result.stderr, result.stdout + result.stderr
+    rows = _section_entries(result.stdout, "Failures")
+    assert any(f"{source}:5:" in row and target in row for row in rows)
+    assert any(f"{source}:6:" in row and "excluded module(s)" in row for row in rows)
+    assert any(f"Inline-block consistency: {source}:7:" in row for row in rows)
+
+
+def test_retained_link_percent_bytes_distinguish_index_names(tmp_path: Path) -> None:
+    """Raw, UTF-8-surrogate and U+FFFD index paths remain distinct."""
+    prefix = ".github/instructions/raw"
+    suffix = ".instructions.md"
+    names = ("%FF", "%ED%B3%BF", "%EF%BF%BD")
+    _write_common_downstream_repo(
+        tmp_path, readme_text="".join(f"[Target]({prefix}{name}{suffix})\n" for name in names)
+    )
+    manifest = _manifest()
+    manifest["template_manifest"]["path_mappings"].append(
+        {"pattern": ".github/instructions/*.instructions.md", "requires_all": ["baseline"]}
+    )
+    _write_yaml(tmp_path, ".template-sync/manifest.yml", manifest)
+    blob = subprocess.check_output(
+        ["git", "hash-object", "-w", "--stdin"], cwd=tmp_path, input=b"Read-only fixture body\n"
+    ).strip()
+
+    def assert_missing_names(expected: set[str]) -> None:
+        result = _run_validator(tmp_path, "--require-marker")
+        assert result.returncode == (1 if expected else 0), result.stdout + result.stderr
+        assert not result.stderr
+        failures = _section_entries(result.stdout, "Failures")
+        assert len(failures) == len(expected)
+        assert {
+            name
+            for name in names
+            if any(
+                f"{prefix}{name}{suffix}" in row and "targets absent protected path" in row
+                for row in failures
+            )
+        } == expected
+
+    for index, middle in enumerate((b"\xef\xbf\xbd", b"\xed\xb3\xbf", b"\xff")):
+        target = prefix.encode() + middle + suffix.encode()
+        subprocess.run(
+            ["git", "update-index", "-z", "--index-info"],
+            input=b"100644 " + blob + b"\t" + target + b"\0",
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+        )
+        assert_missing_names(set(names[: 2 - index]))
+
+
+def test_raw_retained_link_preserves_independent_legacy_exclusion(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    """The old replacement spelling can be excluded independently of the raw target."""
+    source = "README.md"
+    raw_link = ".github/instructions/raw%FF.instructions.md"
+    legacy_target = ".github/instructions/raw\ufffd.instructions.md"
+    _write_text(tmp_path, source, f"[Target]({raw_link})\n")
+    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
+    validator = import_module("validate_downstream_adoption")
+    rows = (
+        ("*.md", "baseline"),
+        (".github/instructions/*.instructions.md", "baseline"),
+        (legacy_target, "json"),
+    )
+    mappings = tuple(
+        validator.ManifestMapping(pattern, frozenset({module}), frozenset())
+        for pattern, module in rows
+    )
+    override = validator.validate_marker.LocalOverride(
+        source, "SKIP", "Fixture local decision.", is_directory=False
+    )
+    for overrides in ((), (override,)):
+        _, failures, retained = validator.scan_adoption_sources(
+            tmp_path, (source,), mappings, {"baseline"}, overrides
+        )
+        assert [row.target_path for row in retained] == [
+            ".github/instructions/raw\udcff.instructions.md"
+        ]
+        assert [row.target_path for row in failures] == ([] if overrides else [legacy_target])
 
 
 @pytest.mark.parametrize(

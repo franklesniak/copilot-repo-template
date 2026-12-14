@@ -2727,7 +2727,15 @@ def test_materialized_markdown_links_preserve_protected_decisions(
 
     initial = run_materialized_downstream_adoption_validator(downstream)
     assert initial.returncode == (0 if retain_json else 1), initial.stdout + initial.stderr
-    assert (excluded_finding in initial.stdout) is not retain_json
+    expected_excluded = (
+        set()
+        if retain_json
+        else {
+            f"{excluded_finding}: README.md:3: {guide} -> {guide} (requires all: agent-instructions, json)"
+        }
+    )
+    assert not initial.stderr
+    assert section_entries(initial.stdout, "Failures") == expected_excluded
 
     source_override = {
         "path": "README.md",
@@ -2739,6 +2747,8 @@ def test_materialized_markdown_links_preserve_protected_decisions(
         write_yaml(marker_path, marker)
         overridden = run_materialized_downstream_adoption_validator(downstream)
         assert overridden.returncode == 0, overridden.stdout + overridden.stderr
+        assert not overridden.stderr
+        assert not section_entries(overridden.stdout, "Failures")
         return
 
     run_git(downstream, "add", "--", guide)

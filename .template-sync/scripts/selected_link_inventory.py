@@ -13,12 +13,23 @@ class GitInventoryRecordError(ValueError):
     """A known structural error in an otherwise selected Git inventory."""
 
 
+def git_path_spelling(path: str) -> str:
+    """Translate an OS-origin path into reversible Git byte spelling."""
+    if os.name == "nt":
+        raw = path.encode("utf-8", errors="surrogatepass")
+    else:
+        raw = os.fsencode(path)
+    return raw.decode("utf-8", errors="surrogateescape")
+
+
 class SelectedInventory:
     """Accumulate evidence only for exact files and directory targets in the request."""
 
     def __init__(self, files: set[str], directories: set[str]) -> None:
-        self.directories = {os.fsencode(path) for path in directories}
-        self.spellings = {os.fsencode(path): path for path in files | directories}
+        self.spellings = {
+            path.encode("utf-8", errors="surrogateescape"): path for path in files | directories
+        }
+        self.directories = {key for key, path in self.spellings.items() if path in directories}
         self.capacity = max(map(len, self.spellings), default=0) + 1
         self.tag = bytearray()
         self.pending = bytearray()
@@ -85,16 +96,18 @@ class SelectedInventory:
 
 
 def selected_git_paths(root: Path, files: set[str], directories: set[str]) -> set[str]:
-    """Obtain complete Git visibility for requested paths without buffering the full inventory."""
+    """Stream complete visibility for requested paths in reversible Git spelling."""
     if not files and not directories:
         return set()
     try:
         prefix = core.git_inventory_safe_prefix(root)
-        top = core.decode_git_output(
-            core.run_bounded_git(
-                root, [*prefix, "rev-parse", "--show-toplevel"], require_empty_stderr=True
-            ),
-            "top-level discovery",
+        raw_top = core.run_bounded_git(
+            root, [*prefix, "rev-parse", "--show-toplevel"], require_empty_stderr=True
+        )
+        top = (
+            core.decode_git_output(raw_top, "top-level discovery")
+            if os.name == "nt"
+            else os.fsdecode(raw_top)
         ).rstrip("\r\n")
     except core.InstructionContractValidationError as error:
         raise core.InstructionContractValidationError(
@@ -119,7 +132,7 @@ def selected_git_paths(root: Path, files: set[str], directories: set[str]) -> se
         matched = SelectedInventory(files, directories)
     except UnicodeEncodeError as error:
         raise core.InstructionContractValidationError(
-            "Git inventory could not encode a requested path in the filesystem encoding."
+            "Git inventory could not encode a requested Git path."
         ) from error
     try:
         core.run_bounded_git(

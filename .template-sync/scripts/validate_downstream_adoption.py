@@ -6,12 +6,13 @@ from __future__ import annotations
 
 import argparse
 import posixpath
+import re
 import sys
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import NoReturn
-from urllib.parse import unquote
+from urllib.parse import SplitResult, unquote
 
 _SHARED_SCRIPTS = Path(__file__).resolve().parents[2] / ".github" / "scripts"
 if str(_SHARED_SCRIPTS) not in sys.path:
@@ -21,7 +22,7 @@ import instruction_contract_core
 import instruction_contract_support
 import validate_instruction_contracts
 import validate_marker
-from selected_link_inventory import selected_git_paths
+from selected_link_inventory import git_path_spelling, selected_git_paths
 from template_sync_materialization_helpers import (
     INLINE_BLOCK_ANY_MODULES,
     InlineBlockError,
@@ -447,6 +448,23 @@ def retained_relation(
     return relation
 
 
+def retained_markdown_spelling(
+    source_path: str, mappings: tuple[ManifestMapping, ...], included_modules: set[str]
+) -> str | None:
+    """Find Markdown for either the legacy or retained-target check."""
+    if Path(source_path).suffix not in MARKDOWN_FILE_SUFFIXES:
+        return None
+    spelling = git_path_spelling(source_path)
+    if retained_relation(spelling, mappings, included_modules) is not None:
+        return spelling
+    if (
+        spelling != source_path
+        and retained_relation(source_path, mappings, included_modules) is not None
+    ):
+        return spelling
+    return None
+
+
 def iter_present_safe_files(
     repo_root: Path,
     mappings: tuple[ManifestMapping, ...],
@@ -466,18 +484,17 @@ def iter_present_safe_files(
         errors.append(f"Working-tree Git inventory: {detail}")
     repository_files, _skipped_symlinks = validate_marker.iter_safe_repository_files(repo_root)
     markdown_sources = {
-        path
+        spelling: path
         for path in repository_files
-        if Path(path).suffix in MARKDOWN_FILE_SUFFIXES
-        and retained_relation(path, mappings, included_modules) is not None
+        if (spelling := retained_markdown_spelling(path, mappings, included_modules)) is not None
     }
     try:
-        exact_markdown_sources = selected_git_paths(repo_root, markdown_sources, set())
+        exact_markdown_sources = selected_git_paths(repo_root, set(markdown_sources), set())
     except instruction_contract_core.InstructionContractValidationError as error:
         errors.append(str(error))
     else:
-        present_paths.difference_update(markdown_sources)
-        present_paths.update(exact_markdown_sources)
+        present_paths.difference_update(markdown_sources.values())
+        present_paths.update(markdown_sources[spelling] for spelling in exact_markdown_sources)
     return (
         tuple(path for path in repository_files if path in present_paths),
         tuple(errors),
@@ -582,27 +599,36 @@ normalize_markdown_target = instruction_contract_core.normalize_markdown_target
 resolve_relative_markdown_target = instruction_contract_core.resolve_relative_markdown_target
 
 
+def split_adoption_destination(target: str) -> SplitResult | None:
+    """Ignore malformed external authorities in this local-link scan."""
+    try:
+        return instruction_contract_core.split_markdown_destination(target)
+    except ValueError:
+        decoded = instruction_contract_core.decode_markdown_destination(target)
+        if decoded.startswith("//") or re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", decoded):
+            return None
+        raise
+
+
 def retained_protected_target(
-    spelling: str,
-    relative: str | None,
+    source_spelling: str,
+    destination: SplitResult,
     mappings: tuple[ManifestMapping, ...],
     included_modules: set[str],
 ) -> tuple[str, PathRelation] | None:
     """Return the selected protected file or directory represented by a local link."""
-    target = relative
-    if target is None:
-        parsed = instruction_contract_core.split_markdown_destination(spelling)
-        decoded = unquote(parsed.path)
-        if (
-            parsed.scheme
-            or parsed.netloc
-            or not decoded.startswith("/")
-            or decoded.startswith("//")
-        ):
-            return None
-        target = posixpath.normpath(decoded[1:])
-        if target in {".", ".."} or target.startswith("../"):
-            return None
+    if not destination.path:
+        return None
+    decoded = unquote(destination.path, errors="surrogateescape")
+    if decoded.startswith("//"):
+        return None
+    target = posixpath.normpath(
+        decoded[1:]
+        if decoded.startswith("/")
+        else posixpath.join(posixpath.dirname(source_spelling), decoded)
+    )
+    if target in {".", ".."} or target.startswith("../"):
+        return None
     if not (is_protected_instruction_path(target) or is_protected_instruction_path(target + "/")):
         return None
     direct = validate_marker.selected_relation_for_path(target, mappings)
@@ -635,10 +661,16 @@ def validate_retained_markdown_links(
     for relative_path in relative_paths:
         if Path(relative_path).suffix not in MARKDOWN_FILE_SUFFIXES:
             continue
-        source_overridden = validate_marker.is_locally_overridden(relative_path, local_overrides)
-        if source_overridden and pending_retained_targets is None:
-            continue
-        if retained_relation(relative_path, mappings, included_modules) is None:
+        check_excluded = (
+            not validate_marker.is_locally_overridden(relative_path, local_overrides)
+            and retained_relation(relative_path, mappings, included_modules) is not None
+        )
+        source_spelling = git_path_spelling(relative_path)
+        check_retained = (
+            pending_retained_targets is not None
+            and retained_relation(source_spelling, mappings, included_modules) is not None
+        )
+        if not check_excluded and not check_retained:
             continue
 
         try:
@@ -668,10 +700,17 @@ def validate_retained_markdown_links(
             continue
 
         for line_number, target in targets:
-            target_path = resolve_relative_markdown_target(relative_path, target)
-            if pending_retained_targets is not None:
+            destination = split_adoption_destination(target)
+            if (
+                destination is None
+                or destination.scheme
+                or destination.netloc
+                or target.startswith("#")
+            ):
+                continue
+            if check_retained and pending_retained_targets is not None:
                 retained = retained_protected_target(
-                    target, target_path, mappings, included_modules
+                    source_spelling, destination, mappings, included_modules
                 )
                 if retained is not None:
                     retained_path, relation = retained
@@ -684,8 +723,10 @@ def validate_retained_markdown_links(
                             relation=relation,
                         )
                     )
-                    continue
-            if target_path is None or source_overridden:
+            if not check_excluded:
+                continue
+            target_path = resolve_relative_markdown_target(relative_path, target)
+            if target_path is None:
                 continue
             target_relation = validate_marker.selected_relation_for_path(target_path, mappings)
             if target_relation is None or target_relation.is_retained_by(included_modules):
@@ -743,11 +784,8 @@ def scan_adoption_sources(
     link_failures: list[MarkdownLinkFailure] = []
     pending_retained_targets: list[MarkdownLinkFailure] = []
     for relative_path in relative_paths:
-        retained_markdown = (
-            Path(relative_path).suffix in MARKDOWN_FILE_SUFFIXES
-            and retained_relation(relative_path, mappings, included_modules) is not None
-        )
-        if not retained_markdown:
+        source_spelling = retained_markdown_spelling(relative_path, mappings, included_modules)
+        if source_spelling is None:
             inline_failures.extend(
                 validate_inline_blocks(repo_root, (relative_path,), included_modules)
             )
@@ -760,6 +798,13 @@ def scan_adoption_sources(
             )
             if text is None:
                 raise DownstreamAdoptionValidationError("Source is no longer present.")
+            if (
+                "\0" in text
+                and retained_relation(source_spelling, mappings, included_modules) is not None
+            ):
+                raise DownstreamAdoptionValidationError(
+                    "Retained Markdown contains a NUL character."
+                )
         except OSError as error:
             read_failures.append(
                 markdown_read_failure(
