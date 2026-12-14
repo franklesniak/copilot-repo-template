@@ -8,7 +8,6 @@ import re
 import shutil
 import subprocess
 import sys
-from importlib import import_module
 from pathlib import Path
 from typing import Any
 
@@ -677,7 +676,7 @@ FIXTURE_PROTECTED_REMOVAL = {
         "missing",
         "removed",
         "unselected",
-        "unknown-module",
+        "unknown-module-in-schema",
         "duplicate",
         "mismatched-override",
         "deferred-conflict",
@@ -695,9 +694,10 @@ def test_downstream_entry_points_validate_the_selected_decisions(
         write(tmp_path, default_marker, yaml.safe_dump(marker))
         marker_path = ".template-sync/selected-marker.yml"
     state = marker["template_sync"]
-    if case in {"missing", "removed", "unselected"}:
+    removal_cases = {"removed", "duplicate", "mismatched-override", "deferred-conflict"}
+    if case in removal_cases | {"missing", "unselected"}:
         (tmp_path / "AGENTS.md").unlink()
-    if case in {"removed", "duplicate", "mismatched-override", "deferred-conflict"}:
+    if case in removal_cases:
         decision = FIXTURE_PROTECTED_REMOVAL.copy()
         state["protected_file_decisions"] = [decision]
         if case == "duplicate":
@@ -716,7 +716,7 @@ def test_downstream_entry_points_validate_the_selected_decisions(
                     "reason": "Fixture review pending.",
                 }
             ]
-    if case == "unknown-module":
+    if case == "unknown-module-in-schema":
         state["included_modules"].append("undefined-fixture-module")
     if case == "unselected":
         state["included_modules"] = ["baseline"]
@@ -748,7 +748,7 @@ def test_downstream_entry_points_validate_the_selected_decisions(
         "mismatched-override": "protected decision and local override decisions differ",
         "deferred-conflict": "deferred candidate is awaiting authorization",
         "unavailable": "template-sync-marker.schema.json",
-        "unknown-module": "undefined-fixture-module",
+        "unknown-module-in-schema": "'undefined-fixture-module' is not one of",
     }
     if case in diagnostics:
         assert result.returncode == 1 and not result.stdout, result.stdout + result.stderr
@@ -765,53 +765,119 @@ def test_downstream_entry_points_validate_the_selected_decisions(
         )
 
 
+@pytest.mark.parametrize("case", ["verified", "rejected", "verification-error"])
 def test_downstream_validates_one_marker_snapshot_before_contracts(
-    tmp_path: Path, monkeypatch: Any
+    tmp_path: Path, case: str
 ) -> None:
-    """Pass only the verified snapshot's decision tuple into the contract engine."""
+    """Only a verified snapshot reaches the contract engine in the installed adapter."""
     marker = marker_profile_fixture(tmp_path)
-    marker["template_sync"]["protected_file_decisions"] = [FIXTURE_PROTECTED_REMOVAL.copy()]
+    removal = FIXTURE_PROTECTED_REMOVAL.copy()
+    decisions = [removal]
+    if case == "rejected":
+        decisions.append({**removal, "reason": "Second fixture record."})
+    marker["template_sync"]["protected_file_decisions"] = decisions
     (tmp_path / "AGENTS.md").unlink()
     selected = ".template-sync/selected-marker.yml"
     write(tmp_path, selected, yaml.safe_dump(marker))
-    monkeypatch.syspath_prepend(str(ROOT / ".template-sync/scripts"))
-    adapter = import_module("validate_instruction_contracts")
-    load_document = adapter.load_schema_validated_yaml
-    parse_decisions = adapter.validate_marker.parse_marker_decision_data
-    validate_contracts = adapter.validate_contracts
-    events: list[str] = []
-    selected_documents: list[dict[str, Any]] = []
-    decisions: list[tuple[Any, ...]] = []
+    driver = """
+import sys
+from pathlib import Path
 
-    def load(path: Path, schema: Path, root: Path) -> dict[str, Any]:
-        document: dict[str, Any] = load_document(path, schema, root)
-        if path == tmp_path / selected:
-            selected_documents.append(document)
-            events.append("read")
-        return document
+root = Path(sys.argv[1]).resolve()
+selected, case = sys.argv[2:4]
+sys.path.insert(0, str(root / ".template-sync/scripts"))
+import validate_instruction_contracts as adapter
+import template_sync_materialization_helpers as marker_helpers
 
-    def verify(document: dict[str, Any], **kwargs: bool) -> Any:
-        assert kwargs["validate_protected_decision_integrity"]
-        assert document is selected_documents[0]
-        result = parse_decisions(document, **kwargs)
-        decisions.append(result.protected_decisions)
-        events.append("verified")
-        return result
+load_document = adapter.load_schema_validated_yaml
+parse_decisions = adapter.validate_marker.parse_marker_decision_data
+validate_contracts = adapter.validate_contracts
+events = []
+selected_documents = []
+verified_decisions = []
 
-    def validate(**kwargs: Any) -> Any:
-        assert len(decisions[0]) == 1
-        assert kwargs["protected_decisions"] is decisions[0]
-        events.append("contracts")
-        return validate_contracts(**kwargs)
+def load(path, schema, repo_root):
+    document = load_document(path, schema, repo_root)
+    if path == root / selected:
+        selected_documents.append(document)
+        events.append("read")
+    return document
 
-    monkeypatch.setattr(adapter, "load_schema_validated_yaml", load)
-    monkeypatch.setattr(adapter.validate_marker, "parse_marker_decision_data", verify)
-    monkeypatch.setattr(adapter, "validate_contracts", validate)
-    assert (
-        adapter.main(["--repo-root", str(tmp_path), "--mode", "downstream", "--marker", selected])
-        == 0
+def reject_unavailable(*args, **kwargs):
+    events.append("unavailable")
+    raise adapter.validate_marker.MarkerValidationError("Fixture decision verification unavailable")
+
+def verify(document, **kwargs):
+    assert kwargs["validate_protected_decision_integrity"]
+    assert len(selected_documents) == 1 and document is selected_documents[0]
+    events.append("verify")
+    result = parse_decisions(document, **kwargs)
+    verified_decisions.append(result.protected_decisions)
+    return result
+
+def validate(**kwargs):
+    events.append("contracts")
+    assert len(verified_decisions[0]) == 1
+    assert kwargs["protected_decisions"] is verified_decisions[0]
+    return validate_contracts(**kwargs)
+
+adapter.load_schema_validated_yaml = load
+adapter.validate_marker.parse_marker_decision_data = verify
+adapter.validate_contracts = validate
+if case == "verification-error":
+    marker_helpers.validate_protected_file_decisions = reject_unavailable
+try:
+    status = adapter.main(["--repo-root", str(root), "--mode", "downstream", "--marker", selected])
+except SystemExit as error:
+    status = error.code
+expected = {
+    "verified": ["read", "verify", "contracts"],
+    "rejected": ["read", "verify"],
+    "verification-error": ["read", "verify", "unavailable"],
+}
+assert events == expected[case], events
+sys.exit(status)
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", driver, str(tmp_path), selected, case],
+        check=False,
+        capture_output=True,
+        text=True,
     )
-    assert events == ["read", "verified", "contracts"]
+    if case == "verified":
+        assert result.returncode == 0 and not result.stderr, result.stdout + result.stderr
+        assert "Authorized removals skipped:" in result.stdout
+    else:
+        diagnostic = {
+            "rejected": "Duplicate protected_file_decisions path(s): AGENTS.md",
+            "verification-error": "Fixture decision verification unavailable",
+        }[case]
+        assert result.returncode == 1 and not result.stdout, result.stdout + result.stderr
+        assert f"ERROR: {diagnostic}" in result.stderr
+
+
+def test_downstream_rejects_duplicate_decision_outside_contract(tmp_path: Path) -> None:
+    """A record for a file outside the active catalog still requires integrity checks."""
+    marker = marker_profile_fixture(tmp_path)
+    decision = {
+        **FIXTURE_PROTECTED_REMOVAL,
+        "path": "CLAUDE.md",
+        "authorized_scope": "CLAUDE.md only.",
+    }
+    decisions = [decision]
+    marker["template_sync"]["protected_file_decisions"] = decisions
+    path = ".template-sync/marker.yml"
+    write(tmp_path, path, yaml.safe_dump(marker))
+    accepted = run(tmp_path)
+    assert accepted.returncode == 0 and not accepted.stderr, accepted.stdout + accepted.stderr
+    assert "Contracts checked: 1" in accepted.stdout
+    assert "Authorized removals skipped:" not in accepted.stdout
+
+    decisions.append({**decision, "reason": "Second fixture record."})
+    write(tmp_path, path, yaml.safe_dump(marker))
+    rejected = run(tmp_path)
+    assert rejected.returncode == 1 and not rejected.stdout, rejected.stdout + rejected.stderr
+    assert "Duplicate protected_file_decisions path(s): CLAUDE.md" in rejected.stderr
 
 
 @pytest.mark.parametrize(
