@@ -35,6 +35,8 @@ from instruction_contract_support import (
     YamlMergeCompatibilityError,
     active_fence_content,
     consume_blockquote_prefix,
+    expand_markdown_tabs,
+    footnote_fence_rows,
     line_body,
     line_is_outside_list_item,
     lines_outside_markdown_fences,
@@ -43,6 +45,7 @@ from instruction_contract_support import (
     load_yaml_mapping,
     markdown_line_states,
     markdown_lines,
+    markdown_ordered_fence_guard,
     normalize_repository_path,
     os_error_summary,
     parse_fence_close_from_content,
@@ -114,6 +117,8 @@ SKIPPED_DISCOVERY_DIRS = frozenset(
 AGENT_INSTRUCTION_EXACT_PATHS = frozenset(
     {
         ".github/copilot-instructions.md",
+        ".github/decision-making-process.md",
+        ".github/decision-making-stakeholders.md",
         ".hermes.md",
         "AGENTS.md",
         "CLAUDE.md",
@@ -154,6 +159,7 @@ YAML_SUFFIXES = frozenset({".yml", ".yaml"})
 # blocks and the single-module ``*-reference-only`` documentation blocks.
 INLINE_BLOCK_MODULES = {
     "powershell-only": frozenset({"powershell"}),
+    "agent-instructions-reference-only": frozenset({"agent-instructions"}),
     "instruction-enforcement-only": frozenset({"agent-instructions", "instruction-enforcement"}),
     "instruction-enforcement-reference-only": frozenset(
         {"agent-instructions", "instruction-enforcement"}
@@ -198,6 +204,9 @@ INLINE_BLOCK_MODULES = {
 INLINE_BLOCK_ANY_MODULES = {
     "azure-devops-guide-reference-only": frozenset(
         {"azure-devops-platform", "azure-pipelines", "azure-devops-collaboration"}
+    ),
+    "instruction-contract-schemas-reference-only": frozenset(
+        {"instruction-enforcement", "template-sync-support"}
     ),
     "pip-dependencies-only": frozenset({"baseline", "python"}),
 }
@@ -342,6 +351,15 @@ class ManifestCompatibilityGroup:
     default_modules: frozenset[str]
     alternatives: tuple[ManifestCompatibilityAlternative, ...]
     mixed_hosts: str
+
+
+@dataclass(frozen=True)
+class ModuleCompatibilityRequirement:
+    """Selecting any triggering module requires at least one prerequisite."""
+
+    triggers: frozenset[str]
+    prerequisites: frozenset[str]
+    message: str
 
 
 @dataclass(frozen=True)
@@ -858,26 +876,45 @@ def parse_manifest_compatibility_groups(
     return tuple(groups)
 
 
+def module_compatibility_requirements(
+    module_names: Collection[str],
+) -> tuple[ModuleCompatibilityRequirement, ...]:
+    """Return the prerequisites enforced in addition to manifest host groups."""
+    return (
+        ModuleCompatibilityRequirement(
+            frozenset({"instruction-enforcement"}),
+            frozenset({"agent-instructions"}),
+            "instruction-enforcement requires agent-instructions.",
+        ),
+        ModuleCompatibilityRequirement(
+            frozenset({"instruction-enforcement"}),
+            frozenset({"baseline", "github-actions", "azure-pipelines"}),
+            "instruction-enforcement requires baseline or a selected host CI route.",
+        ),
+        ModuleCompatibilityRequirement(
+            frozenset(
+                module
+                for module in module_names
+                if module.startswith("agent-") and module != "agent-instructions"
+            ),
+            frozenset({"agent-instructions"}),
+            "Agent selections require agent-instructions.",
+        ),
+    )
+
+
 def validate_module_compatibility(
     included_modules: Collection[str],
     compatibility_groups: tuple[ManifestCompatibilityGroup, ...],
 ) -> tuple[str, ...]:
-    """Return actionable errors for unsupported host-family module mixes."""
+    """Return actionable errors for unsupported module selections."""
     included_module_set = set(included_modules)
-    errors: list[str] = []
-    if "instruction-enforcement" in included_module_set:
-        if "agent-instructions" not in included_module_set:
-            errors.append("instruction-enforcement requires agent-instructions.")
-        if not included_module_set.intersection({"baseline", "github-actions", "azure-pipelines"}):
-            errors.append("instruction-enforcement requires baseline or a selected host CI route.")
-    if (
-        any(
-            module.startswith("agent-") and module != "agent-instructions"
-            for module in included_module_set
-        )
-        and "agent-instructions" not in included_module_set
-    ):
-        errors.append("Agent selections require agent-instructions.")
+    errors = [
+        requirement.message
+        for requirement in module_compatibility_requirements(included_module_set)
+        if requirement.triggers & included_module_set
+        and requirement.prerequisites.isdisjoint(included_module_set)
+    ]
     for group in compatibility_groups:
         if group.mixed_hosts == "allowed":
             continue
@@ -1929,7 +1966,9 @@ def live_inline_marker_lines(
             for line_number, line in enumerate(raw_lines, 1)
         )
     else:
-        states = markdown_line_states(raw_lines, fence_context=fence_context)
+        states = markdown_line_states(
+            raw_lines, fence_context=fence_context, markdown_document=True
+        )
 
     return tuple(
         (
@@ -2074,9 +2113,27 @@ def apply_blank_line_hygiene(
     blank_run = 0
     active_fence: MarkdownFence | None = None
 
-    for line in markdown_lines(text, keepends=True):
+    lines = markdown_lines(text, keepends=True)
+    allow_ordered = (
+        markdown_ordered_fence_guard(lines, markdown_document=True)
+        if fence_context == MARKDOWN_FENCE_CONTEXT
+        else None
+    )
+    footnotes = (
+        footnote_fence_rows(lines, markdown_document=True)
+        if fence_context == MARKDOWN_FENCE_CONTEXT
+        else {}
+    )
+    for number, line in enumerate(lines):
+        if number in footnotes:
+            hygienic_lines.append(line)
+            blank_run = 0
+            active_fence = None
+            continue
         if line_body(line).strip(" \t"):
             body = line_body(line)
+            if fence_context == MARKDOWN_FENCE_CONTEXT:
+                body = expand_markdown_tabs(body)
             if active_fence is not None:
                 content = active_fence_content(body, active_fence)
                 if content is not None:
@@ -2085,6 +2142,9 @@ def apply_blank_line_hygiene(
                         fence_character=active_fence.character,
                         minimum_length=active_fence.length,
                         allow_arbitrary_indent=active_fence.allow_arbitrary_indent,
+                        source_line=(
+                            line_body(line) if fence_context == MARKDOWN_FENCE_CONTEXT else None
+                        ),
                     ):
                         active_fence = None
                     hygienic_lines.append(line)
@@ -2092,7 +2152,9 @@ def apply_blank_line_hygiene(
                     continue
                 active_fence = None
 
-            open_fence = parse_markdown_fence_open(body, fence_context)
+            open_fence = parse_markdown_fence_open(
+                body, fence_context, row=number, allow_ordered=allow_ordered
+            )
             if open_fence is not None:
                 active_fence = open_fence
             blank_run = 0
@@ -2204,6 +2266,18 @@ def remove_inline_block_family(
     return stripped_text
 
 
+def inline_block_pruning_order(included_modules: Collection[str]) -> tuple[str, ...]:
+    """Return excluded inline families in the materializer's processing order."""
+    selected = set(included_modules)
+    excluded_and_families = tuple(
+        name for name, required in INLINE_BLOCK_MODULES.items() if not required.issubset(selected)
+    )
+    excluded_any_families = tuple(
+        name for name, required in INLINE_BLOCK_ANY_MODULES.items() if selected.isdisjoint(required)
+    )
+    return excluded_and_families + excluded_any_families
+
+
 def remove_inline_blocks_for_modules(
     text: str,
     included_modules: Collection[str],
@@ -2219,21 +2293,7 @@ def remove_inline_blocks_for_modules(
     modules is included.
     """
     result = text
-    included_module_set = set(included_modules)
-    for marker_name, required_modules in INLINE_BLOCK_MODULES.items():
-        if required_modules.issubset(included_module_set):
-            continue
-        if marker_name not in result:
-            continue
-        result = remove_inline_block_family(
-            result,
-            marker_name,
-            relative_path=relative_path,
-            require_seen=False,
-        )
-    for marker_name, required_modules in INLINE_BLOCK_ANY_MODULES.items():
-        if not included_module_set.isdisjoint(required_modules):
-            continue
+    for marker_name in inline_block_pruning_order(included_modules):
         if marker_name not in result:
             continue
         result = remove_inline_block_family(

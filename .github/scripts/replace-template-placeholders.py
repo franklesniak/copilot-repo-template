@@ -11,17 +11,21 @@ import argparse
 import fnmatch
 import importlib
 import json
+import logging
 import os
 import re
 import shlex
 import sys
 from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
+from hashlib import sha256
 from heapq import merge
 from operator import itemgetter
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import SplitResult, quote, unquote, urlsplit, urlunsplit
+
+LOGGER = logging.getLogger(__name__)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_PLACEHOLDER_MANIFEST_PATH = ".github/template-placeholders.json"
@@ -48,6 +52,7 @@ TOKEN_STYLE_LITERAL = "literal"
 TOKEN_STYLE_OWNER_REPO = "owner-repo-token"
 TOKEN_STYLE_GITHUB_URL = "github-url"
 GITHUB_URL_PREFIX = "https://github.com/OWNER/REPO"
+CONTRIBUTING_QUESTIONS_HEADING = "## Questions or Issues?"
 CONDUCT_CONTACT_SENTENCE_PLACEHOLDER = (
     "To report a possible violation, contact us via: [INSERT CONTACT METHOD]"
 )
@@ -736,6 +741,7 @@ class ReplacementContext:
     security_contact: str | None
     security_contact_section: str | None
     security_reporting_mode: str | None
+    security_reporting_mode_selected: bool
     issue_label_policy: str | None
     issue_labels: tuple[str, ...] | None
     discussions_policy: str | None
@@ -746,6 +752,13 @@ class ReplacementContext:
     package_author: str | None
     package_version: str | None
     package_keywords: tuple[str, ...] | None
+
+    @property
+    def has_explicit_reporting_selection(self) -> bool:
+        """Distinguish a selected reporting policy from legacy token substitution."""
+        return (
+            self.security_reporting_mode_selected or self.host_provider == "azure-devops-services"
+        )
 
     @property
     def security_todo_replacement(self) -> str | None:
@@ -1709,6 +1722,7 @@ def build_replacement_context(
         security_contact=validated_security_contact,
         security_contact_section=validated_security_contact_section,
         security_reporting_mode=resolved_security_reporting_mode,
+        security_reporting_mode_selected=security_reporting_mode is not None,
         issue_label_policy=resolved_issue_label_policy,
         issue_labels=validated_issue_labels,
         discussions_policy=resolved_discussions_policy,
@@ -1772,6 +1786,12 @@ def azure_security_product_note(azure_context: AzureDevOpsContext) -> str:
     return f"\n{note}\n" if note else ""
 
 
+AZURE_SECURITY_REPORTING_WARNING = (
+    "**Please do NOT report security vulnerabilities through public Azure Boards "
+    "work items, Azure Repos pull request comments, or other public project surfaces.**"
+)
+
+
 def build_azure_devops_security_reporting_section(context: ReplacementContext) -> str:
     """Build SECURITY.md reporting guidance for Azure DevOps Services adoption."""
     assert context.azure_devops is not None
@@ -1799,9 +1819,7 @@ def build_azure_devops_security_reporting_section(context: ReplacementContext) -
         )
     return (
         f"## Reporting a Vulnerability\n\n"
-        f"**Please do NOT report security vulnerabilities through public Azure Boards "
-        f"work items, Azure Repos pull request comments, or other public project "
-        f"surfaces.**\n\n"
+        f"{AZURE_SECURITY_REPORTING_WARNING}\n\n"
         f"Azure DevOps Services project: "
         f"[{azure_context.project}]({azure_context.project_url})\n\n"
         f"{intake_text}"
@@ -1809,20 +1827,46 @@ def build_azure_devops_security_reporting_section(context: ReplacementContext) -
     )
 
 
+CONTRIBUTING_STRATEGY_COMMENT = (
+    "<!--\n"
+    "TEMPLATE DESIGN DECISION: Placeholder Strategy\n\n"
+    "This file uses OWNER/REPO placeholders (not generic <your-repo> syntax) because:\n"
+    "- Enables bulk find-and-replace for template adopters (single operation)\n"
+    "- CI automation can verify all placeholders are replaced (.github/workflows/check-placeholders.yml)\n"
+    "- Results in working, copy-pastable commands after replacement\n"
+    "- Consistent with issue templates and other template files\n\n"
+    "Alternative considered: Generic angle-bracket syntax like <your-repository-clone-url>\n"
+    "Rejected because: Harder to replace in bulk, produces non-working commands,\n"
+    "inconsistent with other files that require real values (CI configs, package.json)\n\n"
+    "See README.md Template Setup Checklist for adoption instructions.\n"
+    "See [OPTIONAL_CONFIGURATIONS.md](https://github.com/franklesniak/copilot-repo-template/"
+    "blob/HEAD/OPTIONAL_CONFIGURATIONS.md) for detailed customization guidance.\n"
+    "-->"
+)
+
+
 def replace_contributing_placeholder_strategy_comment(
     text: str,
     _context: ReplacementContext,
 ) -> tuple[str, int]:
-    """Remove the GitHub placeholder design note from Azure-only contributing docs."""
-    start_marker = "<!--\nTEMPLATE DESIGN DECISION: Placeholder Strategy"
-    start = text.find(start_marker)
-    if start == -1:
+    """Remove the shipped GitHub strategy note at the start of Azure-only docs."""
+    title = re.match(r"#[ \t]+[^\r\n]+(?:\r?\n){2,}", text)
+    start = title.end() if title else 0
+    end = match_owned_markdown_rows(text, start, CONTRIBUTING_STRATEGY_COMMENT)
+    if end is None:
         return text, 0
-    end = text.find("-->\n\n", start)
-    if end == -1:
+    if text.startswith("\r\n", end):
+        end += 2
+    elif text.startswith("\n", end):
+        end += 1
+    remaining = text[end:]
+    # Removing one apparent copy must not expose another one on the next run.
+    duplicate = match_owned_markdown_rows(
+        remaining.lstrip("\r\n"), 0, CONTRIBUTING_STRATEGY_COMMENT
+    )
+    if duplicate is not None:
         return text, 0
-    end += len("-->\n\n")
-    return f"{text[:start]}{text[end:]}", 1
+    return text[:start] + remaining, 1
 
 
 def replace_contributing_clone_block(
@@ -1856,25 +1900,62 @@ def replace_contributing_clone_block(
 def replace_contributing_questions_block(
     text: str,
     context: ReplacementContext,
-) -> tuple[str, int]:
-    """Render Azure DevOps Services issue-intake guidance in CONTRIBUTING.md."""
+) -> tuple[str, int | None]:
+    """Render owned issue-intake guidance, with None for a missing live heading."""
     assert context.azure_devops is not None
-    start_marker = "## Questions or Issues?"
-    end_marker = "\n## License"
-    start = text.find(start_marker)
-    end = text.find(end_marker, start)
-    if start == -1 or end == -1:
-        return text, 0
+    lines = _physical_lines(text)
+    candidates = [
+        row for row, line in enumerate(lines, 1) if line == CONTRIBUTING_QUESTIONS_HEADING
+    ]
+    if not candidates:
+        return text, None
+    try:
+        readings = [
+            _read_headings(lines[: candidates[-1]], reading, top_level_only=True)
+            for reading in _READINGS
+        ]
+    except UncertainMarkdown as error:
+        raise PlaceholderError(
+            f"CONTRIBUTING.md: cannot verify the Questions heading ({error})."
+        ) from error
+    starts = [row for row in candidates if any((row, 2) in headings for headings in readings)]
+    if not starts:
+        return text, None
+    if len(starts) != 1 or not all((starts[0], 2) in headings for headings in readings):
+        raise PlaceholderError("CONTRIBUTING.md: cannot identify one live Questions heading.")
+
+    row = starts[0]
+    offsets = [0] + [match.end() for match in re.finditer(r"\r\n|\r|\n", text)]
+    start = offsets[row - 1]
+    template = CONTRIBUTING_QUESTIONS_HEADING + (
+        "\n\nIf you have questions or encounter issues:\n\n"
+        "<!-- CUSTOMIZE: Replace `OWNER/REPO` with your organization and repository name -->\n\n"
+        "1. Check existing [Issues](https://github.com/OWNER/REPO/issues).\n"
+        "2. Review the retained documentation in `.github/instructions/`.\n"
+        "3. Open a new issue with a clear description of the problem.\n"
+    )
     azure_context = context.azure_devops
-    replacement = (
-        "## Questions or Issues?\n\n"
-        "If you have questions or encounter issues:\n\n"
+    azure_prefix = CONTRIBUTING_QUESTIONS_HEADING + (
+        "\n\nIf you have questions or encounter issues:\n\n"
         f"1. Review the Azure DevOps Services project: "
         f"[{azure_context.project}]({azure_context.project_url}).\n"
         "2. Review the retained documentation in `.github/instructions/`.\n"
-        f"3. Follow the Azure Boards intake policy: {azure_context.boards_policy}.\n"
+        "3. Follow the Azure Boards intake policy: "
     )
-    return f"{text[:start]}{replacement}{text[end:]}", 1
+    replacement = f"{azure_prefix}{azure_context.boards_policy}.\n"
+    if match_owned_markdown_rows(text, start, replacement) is not None:
+        return text, 0
+    previous_policies = (f"{azure_prefix}{policy}.\n" for policy in AZURE_DEVOPS_BOARDS_POLICIES)
+    for owned in (template, *previous_policies):
+        end = match_owned_markdown_rows(text, start, owned)
+        if end is not None:
+            result, _ = splice_owned_markdown(text, start, end, offsets[row], replacement)
+            return result, 1
+    raise PlaceholderError(
+        "CONTRIBUTING.md: cannot verify owned Questions or Issues? text for Azure rendering. "
+        "Update this section manually. To rerun the helper, save any local text and restore "
+        "the exact stock section first."
+    )
 
 
 def build_security_reporting_section(context: ReplacementContext) -> str:
@@ -1942,51 +2023,1070 @@ def security_contact_section(context: ReplacementContext, *, default_heading: st
     )
 
 
+# Standalone Markdown block reading for ownership of SECURITY.md sections.
+class UncertainMarkdown(ValueError):
+    """Scanning would require a block rule outside the supported subset."""
+
+    def __init__(self, row: int, reason: str) -> None:
+        """Report the original one-based row and the unsupported block rule."""
+        super().__init__(f"Markdown row {row}: {reason}")
+        self.row = row
+
+
+_ATX = re.compile(r"#{1,6}(?=[ \t]|\Z)")
+_SETEXT = re.compile(r"(?:=+|-+)[ \t]*\Z")
+_THEMATIC = re.compile(r"(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})\Z")
+_FENCE = re.compile(r"([~]{3,}|[\x60]{3,})(.*)\Z")
+_LIST = re.compile(r"(?:[+*-]|[0-9]{1,9}[.)])(?=[ \t]|\Z)")
+_REFERENCE = re.compile(r"\[(?:\\.|[^\[\]\\])*(?:\]:|\Z)")
+_TABLE_DELIMITER_CHARACTERS = "-:| \t\v\f"
+_TABLE_CELL_DELIMITER = re.compile(r":?-+:?\Z")
+
+_BLOCK_NAMES = frozenset("""
+    address article aside base basefont blockquote body caption center col colgroup dd
+    details dialog dir div dl dt fieldset figcaption figure footer form frame frameset
+    h1 h2 h3 h4 h5 h6 head header hr html iframe legend li link main menu menuitem nav
+    noframes ol optgroup option p param section summary table tbody td tfoot th thead
+    title tr track ul
+    """.split())  # noqa: SIM905 - compare tag lists at a glance
+_TAG_START = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9-]*)")
+_HISTORICAL_RAW_NAMES = frozenset(("pre", "script", "style"))
+_RAW_NAMES = _HISTORICAL_RAW_NAMES | {"textarea"}
+_RAW_END = re.compile(r"</(?:pre|script|style|textarea)>", re.ASCII | re.IGNORECASE)
+_HISTORICAL_RAW_END = re.compile(r"</(?:pre|script|style)>", re.ASCII | re.IGNORECASE)
+_ASCII_WHITESPACE = " \t\v\f"
+_JAVASCRIPT_WHITESPACE = (
+    " \t\v\f\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008"
+    "\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+)
+
+
+def _complete_tag_pattern(
+    attribute_space: str, trailing_space: str, unquoted_exclusions: str
+) -> re.Pattern[str]:
+    # The whitespace at the end of an attribute cannot start another attribute
+    # without a name. Possessive runs keep long incomplete tags cheap to reject.
+    space = f"[{re.escape(attribute_space)}]"
+    trailing = f"[{re.escape(trailing_space)}]"
+    name = r"[A-Za-z][A-Za-z0-9-]*+"
+    value = rf"""(?:[^{unquoted_exclusions}"'=<>\x60]++|'[^']*+'|"[^"]*+")"""
+    attribute = rf"{space}++[A-Za-z_:][A-Za-z0-9:._-]*+(?:{space}*+={space}*+{value})?"
+    return re.compile(rf"<(?:/{name}{space}*+|{name}(?:{attribute})*+{space}*+/?)>{trailing}*+\Z")
+
+
+@dataclass(frozen=True)
+class _Reading:
+    type_six_extra: str
+    allow_lowercase_declaration: bool
+    html_whitespace: str
+    complete_tag: re.Pattern[str]
+    raw_end: re.Pattern[str]
+    allow_type_seven_raw_tags: bool = False
+    cmark: bool = False
+    tables: bool = False
+
+
+_COMMONMARK = _Reading(
+    "search",
+    True,
+    " \t",
+    _complete_tag_pattern(" \t", " \t", r"\x00-\x20\x7f"),
+    _RAW_END,
+)
+_MARKDOWN_IT = _Reading(
+    "search",
+    True,
+    _JAVASCRIPT_WHITESPACE,
+    _complete_tag_pattern(_JAVASCRIPT_WHITESPACE, _JAVASCRIPT_WHITESPACE, r"\x00-\x20"),
+    _RAW_END,
+    allow_type_seven_raw_tags=True,
+    tables=True,
+)
+_CMARK_TAG = _complete_tag_pattern(_ASCII_WHITESPACE, " \t\f", r"\x00 \t\v\f")
+_CMARK = _Reading(
+    "source",
+    False,
+    _ASCII_WHITESPACE,
+    _CMARK_TAG,
+    _RAW_END,
+    allow_type_seven_raw_tags=True,
+    cmark=True,
+    tables=True,
+)
+# Historical cmark-gfm .3 lacks textarea in both type-1 regexes. A complete
+# textarea tag can therefore start its type-7 block, which ends on a blank.
+_HISTORICAL_CMARK = _Reading(
+    "source",
+    False,
+    _ASCII_WHITESPACE,
+    _CMARK_TAG,
+    _HISTORICAL_RAW_END,
+    allow_type_seven_raw_tags=True,
+    cmark=True,
+    tables=True,
+)
+_READINGS = (_COMMONMARK, _MARKDOWN_IT, _CMARK, _HISTORICAL_CMARK)
+
+_BLANK_LINE_END = re.compile(r"\Z")
+_LITERAL_ENDS = (
+    ("<!--", re.compile(r"-->")),
+    ("<?", re.compile(r"\?>")),
+    ("<![CDATA[", re.compile(r"\]\]>")),
+)
+_DECLARATION_END = re.compile(r">")
+
+
+def _html_block_end(
+    body: str, reading: _Reading, *, paragraph_open: bool, conserve_inline_tags: bool
+) -> re.Pattern[str] | None:
+    if not body.startswith("<"):
+        return None
+    for prefix, end in _LITERAL_ENDS:
+        if body.startswith(prefix):
+            return end
+    if body.startswith("<!") and len(body) > 2:
+        letter = body[2]
+        if "A" <= letter <= "Z" or (reading.allow_lowercase_declaration and "a" <= letter <= "z"):
+            return _DECLARATION_END
+    tag = _TAG_START.match(body)
+    if tag is None:
+        return None
+    closing, name = tag.groups()
+    name = name.lower()
+    after_name = body[tag.end() :]
+    separated = not after_name or after_name[0] in reading.html_whitespace + ">"
+    raw_names = _RAW_NAMES if reading.raw_end is _RAW_END else _HISTORICAL_RAW_NAMES
+    if not closing and name in raw_names and separated:
+        return reading.raw_end
+    if (name in _BLOCK_NAMES or name == reading.type_six_extra) and (
+        separated or after_name.startswith("/>")
+    ):
+        return _BLANK_LINE_END
+    if (
+        not paragraph_open
+        and not conserve_inline_tags
+        and (closing or name not in raw_names or reading.allow_type_seven_raw_tags)
+        and reading.complete_tag.fullmatch(body)
+    ):
+        return _BLANK_LINE_END
+    return None
+
+
+def _opening_fence(body: str, reading: _Reading) -> tuple[str, int] | None:
+    match = _FENCE.fullmatch(body)
+    if match is None:
+        return None
+    marker, info = match.groups()
+    if marker[0] == "\x60" and "\x60" in info:
+        return None
+    width = min(len(marker), 255) if reading.cmark else len(marker)
+    return marker[0], width
+
+
+def _closes_fence(body: str, fence: tuple[str, int]) -> bool:
+    character, width = fence
+    marker = body.rstrip(" \t")
+    return len(marker) >= width and not marker.strip(character)
+
+
+def _opening_item(body: str, *, paragraph_open: bool) -> re.Match[str] | None:
+    marker = _LIST.match(body)
+    if marker is None or not paragraph_open:
+        return marker
+    if not body[marker.end() :].strip(" \t"):
+        return None
+    if marker.group(0)[0].isdigit() and int(marker.group(0)[:-1]) != 1:
+        return None
+    return marker
+
+
+def _pipe_cells(body: str) -> list[str] | None:
+    trimmed = body.rstrip(" \t")
+    if not trimmed.startswith("|") or not trimmed.endswith("|") or "\\" in trimmed:
+        return None
+    return [cell.strip(" \t") for cell in trimmed[1:-1].split("|")]
+
+
+@dataclass
+class _Container:
+    marker: str
+    margin: int
+
+
+def _indent(line: str) -> tuple[int, str]:
+    body = line.lstrip(" ")
+    return len(line) - len(body), body
+
+
+def _can_continue_without_prefix(
+    body: str,
+    indent: int,
+    reading: _Reading,
+    row: int,
+    container: _Container,
+    *,
+    conserve_inline_tags: bool,
+) -> bool:
+    if not body:
+        return False
+    if indent >= 4:
+        return True
+    if _SETEXT.fullmatch(body):
+        raise UncertainMarkdown(row, "a Setext underline follows an omitted container prefix")
+    item = _LIST.match(body)
+    if (
+        item is not None
+        and not _opening_item(body, paragraph_open=True)
+        and container.marker != item.group(0)[-1]
+    ):
+        raise UncertainMarkdown(row, "an outdented list marker may continue a paragraph")
+    html = _html_block_end(
+        body, reading, paragraph_open=False, conserve_inline_tags=conserve_inline_tags
+    )
+    if (
+        not reading.cmark
+        and html is _BLANK_LINE_END
+        and _html_block_end(
+            body,
+            reading,
+            paragraph_open=True,
+            conserve_inline_tags=conserve_inline_tags,
+        )
+        is None
+    ):
+        raise UncertainMarkdown(row, "an outdented type-7 HTML tag may continue a paragraph")
+    return not (
+        body.startswith(">")
+        or _ATX.match(body)
+        or _opening_fence(body, reading)
+        or _THEMATIC.fullmatch(body)
+        or item
+        or html
+    )
+
+
+def _possible_table_delimiter(body: str) -> bool:
+    return "-" in body and not body.strip(_TABLE_DELIMITER_CHARACTERS)
+
+
+def _table_starts(
+    body: str, next_line: str, row: int, reading: _Reading, *, indented_header: bool
+) -> bool:
+    next_indent, next_body = _indent(next_line)
+    if next_indent >= 4 or not _possible_table_delimiter(next_body):
+        return False
+    if reading.cmark:
+        # An ordinary Setext dash line takes priority over the cmark extension.
+        if _SETEXT.fullmatch(next_body):
+            return False
+    elif "|" not in body:
+        return False
+    header = _pipe_cells(body)
+    delimiter = _pipe_cells(next_body)
+    if (
+        indented_header
+        or header is None
+        or delimiter is None
+        or not any(header)
+        or len(header) != len(delimiter)
+        or not all(_TABLE_CELL_DELIMITER.fullmatch(cell) for cell in delimiter)
+    ):
+        raise UncertainMarkdown(row, "possibly ambiguous GFM table delimiter")
+    return True
+
+
+def _read_headings(
+    lines: list[str],
+    reading: _Reading,
+    *,
+    conserve_inline_tags: bool = False,
+    top_level_only: bool = False,
+    through_row: int | None = None,
+) -> set[tuple[int, int]]:
+    positions: set[tuple[int, int]] = set()
+    container: _Container | None = None
+    paragraph: int | None = None
+    html_end: re.Pattern[str] | None = None
+    fence: tuple[str, int] | None = None
+    table = False
+    table_delimiter_row = 0
+    skipping_nested = False
+
+    # Leave the next physical row available to the table lookahead.
+    relevant_rows = lines if through_row is None else lines[:through_row]
+    for row, line in enumerate(relevant_rows, start=1):
+        if row == 1 and reading.cmark:
+            line = line.removeprefix("\ufeff")
+        line = line.expandtabs(4)
+        indent, body = _indent(line)
+        if table:
+            if row == table_delimiter_row or (indent < 4 and body.startswith("|")):
+                continue
+            if body and (indent >= 4 or not _ATX.match(body)):
+                raise UncertainMarkdown(row, "table has a non-pipe row without a blank boundary")
+            table = False
+
+        if container is not None:
+            if top_level_only and container.marker == ">" and indent >= 4 and body.startswith(">"):
+                raise UncertainMarkdown(row, "ambiguous continuation of an indented block quote")
+            if container.marker == ">" and indent < 4 and body.startswith(">"):
+                line = body[1:].removeprefix(" ")
+            elif container.marker != ">" and (not body or indent >= container.margin):
+                line = line[container.margin :]
+            else:
+                if paragraph is not None and _can_continue_without_prefix(
+                    body,
+                    indent,
+                    reading,
+                    row,
+                    container,
+                    conserve_inline_tags=conserve_inline_tags,
+                ):
+                    if skipping_nested:
+                        raise UncertainMarkdown(row, "possible lazy outdent after nested content")
+                    continue
+                container = None
+                paragraph = None
+                html_end = None
+                fence = None
+                skipping_nested = False
+            indent, body = _indent(line)
+            if skipping_nested:
+                # The outer prefix keeps these rows inside the container.
+                # Before accepting an outdent, still check possible lazy continuation.
+                paragraph = row if body else None
+                continue
+
+        if fence is not None:
+            if indent < 4 and _closes_fence(body, fence):
+                fence = None
+            continue
+        if html_end is not None:
+            if html_end is not _BLANK_LINE_END:
+                if html_end.search(body):
+                    html_end = None
+                continue
+            if body:
+                continue
+            html_end = None
+
+        if not body:
+            paragraph = None
+            continue
+        paragraph_open = paragraph is not None
+        if reading.tables:
+            if (
+                container is not None
+                and paragraph_open
+                and indent < 4
+                and (
+                    _possible_table_delimiter(body)
+                    and not _SETEXT.fullmatch(body)
+                    and not _THEMATIC.fullmatch(body)
+                )
+            ):
+                raise UncertainMarkdown(row, "possible GFM table inside a container")
+            if (
+                container is None
+                and row < len(lines)
+                and (indent < 4 or (reading.cmark and paragraph_open))
+                and _table_starts(
+                    body,
+                    lines[row].expandtabs(4),
+                    row,
+                    reading,
+                    indented_header=indent >= 4,
+                )
+            ):
+                table = True
+                table_delimiter_row = row + 1
+                paragraph = None
+                continue
+
+        if indent >= 4:
+            # Indented code cannot interrupt an open paragraph. In either state
+            # the row cannot open a heading or a new literal block.
+            continue
+
+        if paragraph is not None and _SETEXT.fullmatch(body):
+            if not top_level_only or container is None:
+                positions.add((paragraph, 1 if body.startswith("=") else 2))
+            paragraph = None
+            continue
+        if _THEMATIC.fullmatch(body):
+            paragraph = None
+            continue
+
+        item = _opening_item(body, paragraph_open=paragraph_open)
+        if body.startswith(">") or item is not None:
+            if container is not None:
+                if top_level_only:
+                    skipping_nested = True
+                    paragraph = row
+                    continue
+                raise UncertainMarkdown(row, "nested block quote or list")
+            paragraph = None
+            if body.startswith(">"):
+                container = _Container(">", indent + 1)
+                line = body[1:].removeprefix(" ")
+            else:
+                assert item is not None
+                rest = body[item.end() :]
+                padding, item_body = _indent(rest)
+                if not item_body:
+                    raise UncertainMarkdown(row, "empty list item")
+                margin = padding if padding <= 4 else 1
+                container = _Container(item.group(0)[-1], indent + item.end() + margin)
+                line = rest[margin:]
+            indent, body = _indent(line)
+            if not body or indent >= 4:
+                continue
+            if body.startswith(">") or (_LIST.match(body) and not _THEMATIC.fullmatch(body)):
+                if top_level_only:
+                    skipping_nested = True
+                    paragraph = row
+                    continue
+                raise UncertainMarkdown(row, "nested block quote or list")
+            if _THEMATIC.fullmatch(body):
+                continue
+
+        atx = _ATX.match(body)
+        if atx is not None:
+            if not top_level_only or container is None:
+                positions.add((row, len(atx.group(0))))
+            paragraph = None
+            continue
+        fence = _opening_fence(body, reading)
+        if fence is not None:
+            paragraph = None
+            continue
+        end = _html_block_end(
+            body,
+            reading,
+            paragraph_open=paragraph is not None,
+            conserve_inline_tags=conserve_inline_tags,
+        )
+        if end is not None:
+            paragraph = None
+            if end is _BLANK_LINE_END or not end.search(body):
+                html_end = end
+            continue
+        if paragraph is None:
+            if _REFERENCE.match(body):
+                raise UncertainMarkdown(row, "possible link reference definition")
+            paragraph = row
+
+    return positions
+
+
+def _physical_lines(text: str) -> list[str]:
+    # splitlines() would create fictitious Markdown rows at form feeds and NELs.
+    return re.split(r"\r\n|\r|\n", text.replace("\0", "\ufffd"))
+
+
+def security_reporting_body(context: ReplacementContext) -> str:
+    """Render the selected reporting block with one final line break."""
+    return build_security_reporting_section(context).rstrip("\r\n") + "\n"
+
+
+def known_security_reporting_bodies(context: ReplacementContext) -> set[str]:
+    """Build the shipped body and prior output supported by the known inputs."""
+    template = replace(
+        context,
+        host_provider="github",
+        security_reporting_mode="both",
+        security_contact=None,
+        security_contact_section=None,
+    )
+    stock = security_reporting_body(template)
+    known = {stock, security_reporting_body(context)}
+    repository_only = replace(template, security_reporting_mode=None)
+    for rule in build_replacement_rules(repository_only):
+        if "SECURITY.md" in rule.paths:
+            stock, _ = rule.replace(stock)
+    known.add(stock)
+    contact_sections = [context.security_contact_section]
+    if context.security_contact is not None and context.security_contact_section is not None:
+        contact_sections.append(None)
+    for contact_section in contact_sections:
+        compatible = replace(context, security_contact_section=contact_section)
+        has_contact = compatible.security_contact is not None or contact_section is not None
+        if compatible.host_provider == "azure-devops-services":
+            azure = compatible.azure_devops
+            assert azure is not None
+            prior_contexts = (
+                replace(
+                    compatible,
+                    azure_devops=replace(
+                        azure,
+                        security_intake_policy=mode,
+                        security_product_enablement=product,
+                    ),
+                )
+                for mode in AZURE_DEVOPS_SECURITY_INTAKE_POLICIES
+                if mode != "security-contact" or has_contact
+                for product in AZURE_DEVOPS_SECURITY_PRODUCT_POLICIES
+            )
+        else:
+            modes = (
+                ("both", "contact-only", "github-private-only")
+                if has_contact
+                else ("github-private-only",)
+            )
+            prior_contexts = (replace(compatible, security_reporting_mode=mode) for mode in modes)
+        for prior in prior_contexts:
+            raw = security_reporting_body(prior)
+            known.add(raw)
+            for rule in build_replacement_rules(prior):
+                if "SECURITY.md" in rule.paths:
+                    raw, _ = rule.replace(raw)
+            known.add(raw)
+    return known
+
+
+def match_owned_markdown_rows(text: str, start: int, template: str) -> int | None:
+    """Return the exact source endpoint for complete owned rows."""
+    rows = template.replace("\r\n", "\n").removesuffix("\n").split("\n")
+    offset = start
+    for index, row in enumerate(rows):
+        if not text.startswith(row, offset):
+            return None
+        offset += len(row)
+        if text.startswith("\r\n", offset):
+            offset += 2
+        elif text.startswith("\n", offset):
+            offset += 1
+        elif offset != len(text) or index != len(rows) - 1:
+            return None
+    return offset
+
+
+def reporting_heading_inventory(
+    lines: list[str], *, through_row: int | None = None
+) -> tuple[set[tuple[int, int]], set[tuple[int, int]], set[tuple[int, int]]]:
+    """Return agreed live headings, all live headings, and optional earlier stops."""
+    readings = [_read_headings(lines, reading, through_row=through_row) for reading in _READINGS]
+    agreed = set.intersection(*readings)
+    live = set().union(*readings)
+    boundaries = live.copy()
+    for reading in _READINGS:
+        try:
+            boundaries.update(
+                _read_headings(lines, reading, conserve_inline_tags=True, through_row=through_row)
+            )
+        except UncertainMarkdown:
+            # Early stops are optional. All actual readings were already checked.
+            continue
+    return agreed, live, boundaries
+
+
+def reporting_contains_owned_fragment(
+    body: str,
+    known_bodies: set[str],
+) -> bool:
+    """Block whole-section replacement when known owned text is still recognizable."""
+    source_rows = {row.strip(" \t") for row in _physical_lines(body)}
+    if AZURE_SECURITY_REPORTING_WARNING in source_rows:
+        return True
+    for candidate in known_bodies:
+        candidate_rows = [
+            row.strip(" \t") for row in _physical_lines(candidate) if row.strip(" \t")
+        ]
+        if len(candidate_rows) > 2 and (
+            candidate_rows[1] in source_rows
+            or candidate_rows[-1] in source_rows
+            or any(row.startswith("### ") and row in source_rows for row in candidate_rows[1:])
+        ):
+            return True
+    return False
+
+
+def confirmed_security_report_end(text: str, start: int, known_bodies: set[str]) -> int | None:
+    """Find the longest complete owned reporting block at this heading."""
+    endpoints = (match_owned_markdown_rows(text, start, body) for body in known_bodies)
+    return max((end for end in endpoints if end is not None), default=None)
+
+
+def splice_owned_markdown(
+    text: str, start: int, end: int, next_row: int, replacement: str
+) -> tuple[str, tuple[int, int]]:
+    """Preserve original characters and line endings outside the replaced span."""
+    if end == len(text) and not text.endswith(("\n", "\r")):
+        replacement = replacement.removesuffix("\n")
+    if text[start:next_row].endswith("\r\n"):
+        replacement = replacement.replace("\r\n", "\n").replace("\n", "\r\n")
+    return text[:start] + replacement + text[end:], (start, start + len(replacement))
+
+
 def replace_security_reporting_section(
     text: str,
     context: ReplacementContext,
-) -> tuple[str, int]:
-    """Replace the SECURITY.md reporting section when the template shape is present."""
-    start_marker = "## Reporting a Vulnerability"
-    end_marker = "\n### What to Include"
-    start = text.find(start_marker)
-    end = text.find(end_marker, start)
-    if start == -1 or end == -1:
-        return text, 0
-    # Keep a single trailing newline so the rendered section is separated from the
-    # following `### What to Include` heading by a blank line (the end_marker begins
-    # with "\n"). Without it, downstream markdownlint fails MD022/MD032.
-    replacement = build_security_reporting_section(context).rstrip("\n") + "\n"
-    return f"{text[:start]}{replacement}{text[end:]}", 1
+) -> tuple[str, tuple[int, int] | None, bool]:
+    """Return rendered text, its owned span, and whether a local section was kept."""
+    heading = "## Reporting a Vulnerability"
+    end_heading = "### What to Include"
+    lines = _physical_lines(text)
+    literal_rows = [row for row, source in enumerate(lines, 1) if source == heading]
+    if not literal_rows:
+        LOGGER.warning("SECURITY.md: required Reporting a Vulnerability section was not found.")
+        return text, None, False
+
+    offsets = [0] + [match.end() for match in re.finditer(r"\r\n|\r|\n", text)]
+    known_bodies = known_security_reporting_bodies(context)
+    replacement = security_reporting_body(context)
+    first_row = literal_rows[0]
+    first_start = offsets[first_row - 1]
+    end = confirmed_security_report_end(text, first_start, known_bodies)
+    try:
+        if (
+            end is not None
+            and all(offsets[row - 1] < end for row in literal_rows[1:])
+            and all(
+                (first_row, 2) in _read_headings(lines, reading, through_row=first_row)
+                for reading in _READINGS
+            )
+        ):
+            # Complete owned text supplies its own endpoint. Later Markdown,
+            # including a custom contact body, is unnecessary for this proof.
+            updated, span = splice_owned_markdown(
+                text, first_start, end, offsets[first_row], replacement
+            )
+            return updated, span, False
+        last_relevant_row = literal_rows[-1]
+        if context.has_explicit_reporting_selection:
+            # Keep every possible duplicate start and end marker in the parse.
+            last_relevant_row = max(
+                (row for row, source in enumerate(lines, 1) if source == end_heading),
+                default=last_relevant_row,
+            )
+            last_relevant_row = max(last_relevant_row, literal_rows[-1])
+        agreed, live, boundaries = reporting_heading_inventory(lines, through_row=last_relevant_row)
+    except UncertainMarkdown as error:
+        raise PlaceholderError(
+            f"SECURITY.md: cannot prove the reporting section boundary ({error})."
+        ) from error
+
+    starts = sorted(row for row, level in live if level == 2 and lines[row - 1] == heading)
+    if not starts:
+        LOGGER.warning("SECURITY.md: required Reporting a Vulnerability section was not found.")
+        return text, None, False
+
+    start_row = starts[0]
+    if (start_row, 2) not in agreed:
+        raise PlaceholderError("SECURITY.md: Markdown readings disagree on the reporting heading.")
+    start = offsets[start_row - 1]
+    next_row = offsets[start_row] if start_row < len(offsets) else len(text)
+    owned_end = confirmed_security_report_end(text, start, known_bodies)
+    if any(owned_end is None or offsets[row - 1] >= owned_end for row in starts[1:]):
+        raise PlaceholderError("SECURITY.md: multiple live Reporting a Vulnerability headings.")
+
+    if owned_end is None:
+        if not context.has_explicit_reporting_selection:
+            LOGGER.warning(
+                "SECURITY.md: kept unrecognized reporting text without an explicit reporting selection."
+            )
+            return text, None, True
+        markers = [
+            row
+            for row, level in live
+            if level == 3 and row > start_row and lines[row - 1] == end_heading
+        ]
+        if not markers:
+            raise PlaceholderError(
+                "SECURITY.md: unknown reporting text has no live What to Include heading."
+            )
+        marker = min(markers)
+        if (marker, 3) not in agreed:
+            raise PlaceholderError(
+                "SECURITY.md: Markdown readings disagree on the first What to Include heading "
+                f"at line {marker}."
+            )
+        earlier = (row for row, level in boundaries if start_row < row < marker and level <= 2)
+        end_row = min(earlier, default=marker)
+        owned_end = offsets[end_row - 1]
+        if reporting_contains_owned_fragment(text[next_row:owned_end], known_bodies):
+            raise PlaceholderError(
+                "SECURITY.md: the reporting text contains known material without a proven end. "
+                "Compare with the previous generated text and keep any local edits when restoring "
+                "the managed block, or update the reporting instructions manually."
+            )
+        replacement += "\n"
+        if end_row == start_row + 1:
+            warning = "SECURITY.md: filled the empty reporting section for the selected mode."
+        else:
+            warning = (
+                f"SECURITY.md: replaced unrecognized reporting text on original lines "
+                f"{start_row + 1} through {end_row - 1} for the selected mode. "
+                "Compare with the original and restore any required local text."
+            )
+        if end_row < marker:
+            warning += f" Original line {end_row} and all later text stay."
+        LOGGER.warning(warning)
+
+    updated, span = splice_owned_markdown(text, start, owned_end, next_row, replacement)
+    return updated, span, False
 
 
-def build_config_security_block(context: ReplacementContext) -> str:
-    """Build the rendered issue-template contact link security block.
+ISSUE_CHOOSER_CONFIG = ".github/ISSUE_TEMPLATE/config.yml"
+CONFIG_SECURITY_HEADER = (
+    "  # =============================================================================\n"
+    "  # SECURITY LINK CONFIGURATION\n"
+    "  # =============================================================================\n"
+    "  # CUSTOMIZE: Replace `OWNER/REPO` with your org/repo name.\n"
+    "  # GHES users must also replace github.com with their GHES host.\n"
+)
+CONFIG_SECURITY_CURRENT = (
+    CONFIG_SECURITY_HEADER
+    + "  # The issue chooser links to SECURITY.md, which is always reachable and\n"
+    "  # documents the reporting path for the configured security reporting mode.\n"
+    "  - name: Security Vulnerabilities\n"
+    "    url: https://github.com/OWNER/REPO/blob/HEAD/SECURITY.md\n"
+    "    about: Report security issues privately using the instructions in SECURITY.md. Do not open a public issue."
+)
+# The two managed shapes before the chooser started routing all modes through SECURITY.md.
+CONFIG_SECURITY_LEGACY = (
+    CONFIG_SECURITY_HEADER + "  # Security reports are handled through SECURITY.md in this mode.\n"
+    "  # Keep this link pointed at the policy file unless you intentionally\n"
+    "  # replace it with a validated external contact URL.\n"
+    "  - name: Security Vulnerabilities\n"
+    "    url: https://github.com/OWNER/REPO/blob/HEAD/SECURITY.md\n"
+    "    about: Report security issues using the private contact instructions in SECURITY.md. Do not open a public issue.",
+    CONFIG_SECURITY_HEADER
+    + "  # Private vulnerability reporting must be enabled in GitHub settings\n"
+    "  # before this direct advisory-reporting URL can receive reports.\n"
+    "  - name: Security Vulnerabilities\n"
+    "    url: https://github.com/OWNER/REPO/security/advisories/new\n"
+    "    about: Report security issues privately. Maintainers must enable private vulnerability reporting before relying on this link.",
+)
 
-    The issue chooser link always points to ``SECURITY.md`` regardless of the
-    selected reporting mode. ``SECURITY.md`` is always reachable and is itself
-    rendered per mode, so it documents the appropriate reporting path. Linking
-    the chooser directly at the GitHub advisory form would send reporters to a
-    page that cannot receive reports until a maintainer enables private
-    vulnerability reporting; ``SECURITY.md`` avoids that dead end.
-    """
-    del context  # Mode controls SECURITY.md content, not the chooser link target.
-    url = "https://github.com/OWNER/REPO/blob/HEAD/SECURITY.md"
-    about = (
-        "Report security issues privately using the instructions in "
-        "SECURITY.md. Do not open a public issue."
-    )
+
+def config_link_source_variants(value: str, context: ReplacementContext) -> tuple[str, ...]:
+    """Return shipped and repository-expanded forms of a managed chooser block."""
+    if context.repository is None:
+        return (value,)
+    expanded = value
+    for rule in build_replacement_rules(context):
+        if ISSUE_CHOOSER_CONFIG in rule.paths:
+            expanded, _ = rule.replace(expanded)
+    return (value, expanded) if expanded != value else (value,)
+
+
+@dataclass(frozen=True)
+class ConfigContactIdentity:
+    """Fields identifying one occurrence in the chooser list."""
+
+    row: int
+    keys: tuple[str, ...]
+    values: tuple[tuple[str, str], ...]
+    has_merge_key: bool = False
+
+
+@dataclass(frozen=True)
+class ConfigContactList:
+    """Source locations for a top-level chooser list and its entry fields."""
+
+    first_row: int
+    end_row: int
+    fields_by_row: Mapping[int, Sequence[tuple[str, int]]]
+    identities: tuple[ConfigContactIdentity, ...]
+    multiline_rows: frozenset[int] = frozenset()
+    unknown_fields_by_row: Mapping[int, tuple[str, ...]] = field(default_factory=dict)
+
+
+def is_simple_yaml_value(text: str) -> bool:
+    """Recognize a single-line plain value in the standalone chooser shape."""
     return (
-        "  # =============================================================================\n"
-        "  # SECURITY LINK CONFIGURATION\n"
-        "  # =============================================================================\n"
-        "  # CUSTOMIZE: Replace `OWNER/REPO` with your org/repo name.\n"
-        "  # GHES users must also replace github.com with their GHES host.\n"
-        "  # The issue chooser links to SECURITY.md, which is always reachable and\n"
-        "  # documents the reporting path for the configured security reporting mode.\n"
-        "  - name: Security Vulnerabilities\n"
-        f"    url: {url}\n"
-        f"    about: {about}\n\n"
+        bool(text)
+        and text[0] not in "#!&*{},[]|>%@`\"'?:-"
+        and re.search(r":(?:\s|$)|\s#", text) is None
+    )
+
+
+def flat_config_contact_list(source: Sequence[str]) -> tuple[bool, ConfigContactList | None]:
+    """Read the ordinary block chooser without requiring an installed YAML parser."""
+    root_key: str | None = None
+    first_row: int | None = None
+    end_row = len(source)
+    entry_fields: list[tuple[str, int]] | None = None
+    fields_by_row: dict[int, Sequence[tuple[str, int]]] = {}
+    for row, line in enumerate(source):
+        if not line.strip() or line.lstrip(" ").startswith("#"):
+            continue
+        root = re.fullmatch(r"([a-zA-Z_][\w-]*):(?: +(\S.*))? *", line)
+        if root:
+            if root_key == "contact_links":
+                end_row = row
+            root_key = None
+            entry_fields = None
+            key, value = root.groups()
+            if value is not None:
+                if key == "contact_links" or not is_simple_yaml_value(value):
+                    return False, None
+            else:
+                root_key = key
+                if key == "contact_links":
+                    if first_row is not None:
+                        return False, None
+                    first_row = row + 1
+            continue
+
+        entry = re.fullmatch(r"  - name: +(\S.*)", line)
+        if root_key is not None and entry and is_simple_yaml_value(entry[1]):
+            entry_fields = [("name", row)]
+            if root_key == "contact_links":
+                fields_by_row[row] = entry_fields
+            continue
+
+        field = re.fullmatch(r"    ([a-zA-Z_][\w-]*): +(\S.*)", line)
+        if entry_fields is None or not field or not is_simple_yaml_value(field[2]):
+            return False, None
+        entry_fields.append((field[1], row))
+
+    if first_row is None:
+        return True, None
+    identities = tuple(
+        ConfigContactIdentity(
+            row,
+            tuple(key for key, _ in fields),
+            tuple(
+                (key, source[field_row].partition(": ")[2].strip())
+                for key, field_row in fields
+                if key in {"name", "url"}
+            ),
+        )
+        for row, fields in fields_by_row.items()
+    )
+    return True, ConfigContactList(first_row, end_row, fields_by_row, identities)
+
+
+def chooser_yaml_key(key: Any, yaml_module: Any) -> str:
+    """Name the field that occurs at a source node."""
+    if isinstance(key, yaml_module.ScalarNode):
+        return str(key.value)
+    return f"complex key on line {key.start_mark.line + 1}"
+
+
+def chooser_unknown_fields(entry: Any, yaml_module: Any) -> tuple[str, ...]:
+    """Find unowned field paths for a managed entry that cannot be replaced."""
+    pending: list[tuple[str, Any]] = [("", entry)]
+    fields: list[str] = []
+    expanded: set[int] = set()
+    while pending:
+        path, node = pending.pop()
+        if id(node) in expanded:
+            # The reference still has a source path. Its shared fields are
+            # enumerated at the first occurrence of the collection.
+            fields.append(path)
+            continue
+        if isinstance(node, (yaml_module.MappingNode, yaml_module.SequenceNode)):
+            expanded.add(id(node))
+        if isinstance(node, yaml_module.MappingNode):
+            for key, value in node.value:
+                name = chooser_yaml_key(key, yaml_module)
+                field_path = f"{path}.{name}" if path else name
+                if path or name not in {"name", "url", "about"}:
+                    fields.append(field_path)
+                pending.append((field_path, value))
+        elif isinstance(node, yaml_module.SequenceNode):
+            for index, value in enumerate(node.value):
+                pending.append((f"{path}[{index}]", value))
+    return tuple(sorted(set(fields)))
+
+
+def config_contact_list(text: str, source: Sequence[str]) -> tuple[bool, ConfigContactList | None]:
+    """Return whether contact_links is declared and any verified writable rows."""
+    flat, layout = flat_config_contact_list(source)
+    if flat:
+        return layout is not None, layout
+    try:
+        yaml_module = importlib.import_module("yaml")
+    except ImportError as error:
+        raise PlaceholderError(
+            f"{ISSUE_CHOOSER_CONFIG}: install PyYAML to verify managed contact link boundaries."
+        ) from error
+    try:
+        document = yaml_module.compose(text, Loader=yaml_module.SafeLoader)
+    except yaml_module.YAMLError as error:
+        raise PlaceholderError(f"{ISSUE_CHOOSER_CONFIG}: invalid YAML ({error}).") from error
+    except RecursionError as error:
+        raise PlaceholderError(
+            f"{ISSUE_CHOOSER_CONFIG}: cannot read a deeply nested chooser."
+        ) from error
+    if not isinstance(document, yaml_module.MappingNode):
+        return False, None
+    contact_fields = [
+        (key, value)
+        for key, value in document.value
+        if isinstance(key, yaml_module.ScalarNode)
+        and key.tag == "tag:yaml.org,2002:str"
+        and key.value == "contact_links"
+    ]
+    if len(contact_fields) > 1:
+        raise PlaceholderError(
+            f"{ISSUE_CHOOSER_CONFIG}: found multiple top-level contact_links keys."
+        )
+    if not contact_fields:
+        return False, None
+    key, links = contact_fields[0]
+    header_row = key.end_mark.line
+    implicit_empty_list = (
+        not document.flow_style
+        and isinstance(links, yaml_module.ScalarNode)
+        and links.tag == "tag:yaml.org,2002:null"
+        and not links.value
+        and links.start_mark.index == links.end_mark.index
+        and links.start_mark.line == header_row
+        and header_row < len(source)
+        and re.fullmatch(
+            r"""(?:contact_links|"contact_links"|'contact_links')[ \t]*:[ \t]*(?:#.*)?""",
+            source[header_row],
+        )
+        is not None
+    )
+    if not implicit_empty_list and (
+        not isinstance(links, yaml_module.SequenceNode) or not links.value
+    ):
+        return True, None
+    marker_indices = {document.start_mark.index, links.start_mark.index}
+    try:
+        events = tuple(yaml_module.parse(text, Loader=yaml_module.SafeLoader))
+    except RecursionError as error:
+        raise PlaceholderError(
+            f"{ISSUE_CHOOSER_CONFIG}: cannot read a deeply nested chooser."
+        ) from error
+    shared_anchors = {
+        event.anchor
+        for event in events
+        if isinstance(event, (yaml_module.MappingStartEvent, yaml_module.SequenceStartEvent))
+        and event.start_mark.index in marker_indices
+        and event.anchor is not None
+    }
+    if links.start_mark.index < key.end_mark.index or any(
+        isinstance(event, yaml_module.AliasEvent) and event.anchor in shared_anchors
+        for event in events
+    ):
+        raise PlaceholderError(f"{ISSUE_CHOOSER_CONFIG}: contact_links is shared by a YAML alias.")
+    if implicit_empty_list:
+        # A comment-only block has no sequence coordinates. Use the physical
+        # rows after the literal key, stopping before the next semantic line.
+        first = header_row + 1
+        end = first
+        while end < len(source) and (
+            not source[end].strip() or source[end].lstrip(" ").startswith("#")
+        ):
+            end += 1
+        return True, ConfigContactList(first, end, {}, ())
+    if links.flow_style or links.start_mark.column != 2:
+        raise PlaceholderError(
+            f"{ISSUE_CHOOSER_CONFIG}: managed contact links require a block list indented two spaces."
+        )
+    first = key.end_mark.line + 1
+    end = min(links.end_mark.line + bool(links.end_mark.column), len(source))
+    multiline = frozenset(
+        row
+        for event in events
+        if isinstance(event, yaml_module.ScalarEvent)
+        for row in range(
+            event.start_mark.line + 1, event.end_mark.line + bool(event.end_mark.column)
+        )
+        if first <= row < end
+    )
+    entries = [
+        entry
+        for entry in links.value
+        if isinstance(entry, yaml_module.MappingNode)
+        and not entry.flow_style
+        and links.start_mark.index <= entry.start_mark.index < links.end_mark.index
+    ]
+    fields_by_row = {
+        int(entry.start_mark.line): tuple(
+            (chooser_yaml_key(key, yaml_module), int(value.end_mark.line))
+            for key, value in entry.value
+        )
+        for entry in entries
+    }
+    identities = tuple(
+        ConfigContactIdentity(
+            int(entry.start_mark.line),
+            tuple(chooser_yaml_key(key, yaml_module) for key, _ in entry.value),
+            tuple(
+                (key.value, value.value.strip())
+                for key, value in entry.value
+                if isinstance(key, yaml_module.ScalarNode)
+                and key.value in {"name", "url"}
+                and isinstance(value, yaml_module.ScalarNode)
+                and value.tag == "tag:yaml.org,2002:str"
+            ),
+            any(
+                isinstance(key, yaml_module.ScalarNode) and key.tag == "tag:yaml.org,2002:merge"
+                for key, _ in entry.value
+            ),
+        )
+        for entry in links.value
+        if isinstance(entry, yaml_module.MappingNode)
+    )
+    discussions_name = CONFIG_DISCUSSIONS_ENTRY.split("\n", 1)[0]
+    discussions_rows = {
+        discussions_name,
+        discussions_name.replace("Questions & Discussions", "💬 Questions & Discussions"),
+    }
+    unknown_fields = {
+        int(entry.start_mark.line): chooser_unknown_fields(entry, yaml_module)
+        for entry in entries
+        if source[entry.start_mark.line] in discussions_rows
+    }
+    return True, ConfigContactList(first, end, fields_by_row, identities, multiline, unknown_fields)
+
+
+def check_selected_chooser_security_link(
+    layout: ConfigContactList | None,
+    context: ReplacementContext,
+    migrated_rows: set[int],
+) -> None:
+    """Check unmigrated entries for a current, ambiguous, or missing managed link."""
+    current = {
+        variant.splitlines()[-2].removeprefix("    url: ")
+        for variant in config_link_source_variants(CONFIG_SECURITY_CURRENT, context)
+    }
+    legacy_direct = {
+        variant.splitlines()[-2].removeprefix("    url: ")
+        for variant in config_link_source_variants(CONFIG_SECURITY_LEGACY[1], context)
+    }
+    name = CONFIG_SECURITY_CURRENT.splitlines()[-3].removeprefix("  - name: ")
+    if layout is not None:
+        managed_count = len(migrated_rows)
+        remaining = migrated_rows.copy()
+        for identity in layout.identities:
+            if identity.row in remaining:
+                remaining.remove(identity.row)
+                continue
+            if identity.has_merge_key:
+                raise PlaceholderError(
+                    f"{ISSUE_CHOOSER_CONFIG}: cannot verify security link identity through "
+                    f"a YAML merge on line {identity.row + 1}."
+                )
+            if ("name", name) not in identity.values:
+                continue
+            urls = {value for key, value in identity.values if key == "url"}
+            if legacy_direct.intersection(urls):
+                raise PlaceholderError(
+                    f"{ISSUE_CHOOSER_CONFIG}: cannot replace a customized legacy security link "
+                    f"on line {identity.row + 1}."
+                )
+            if current.intersection(urls):
+                if identity.keys.count("name") != 1 or identity.keys.count("url") != 1:
+                    raise PlaceholderError(
+                        f"{ISSUE_CHOOSER_CONFIG}: managed security link has ambiguous URL fields."
+                    )
+                managed_count += 1
+        if managed_count > 1:
+            raise PlaceholderError(
+                f"{ISSUE_CHOOSER_CONFIG}: found multiple managed security links."
+            )
+        if managed_count:
+            return
+    LOGGER.warning(
+        "%s: selected reporting mode found no managed security link.", ISSUE_CHOOSER_CONFIG
     )
 
 
@@ -1994,26 +3094,58 @@ def replace_config_security_block(
     text: str,
     context: ReplacementContext,
 ) -> tuple[str, int]:
-    """Replace the issue-template config security contact-link block."""
-    heading = "  # SECURITY LINK CONFIGURATION\n"
-    next_heading = "  # DISCUSSIONS LINK (OPTIONAL)\n"
-    heading_index = text.find(heading)
-    next_heading_index = text.find(next_heading, heading_index)
-    if heading_index == -1 or next_heading_index == -1:
+    """Migrate recognized old adopter links without changing other chooser entries."""
+    lines = text.splitlines(keepends=True)
+    source = [line.rstrip("\r\n") for line in lines]
+    candidates = [
+        variant.splitlines()
+        for block in CONFIG_SECURITY_LEGACY
+        for variant in config_link_source_variants(block, context)
+    ]
+    possible = [
+        (start, start + len(block))
+        for start, row in enumerate(source)
+        if row == candidates[0][0]
+        for block in candidates
+        if source[start : start + len(block)] == block
+    ]
+    if not possible and not context.security_reporting_mode_selected:
         return text, 0
-    start = text.rfind(
-        "  # =============================================================================",
-        0,
-        heading_index,
-    )
-    end = text.rfind(
-        "  # =============================================================================",
-        0,
-        next_heading_index,
-    )
-    if start == -1 or end == -1:
+
+    _, layout = config_contact_list(text, source)
+    if layout is None:
+        if context.security_reporting_mode_selected:
+            check_selected_chooser_security_link(layout, context, set())
         return text, 0
-    return f"{text[:start]}{build_config_security_block(context)}{text[end:]}", 1
+    owned: list[tuple[int, int]] = []
+    for start, stop in possible:
+        # A managed source block always ends with name, URL and about on three lines.
+        fields = layout.fields_by_row.get(stop - 3)
+        if fields is None or start < layout.first_row:
+            continue
+        keys = [key for key, _ in fields]
+        repeated = [field for field in ("name", "url", "about") if keys.count(field) != 1]
+        if repeated:
+            raise PlaceholderError(
+                f"{ISSUE_CHOOSER_CONFIG}: managed security link has ambiguous fields {', '.join(repeated)}."
+            )
+        if ("about", stop - 1) not in fields:
+            raise PlaceholderError(
+                f"{ISSUE_CHOOSER_CONFIG}: cannot confirm the end of the managed security link's about field."
+            )
+        owned.append((start, stop))
+    if len(owned) > 1:
+        raise PlaceholderError(f"{ISSUE_CHOOSER_CONFIG}: found multiple managed security links.")
+    if context.security_reporting_mode_selected:
+        check_selected_chooser_security_link(layout, context, {stop - 3 for _, stop in owned})
+    if not owned:
+        return text, 0
+
+    start, stop = owned[0]
+    line_ending = lines[start][len(source[start]) :]
+    replacement = CONFIG_SECURITY_CURRENT.replace("\n", line_ending)
+    replacement += lines[stop - 1][len(source[stop - 1]) :]
+    return "".join(lines[:start]) + replacement + "".join(lines[stop:]), 1
 
 
 def bug_security_notice(context: ReplacementContext) -> str:
@@ -2063,88 +3195,419 @@ def bug_severity_security_notice(context: ReplacementContext) -> str:
     )
 
 
-def find_line_start(text: str, needle: str) -> int:
-    """Return the start offset of the line containing ``needle``, or ``-1``."""
-    index = text.find(needle)
-    if index == -1:
-        return -1
-    return text.rfind("\n", 0, index) + 1
+BUG_FORM = ".github/ISSUE_TEMPLATE/bug_report.yml"
+BugFieldPath = tuple[str | int, ...]
+BUG_BLOCK_SCALARS = {"|", "|-", "|+", ">", ">-", ">+"}
 
 
-def find_comment_block_end(text: str, index: int) -> int:
-    """Return the offset just past the contiguous comment block at ``index``.
+@dataclass(frozen=True)
+class BugFormField:
+    """Physical rows and source value of a block-form YAML node."""
 
-    Starting from the line containing ``index``, consume consecutive comment
-    lines (whose first non-space character is ``#``) and stop at the first
-    blank or non-comment line, or end of file. This locates the end of an
-    issue-template contact-link section so any content after it is preserved.
-    """
-    end = text.rfind("\n", 0, index) + 1
-    length = len(text)
-    while end < length:
-        newline = text.find("\n", end)
-        line_end = length if newline == -1 else newline + 1
-        line = text[end:line_end]
-        if not line.strip() or not line.lstrip().startswith("#"):
-            break
-        end = line_end
-    return end
+    start: int
+    stop: int
+    value: str
 
 
-def replace_bug_report_security_notice(
+def is_bug_form_flow_list(value: str) -> bool:
+    """Recognize a complete one-line list of strings without interpreting its contents."""
+    try:
+        items = json.loads(value)
+    except ValueError:
+        try:
+            yaml_module = importlib.import_module("yaml")
+        except ImportError:
+            return False
+        try:
+            node = yaml_module.compose(value, Loader=yaml_module.SafeLoader)
+        except yaml_module.YAMLError:
+            return False
+        return isinstance(node, yaml_module.SequenceNode) and all(
+            isinstance(item, yaml_module.ScalarNode) and item.tag == "tag:yaml.org,2002:str"
+            for item in node.value
+        )
+    return isinstance(items, list) and all(isinstance(item, str) for item in items)
+
+
+def bug_form_fields(source: list[str]) -> dict[BugFieldPath, BugFormField]:
+    """Index the form's simple block YAML and refuse ambiguous syntax before editing."""
+    fields: dict[BugFieldPath, BugFormField] = {}
+    parents: dict[int, BugFieldPath] = {0: ()}
+    containers: dict[BugFieldPath, type] = {(): str}
+    document_start_seen = False
+    row = 0
+    while row < len(source):
+        line = source[row]
+        if not line.strip(" ") or line.lstrip(" ").startswith("#"):
+            row += 1
+            continue
+        if line == "---" and not fields and not document_start_seen:
+            document_start_seen = True
+            row += 1
+            continue
+        content = line.lstrip(" ")
+        indent = len(line) - len(content)
+        parents = {depth: path for depth, path in parents.items() if depth <= indent}
+        parent = parents.get(indent)
+        if parent is None:
+            previous = next(reversed(fields), ())
+            raise PlaceholderError(
+                f"{BUG_FORM}: unsupported YAML indentation after field {previous} at line {row + 1}."
+            )
+        sequence = content.startswith("- ")
+        kind = int if sequence else str
+        if containers.setdefault(parent, kind) != kind:
+            raise PlaceholderError(
+                f"{BUG_FORM}: ambiguous YAML collection {parent} at line {row + 1}."
+            )
+        if sequence:
+            parent += (row,)
+            content = content[2:]
+            indent += 2
+        match = re.fullmatch(r"([A-Za-z_][\w-]*):(?: (.*))?", content)
+        if match:
+            if sequence:
+                parents[indent] = parent
+                containers[parent] = str
+            path = (*parent, match[1])
+            value = match[2] or ""
+        elif sequence:
+            path = parent
+            value = content
+        else:
+            raise PlaceholderError(
+                f"{BUG_FORM}: unsupported YAML field in {parent} at line {row + 1}."
+            )
+        if path in fields:
+            raise PlaceholderError(f"{BUG_FORM}: duplicate YAML field {path}.")
+        if not value.startswith(("'", '"', "[", "{")):
+            value = re.split(r"[ \t]+#", value, maxsplit=1)[0].rstrip(" \t")
+        stop = row + 1
+        if not value:
+            parents[indent + 2] = path
+        elif value in BUG_BLOCK_SCALARS:
+            # The first content row sets the indentation of an implicit block scalar.
+            first_indent = None
+            while stop < len(source):
+                tail = source[stop].lstrip(" ")
+                depth = len(source[stop]) - len(tail)
+                if tail and depth <= indent:
+                    break
+                if tail:
+                    if first_indent is None:
+                        first_indent = depth
+                    elif depth < first_indent:
+                        raise PlaceholderError(
+                            f"{BUG_FORM}: ambiguous block scalar {path} at line {stop + 1}."
+                        )
+                stop += 1
+        elif value.startswith('"'):
+            try:
+                parsed = json.loads(value)
+            except ValueError as error:
+                raise PlaceholderError(
+                    f"{BUG_FORM}: unsupported quoted YAML field {path}."
+                ) from error
+            if not isinstance(parsed, str):
+                raise PlaceholderError(f"{BUG_FORM}: unsupported YAML field {path}.")
+            if path[-1] in {"type", "id"}:
+                value = parsed
+        elif value.startswith("'"):
+            quoted = re.fullmatch(r"'((?:[^']|'')*)'(?:[ \t]+#.*)?", value)
+            if not quoted:
+                raise PlaceholderError(f"{BUG_FORM}: unsupported quoted YAML field {path}.")
+            if path[-1] in {"type", "id"}:
+                value = quoted[1].replace("''", "'")
+        elif value != value.lstrip() or not (
+            is_simple_yaml_value(value) or (value.startswith("[") and is_bug_form_flow_list(value))
+        ):
+            raise PlaceholderError(
+                f"{BUG_FORM}: unsupported YAML value for {path} at line {row + 1}."
+            )
+        fields[path] = BugFormField(row, stop, value)
+        row = stop
+    return fields
+
+
+def composed_bug_form_fields(
+    text: str, row_count: int
+) -> tuple[dict[BugFieldPath, BugFormField], list[range]] | None:
+    """Read ordinary YAML node positions when the standalone layout is insufficient."""
+    try:
+        yaml_module = importlib.import_module("yaml")
+    except ImportError:
+        return None
+    scalar_rows: list[range] = []
+    try:
+        for event in yaml_module.parse(text, Loader=yaml_module.SafeLoader):
+            if (
+                getattr(event, "anchor", None) is not None
+                or getattr(event, "tag", None) is not None
+            ):
+                # Shared or explicitly typed nodes cannot establish exclusive source ownership.
+                return None
+            if isinstance(event, yaml_module.ScalarEvent):
+                start = event.start_mark.line
+                end = event.end_mark
+                if end.line > start:
+                    scalar_rows.append(range(start, min(row_count, end.line + bool(end.column))))
+        document = yaml_module.compose(text, Loader=yaml_module.SafeLoader)
+    except yaml_module.YAMLError, RecursionError:
+        return None
+    if not isinstance(document, yaml_module.MappingNode):
+        return None
+
+    fields: dict[BugFieldPath, BugFormField] = {}
+    pending: list[tuple[BugFieldPath, Any]] = [((), document)]
+    string_tag = "tag:yaml.org,2002:str"
+    while pending:
+        parent, node = pending.pop()
+        children: list[tuple[BugFieldPath, int, Any]] = []
+        if isinstance(node, yaml_module.MappingNode):
+            for key, child in node.value:
+                if not isinstance(key, yaml_module.ScalarNode) or key.tag != string_tag:
+                    return None
+                children.append(((*parent, key.value), key.start_mark.line, child))
+        elif isinstance(node, yaml_module.SequenceNode) and not node.flow_style:
+            children.extend(
+                ((*parent, child.start_mark.line), child.start_mark.line, child)
+                for child in node.value
+            )
+        for path, start, child in children:
+            if path in fields or not 0 <= start < row_count:
+                return None
+            end = child.end_mark
+            stop = min(row_count, max(start + 1, end.line + bool(end.column)))
+            value = ""
+            if isinstance(child, yaml_module.ScalarNode):
+                if child.style in {"|", ">"}:
+                    value = child.style
+                elif child.tag == string_tag:
+                    value = child.value
+            fields[path] = BugFormField(start, stop, value)
+            pending.append((path, child))
+    return fields, scalar_rows
+
+
+def bug_form_source(
     text: str,
-    context: ReplacementContext,
-) -> tuple[str, int]:
-    """Replace the bug-report top security warning."""
-    start = find_line_start(text, "**Security Notice:**")
-    end = text.find("\n\n  - type: checkboxes", start)
-    if start == -1 or end == -1:
-        return text, 0
-    return f"{text[:start]}{bug_security_notice(context)}{text[end:]}", 1
+) -> tuple[list[str], list[str], dict[BugFieldPath, BugFormField], list[range]]:
+    """Keep exact source rows while locating fields through either YAML reader."""
+    if re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u2028\u2029\ufeff]|\r(?!\n)", text):
+        raise PlaceholderError(f"{BUG_FORM}: unsupported YAML source character or line break.")
+    lines = text.splitlines(keepends=True)
+    source = [line.rstrip("\r\n") for line in lines]
+    try:
+        fields = bug_form_fields(source)
+    except RecursionError as error:
+        raise PlaceholderError(f"{BUG_FORM}: cannot complete the standalone YAML read.") from error
+    except PlaceholderError:
+        composed = composed_bug_form_fields(text, len(source))
+        if composed is None:
+            raise
+        fields, scalar_rows = composed
+    else:
+        # The simple reader only spans multiple rows for block scalars.
+        scalar_rows = [
+            range(field.start, field.stop)
+            for field in fields.values()
+            if field.stop > field.start + 1
+        ]
+    return lines, source, fields, scalar_rows
 
 
-def replace_bug_report_checkbox_label(
-    text: str,
-    context: ReplacementContext,
-) -> tuple[str, int]:
-    """Replace the bug-report security checkbox label."""
-    pattern = re.compile(
-        r"        - label: This is NOT a security vulnerability \(report those .+\)"
+def bug_form_splice(lines: list[str], start: int, stop: int, replacement: str) -> None:
+    """Replace only confirmed physical rows, preserving the final row's terminator."""
+    ending = lines[start][len(lines[start].rstrip("\r\n")) :] or "\n"
+    last_ending = lines[stop - 1][len(lines[stop - 1].rstrip("\r\n")) :]
+    lines[start:stop] = [replacement.replace("\n", ending) + last_ending]
+
+
+def bug_form_source_variants(block: str, context: ReplacementContext) -> tuple[str, ...]:
+    """Return exact stock and repository-expanded text for this form's allowlist."""
+    expanded = block
+    for rule in build_replacement_rules(context):
+        if BUG_FORM in rule.paths:
+            expanded, _ = rule.replace(expanded)
+    return (block, expanded) if block != expanded else (block,)
+
+
+def is_legacy_bug_url_list(text: str, context: ReplacementContext) -> bool:
+    """Keep legacy token-only replacement for a file consisting solely of URL fields."""
+    return (
+        not context.has_explicit_reporting_selection
+        and context.issue_label_policy is None
+        and all(
+            re.fullmatch(r"url: https?://[^\s]+", line)
+            for line in text.splitlines()
+            if line.strip()
+        )
     )
-    updated, count = pattern.subn(bug_security_checkbox_label(context), text)
-    return updated, count
 
 
-def replace_bug_report_severity_notice(
-    text: str,
-    context: ReplacementContext,
-) -> tuple[str, int]:
-    """Replace the bug-report severity-field security warning."""
-    start = find_line_start(text, "For security vulnerabilities, do NOT use this form.")
-    end = text.find("\n      options:", start)
-    if start == -1 or end == -1:
+def bug_form_variant_rows(
+    source: Sequence[str], field: BugFormField, variant: str, *, checkbox: bool
+) -> tuple[str, ...]:
+    """Project exact stock text into a verified YAML field's local indentation."""
+    if checkbox:
+        prefix = re.match(r"^[ ]*(?:- )?label: ", source[field.start])
+        return (prefix[0] + variant.partition("label: ")[2],) if prefix else ()
+    content = (row for row in source[field.start + 1 : field.stop] if row.strip(" "))
+    indent = min((len(row) - len(row.lstrip(" ")) for row in content), default=None)
+    if indent is None:
+        return ()
+    rows = variant.splitlines()
+    stock_indent = len(rows[0]) - len(rows[0].lstrip(" "))
+    return tuple(" " * indent + row[stock_indent:] if row else row for row in rows)
+
+
+def replace_bug_report_notices(text: str, context: ReplacementContext) -> tuple[str, int]:
+    """Replace exact source fragments only in their corresponding issue-form fields."""
+    if is_legacy_bug_url_list(text, context):
         return text, 0
-    return f"{text[:start]}{bug_severity_security_notice(context)}{text[end:]}", 1
+    lines, source, fields, _ = bug_form_source(text)
+    first_body = min(
+        (p[1] for p in fields if p[0] == "body" and len(p) > 1 and isinstance(p[1], int)),
+        default=-1,
+    )
+    targets: dict[str, list[BugFormField]] = {
+        "security notice": [],
+        "security checkbox": [],
+        "severity notice": [],
+    }
+    for path, form_field in fields.items():
+        if len(path) < 4 or path[0] != "body" or not isinstance(path[1], int):
+            continue
+        tail = path[2:]
+        item = path[:2]
+        kind = fields.get((*item, "type"))
+        item_id = fields.get((*item, "id"))
+        if (
+            kind
+            and kind.value == "markdown"
+            and tail == ("attributes", "value")
+            and any(
+                row.lstrip(" ") == "## Thank you for reporting a bug!"
+                for row in source[form_field.start : form_field.stop]
+            )
+        ):
+            targets["security notice"].append(form_field)
+        if (
+            kind
+            and kind.value == "dropdown"
+            and item_id
+            and item_id.value == "severity"
+            and tail == ("attributes", "description")
+        ):
+            targets["severity notice"].append(form_field)
+        if (
+            kind
+            and kind.value == "checkboxes"
+            and item_id
+            and item_id.value == "pre_flight"
+            and len(tail) == 4
+            and tail[:2] == ("attributes", "options")
+            and isinstance(tail[2], int)
+            and tail[3] == "label"
+        ):
+            targets["security checkbox"].append(form_field)
+    edits: list[tuple[int, int, str]] = []
+    body = fields.get(("body",))
+    if body and context.repository:
+        cue = "# CUSTOMIZE: Replace `OWNER/REPO` in all security URLs with your actual org/repo."
+        for row in range(body.start + 1, first_body):
+            if source[row].lstrip(" ") == cue:
+                replacement = source[row].replace("OWNER/REPO", context.repository)
+                edits.append((row, row + 1, replacement))
+    missing: list[str] = []
+    for name, render in (
+        ("security notice", bug_security_notice),
+        ("severity notice", bug_severity_security_notice),
+        ("security checkbox", bug_security_checkbox_label),
+    ):
+        variants = {
+            variant
+            for mode in ("both", "contact-only")
+            for variant in bug_form_source_variants(
+                render(replace(context, security_reporting_mode=mode)), context
+            )
+        }
+        matches: list[tuple[int, int, tuple[str, ...]]] = []
+        partial = False
+        checkbox = name == "security checkbox"
+        replacement = bug_form_source_variants(render(context), context)[-1]
+        for candidate in targets[name]:
+            if not checkbox and candidate.value not in BUG_BLOCK_SCALARS:
+                continue
+            rendered = bug_form_variant_rows(source, candidate, replacement, checkbox=checkbox)
+            if not rendered:
+                continue
+            prefix = rendered[0].partition("(report those")[0]
+            owned_lines: set[str] = set()
+            owned_rows = {
+                bug_form_variant_rows(source, candidate, variant, checkbox=checkbox)
+                for variant in variants
+            }
+            previous_matches = len(matches)
+            for rows in owned_rows:
+                owned_lines.update(rows)
+                for start in range(candidate.start, candidate.stop - len(rows) + 1):
+                    if tuple(source[start : start + len(rows)]) == rows:
+                        matches.append((start, start + len(rows), rendered))
+            if len(matches) == previous_matches:
+                partial |= any(
+                    line and (line in owned_lines or line.startswith(prefix))
+                    for line in source[candidate.start : candidate.stop]
+                )
+        if len(matches) > 1:
+            raise PlaceholderError(f"{BUG_FORM}: multiple possible matches for {name}.")
+        if partial and context.has_explicit_reporting_selection:
+            raise PlaceholderError(
+                f"{BUG_FORM}: cannot verify the complete {name} in its YAML field."
+            )
+        if partial or not matches:
+            missing.append(name)
+            continue
+        start, stop, rendered = matches[0]
+        if tuple(source[start:stop]) != rendered:
+            edits.append((start, stop, "\n".join(rendered)))
+    if missing:
+        LOGGER.warning(
+            "%s: Could not verify managed YAML text for %s. Existing text was preserved.",
+            BUG_FORM,
+            ", ".join(missing),
+        )
+    for start, stop, replacement in sorted(edits, reverse=True):
+        bug_form_splice(lines, start, stop, replacement)
+    return "".join(lines), len(edits)
 
 
 def render_security_reporting_mode(
     file_texts: dict[str, str],
     context: ReplacementContext,
-) -> tuple[ReplacementRecord, ...]:
-    """Render known security-reporting surfaces for the selected mode."""
+) -> tuple[tuple[ReplacementRecord, ...], tuple[int, int] | None, bool]:
+    """Return reporting records, the owned span, and whether local Markdown was kept."""
     if context.security_reporting_mode is None and context.azure_devops is None:
-        return ()
-    renderers: dict[str, tuple[Callable[[str, ReplacementContext], tuple[str, int]], ...]] = {
-        "SECURITY.md": (replace_security_reporting_section,),
-    }
+        return (), None, False
+    renderers: dict[str, tuple[Callable[[str, ReplacementContext], tuple[str, int]], ...]] = {}
+    rule_name = (
+        f"security reporting mode {context.security_reporting_mode}"
+        if context.security_reporting_mode is not None
+        else f"{context.host_provider} security reporting"
+    )
+    records: list[ReplacementRecord] = []
+    security_span = None
+    kept_local_section = False
+    if "SECURITY.md" in file_texts:
+        updated, security_span, kept_local_section = replace_security_reporting_section(
+            file_texts["SECURITY.md"], context
+        )
+        if security_span is not None:
+            file_texts["SECURITY.md"] = updated
+            records.append(ReplacementRecord(path="SECURITY.md", rule_name=rule_name, count=1))
     if context.uses_github_surfaces and context.security_reporting_mode is not None:
         renderers[".github/ISSUE_TEMPLATE/config.yml"] = (replace_config_security_block,)
-        renderers[".github/ISSUE_TEMPLATE/bug_report.yml"] = (
-            replace_bug_report_security_notice,
-            replace_bug_report_checkbox_label,
-            replace_bug_report_severity_notice,
-        )
-    records: list[ReplacementRecord] = []
+        renderers[BUG_FORM] = (replace_bug_report_notices,)
     for relative_path, path_renderers in renderers.items():
         if relative_path not in file_texts:
             continue
@@ -2158,15 +3621,11 @@ def render_security_reporting_mode(
             records.append(
                 ReplacementRecord(
                     path=relative_path,
-                    rule_name=(
-                        f"security reporting mode {context.security_reporting_mode}"
-                        if context.security_reporting_mode is not None
-                        else f"{context.host_provider} security reporting"
-                    ),
+                    rule_name=rule_name,
                     count=replacement_count,
                 )
             )
-    return tuple(records)
+    return tuple(records), security_span, kept_local_section
 
 
 def render_azure_devops_provider_neutral_docs(
@@ -2176,32 +3635,34 @@ def render_azure_devops_provider_neutral_docs(
     """Render provider-neutral baseline docs for Azure-only adoption."""
     if context.host_provider != "azure-devops-services" or context.azure_devops is None:
         return ()
-    renderers: dict[str, tuple[Callable[[str, ReplacementContext], tuple[str, int]], ...]] = {
-        "CONTRIBUTING.md": (
-            replace_contributing_placeholder_strategy_comment,
-            replace_contributing_clone_block,
-            replace_contributing_questions_block,
+    relative_path = "CONTRIBUTING.md"
+    if relative_path not in file_texts:
+        return ()
+
+    text, strategy_count = replace_contributing_placeholder_strategy_comment(
+        file_texts[relative_path], context
+    )
+    text, clone_count = replace_contributing_clone_block(text, context)
+    text, questions_count = replace_contributing_questions_block(text, context)
+    if questions_count is None:
+        LOGGER.warning(
+            "%s: Azure DevOps Services could not render its issue-intake guidance because "
+            "the required Questions or Issues? heading is missing.",
+            relative_path,
         )
-    }
-    records: list[ReplacementRecord] = []
-    for relative_path, path_renderers in renderers.items():
-        if relative_path not in file_texts:
-            continue
-        text = file_texts[relative_path]
-        replacement_count = 0
-        for renderer in path_renderers:
-            text, count = renderer(text, context)
-            replacement_count += count
-        if replacement_count:
-            file_texts[relative_path] = text
-            records.append(
-                ReplacementRecord(
-                    path=relative_path,
-                    rule_name="azure devops provider-neutral docs",
-                    count=replacement_count,
-                )
-            )
-    return tuple(records)
+        questions_count = 0
+
+    replacement_count = strategy_count + clone_count + questions_count
+    if replacement_count == 0:
+        return ()
+    file_texts[relative_path] = text
+    return (
+        ReplacementRecord(
+            path=relative_path,
+            rule_name="azure devops provider-neutral docs",
+            count=replacement_count,
+        ),
+    )
 
 
 def markdown_link_text(value: str) -> str:
@@ -2297,8 +3758,8 @@ def build_bug_report_label_block(context: ReplacementContext) -> str:
         return ""
 
     lines = [
-        "# CUSTOMIZE: Update these labels to match your repository's label taxonomy.",
-        "# Template-sync issue-label policy: " + policy,
+        BUG_LABEL_HEADER,
+        BUG_LABEL_POLICY_PREFIX + policy,
     ]
     if policy == "existing":
         lines.append("# These labels are expected to exist before this template is used.")
@@ -2323,16 +3784,226 @@ def build_bug_report_label_block(context: ReplacementContext) -> str:
     return "\n".join(lines) + "\n"
 
 
-def replace_bug_report_label_block(
-    text: str,
-    context: ReplacementContext,
-) -> tuple[str, int]:
-    """Replace the top-level bug-report label block for the selected policy."""
-    start = find_line_start(text, "# CUSTOMIZE: Update these labels")
-    end = find_line_start(text, "# CUSTOMIZE: Uncomment and update to specify an issue type")
-    if start == -1 or end == -1:
+BUG_LABEL_HEADER = "# CUSTOMIZE: Update these labels to match your repository's label taxonomy."
+BUG_LABEL_POLICY_PREFIX = "# Template-sync issue-label policy: "
+BUG_LABEL_FINGERPRINT_PREFIX = "# Template-sync issue-label block SHA-256: "
+BUG_LABEL_DYNAMIC_POLICIES = frozenset({"custom", "create-manual-follow-up"})
+BUG_LABEL_STOCK = (
+    BUG_LABEL_HEADER + "\n"
+    "# Ensure these labels exist in your repository or create them before using this template.\n"
+    "# Common patterns include:\n"
+    "#   - Type labels: bug, enhancement, documentation\n"
+    "#   - Status labels: triage, confirmed, in-progress\n"
+    "#   - Priority labels: priority:critical, priority:high, priority:medium, priority:low\n"
+    "#   - Area labels: area:api, area:cli, area:docs\n"
+    "labels:\n"
+    "  - bug\n"
+    "  # - triage  # ACTION ITEM: Uncomment after creating the `triage` label in your repository"
+)
+
+
+def fingerprint_bug_report_label_block(block: str) -> str:
+    """Record the generated label block's exact logical rows for later changes."""
+    header, policy, body = block.split("\n", 2)
+    digest = sha256(block.encode("utf-8")).hexdigest()
+    return f"{header}\n{policy}\n{BUG_LABEL_FINGERPRINT_PREFIX}{digest}\n{body}"
+
+
+def replace_bug_report_label_block(text: str, context: ReplacementContext) -> tuple[str, int]:
+    """Verify the complete managed labels source without consuming its neighbors."""
+    lines, source, fields, scalar_rows = bug_form_source(text)
+    starts = [
+        row
+        for row, line in enumerate(source)
+        if line == BUG_LABEL_HEADER and not any(row in span for span in scalar_rows)
+    ]
+    if not starts:
+        LOGGER.warning("%s: required issue-label policy section was not found.", BUG_FORM)
         return text, 0
-    return f"{text[:start]}{build_bug_report_label_block(context)}{text[end:]}", 1
+    if len(starts) != 1:
+        raise PlaceholderError(f"{BUG_FORM}: multiple issue-label section headers.")
+    start = starts[0]
+    labels = fields.get(("labels",))
+    labels_start = labels.start if labels else None
+    label_fields = [field for path, field in fields.items() if path[0] == "labels"]
+    variants = [BUG_LABEL_STOCK]
+    fingerprint_row = start + 2
+    if (
+        labels is not None
+        and labels.start > fingerprint_row
+        and source[labels.start] == "labels:"
+        and source[start + 1].removeprefix(BUG_LABEL_POLICY_PREFIX) in BUG_LABEL_DYNAMIC_POLICIES
+        and source[start + 1].startswith(BUG_LABEL_POLICY_PREFIX)
+        and source[fingerprint_row].startswith(BUG_LABEL_FINGERPRINT_PREFIX)
+    ):
+        stop = max(field.start for field in label_fields) + 1
+        block = "\n".join(source[start:fingerprint_row] + source[fingerprint_row + 1 : stop])
+        fingerprinted = fingerprint_bug_report_label_block(block)
+        if fingerprinted.splitlines() == source[start:stop]:
+            variants.append(fingerprinted)
+    for policy in ISSUE_LABEL_POLICIES:
+        if policy == "custom" and not context.issue_labels:
+            continue
+        if (
+            policy == "create-manual-follow-up"
+            and not context.collaboration_policy_follow_up_status
+        ):
+            continue
+        block = build_bug_report_label_block(replace(context, issue_label_policy=policy)).rstrip(
+            "\n"
+        )
+        variants.extend(bug_form_source_variants(block, context))
+    for variant in variants:
+        rows = variant.splitlines()
+        stop = start + len(rows)
+        if source[start:stop] != rows:
+            continue
+        expected_labels_start = start + rows.index("labels:") if "labels:" in rows else None
+        if expected_labels_start is None:
+            following = next(
+                (
+                    row
+                    for row in range(stop, len(source))
+                    if source[row].strip() and not source[row].lstrip(" \t").startswith("#")
+                ),
+                None,
+            )
+            if (
+                following is not None
+                and source[following] != "..."
+                and not any(
+                    len(path) == 1 and field.start == following for path, field in fields.items()
+                )
+            ):
+                break
+        if (
+            expected_labels_start == labels_start
+            and not any(span.start < stop and start < span.stop for span in scalar_rows)
+            and all(start <= field.start < stop for field in label_fields)
+        ):
+            replacement = bug_form_source_variants(build_bug_report_label_block(context), context)[
+                -1
+            ].removesuffix("\n")
+            if context.issue_label_policy in BUG_LABEL_DYNAMIC_POLICIES:
+                replacement = fingerprint_bug_report_label_block(replacement)
+            replacement_rows = replacement.splitlines()
+            if rows == replacement_rows:
+                return text, 0
+            bug_form_splice(lines, start, stop, replacement)
+            rendered = "".join(lines)
+            if expected_labels_start is None and "labels:" in replacement_rows:
+                try:
+                    _, _, restored_fields, _ = bug_form_source(rendered)
+                except PlaceholderError as error:
+                    raise PlaceholderError(
+                        f"{BUG_FORM}: cannot restore the issue-label block at the YAML root."
+                    ) from error
+                restored_labels = restored_fields.get(("labels",))
+                restored_row = start + replacement_rows.index("labels:")
+                if restored_labels is None or restored_labels.start != restored_row:
+                    raise PlaceholderError(
+                        f"{BUG_FORM}: cannot verify the restored issue-label block at the YAML root."
+                    )
+            return rendered, 1
+        break
+    names = sorted(
+        {str(key) for path in fields if path[0] == "labels" for key in path if isinstance(key, str)}
+    )
+    raise PlaceholderError(
+        f"{BUG_FORM}: cannot verify ownership of the issue-label block and YAML fields "
+        f"{', '.join(names) or 'labels'}. Compare with the stock form or previous policy output; "
+        "keep any local edits when restoring the managed block, or update the labels manually."
+    )
+
+
+CONFIG_SECTION_RULE = (
+    "  # ============================================================================="
+)
+
+CONFIG_DISCUSSIONS_TITLE = "  # DISCUSSIONS LINK (OPTIONAL)"
+
+CONFIG_DISCUSSIONS_POLICY = "  # Template-sync Discussions policy: "
+CONFIG_DISCUSSIONS_FOLLOW_UP = (
+    "  # Follow-up: _TODO-repo-init.md dependent-file status remains open:"
+)
+CONFIG_DISCUSSIONS_STATUS_FINGERPRINT = "  # Template-sync Discussions follow-up SHA-256: "
+
+CONFIG_DISCUSSIONS_TEMPLATE_NOTES = (
+    "  # Trade-off notes on Discussions link:\n"
+    "  # - Kept commented out by default because many downstream repos don't enable Discussions.\n"
+    "  # - If you know most downstream repos will enable Discussions, you can uncomment by default.\n"
+    "  # - Enabling this redirects support questions away from issues, which improves triage.\n"
+    "  #\n"
+    "  # HOW TO ENABLE DISCUSSIONS:\n"
+    "  # 1. Go to your repository Settings > General > Features\n"
+    '  # 2. Check the "Discussions" checkbox to enable the feature\n'
+    "  #    See: https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/enabling-or-disabling-github-discussions-for-a-repository\n"
+    "  # 3. Uncomment the block below\n"
+    "  # 4. Replace `OWNER/REPO` with your actual organization and repository name\n"
+    "  # 5. Test the link in the issue template chooser to verify it works\n"
+    "  #\n"
+    "  # CUSTOMIZE: Uncomment the following block if your repository uses GitHub\n"
+    "  # Discussions for Q&A.\n"
+    "  # ============================================================================="
+)
+
+CONFIG_DISCUSSIONS_TEMPLATE_EXAMPLE = (
+    "  # - name: 💬 Questions & Discussions\n"
+    "  #   url: https://github.com/OWNER/REPO/discussions\n"
+    "  #   about: Ask questions and discuss ideas (not for bug reports)"
+)
+
+CONFIG_DISCUSSIONS_SHORT_EXAMPLE = (
+    "  # CUSTOMIZE: Uncomment to enable Discussions.\n"
+    "  # - name: Questions & Discussions\n"
+    "  #   url: https://github.com/OWNER/REPO/discussions"
+)
+
+CONFIG_SUPPORT_TEMPLATE = (
+    "  # =============================================================================\n"
+    "  # SUPPORT / FAQ LINK (OPTIONAL)\n"
+    "  # =============================================================================\n"
+    "  # Use this link if your repository does NOT enable GitHub Discussions but you\n"
+    "  # want to redirect support questions away from issues.\n"
+    "  #\n"
+    "  # ACTION ITEM: If you don't enable Discussions (see above), consider:\n"
+    '  # 1. Adding a "## Support" section to your README.md\n'
+    "  # 2. Uncommenting and updating the URL below to point to that section\n"
+    "  #\n"
+    "  # The URL assumes your README has a #support anchor. Update the URL if your\n"
+    "  # support section has a different anchor or is in a different location.\n"
+    "  # =============================================================================\n"
+    "  # - name: ❓ Support / FAQ\n"
+    "  #   url: https://github.com/OWNER/REPO#support\n"
+    "  #   about: Common questions, FAQs, and support guidance"
+)
+
+CONFIG_SUPPORT_SHORT_EXAMPLE = (
+    "  # =============================================================================\n"
+    "  # SUPPORT / FAQ LINK (OPTIONAL)\n"
+    "  # =============================================================================\n"
+    "  # - name: Support / FAQ\n"
+    "  #   url: https://github.com/OWNER/REPO#support"
+)
+
+CONFIG_DISCUSSIONS_ENTRY = (
+    "  - name: Questions & Discussions\n"
+    "    url: https://github.com/OWNER/REPO/discussions\n"
+    "    about: Ask questions and discuss ideas (not for bug reports)"
+)
+
+CONFIG_CONTRIBUTING_NOTES = (
+    "  # CUSTOMIZE: Update the URL below by replacing `OWNER/REPO` with your org/repo name.\n"
+    "  # NOTE: blob/HEAD is used instead of blob/main to support repos with non-main default branches."
+)
+CONFIG_CONTRIBUTING_ENTRY = (
+    "  - name: 📝 Contributing Guide\n"
+    "    url: https://github.com/OWNER/REPO/blob/HEAD/CONTRIBUTING.md\n"
+    "    about: Read the contributing guide before opening an issue"
+)
+CONFIG_OWNER_REPO_NOTICE = (
+    "# You MUST replace OWNER/REPO with your actual org/repo or links will 404."
+)
 
 
 def build_config_discussions_block(context: ReplacementContext) -> str:
@@ -2342,20 +4013,19 @@ def build_config_discussions_block(context: ReplacementContext) -> str:
         return ""
 
     lines = [
-        "  # =============================================================================",
-        "  # DISCUSSIONS LINK (OPTIONAL)",
-        "  # =============================================================================",
-        f"  # Template-sync Discussions policy: {policy}.",
+        CONFIG_SECTION_RULE,
+        CONFIG_DISCUSSIONS_TITLE,
+        CONFIG_SECTION_RULE,
+        f"{CONFIG_DISCUSSIONS_POLICY}{policy}.",
     ]
     renders_link = policy in {"enabled", "deferred-planned-render"}
     if policy in DISCUSSIONS_FOLLOW_UP_POLICIES:
         assert context.collaboration_policy_follow_up_status is not None
-        lines.append(
-            collaboration_follow_up_comments(
-                context.collaboration_policy_follow_up_status,
-                prefix="  ",
-            ).rstrip("\n")
-        )
+        notes = collaboration_follow_up_comments(
+            context.collaboration_policy_follow_up_status, prefix="  "
+        ).removesuffix("\n")
+        notes = config_link_source_variants(notes, context)[-1]
+        lines.extend((notes, discussions_status_fingerprint(notes)))
     if policy == "disabled":
         lines.append("  # GitHub Discussions contact link intentionally omitted.")
     elif policy == "deferred-not-rendered":
@@ -2363,47 +4033,301 @@ def build_config_discussions_block(context: ReplacementContext) -> str:
     elif policy not in {"enabled", "deferred-planned-render"}:
         raise AssertionError(f"Unhandled Discussions policy: {policy}")
     if renders_link:
-        lines.extend(
-            [
-                "  - name: Questions & Discussions",
-                "    url: https://github.com/OWNER/REPO/discussions",
-                "    about: Ask questions and discuss ideas (not for bug reports)",
-            ]
-        )
+        lines.extend(CONFIG_DISCUSSIONS_ENTRY.splitlines())
     return "\n".join(lines) + "\n"
+
+
+def match_config_source(
+    source: Sequence[str],
+    layout: ConfigContactList,
+    start: int,
+    block: str,
+    context: ReplacementContext,
+) -> int | None:
+    """Match known physical rows inside the actual contact list."""
+    for variant in config_link_source_variants(block, context):
+        rows = variant.splitlines()
+        stop = start + len(rows)
+        if (
+            stop <= layout.end_row
+            and not layout.multiline_rows.intersection(range(start, stop))
+            and source[start:stop] == rows
+        ):
+            return stop
+    return None
+
+
+def config_managed_token_rows(text: str, context: ReplacementContext) -> set[int]:
+    """Locate stock placeholder occurrences in a chooser undergoing a selected rewrite."""
+    source = [line.rstrip("\r\n") for line in text.splitlines(keepends=True)]
+    owned: set[int] = set()
+    banner = "# ============================================================================="
+    opening = (
+        "# IMPORTANT: contact_links URLs MUST be absolute URLs (relative paths do not work).",
+        CONFIG_OWNER_REPO_NOTICE,
+    )
+    if source[:3] == [banner, "# ISSUE TEMPLATE CONFIG", banner]:
+        for row, text_row in enumerate(source[:-1]):
+            if not text_row.startswith("#"):
+                break
+            if tuple(source[row : row + 2]) == opening:
+                owned.add(row + 1)
+
+    blocks = (
+        CONFIG_CONTRIBUTING_NOTES,
+        CONFIG_SECURITY_HEADER,
+        CONFIG_DISCUSSIONS_TEMPLATE_NOTES,
+        CONFIG_DISCUSSIONS_TEMPLATE_EXAMPLE,
+        CONFIG_DISCUSSIONS_SHORT_EXAMPLE,
+        CONFIG_SUPPORT_TEMPLATE,
+        CONFIG_SUPPORT_SHORT_EXAMPLE,
+    )
+    entries = {
+        tuple(block.splitlines()[-3:])
+        for block in (
+            CONFIG_CONTRIBUTING_ENTRY,
+            CONFIG_SECURITY_CURRENT,
+            *CONFIG_SECURITY_LEGACY,
+            CONFIG_DISCUSSIONS_ENTRY,
+            CONFIG_DISCUSSIONS_ENTRY.replace(
+                "Questions & Discussions", "💬 Questions & Discussions"
+            ),
+        )
+    }
+    entries.add(
+        tuple(row.replace("  # ", "  ", 1) for row in CONFIG_SUPPORT_TEMPLATE.splitlines()[-3:])
+    )
+    stock_token_rows = {
+        row for block in blocks for row in block.splitlines() if "OWNER/REPO" in row
+    }
+    stock_token_rows.update(entry[1] for entry in entries)
+    if not stock_token_rows.intersection(source):
+        return owned
+
+    _, layout = config_contact_list(text, source)
+    if layout is None:
+        return owned
+    for row in range(layout.first_row, layout.end_row):
+        for block in blocks:
+            if source[row] != block.split("\n", 1)[0]:
+                continue
+            stop = match_config_source(source, layout, row, block, context)
+            if stop is not None:
+                owned.update(
+                    index for index in range(row, stop) if source[index] in stock_token_rows
+                )
+    for row, fields in layout.fields_by_row.items():
+        expected_fields = (("name", row), ("url", row + 1), ("about", row + 2))
+        if (
+            tuple(fields[:3]) != expected_fields
+            or tuple(source[row : row + 3]) not in entries
+            or layout.multiline_rows.intersection(range(row, row + 3))
+        ):
+            continue
+        duplicate = sorted({key for key, _ in fields[3:] if key in {"name", "url", "about"}})
+        if duplicate:
+            raise PlaceholderError(
+                f"{ISSUE_CHOOSER_CONFIG}: ambiguous managed contact fields {', '.join(duplicate)}."
+            )
+        owned.add(row + 1)
+    return owned
+
+
+def replace_config_token_rows(
+    text: str, rule: ReplacementRule, owned_rows: set[int]
+) -> tuple[str, int]:
+    """Apply an existing token rule without traversing adopter-owned chooser text."""
+    lines = text.splitlines(keepends=True)
+    count = 0
+    for row in owned_rows:
+        lines[row], changes = rule.replace(lines[row])
+        count += changes
+    return "".join(lines), count
+
+
+def discussions_status_fingerprint(notes: str) -> str:
+    """Describe the exact generated status prior to any later adopter edits."""
+    return CONFIG_DISCUSSIONS_STATUS_FINGERPRINT + sha256(notes.encode("utf-8")).hexdigest()
+
+
+def config_discussions_follow_up_end(
+    source: Sequence[str], layout: ConfigContactList, start: int, context: ReplacementContext
+) -> int:
+    """Confirm the generated follow-up without consuming user notes below it."""
+    if start >= layout.end_row or source[start] != CONFIG_DISCUSSIONS_FOLLOW_UP:
+        return start
+    stop = start + 1
+    while stop < layout.end_row and source[stop].startswith("  #   "):
+        stop += 1
+    if stop < layout.end_row and source[stop].startswith(CONFIG_DISCUSSIONS_STATUS_FINGERPRINT):
+        old_notes = "\n".join(source[start:stop])
+        if source[stop] == discussions_status_fingerprint(old_notes):
+            return stop + 1
+    elif context.collaboration_policy_follow_up_status is not None:
+        expected = collaboration_follow_up_comments(
+            context.collaboration_policy_follow_up_status, prefix="  "
+        )
+        known = match_config_source(source, layout, start, expected, context)
+        if known is not None:
+            return known
+    raise PlaceholderError(
+        f"{ISSUE_CHOOSER_CONFIG}: cannot verify the previous Discussions follow-up "
+        f"beginning on line {start + 1}."
+    )
+
+
+def config_discussions_notes_end(
+    source: Sequence[str], layout: ConfigContactList, start: int, context: ReplacementContext
+) -> int:
+    """Find the end of expected template notes or an earlier renderer's policy notes."""
+    if start >= layout.end_row:
+        return start
+
+    template_end = match_config_source(
+        source, layout, start, CONFIG_DISCUSSIONS_TEMPLATE_NOTES, context
+    )
+    if template_end is not None:
+        return (
+            match_config_source(
+                source, layout, template_end, CONFIG_DISCUSSIONS_TEMPLATE_EXAMPLE, context
+            )
+            or template_end
+        )
+    short_end = match_config_source(
+        source, layout, start, CONFIG_DISCUSSIONS_SHORT_EXAMPLE, context
+    )
+    if short_end is not None:
+        return short_end
+
+    policy_row = source[start]
+    if not policy_row.startswith(CONFIG_DISCUSSIONS_POLICY) or start in layout.multiline_rows:
+        return start
+    policy = policy_row.removeprefix(CONFIG_DISCUSSIONS_POLICY).removesuffix(".")
+    if policy not in DISCUSSIONS_POLICIES or not policy_row.endswith("."):
+        return start
+    stop = start + 1
+    if policy in DISCUSSIONS_FOLLOW_UP_POLICIES:
+        stop = config_discussions_follow_up_end(source, layout, stop, context)
+    if stop < layout.end_row and source[stop] in {
+        "  # GitHub Discussions contact link intentionally omitted.",
+        "  # GitHub Discussions contact link deferred and not rendered.",
+    }:
+        stop += 1
+    return stop
+
+
+def config_discussions_entries(
+    source: Sequence[str], layout: ConfigContactList, start: int, context: ReplacementContext
+) -> list[tuple[int, int]]:
+    """Find complete Discussions entries without consuming other entries or comments."""
+    manual = CONFIG_DISCUSSIONS_ENTRY.replace(
+        "Questions & Discussions", "💬 Questions & Discussions"
+    )
+    links = (CONFIG_DISCUSSIONS_ENTRY, manual)
+    names = {link.splitlines()[0]: link for link in links}
+    entries: list[tuple[int, int]] = []
+    stop = start
+    while stop < layout.end_row:
+        line = source[stop]
+        if line == CONFIG_SECTION_RULE and stop not in layout.multiline_rows:
+            break
+        if stop in layout.multiline_rows or line not in names or stop not in layout.fields_by_row:
+            stop += 1
+            continue
+        fields = layout.fields_by_row[stop]
+        match = match_config_source(source, layout, stop, names[source[stop]], context)
+        expected = (("name", stop), ("url", stop + 1), ("about", stop + 2))
+        if match is None or tuple(fields) != expected:
+            extra = layout.unknown_fields_by_row.get(stop)
+            if extra is None:
+                extra = tuple(key for key, _ in fields if key not in {"name", "url", "about"})
+            details = ", ".join(extra) if extra else "name, url, or about"
+            raise PlaceholderError(
+                f"{ISSUE_CHOOSER_CONFIG}: cannot replace the customized Discussions entry "
+                f"on line {stop + 1} without altering {details}."
+            )
+        entries.append((stop, match))
+        stop = match
+    return entries
 
 
 def replace_config_discussions_block(
     text: str,
     context: ReplacementContext,
 ) -> tuple[str, int]:
-    """Replace the issue-template config Discussions contact-link block."""
-    heading_candidates = (
-        "  # DISCUSSIONS LINK (OPTIONAL)\n",
-        "  # DISCUSSIONS LINK CONFIGURATION\n",
+    """Render the owned Discussions section and keep other chooser text in place."""
+    lines = text.splitlines(keepends=True)
+    source = [line.rstrip("\r\n") for line in lines]
+    headings = (CONFIG_DISCUSSIONS_TITLE, "  # DISCUSSIONS LINK CONFIGURATION")
+    has_heading = any(heading in source for heading in headings)
+    declared, layout = config_contact_list(text, source) if has_heading else (False, None)
+    starts = (
+        [
+            row
+            for row in range(layout.first_row, layout.end_row - 2)
+            if source[row] == CONFIG_SECTION_RULE
+            and source[row + 1] in headings
+            and source[row + 2] == CONFIG_SECTION_RULE
+            and not layout.multiline_rows.intersection(range(row, row + 3))
+        ]
+        if layout is not None
+        else []
     )
-    heading_index = -1
-    for heading in heading_candidates:
-        heading_index = text.find(heading)
-        if heading_index != -1:
-            break
-    if heading_index == -1:
+    if not starts or layout is None:
+        warning = "%s: required Discussions contact-link section was not found."
+        if declared and layout is None:
+            warning = "%s: cannot verify the Discussions contact-link section inside a writable contact_links list."
+        LOGGER.warning(warning, ISSUE_CHOOSER_CONFIG)
         return text, 0
-    start = text.rfind(
-        "  # =============================================================================",
-        0,
-        heading_index,
-    )
-    if start == -1:
-        return text, 0
-    # The Discussions policy block supersedes both the Discussions section and
-    # the optional Support/FAQ section that follows it. Extend the removed span
-    # to the end of the Support/FAQ section when present so it is dropped, while
-    # splicing the rest of the file back in instead of truncating at ``start``.
-    support_index = text.find("  # SUPPORT / FAQ LINK", heading_index)
-    block_anchor = support_index if support_index != -1 else heading_index
-    end = find_comment_block_end(text, block_anchor)
-    return f"{text[:start]}{build_config_discussions_block(context)}{text[end:]}", 1
+    if len(starts) != 1:
+        raise PlaceholderError(f"{ISSUE_CHOOSER_CONFIG}: multiple Discussions section headers.")
+
+    start = starts[0]
+    body = start + 3
+    notes_end = config_discussions_notes_end(source, layout, body, context)
+    entries = config_discussions_entries(source, layout, notes_end, context)
+    if notes_end == body and not entries and body < layout.end_row and source[body].strip():
+        raise PlaceholderError(
+            f"{ISSUE_CHOOSER_CONFIG}: cannot confirm ownership of the Discussions section "
+            f"at line {body + 1}."
+        )
+
+    # The policy supersedes the stock inactive Support example. Only the full
+    # joint template can establish ownership of the separator before it.
+    support = []
+    for row in range(notes_end, layout.end_row):
+        if source[row] != CONFIG_SECTION_RULE:
+            continue
+        for block in (CONFIG_SUPPORT_TEMPLATE, CONFIG_SUPPORT_SHORT_EXAMPLE):
+            end = match_config_source(source, layout, row, block, context)
+            if end is not None:
+                support.append((row, end))
+                break
+    if len(support) > 1:
+        raise PlaceholderError(f"{ISSUE_CHOOSER_CONFIG}: multiple stock Support link examples.")
+    if support and source[start + 1] == CONFIG_DISCUSSIONS_TITLE:
+        support_start, support_end = support[0]
+        activated = CONFIG_DISCUSSIONS_ENTRY.replace(
+            "Questions & Discussions", "💬 Questions & Discussions"
+        )
+        activated_variants = config_link_source_variants(activated, context)
+        for example in (CONFIG_DISCUSSIONS_TEMPLATE_EXAMPLE, *activated_variants):
+            joint = "\n".join(
+                (CONFIG_DISCUSSIONS_TEMPLATE_NOTES, example, "", CONFIG_SUPPORT_TEMPLATE)
+            )
+            if match_config_source(source, layout, body, joint, context) == support_end:
+                support[0] = (support_start - 1, support_end)
+                break
+    for left, right in sorted(entries + support, reverse=True):
+        del lines[left:right]
+
+    line_ending = lines[start][len(source[start]) :] or "\n"
+    replacement = config_link_source_variants(build_config_discussions_block(context), context)[-1]
+    lines[start:notes_end] = [replacement.replace("\n", line_ending)]
+    if start == len(lines) - 1 and not text.endswith(("\r", "\n")):
+        lines[start] = lines[start].removesuffix(line_ending)
+    result = "".join(lines)
+    return result, int(result != text)
 
 
 def render_collaboration_policy(
@@ -2743,17 +4667,60 @@ def replace_placeholders(
 
     validate_context_against_retained_files(file_texts, context)
     records.extend(render_conduct_contact_sentence(file_texts, context))
-    records.extend(render_security_reporting_mode(file_texts, context))
+    rendered_security, security_span, kept_local_security = render_security_reporting_mode(
+        file_texts, context
+    )
+    records.extend(rendered_security)
     records.extend(render_azure_devops_provider_neutral_docs(file_texts, context))
     records.extend(render_azure_devops_pr_template(file_texts, context))
     records.extend(render_collaboration_policy(file_texts, context))
     records.extend(render_package_metadata(file_texts, context))
 
+    chooser_token_rows: set[int] | None = None
+    chooser_text = file_texts.get(ISSUE_CHOOSER_CONFIG)
+    if (
+        context.uses_github_surfaces
+        and chooser_text is not None
+        and (
+            context.has_explicit_reporting_selection
+            or context.discussions_policy is not None
+            # A legacy contact-mode run still edits the chooser's structured file.
+            or re.search(r"\bcontact_links['\"]?\s*:", chooser_text) is not None
+        )
+        and any(ISSUE_CHOOSER_CONFIG in rule.paths for rule in rules)
+    ):
+        chooser_token_rows = config_managed_token_rows(chooser_text, context)
+
     for rule in rules:
         for relative_path in rule.paths:
             if relative_path not in file_texts:
                 continue
-            updated_text, count = rule.replace(file_texts[relative_path])
+            text = file_texts[relative_path]
+            if (
+                relative_path == BUG_FORM
+                and (
+                    context.security_reporting_mode is not None
+                    or context.issue_label_policy is not None
+                )
+                and not is_legacy_bug_url_list(text, context)
+            ):
+                # Managed issue form renderers already expanded their own repository tokens.
+                continue
+            if (
+                relative_path == "SECURITY.md"
+                and security_span is None
+                and (context.has_explicit_reporting_selection or kept_local_security)
+            ):
+                continue
+            if relative_path == "SECURITY.md" and security_span is not None:
+                start, end = security_span
+                body, count = rule.replace(text[start:end])
+                updated_text = text[:start] + body + text[end:]
+                security_span = start, start + len(body)
+            elif relative_path == ISSUE_CHOOSER_CONFIG and chooser_token_rows is not None:
+                updated_text, count = replace_config_token_rows(text, rule, chooser_token_rows)
+            else:
+                updated_text, count = rule.replace(text)
             if count > 0:
                 records.append(
                     ReplacementRecord(path=relative_path, rule_name=rule.name, count=count)

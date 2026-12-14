@@ -42,6 +42,7 @@ REQUIRED_SECTIONS = {
     "### Continuity and recovery",
     "## Shared Review Governance",
     "### Finding inventory and decisions",
+    "### Owner decisions and authorization requests",
     "### Selected-action writing rule",
     "### Safe PR-head placement",
     "### Protected authority and deferral",
@@ -307,7 +308,12 @@ def test_temporary_yaml_fix_and_selectors_move_together() -> None:
     start = "# BEGIN TEMPORARY PYYAML 6.0.4 COMPATIBILITY"
     end = "# END TEMPORARY PYYAML 6.0.4 COMPATIBILITY"
     assert support.split(start)[1].split(end)[0] == standalone.split(start)[1].split(end)[0]
-    assert "_load_yaml_with_merge_compatibility(text, yaml, UniqueKeySafeLoader)" in support
+    assert "class InstructionProfileSafeLoader(UniqueKeySafeLoader):" in support
+    assert (
+        "loader = InstructionProfileSafeLoader if instruction_profile else UniqueKeySafeLoader"
+        in support
+    )
+    assert "_load_yaml_with_merge_compatibility(text, yaml, loader)" in support
     assert "_load_yaml_with_merge_compatibility(text, yaml, yaml.SafeLoader)" in support
     assert (
         "_load_yaml_with_merge_compatibility(text, yaml_module, UniqueKeySafeLoader)" in standalone
