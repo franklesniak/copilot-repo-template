@@ -1731,7 +1731,9 @@ def marker_document(
     return {"template_sync": template_sync}
 
 
-def github_powershell_protected_guide_waivers() -> list[dict[str, str]]:
+def github_powershell_protected_guide_waivers(
+    *, restore_cursor_reference: bool = False
+) -> list[dict[str, str]]:
     """Return protected-guide waivers expected for a GitHub PowerShell profile."""
     records: list[dict[str, str]] = []
     for relative_path, key_prefix in (
@@ -1782,26 +1784,66 @@ def github_powershell_protected_guide_waivers() -> list[dict[str, str]]:
             ),
         }
     )
+    records.extend(
+        {
+            "path": relative_path,
+            "contract_key": contract_key,
+            "target_module": "azure-devops-collaboration",
+            "reason": "GitHub-hosted fixture retains Azure review guidance for owner review.",
+            "authorization_basis": "Regression fixture authorizes this protected-guide waiver.",
+        }
+        for relative_path, contract_key in (
+            (".cursor/rules/repository-instructions.mdc", "cursor-azure-devops-pr-review-protocol"),
+            (
+                ".github/copilot-instructions.md",
+                "copilot-instructions-azure-devops-services-with-azure-repos",
+            ),
+        )
+    )
+    if restore_cursor_reference:
+        records.append(
+            {
+                "path": ".cursor/rules/repository-instructions.mdc",
+                "contract_key": "cursor-azure-devops-support-guide-path",
+                "target_path": "docs/azure-devops-support.md",
+                "reason": "The fixture restores the Cursor support guide reference for owner review.",
+                "authorization_basis": (
+                    "Regression fixture authorizes this protected-guide reference waiver."
+                ),
+            }
+        )
     return records
 
 
-def github_agent_azure_protocol_section_waivers() -> list[dict[str, str]]:
-    """Return fixture decisions for retained Azure protocols on a GitHub host."""
+def github_agent_azure_protocol_section_waivers(
+    included_modules: tuple[str, ...],
+) -> list[dict[str, str]]:
+    """Return fixture decisions for Azure protocol sections retained on a GitHub host."""
+    retained_paths = set(retained_protected_paths_for_modules(included_modules))
     return [
         record
         for record in github_powershell_protected_guide_waivers()
         if record.get("target_module") == "azure-devops-collaboration"
+        and record["path"] in retained_paths
     ]
 
 
 def record_github_agent_azure_protocol_section_waivers(
     target_root: Path,
 ) -> list[dict[str, str]]:
-    """Record and return the four explicit fixture protocol decisions."""
+    """Record and return the explicit decisions for retained fixture protocols."""
     marker_path = target_root / ".template-sync" / "marker.yml"
     marker = as_mapping(load_yaml(marker_path), "marker must be a mapping")
     template_sync = as_mapping(marker["template_sync"], "template_sync must be a mapping")
-    protocol_waivers = github_agent_azure_protocol_section_waivers()
+    included_modules = tuple(
+        str(module)
+        for module in as_list(template_sync["included_modules"], "included modules must be a list")
+    )
+    protocol_waivers = [
+        record
+        for record in github_agent_azure_protocol_section_waivers(included_modules)
+        if (target_root / record["path"]).is_file()
+    ]
     template_sync["protected_guide_contract_waivers"] = protocol_waivers
     write_yaml(marker_path, marker)
     return protocol_waivers
@@ -2577,9 +2619,10 @@ def test_materialized_no_baseline_profile_requires_only_explicit_protocol_decisi
 
     assert unwaived.returncode == 1, unwaived.stdout + unwaived.stderr
     assert "Retained Markdown relative link targets excluded module(s)" not in unwaived.stdout
-    assert unwaived.stdout.count("Protected guide section requires owner review") == 4
-    for key_prefix in ("agents", "claude", "gemini", "hermes"):
+    assert unwaived.stdout.count("Protected guide section requires owner review") == 6
+    for key_prefix in ("agents", "claude", "gemini", "hermes", "cursor"):
         assert f"{key_prefix}-azure-devops-pr-review-protocol" in unwaived.stdout
+    assert "copilot-instructions-azure-devops-services-with-azure-repos" in unwaived.stdout
 
     json_guide = read_file(target_root / ".github/instructions/json.instructions.md")
     assert "Files **MUST** end with a single newline" in json_guide
@@ -2587,7 +2630,7 @@ def test_materialized_no_baseline_profile_requires_only_explicit_protocol_decisi
     assert "yaml.instructions.md" not in json_guide
 
     protocol_waivers = record_github_agent_azure_protocol_section_waivers(target_root)
-    assert len(protocol_waivers) == 4
+    assert len(protocol_waivers) == 6
 
     accepted = run_materialized_downstream_adoption_validator(target_root)
 
@@ -2734,8 +2777,19 @@ def test_materialized_markdown_links_preserve_protected_decisions(
             f"{excluded_finding}: README.md:3: {guide} -> {guide} (requires all: agent-instructions, json)"
         }
     )
+    expected_stale_azure = (
+        set()
+        if retain_json
+        else {
+            (
+                "Protected guide section requires owner review for excluded module(s): "
+                ".github/copilot-instructions.md: copilot-instructions-azure-devops-services-with-azure-repos: "
+                "heading: ### Azure DevOps Services with Azure Repos (target modules: azure-devops-collaboration)"
+            )
+        }
+    )
     assert not initial.stderr
-    assert section_entries(initial.stdout, "Failures") == expected_excluded
+    assert section_entries(initial.stdout, "Failures") == expected_excluded | expected_stale_azure
 
     source_override = {
         "path": "README.md",
@@ -2746,9 +2800,9 @@ def test_materialized_markdown_links_preserve_protected_decisions(
     if not retain_json:
         write_yaml(marker_path, marker)
         overridden = run_materialized_downstream_adoption_validator(downstream)
-        assert overridden.returncode == 0, overridden.stdout + overridden.stderr
+        assert overridden.returncode == 1, overridden.stdout + overridden.stderr
         assert not overridden.stderr
-        assert not section_entries(overridden.stdout, "Failures")
+        assert section_entries(overridden.stdout, "Failures") == expected_stale_azure
         return
 
     run_git(downstream, "add", "--", guide)
@@ -5693,7 +5747,10 @@ def test_materialized_github_powershell_profile_records_protected_guide_waivers(
         "agents-azure-devops-pr-review-protocol",
         "agents-azure-devops-support-guide-path",
         "copilot-instructions-azure-devops-support-guide-path",
+        "cursor-azure-devops-pr-review-protocol",
+        "copilot-instructions-azure-devops-services-with-azure-repos",
     }
+    assert "cursor-azure-devops-support-guide-path" not in protected_guide_waiver_keys
     assert not (target_root / "docs" / "azure-devops-support.md").exists()
     subprocess.run(
         ["git", "init", "-q"],
@@ -5706,6 +5763,27 @@ def test_materialized_github_powershell_profile_records_protected_guide_waivers(
 
     assert validation_result.returncode == 0, validation_result.stdout + validation_result.stderr
     assert "Protected guide contract waiver:" in validation_result.stdout
+
+    cursor_relative = ".cursor/rules/repository-instructions.mdc"
+    cursor_path = target_root / cursor_relative
+    cursor_content = read_file(cursor_path)
+    reference_path = "docs/azure-devops-support.md"
+    assert reference_path not in cursor_content
+    (source_reference,) = (
+        line
+        for line in read_file(REPO_ROOT / cursor_relative).splitlines()
+        if reference_path in line
+    )
+    write_file(cursor_path, f"{cursor_content}\n{source_reference}\n")
+    unwaived_reference = run_downstream_adoption_validator(target_root)
+    assert unwaived_reference.returncode == 1
+    assert "cursor-azure-devops-support-guide-path" in unwaived_reference.stdout
+    (cursor_reference,) = (
+        record
+        for record in github_powershell_protected_guide_waivers(restore_cursor_reference=True)
+        if record["contract_key"] == "cursor-azure-devops-support-guide-path"
+    )
+    protected_guide_waivers.append(cursor_reference)
 
     # The fixture owner now authorizes removal of this excluded host protocol.
     # Other protected guide waivers still govern the other retained entry points.
@@ -5733,7 +5811,9 @@ def test_materialized_github_powershell_profile_records_protected_guide_waivers(
     direct = subprocess.run(direct_command, check=False, capture_output=True, text=True)
     aggregate = run_downstream_adoption_validator(target_root)
     assert direct.returncode == 0, direct.stdout + direct.stderr
+    assert "cursor-azure-devops-support-guide-path" not in direct.stdout
     assert aggregate.returncode == 0, aggregate.stdout + aggregate.stderr
+    assert "cursor-azure-devops-support-guide-path" in aggregate.stdout
 
 
 @pytest.mark.slow
@@ -9009,7 +9089,7 @@ def test_upstream_style_guide_language_removal_requires_explicit_cleanup(
             last_reviewed_template_commit=revision,
             local_overrides=overrides,
             protected_file_decisions=protected_take_decisions_for_modules(omitted),
-            protected_guide_contract_waivers=github_agent_azure_protocol_section_waivers(),
+            protected_guide_contract_waivers=github_agent_azure_protocol_section_waivers(omitted),
         ),
     )
     removal_review = run_materialize(source, target, "--decisions-file", "decisions.yml")
@@ -9046,7 +9126,7 @@ def test_upstream_style_guide_language_removal_requires_explicit_cleanup(
             list(omitted),
             last_reviewed_template_commit=revision,
             protected_file_decisions=protected_take_decisions_for_modules(omitted),
-            protected_guide_contract_waivers=github_agent_azure_protocol_section_waivers(),
+            protected_guide_contract_waivers=github_agent_azure_protocol_section_waivers(omitted),
         ),
     )
     clean_result = run_materialize(source, clean, "--decisions-file", "decisions.yml")
