@@ -853,10 +853,17 @@ sys.exit(status)
             "verification-error": "Fixture decision verification unavailable",
         }[case]
         assert result.returncode == 1 and not result.stdout, result.stdout + result.stderr
-        assert f"ERROR: {diagnostic}" in result.stderr
+        assert result.stderr == f"ERROR: {diagnostic}\n"
 
 
-def test_downstream_rejects_duplicate_decision_outside_contract(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("included_modules", "checked_count"),
+    [(["agent-instructions", "agent-codex"], 1), (["baseline"], 0)],
+    ids=["active-contract", "no-active-contract"],
+)
+def test_downstream_rejects_duplicate_decision_outside_contract(
+    tmp_path: Path, included_modules: list[str], checked_count: int
+) -> None:
     """A record for a file outside the active catalog still requires integrity checks."""
     marker = marker_profile_fixture(tmp_path)
     decision = {
@@ -866,18 +873,22 @@ def test_downstream_rejects_duplicate_decision_outside_contract(tmp_path: Path) 
     }
     decisions = [decision]
     marker["template_sync"]["protected_file_decisions"] = decisions
+    marker["template_sync"]["included_modules"] = included_modules
     path = ".template-sync/marker.yml"
     write(tmp_path, path, yaml.safe_dump(marker))
     accepted = run(tmp_path)
     assert accepted.returncode == 0 and not accepted.stderr, accepted.stdout + accepted.stderr
-    assert "Contracts checked: 1" in accepted.stdout
+    assert f"Contracts checked: {checked_count}" in accepted.stdout.splitlines()
+    assert ("Contracts skipped by downstream module selection:" in accepted.stdout) is (
+        checked_count == 0
+    )
     assert "Authorized removals skipped:" not in accepted.stdout
 
     decisions.append({**decision, "reason": "Second fixture record."})
     write(tmp_path, path, yaml.safe_dump(marker))
     rejected = run(tmp_path)
     assert rejected.returncode == 1 and not rejected.stdout, rejected.stdout + rejected.stderr
-    assert "Duplicate protected_file_decisions path(s): CLAUDE.md" in rejected.stderr
+    assert rejected.stderr == "ERROR: Duplicate protected_file_decisions path(s): CLAUDE.md\n"
 
 
 @pytest.mark.parametrize(
