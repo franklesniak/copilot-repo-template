@@ -219,8 +219,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
             "  --mode upstream-template validates every contract against the template's "
             "own files, ignores marker-derived gating, and never fails merely because "
             ".template-sync/marker.yml is absent.\n"
-            "  --mode downstream validates only contracts whose requires_modules are all "
-            "listed in template_sync.included_modules from .template-sync/marker.yml.\n\n"
+            "  --mode downstream verifies protected-file decision integrity when the selected marker is "
+            "present, then validates only contracts whose requires_modules are all listed in that marker's "
+            "template_sync.included_modules.\n\n"
             "Warnings:\n"
             "  --mode upstream-template emits a non-blocking warning when the marker "
             "path exists, because that usually means the command is running against a "
@@ -414,9 +415,11 @@ def load_marker_for_downstream(
     tuple[InstructionContractWaiver, ...],
     tuple[validate_marker.ProtectedGuideContractWaiver, ...],
 ]:
-    """Load downstream marker state needed by instruction-contract validation."""
+    """Load downstream marker state and verify its protected-file decisions."""
     marker = load_schema_validated_yaml(marker_path, marker_schema_path, repo_root)
-    marker_data = validate_marker.parse_marker_decision_data(marker)
+    marker_data = validate_marker.parse_marker_decision_data(
+        marker, validate_protected_decision_integrity=True
+    )
     included_modules = set(marker_data.included_modules)
     protected_decisions = marker_data.protected_decisions
     unknown_included_modules = included_modules - manifest_modules
