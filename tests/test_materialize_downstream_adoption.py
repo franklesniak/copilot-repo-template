@@ -2685,6 +2685,135 @@ def test_materialized_json_yaml_guides_retain_local_navigation(tmp_path: Path) -
 
 
 @pytest.mark.upstream_template_only
+@pytest.mark.parametrize("retain_sync", [True, False])
+def test_materialized_markdown_inventory_follows_template_sync_retention(
+    tmp_path: Path, retain_sync: bool
+) -> None:
+    """Install the validator and its inventory helper together."""
+    modules: tuple[str, ...] = ("baseline", "agent-instructions")
+    if retain_sync:
+        modules += ("template-sync-support",)
+    downstream = materialize_module_fixture(tmp_path, modules, authorize_protected_files=True)
+    scripts = downstream / ".template-sync" / "scripts"
+    assert (scripts / "validate_downstream_adoption.py").is_file() == retain_sync
+    assert (scripts / "selected_link_inventory.py").is_file() == retain_sync
+    assert not (downstream / "package.json").exists()
+
+
+@pytest.mark.upstream_template_only
+@pytest.mark.parametrize("retain_json", [True, False])
+def test_materialized_markdown_links_preserve_protected_decisions(
+    tmp_path: Path, retain_json: bool
+) -> None:
+    """Check the shipped command with JSON selected or omitted and no Markdown tooling."""
+    guide = ".github/instructions/json.instructions.md"
+    modules: tuple[str, ...] = ("baseline", "agent-instructions", "template-sync-support")
+    if retain_json:
+        modules += ("json", "yaml", "azure-devops-collaboration", *AGENT_PLATFORM_MODULES)
+    downstream = materialize_module_fixture(tmp_path, modules, authorize_protected_files=True)
+    assert not (downstream / "package.json").exists()
+    run_git(downstream, "init", "-q")
+    target = downstream / guide
+    assert target.is_file() == retain_json
+    write_file(
+        downstream / "README.md",
+        f"# Fixture\n\n[Relative]({guide}) and [root-relative](/{guide}).\n",
+    )
+    marker_path = downstream / ".template-sync" / "marker.yml"
+    marker = yaml.safe_load(read_file(marker_path))
+    marker_state = marker["template_sync"]
+    retained_finding = "Retained Markdown relative link targets absent protected path"
+    excluded_finding = "Retained Markdown relative link targets excluded module(s)"
+
+    initial = run_materialized_downstream_adoption_validator(downstream)
+    assert initial.returncode == (0 if retain_json else 1), initial.stdout + initial.stderr
+    expected_excluded = (
+        set()
+        if retain_json
+        else {
+            f"{excluded_finding}: README.md:3: {guide} -> {guide} (requires all: agent-instructions, json)"
+        }
+    )
+    assert not initial.stderr
+    assert section_entries(initial.stdout, "Failures") == expected_excluded
+
+    source_override = {
+        "path": "README.md",
+        "default_decision": "SKIP",
+        "reason": "Fixture owns the README.",
+    }
+    marker_state["local_overrides"] = [source_override]
+    if not retain_json:
+        write_yaml(marker_path, marker)
+        overridden = run_materialized_downstream_adoption_validator(downstream)
+        assert overridden.returncode == 0, overridden.stdout + overridden.stderr
+        assert not overridden.stderr
+        assert not section_entries(overridden.stdout, "Failures")
+        return
+
+    run_git(downstream, "add", "--", guide)
+    target.unlink()
+    decision = next(row for row in marker_state["protected_file_decisions"] if row["path"] == guide)
+    decision.clear()
+    decision.update(path=guide, decision="DEFER", reason="Fixture defers the JSON guide.")
+    target_override = {
+        "path": guide,
+        "default_decision": "DEFER",
+        "reason": decision["reason"],
+    }
+    marker_state["local_overrides"] = [target_override]
+    write_yaml(marker_path, marker)
+    index_only = run_materialized_downstream_adoption_validator(downstream)
+    assert index_only.returncode == 0, index_only.stdout + index_only.stderr
+
+    link_sources = (
+        (".github/instructions/yaml.instructions.md", "./json.instructions.md"),
+        (".cursor/rules/repository-instructions.mdc", "../../" + guide),
+        (".hermes.md", guide),
+        ("AGENTS.md", guide),
+        ("CLAUDE.md", guide),
+        ("GEMINI.md", guide),
+        ("README.md", guide),
+        ("README.md", "/" + guide),
+    )
+    expected_missing: set[str] = set()
+    for source, destination in link_sources:
+        (line_number,) = (
+            number
+            for number, line in enumerate(read_file(downstream / source).splitlines(), 1)
+            if f"]({destination})" in line
+        )
+        expected_missing.add(
+            f"{retained_finding}: {source}:{line_number}: {destination} -> {guide} "
+            "(requires all: agent-instructions, json)"
+        )
+    assert len(expected_missing) == len(link_sources)
+
+    run_git(downstream, "rm", "--cached", "--", guide)
+    deferred = run_materialized_downstream_adoption_validator(downstream)
+    assert deferred.returncode == 1, deferred.stdout + deferred.stderr
+    assert not deferred.stderr
+    assert section_entries(deferred.stdout, "Failures") == expected_missing
+
+    marker_state["local_overrides"] = [target_override, source_override]
+    write_yaml(marker_path, marker)
+    write_file(downstream / ".git" / "info" / "exclude", f"{guide}\n")
+    write_file(target, "# Ignored JSON guide\n")
+    ignored = run_materialized_downstream_adoption_validator(downstream)
+    assert ignored.returncode == 1, ignored.stdout + ignored.stderr
+    assert not ignored.stderr
+    assert section_entries(ignored.stdout, "Failures") == expected_missing
+
+    target.unlink()
+    (downstream / ".git" / "info" / "exclude").unlink()
+    write_file(target / "child.txt", "A visible child does not satisfy the concrete row.\n")
+    concrete = run_materialized_downstream_adoption_validator(downstream)
+    assert concrete.returncode == 1, concrete.stdout + concrete.stderr
+    assert not concrete.stderr
+    assert section_entries(concrete.stdout, "Failures") == expected_missing
+
+
+@pytest.mark.upstream_template_only
 def test_materialized_all_modules_except_baseline_has_no_dangling_references(
     tmp_path: Path,
 ) -> None:

@@ -6649,8 +6649,10 @@ def run_bounded_git(
     arguments: list[str],
     *,
     allowed_returncodes: tuple[int, ...] = (0,),
+    receive_stdout: Callable[[bytes], None] | None = None,
+    require_empty_stderr: bool = False,
 ) -> bytes:
-    """Run one shell-free Git query with bounded captured output."""
+    """Run a shell-free Git query with bounded capture or streamed stdout."""
     try:
         process = subprocess.Popen(
             ["git", "-C", str(repo_root), *arguments],
@@ -6671,14 +6673,31 @@ def run_bounded_git(
     stderr = bytearray()
     output_exceeded = threading.Event()
     reader_errors: list[OSError] = []
+    consumer_errors: list[Exception] = []
     reader_error_lock = threading.Lock()
 
-    def read_stream(stream: Any, destination: bytearray) -> None:
+    def read_stream(
+        stream: Any,
+        destination: bytearray,
+        receive: Callable[[bytes], None] | None = None,
+    ) -> None:
         try:
             while True:
                 chunk = stream.read(64 * 1024)
                 if not chunk:
                     return
+                if receive is not None:
+                    try:
+                        receive(chunk)
+                    except Exception as error:  # noqa: BLE001 - Propagate callback failures.
+                        with reader_error_lock:
+                            consumer_errors.append(error)
+                        try:
+                            process.kill()
+                        except OSError:
+                            pass
+                        return
+                    continue
                 remaining = MAXIMUM_GIT_OUTPUT_BYTES + 1 - len(destination)
                 destination.extend(chunk[:remaining])
                 if len(destination) > MAXIMUM_GIT_OUTPUT_BYTES:
@@ -6702,7 +6721,9 @@ def run_bounded_git(
     assert process.stderr is not None
     stdout_stream = process.stdout
     stderr_stream = process.stderr
-    stdout_thread = threading.Thread(target=read_stream, args=(stdout_stream, stdout), daemon=True)
+    stdout_thread = threading.Thread(
+        target=read_stream, args=(stdout_stream, stdout, receive_stdout), daemon=True
+    )
     stderr_thread = threading.Thread(target=read_stream, args=(stderr_stream, stderr), daemon=True)
     stdout_thread.start()
     stderr_thread.start()
@@ -6728,6 +6749,10 @@ def run_bounded_git(
         raise InstructionContractValidationError(
             f"Git inventory streams did not close within {GIT_TIMEOUT_SECONDS} seconds."
         )
+    if consumer_errors:
+        raise InstructionContractValidationError(
+            "Git inventory path records could not be processed."
+        ) from consumer_errors[0]
     if reader_errors:
         reader_error = reader_errors[0]
         raise InstructionContractValidationError(
@@ -6737,7 +6762,7 @@ def run_bounded_git(
         raise InstructionContractValidationError(
             "Git inventory output exceeded the one-mebibyte per-stream limit."
         )
-    if process.returncode not in allowed_returncodes:
+    if process.returncode not in allowed_returncodes or (require_empty_stderr and stderr):
         try:
             detail = bytes(stderr).decode("utf-8", errors="strict").strip()
         except UnicodeDecodeError as error:
@@ -6747,6 +6772,10 @@ def run_bounded_git(
         if detail:
             detail = detail.splitlines()[-1][:500]
             raise InstructionContractValidationError(f"Git inventory failed: {detail}")
+        if process.returncode in allowed_returncodes:
+            raise InstructionContractValidationError(
+                "Git inventory emitted unexpected diagnostics."
+            )
         raise InstructionContractValidationError(
             f"Git inventory failed with exit code {process.returncode}."
         )
