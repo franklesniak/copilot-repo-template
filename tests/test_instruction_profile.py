@@ -110,8 +110,9 @@ def _install_azure_profile_fixture(
     root: Path, *, mode: str, extra_modules: tuple[str, ...] = (), cursor: bool = True
 ) -> tuple[dict[str, Any], dict[str, str]]:
     """Install the shipped catalog, applicable guides and the selected CLI runtime."""
-    sys.path.insert(0, str(ROOT / ".template-sync/scripts"))
-    from template_sync_materialization_helpers import remove_inline_blocks_for_modules
+    with pytest.MonkeyPatch.context() as imports:
+        imports.syspath_prepend(str(ROOT / ".template-sync/scripts"))
+        from template_sync_materialization_helpers import remove_inline_blocks_for_modules
 
     modules = {
         "agent-instructions",
@@ -228,6 +229,8 @@ def _assert_azure_profile_findings(
 @pytest.mark.parametrize("finding", tuple(AZURE_PROFILE_FINDINGS))
 def test_standalone_scopes_shipped_azure_exceptions(tmp_path: Path, finding: str) -> None:
     """Bind each shipped Azure finding to its path, typed anchor and normalized content."""
+    from tests.test_validate_instruction_contracts import assert_azure_catalog_parity
+
     document, sources = _install_azure_profile_fixture(tmp_path, mode="standalone")
     _assert_azure_profile_findings(run(tmp_path), set())
     content = _restore_azure_profile_finding(tmp_path, sources, finding)
@@ -236,6 +239,7 @@ def test_standalone_scopes_shipped_azure_exceptions(tmp_path: Path, finding: str
 
     catalog_path = ".github/instruction-contracts.yml"
     original_catalog = (tmp_path / catalog_path).read_text(encoding="utf-8")
+    assert_azure_catalog_parity(tmp_path / catalog_path)
     catalog = yaml.safe_load(original_catalog)
     collection = (
         "protected_guide_reference_obligations"
@@ -246,9 +250,11 @@ def test_standalone_scopes_shipped_azure_exceptions(tmp_path: Path, finding: str
     catalog[collection].remove(record)
     write(tmp_path, catalog_path, yaml.safe_dump(catalog))
     _assert_azure_profile_findings(run(tmp_path), set())
+    assert_azure_catalog_parity(tmp_path / catalog_path, missing_key=key)
     assert (tmp_path / relative).read_text(encoding="utf-8") == content
     write(tmp_path, catalog_path, original_catalog)
     _assert_azure_profile_findings(run(tmp_path), {finding})
+    assert_azure_catalog_parity(tmp_path / catalog_path)
 
     declaration = {
         "path": relative,
@@ -300,13 +306,22 @@ def test_standalone_scopes_shipped_azure_exceptions(tmp_path: Path, finding: str
     assert not (tmp_path / ".template-sync").exists()
 
 
-def test_standalone_azure_exception_preserves_independent_missing_clause(tmp_path: Path) -> None:
+@pytest.mark.parametrize("finding", tuple(AZURE_PROFILE_FINDINGS))
+def test_standalone_azure_exception_preserves_independent_missing_clause(
+    tmp_path: Path, finding: str
+) -> None:
     """An exact Azure exception leaves a missing clause in the same file visible."""
     document, sources = _install_azure_profile_fixture(tmp_path, mode="standalone")
-    content = _restore_azure_profile_finding(tmp_path, sources, "constitution-section")
-    relative, _, anchor = AZURE_PROFILE_FINDINGS["constitution-section"]
-    assert content.count(GITHUB_REVIEW_CLAUSE) == 1
-    content = content.replace(GITHUB_REVIEW_CLAUSE, "The protocol has changed.")
+    content = _restore_azure_profile_finding(tmp_path, sources, finding)
+    relative, _, anchor = AZURE_PROFILE_FINDINGS[finding]
+    if finding == "constitution-section":
+        heading = "## Host-Specific PR Review Protocols"
+        clause = GITHUB_REVIEW_CLAUSE
+    else:
+        heading = "## Canonical Instructions"
+        clause = "This file intentionally keeps only a minimal inline summary"
+    assert content.count(clause) == 1
+    content = content.replace(clause, "The reviewed text has changed.")
     write(tmp_path, relative, content)
     document["exceptions"] = [
         {
@@ -322,10 +337,11 @@ def test_standalone_azure_exception_preserves_independent_missing_clause(tmp_pat
     assert result.returncode == 1, result.stdout + result.stderr
     assert f"Applied local exception: {relative}: {anchor}" in result.stdout
     assert "Stale protected-guide sections requiring owner review:" not in result.stdout
+    assert "Stale protected-guide references requiring owner review:" not in result.stdout
     assert (
-        f"{relative}: missing required section content: "
-        "section:## Host-Specific PR Review Protocols:paragraph:"
-    ) in result.stdout
+        f"{relative}: missing required section content: section:{heading}:paragraph:"
+        in result.stdout
+    )
 
 
 @pytest.mark.parametrize(
@@ -351,7 +367,28 @@ def test_standalone_cursor_reference_accepts_each_azure_module(tmp_path: Path, m
             f"section:{AZURE_PROTOCOL}:paragraph:"
         ) in result.stdout
         write(tmp_path, CURSOR_RULES, retained)
-        _assert_constitution_host_successor(tmp_path, AZURE_SUBSECTION)
+        catalog_path = ".github/instruction-contracts.yml"
+        original = (tmp_path / catalog_path).read_text(encoding="utf-8")
+        catalog = yaml.safe_load(original)
+        (contract,) = [
+            row for row in catalog["instruction_contracts"] if row["path"] == CONSTITUTION
+        ]
+        (parent,) = [
+            section
+            for section in contract["required_sections"]
+            if section["heading"] == "## Host-Specific PR Review Protocols"
+        ]
+        assert parent["next_heading"] == AZURE_SUBSECTION
+        parent["next_heading"] = None
+        write(tmp_path, catalog_path, yaml.safe_dump(catalog))
+        result = run(tmp_path)
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert (
+            f"{CONSTITUTION}: missing required section content: section:{parent['heading']}:boundary:"
+            in result.stdout
+        )
+        write(tmp_path, catalog_path, original)
+        _assert_azure_profile_findings(run(tmp_path), set())
 
 
 def _assert_constitution_host_successor(root: Path, expected_successor: str) -> None:
@@ -1594,6 +1631,31 @@ def test_content_scope_guard_removal_is_detected_by_fixed_oracle(tmp_path: Path)
     assert source.count(guard) == 1
     script.write_text(source.replace(guard, "False"), encoding="utf-8")
     assert run(tmp_path).returncode == 0
+
+
+def test_seed_taxonomy_rejects_a_change_to_only_one_catalog(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """A valid but byte-different standalone mirror must fail the existing equality check."""
+    for name in (
+        ".github/instruction-contracts.yml",
+        ".template-sync/instruction-contracts.yml",
+        ".template-sync/manifest.yml",
+        "schemas/instruction-profile.schema.json",
+    ):
+        target = tmp_path / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / name, target)
+    monkeypatch.setattr(sys.modules[__name__], "ROOT", tmp_path)
+    test_reviewed_seed_and_module_taxonomy_do_not_drift()
+
+    mirror = tmp_path / ".github/instruction-contracts.yml"
+    original = mirror.read_bytes()
+    mirror.write_bytes(original + b"\n")
+    with pytest.raises(AssertionError):
+        test_reviewed_seed_and_module_taxonomy_do_not_drift()
+    mirror.write_bytes(original)
+    test_reviewed_seed_and_module_taxonomy_do_not_drift()
 
 
 def test_reviewed_seed_and_module_taxonomy_do_not_drift() -> None:
@@ -3072,6 +3134,7 @@ def test_materialized_protected_waivers_follow_take_skip_and_noop(tmp_path: Path
         generated_path = target / ".github/instruction-profile.yml"
         before = generated_path.read_bytes()
         generated = yaml.safe_load(before)
+        assert len(generated["exceptions"]) == 2
         exceptions = {item["path"]: item for item in generated["exceptions"]}
         assert set(exceptions) == {CONSTITUTION, "AGENTS.md"}
         assert exceptions[CONSTITUTION] == _constitution_azure_section_exception(modules)
@@ -3393,8 +3456,9 @@ def _constitution_azure_section_waiver() -> dict[str, str]:
 
 def _constitution_azure_section_exception(modules: set[str]) -> dict[str, str]:
     """Bind a preserved fixture profile to the selected constitution bytes."""
-    sys.path.insert(0, str(ROOT / ".template-sync/scripts"))
-    from template_sync_materialization_helpers import remove_inline_blocks_for_modules
+    with pytest.MonkeyPatch.context() as imports:
+        imports.syspath_prepend(str(ROOT / ".template-sync/scripts"))
+        from template_sync_materialization_helpers import remove_inline_blocks_for_modules
 
     source = (ROOT / CONSTITUTION).read_text(encoding="utf-8")
     selected = remove_inline_blocks_for_modules(source, modules, relative_path=CONSTITUTION)

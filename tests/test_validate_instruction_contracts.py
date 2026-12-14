@@ -3929,6 +3929,35 @@ def _conditional_instruction_obligation_gaps(
     return sorted(missing)
 
 
+def assert_azure_catalog_parity(catalog_path: Path, *, missing_key: str | None = None) -> None:
+    """Check the exact catalog used by a fixture's Azure runtime validation."""
+    catalog = yaml.safe_load(catalog_path.read_text(encoding="utf-8"))
+    with pytest.MonkeyPatch.context() as imports:
+        imports.syspath_prepend(str(SCRIPT_PATH.parent))
+        helpers = importlib.import_module("template_sync_materialization_helpers")
+    protected_path = cast(Callable[[str], bool], helpers.is_protected_instruction_path)
+    missing = _conditional_instruction_obligation_gaps(catalog, protected_path)
+    if missing_key is None:
+        assert not missing, "\n".join(missing)
+        return
+    expected = {
+        "cursor-azure-devops-pr-review-protocol": (
+            ".cursor/rules/repository-instructions.mdc: missing stale section "
+            "'## Azure DevOps PR Review Protocol' (target modules: azure-devops-collaboration)"
+        ),
+        "copilot-instructions-azure-devops-services-with-azure-repos": (
+            ".github/copilot-instructions.md: missing stale section "
+            "'### Azure DevOps Services with Azure Repos' (target modules: azure-devops-collaboration)"
+        ),
+        "cursor-azure-devops-support-guide-path": (
+            ".cursor/rules/repository-instructions.mdc: missing stale reference to "
+            "'docs/azure-devops-support.md' in '## Azure DevOps PR Review Protocol' "
+            "(target modules: azure-devops-collaboration, azure-devops-platform, azure-pipelines)"
+        ),
+    }
+    assert missing == [expected[missing_key]]
+
+
 @pytest.mark.upstream_template_only
 def test_protected_conditional_sections_have_stale_obligations(
     protected_instruction_path: Callable[[str], bool],
@@ -4037,14 +4066,26 @@ def test_retained_azure_contracts_preserve_five_agent_stale_decisions() -> None:
     azure_sections = [
         item
         for item in catalog["protected_guide_section_obligations"]
-        if item["target_modules"] == ["azure-devops-collaboration"]
+        if "azure-devops-collaboration" in item["target_modules"]
     ]
-    agent_paths = {
-        item["path"]
+    agent_obligations = [
+        item
         for item in azure_sections
         if "## Azure DevOps PR Review Protocol" in item.get("stale_headings", [])
+    ]
+    agent_paths = {
+        ".cursor/rules/repository-instructions.mdc",
+        ".hermes.md",
+        "AGENTS.md",
+        "CLAUDE.md",
+        "GEMINI.md",
     }
-    assert agent_paths == {"AGENTS.md", *RETAINED_AZURE_HOSTS}
+    assert len(agent_obligations) == len(agent_paths)
+    assert {item["path"] for item in agent_obligations} == agent_paths
+    assert set(RETAINED_AZURE_HOSTS) == agent_paths - {"AGENTS.md"}
+    assert all(
+        item["target_modules"] == ["azure-devops-collaboration"] for item in agent_obligations
+    )
     assert {
         "key": "copilot-instructions-azure-devops-services-with-azure-repos",
         "path": ".github/copilot-instructions.md",

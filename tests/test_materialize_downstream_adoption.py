@@ -1839,11 +1839,9 @@ def record_github_agent_azure_protocol_section_waivers(
         str(module)
         for module in as_list(template_sync["included_modules"], "included modules must be a list")
     )
-    protocol_waivers = [
-        record
-        for record in github_agent_azure_protocol_section_waivers(included_modules)
-        if (target_root / record["path"]).is_file()
-    ]
+    protocol_waivers = github_agent_azure_protocol_section_waivers(included_modules)
+    for record in protocol_waivers:
+        assert (target_root / record["path"]).is_file(), record["path"]
     template_sync["protected_guide_contract_waivers"] = protocol_waivers
     write_yaml(marker_path, marker)
     return protocol_waivers
@@ -2803,6 +2801,13 @@ def test_materialized_markdown_links_preserve_protected_decisions(
         assert overridden.returncode == 1, overridden.stdout + overridden.stderr
         assert not overridden.stderr
         assert section_entries(overridden.stdout, "Failures") == expected_stale_azure
+
+        waivers = record_github_agent_azure_protocol_section_waivers(downstream)
+        assert [waiver["path"] for waiver in waivers] == [".github/copilot-instructions.md"]
+        cleared = run_materialized_downstream_adoption_validator(downstream)
+        assert cleared.returncode == 0, cleared.stdout + cleared.stderr
+        assert not cleared.stderr
+        assert not section_entries(cleared.stdout, "Failures")
         return
 
     run_git(downstream, "add", "--", guide)

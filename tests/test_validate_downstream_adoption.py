@@ -2422,7 +2422,11 @@ def test_azure_guide_direct_upstream_does_not_apply_exclusion(tmp_path: Path) ->
 @pytest.mark.parametrize("issue", AZURE_FINDINGS)
 def test_azure_guide_marker_finding_depends_on_catalog_record(tmp_path: Path, issue: str) -> None:
     """Remove and restore one catalog record while its source stays live."""
+    from tests.test_validate_instruction_contracts import assert_azure_catalog_parity
+
     catalog = _write_azure_guide_repo(tmp_path)
+    catalog_path = tmp_path / ".template-sync/instruction-contracts.yml"
+    assert_azure_catalog_parity(catalog_path)
     _write_azure_guide_content(tmp_path, (issue,))
     _, key, heading = AZURE_FINDINGS[issue]
     group = (
@@ -2435,10 +2439,12 @@ def test_azure_guide_marker_finding_depends_on_catalog_record(tmp_path: Path, is
     assert len(records) == len(catalog[group]) + 1
     _write_azure_guide_catalogs(tmp_path, catalog)
     _assert_azure_marker_findings(tmp_path, ())
+    assert_azure_catalog_parity(catalog_path, missing_key=key)
 
     catalog[group] = records
     _write_azure_guide_catalogs(tmp_path, catalog)
     _assert_azure_marker_findings(tmp_path, (issue,))
+    assert_azure_catalog_parity(catalog_path)
 
 
 @pytest.mark.upstream_template_only
