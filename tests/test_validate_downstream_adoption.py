@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import shutil
 import subprocess
 import sys
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import replace
 from importlib import import_module
 from io import BytesIO, TextIOWrapper
@@ -1318,7 +1320,19 @@ def test_retained_inline_block_accepts_initial_bom_before_live_marker(
     assert "python-only remains" in only
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX filenames can contain non-UTF-8 bytes")
+def _write_posix_filename(repo_root: Path, filename: bytes, content: bytes) -> None:
+    """Write a native fixture, allowing filesystems that reject its raw filename byte."""
+    with ExitStack() as stack:
+        try:
+            destination = stack.enter_context(open(os.fsencode(repo_root) + b"/" + filename, "wb"))
+        except OSError as error:
+            if error.errno == errno.EILSEQ and b"\xff" in filename:
+                pytest.skip("The fixture filesystem rejects the undecodable filename byte")
+            raise
+        destination.write(content)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Requires POSIX byte paths")
 @pytest.mark.parametrize(
     ("filename", "display"),
     [(b"fixture\nname.md", r"fixture\x0aname.md"), (b"fixture-\xff.md", r"fixture-\udcff.md")],
@@ -1334,10 +1348,11 @@ def test_inline_block_reports_show_retained_posix_filenames_on_one_line(
         {"pattern": "*.md", "requires_all": ["baseline"]}
     )
     _write_yaml(tmp_path, ".template-sync/manifest.yml", manifest)
-    with open(os.fsencode(tmp_path) + b"/" + filename, "wb") as destination:
-        destination.write(
-            b"<!-- template-sync: begin python-only -->\nLive.\n<!-- template-sync: end python-only -->\n"
-        )
+    _write_posix_filename(
+        tmp_path,
+        filename,
+        b"<!-- template-sync: begin python-only -->\nLive.\n<!-- template-sync: end python-only -->\n",
+    )
     monkeypatch.setenv("PYTHONIOENCODING", "utf-8:strict")
 
     result = _run_validator(tmp_path, "--require-marker")
@@ -1800,20 +1815,6 @@ def test_git_visible_unicode_markdown_keeps_ordinary_file_discovery(
     target = ".github/instructions/fixture.instructions.md"
     _write_text(tmp_path, source, f"[Retained]({target})\n")
     (tmp_path / "Résumé.png").write_bytes(b"\xff")
-    ignored_path = None
-    if os.name != "nt":
-        raw_name = b"ignored-\xff.mdc"
-        ignored_path = os.fsdecode(raw_name)
-        _write_text(tmp_path, ".git/info/exclude", "/ignored-*\n")
-        (tmp_path / ignored_path).write_bytes(b"\xff")
-        ignored_by_git = subprocess.run(
-            ["git", "check-ignore", "--stdin", "-z"],
-            input=raw_name + b"\0",
-            cwd=tmp_path,
-            check=True,
-            capture_output=True,
-        )
-        assert ignored_by_git.stdout == raw_name + b"\0"
     manifest = _manifest()
     manifest["template_manifest"]["path_mappings"] += [
         {"pattern": "*.mdc", "requires_all": ["baseline"]},
@@ -1830,20 +1831,52 @@ def test_git_visible_unicode_markdown_keeps_ordinary_file_discovery(
     paths, errors = validator.iter_present_safe_files(tmp_path, mappings, modules)
     assert errors == ()
     assert [path for path in paths if path.endswith((".mdc", ".png"))] == [source]
-    assert not any(path.startswith("ignored-") for path in paths)
     _, failures, pending = validator.scan_adoption_sources(tmp_path, paths, mappings, modules, ())
     assert not failures
     assert [(finding.path, finding.target_path) for finding in pending] == [(source, target)]
     assert (tmp_path / "Résumé.png").read_bytes() == b"\xff"
 
-    if ignored_path is not None:
-        _write_text(tmp_path, ".git/info/exclude", "# No fixture exclusions\n")
-        paths, errors = validator.iter_present_safe_files(tmp_path, mappings, modules)
-        assert errors == () and ignored_path in paths
-        _, failures, _ = validator.scan_adoption_sources(tmp_path, paths, mappings, modules, ())
-        assert len(failures) == 1
-        assert failures[0].path == ignored_path
-        assert failures[0].source_read_error is not None
+
+@pytest.mark.skipif(os.name != "posix", reason="Requires POSIX byte paths")
+def test_git_inventory_obeys_ignore_for_undecodable_markdown_name(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    """Use the exact raw source identity when Git's ignore rule is removed."""
+    _write_common_downstream_repo(tmp_path)
+    raw_name = b"ignored-\xff.mdc"
+    ignored_path = os.fsdecode(raw_name)
+    _write_posix_filename(tmp_path, raw_name, b"\xff")
+    exclude = ".git/info/exclude"
+    _write_text(tmp_path, exclude, "/ignored-*\n")
+    ignored_by_git = subprocess.run(
+        ["git", "check-ignore", "--stdin", "-z"],
+        input=raw_name + b"\0",
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+    )
+    assert ignored_by_git.stdout == raw_name + b"\0"
+    manifest = _manifest()
+    manifest["template_manifest"]["path_mappings"].append(
+        {"pattern": "*.mdc", "requires_all": ["baseline"]}
+    )
+    _write_yaml(tmp_path, ".template-sync/manifest.yml", manifest)
+    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
+    validator = import_module("validate_downstream_adoption")
+    _, mappings = validator.load_validated_manifest_context(
+        tmp_path, tmp_path / ".template-sync/manifest.yml", MANIFEST_SCHEMA_PATH
+    )
+    modules = set(PARTIAL_MODULES)
+    paths, errors = validator.iter_present_safe_files(tmp_path, mappings, modules)
+    assert errors == () and ignored_path not in paths
+
+    _write_text(tmp_path, exclude, "# No fixture exclusions\n")
+    paths, errors = validator.iter_present_safe_files(tmp_path, mappings, modules)
+    assert errors == () and ignored_path in paths
+    _, failures, _ = validator.scan_adoption_sources(tmp_path, paths, mappings, modules, ())
+    assert len(failures) == 1
+    assert failures[0].path == ignored_path
+    assert failures[0].source_read_error is not None
 
 
 def test_blockquote_fence_closure_keeps_later_markdown_link_live(
