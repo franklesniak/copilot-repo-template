@@ -611,31 +611,8 @@ def test_standalone_combines_raw_and_loaded_claude_import_lines(tmp_path: Path) 
     ]
 
 
-@pytest.mark.parametrize(
-    "excluded",
-    [
-        {"template-sync-support", "python"},
-        {"template-sync-support", "python", "baseline", "azure-pipelines"},
-        {"template-sync-support", "python", "baseline", "github-actions"},
-        {"template-sync-support", "python", "powershell"},
-        {"template-sync-support", "python", "terraform"},
-        {
-            "template-sync-support",
-            "python",
-            "powershell",
-            "terraform",
-            "agent-claude",
-            "agent-cursor",
-            "agent-gemini",
-            "agent-hermes",
-            "agent-copilot",
-        },
-    ],
-)
-def test_standalone_runs_after_sync_owned_files_are_physically_deleted(
-    tmp_path: Path, excluded: set[str]
-) -> None:
-    """A real selected tree survives deletion of every support-owned path."""
+def deploy_without_sync(tmp_path: Path, excluded: set[str]) -> None:
+    """Build a real selected tree, then physically remove its sync support files."""
     sys.path.insert(0, str(ROOT / ".template-sync/scripts"))
     import materialize_downstream_adoption as adoption
     from instruction_profile_migration import render_instruction_profile
@@ -690,6 +667,34 @@ def test_standalone_runs_after_sync_owned_files_are_physically_deleted(
         if path.is_file():
             relation = selected_relation_for_path(path.relative_to(tmp_path).as_posix(), mappings)
             assert relation is None or relation.is_retained_by(selected)
+
+
+@pytest.mark.parametrize(
+    "excluded",
+    [
+        {"template-sync-support", "python"},
+        {"template-sync-support", "python", "baseline", "azure-pipelines"},
+        {"template-sync-support", "python", "baseline", "github-actions"},
+        {"template-sync-support", "python", "powershell"},
+        {"template-sync-support", "python", "terraform"},
+        {
+            "template-sync-support",
+            "python",
+            "powershell",
+            "terraform",
+            "agent-claude",
+            "agent-cursor",
+            "agent-gemini",
+            "agent-hermes",
+            "agent-copilot",
+        },
+    ],
+)
+def test_standalone_runs_after_sync_owned_files_are_physically_deleted(
+    tmp_path: Path, excluded: set[str]
+) -> None:
+    """A real selected tree survives deletion of every support-owned path."""
+    deploy_without_sync(tmp_path, excluded)
     result = run(tmp_path)
     assert result.returncode == 0, result.stdout + result.stderr
     assert not (tmp_path / "pyproject.toml").exists()

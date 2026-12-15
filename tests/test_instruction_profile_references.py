@@ -13,14 +13,14 @@ import yaml  # type: ignore[import-untyped]
 
 from tests._pytest_compat import pytest
 from tests.test_instruction_profile import (
+    AZURE_SUBSECTION,
+    CONSTITUTION,
     ROOT,
+    deploy_without_sync,
     profile,
     run,
     run_migration_schema_control,
     write,
-)
-from tests.test_instruction_profile import (
-    test_standalone_runs_after_sync_owned_files_are_physically_deleted as deploy_without_sync,
 )
 
 pytestmark = pytest.mark.upstream_template_only
@@ -199,17 +199,24 @@ def test_azure_reference_fails_after_all_sync_files_are_deleted(tmp_path: Path) 
     all_modules = {item["name"] for item in manifest["template_manifest"]["modules"]}
     selected = {"agent-instructions", "instruction-enforcement", "baseline"}
     deploy_without_sync(tmp_path, all_modules - selected)
-    path = tmp_path / ".github/copilot-instructions.md"
+    constitution = (tmp_path / CONSTITUTION).read_text(encoding="utf-8")
+    start = constitution.index(f"\n{AZURE_SUBSECTION}\n")
+    end = constitution.index("\n## Linting and Validation Configurations\n", start + 1)
+    pruned = constitution[:start] + constitution[end:]
+    write(tmp_path, CONSTITUTION, pruned)
+    baseline = run(tmp_path)
+    assert baseline.returncode == 0, baseline.stdout + baseline.stderr
+    assert "Mode: standalone" in baseline.stdout
+    assert not (tmp_path / "pyproject.toml").exists()
+
     write(
-        tmp_path,
-        path.relative_to(tmp_path).as_posix(),
-        path.read_text(encoding="utf-8")
-        + "\nSee docs/azure-devops-support.md for Azure guidance.\n",
+        tmp_path, CONSTITUTION, pruned + "\nSee docs/azure-devops-support.md for Azure guidance.\n"
     )
     result = run(tmp_path)
     assert result.returncode == 1, result.stdout + result.stderr
     assert "copilot-instructions-azure-devops-support-guide-path" in result.stdout
     assert "Stale protected-guide references" in result.stdout
+    assert "Stale protected-guide sections" not in result.stdout
     assert not (tmp_path / ".template-sync").exists()
 
 
