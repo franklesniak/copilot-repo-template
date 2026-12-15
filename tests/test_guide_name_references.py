@@ -47,7 +47,7 @@ _BLOCK_START = re.compile(
     r"|[ \t]*#{1,6}(?:[ \t]+|$)(?P<heading_text>[^\n]*)$"
 )
 _BLOCK_PREFIX = re.compile(r"[ \t>]+")
-_SETEXT_EQUALS = re.compile(r" *=+[ \t]*$")
+_SETEXT_UNDERLINE = re.compile(r" *(?:=+|-+)[ \t]*$")
 _QUOTE_MARKER = re.compile(r"( *)> ?")
 _QUOTE_PREFIX = re.compile(r"(?: {0,3}> ?)+")
 # Unicode ID_Start/ID_Continue and ECMAScript's additional identifier characters.
@@ -163,7 +163,7 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
                 list_indents.pop()
         opened_fence = None
 
-        if paragraph and depth == quote_depth and _SETEXT_EQUALS.fullmatch(line):
+        if paragraph and depth == quote_depth and _SETEXT_UNDERLINE.fullmatch(line):
             indent = len(line) - len(line.lstrip(" "))
             if list_indents[-1] <= indent <= list_indents[-1] + 3:
                 yield start_line, "\n".join(paragraph)
@@ -179,7 +179,12 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
             indent = len(line) - len(line.lstrip(" "))
             can_interrupt = any(n <= indent <= n + 3 for n in quote_lists[depth])
             marker = boundary["list_marker"]
-            if marker and marker[0].isdigit() and indent >= quote_lists[depth][-1]:
+            if (
+                depth == quote_depth
+                and marker
+                and marker[0].isdigit()
+                and indent >= quote_lists[depth][-1]
+            ):
                 can_interrupt = can_interrupt and int(marker.rstrip(" .)\t")) == 1
             if not can_interrupt or (
                 fence is not None and fence.startswith("`") and "`" in boundary["info"]
@@ -1759,8 +1764,21 @@ def test_over_indented_marker_cannot_interrupt_root_prose(marker: str) -> None:
         ("- ", "  2. ", ["load", "retired"]),
         ("1. ", "2. ", ["load"]),
         ("", "1. ", ["load"]),
+        ("> 1. ", "2. ", ["load"]),
+        ("> ", "2. ", ["load"]),
+        ("1. > ", "   2. ", ["load"]),
+        ("> ", "> 2. ", ["load", "retired"]),
     ],
-    ids=["root-paragraph", "list-item-paragraph", "next-ordered-item", "start-at-one"],
+    ids=[
+        "root-paragraph",
+        "list-item-paragraph",
+        "next-ordered-item",
+        "start-at-one",
+        "leave-quoted-list",
+        "leave-quoted-paragraph",
+        "leave-embedded-quote",
+        "same-quote-paragraph",
+    ],
 )
 def test_ordered_marker_requires_one_to_start_inside_prose(
     opening: str, continuation: str, expected_names: list[str]
@@ -1772,9 +1790,18 @@ def test_ordered_marker_requires_one_to_start_inside_prose(
     ]
 
 
-def test_setext_heading_has_its_own_reference_context() -> None:
+def test_nested_paragraph_after_quoted_list_stays_in_the_new_ordered_item() -> None:
+    """Closing a quote can start an ordered list at a number above one."""
+    text = "> 1. Note.\n10. Step.\n\n    See `gone` in `tools/a.py`.\n"
+    assert list(references_in_instructions(text)) == [CodeReference("gone", "tools/a.py", 4)]
+
+
+@pytest.mark.parametrize(
+    "underline", ["===", "-", "--"], ids=["equals", "one-hyphen", "two-hyphens"]
+)
+def test_setext_heading_has_its_own_reference_context(underline: str) -> None:
     """The following paragraph cannot inherit a file from a setext heading."""
-    text = "See `load` in `tools/a.py`.\n===\nCheck `retired` in the same file.\n"
+    text = f"See `load` in `tools/a.py`.\n{underline}\nCheck `retired` in the same file.\n"
     assert list(references_in_instructions(text)) == [CodeReference("load", "tools/a.py", 1)]
 
 
@@ -1790,6 +1817,7 @@ def test_setext_heading_has_its_own_reference_context() -> None:
         ("- > \tSee `ignored` in `tools/code.py`.", []),
         ("> - > \tSee `load` in `tools/a.py`.", [CodeReference("load", "tools/a.py", 1)]),
         ("- > >\tSee `load` in `tools/a.py`.", [CodeReference("load", "tools/a.py", 1)]),
+        ("> - > > \tSee `ignored` in `tools/code.py`.", []),
     ],
     ids=[
         "indent-starts-code",
@@ -1798,6 +1826,7 @@ def test_setext_heading_has_its_own_reference_context() -> None:
         "space-then-tab",
         "tab-in-quoted-list",
         "tab-after-nested-quote",
+        "space-tab-after-deep-quote",
     ],
 )
 def test_quoted_list_marker_classifies_its_first_line(
