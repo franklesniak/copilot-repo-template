@@ -436,8 +436,14 @@ def test_profile_azure_section_and_reference_findings_are_independent(
         reference_content.replace(AZURE_SUPPORT_GUIDE, "docs/azure-devops-support-extra.md"),
     )
     _assert_azure_profile_findings(run(tmp_path), set())
-    write(tmp_path, CURSOR_RULES, reference_content)
     reference_findings = {"cursor-reference"} if mode == "standalone" else set()
+    write(
+        tmp_path,
+        CURSOR_RULES,
+        reference_content.replace(AZURE_SUPPORT_GUIDE, f"{AZURE_SUPPORT_GUIDE}.bak"),
+    )
+    _assert_azure_profile_findings(run(tmp_path), reference_findings)
+    write(tmp_path, CURSOR_RULES, reference_content)
     _assert_azure_profile_findings(run(tmp_path), reference_findings)
     _restore_azure_profile_finding(tmp_path, sources, "cursor-section")
     _assert_azure_profile_findings(run(tmp_path), {"cursor-section"})

@@ -3971,6 +3971,34 @@ def test_protected_conditional_sections_have_stale_obligations(
 
 
 @pytest.mark.upstream_template_only
+@pytest.mark.parametrize("path", ["AGENTS.md", "CLAUDE.md", "GEMINI.md", ".hermes.md"])
+def test_protected_conditional_section_parity_detects_existing_agent_omission(
+    protected_instruction_path: Callable[[str], bool], path: str
+) -> None:
+    """Independently remove each existing agent's Azure section obligation in both catalogs."""
+    heading = "## Azure DevOps PR Review Protocol"
+    for relative in (
+        ".template-sync/instruction-contracts.yml",
+        ".github/instruction-contracts.yml",
+    ):
+        catalog = yaml.safe_load((REPO_ROOT / relative).read_text(encoding="utf-8"))
+        assert not _conditional_instruction_obligation_gaps(catalog, protected_instruction_path)
+        obligations = catalog["protected_guide_section_obligations"]
+        (obligation,) = [
+            record
+            for record in obligations
+            if record["path"] == path and heading in record["stale_headings"]
+        ]
+        position = obligations.index(obligation)
+        obligations.pop(position)
+        assert _conditional_instruction_obligation_gaps(catalog, protected_instruction_path) == [
+            f"{path}: missing stale section {heading!r} (target modules: azure-devops-collaboration)"
+        ]
+        obligations.insert(position, obligation)
+        assert not _conditional_instruction_obligation_gaps(catalog, protected_instruction_path)
+
+
+@pytest.mark.upstream_template_only
 def test_protected_conditional_section_parity_detects_an_additional_omission(
     protected_instruction_path: Callable[[str], bool],
 ) -> None:

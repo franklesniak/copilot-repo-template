@@ -2246,8 +2246,12 @@ def _write_azure_guide_content(
     )
     assert AZURE_GUIDE_PATH in guide
     reference = guide if "cursor-reference" in restored else ""
-    if control == "nearby-path":
-        reference = reference.replace(AZURE_GUIDE_PATH, "docs/azure-devops-setup.md")
+    reference_spellings = {
+        "longer-token": f"{AZURE_GUIDE_PATH}.bak",
+        "nearby-path": "docs/azure-devops-setup.md",
+    }
+    if control in reference_spellings:
+        reference = reference.replace(AZURE_GUIDE_PATH, reference_spellings[control])
     content = before + reference + after if "cursor-section" in restored else reference
     if control == "fenced":
         content = f"```markdown\n{content}```\n"
@@ -2328,20 +2332,23 @@ def test_azure_guide_catalog_distinguishes_marker_findings(
 
 @pytest.mark.upstream_template_only
 @pytest.mark.parametrize(
-    ("control", "restored"),
+    ("control", "restored", "expected"),
     [
-        pytest.param("fenced", ALL_AZURE_FINDINGS, id="fenced"),
-        pytest.param("nearby-path", ("cursor-reference",), id="nearby-path"),
-        pytest.param("cursor-omitted", (), id="cursor-omitted"),
+        pytest.param("fenced", ALL_AZURE_FINDINGS, (), id="fenced"),
+        pytest.param("nearby-path", ("cursor-reference",), (), id="nearby-path"),
+        pytest.param("cursor-omitted", (), (), id="cursor-omitted"),
+        pytest.param(
+            "longer-token", ("cursor-reference",), ("cursor-reference",), id="longer-token"
+        ),
     ],
 )
 def test_azure_guide_marker_controls(
-    tmp_path: Path, control: str, restored: tuple[str, ...]
+    tmp_path: Path, control: str, restored: tuple[str, ...], expected: tuple[str, ...]
 ) -> None:
-    """Fences, a different literal path and an omitted Cursor are all clean."""
+    """Only visible occurrences of the shipped prose token trigger the reference check."""
     _write_azure_guide_repo(tmp_path, retain_cursor=control != "cursor-omitted")
     _write_azure_guide_content(tmp_path, restored, control=control)
-    _assert_azure_marker_findings(tmp_path, ())
+    _assert_azure_marker_findings(tmp_path, expected)
 
 
 @pytest.mark.upstream_template_only
