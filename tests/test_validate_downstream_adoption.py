@@ -2551,6 +2551,67 @@ def test_waivers_deferred_items_and_commands_are_reported(tmp_path: Path) -> Non
     assert "validate_instruction_contracts.py --mode downstream --require-marker" in (result.stdout)
 
 
+def test_waiver_advisory_preserves_locator_without_sensitive_fields(tmp_path: Path) -> None:
+    """Both downstream reports withhold credential-like anchor fields and keep their locators."""
+    sample = "synthetic-fixture-value"
+    anchors = [
+        f"token={sample}",
+        f"access_token={sample}",
+        f"clientSecret={sample}",
+        f'"password": "{sample}"',
+        "## Retired guide",
+    ]
+    _write_common_downstream_repo(
+        tmp_path,
+        marker=_marker(
+            waivers=[
+                {
+                    "path": "AGENTS.md",
+                    "anchor": anchor,
+                    "reason": "Synthetic waiver reason.",
+                    "authorization_basis": "Synthetic waiver authority.",
+                }
+                for anchor in anchors
+            ],
+        ),
+    )
+
+    direct = _run_validator(
+        tmp_path,
+        "--mode",
+        "downstream",
+        "--require-marker",
+        script_name="validate_instruction_contracts.py",
+    )
+    aggregate = _run_validator(tmp_path, "--require-marker")
+    advisories = []
+    for result in (direct, aggregate):
+        assert result.returncode == 0, result.stdout + result.stderr
+        output = result.stdout
+        assert sample not in output
+        assert "Synthetic waiver reason." not in output
+        assert "Synthetic waiver authority." not in output
+        advisories.append(
+            [
+                line.strip().removeprefix("- ")
+                for line in output.splitlines()
+                if "Instruction contract waiver not applied in this check" in line
+            ]
+        )
+
+    expected = [
+        f"Instruction contract waiver not applied in this check "
+        f"(instruction_contract_waivers entry {position}): "
+        f"path='AGENTS.md', anchor=<potentially sensitive value>"
+        for position in range(1, 5)
+    ]
+    expected.append(
+        "Instruction contract waiver not applied in this check "
+        "(instruction_contract_waivers entry 5): path='AGENTS.md', anchor='## Retired guide'"
+    )
+    assert advisories == [expected, expected]
+
+
 @pytest.mark.parametrize("retain_yaml,retain_agents", [(True, True), (False, True), (True, False)])
 def test_aggregate_scoped_contract_requires_all_modules(
     tmp_path: Path, retain_yaml: bool, retain_agents: bool
