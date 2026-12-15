@@ -388,6 +388,7 @@ class InstructionContractReport:
     required_phrase_mode: RequiredPhraseMode = "structural"
     rendered_phrase_diagnostics: tuple[RenderedPhraseDiagnostic, ...] = ()
     raw_html_findings: tuple[RawHtmlFinding, ...] = ()
+    unapplied_waiver_advisories: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         """Reject an invalid or contradictory phrase-report context."""
@@ -905,6 +906,19 @@ def find_waiver(
         if waiver.path == path and waiver.anchor == anchor:
             return waiver
     return None
+
+
+def format_waiver_advisory_value(value: str) -> str:
+    """Represent a marker field on a bounded terminal line."""
+    max_display_length = 240
+    if len(value) > max_display_length:
+        return "<value exceeds display limit>"
+    if ("//" in value and "@" in value) or re.search(
+        r"(?i)\b(?:authorization|password|passwd|token|secret|api[_-]?key)\s*[:=]", value
+    ):
+        return "<potentially sensitive value>"
+    escaped = ascii(value)
+    return escaped if len(escaped) <= max_display_length else "<value exceeds display limit>"
 
 
 def find_protected_guide_waiver(
@@ -10720,6 +10734,19 @@ def validate_contracts(
             else:
                 stale_protected_guide_references.extend(reference_findings)
 
+    unapplied_waiver_advisories: list[str] = []
+    if mode == "downstream" and not phrase_diagnostics:
+        applied_waiver_keys = {(waiver.path, waiver.anchor) for waiver in applied_waivers}
+        for position, waiver in enumerate(waivers, start=1):
+            if (waiver.path, waiver.anchor) in applied_waiver_keys:
+                continue
+            path = format_waiver_advisory_value(waiver.path)
+            anchor = format_waiver_advisory_value(waiver.anchor)
+            unapplied_waiver_advisories.append(
+                f"Instruction contract waiver not applied in this check "
+                f"(instruction_contract_waivers entry {position}): path={path}, anchor={anchor}"
+            )
+
     return InstructionContractReport(
         mode=mode,
         contracts_checked=tuple(checked_contracts),
@@ -10738,6 +10765,7 @@ def validate_contracts(
         required_phrase_mode=phrase_mode,
         rendered_phrase_diagnostics=tuple(phrase_diagnostics),
         raw_html_findings=tuple(authoring_findings),
+        unapplied_waiver_advisories=tuple(unapplied_waiver_advisories),
     )
 
 
@@ -10855,6 +10883,11 @@ def print_report(report: InstructionContractReport) -> None:
                 )
             print(f"    reason: {protected_guide_waiver.reason}")
             print(f"    authorization_basis: {protected_guide_waiver.authorization_basis}")
+
+    if report.unapplied_waiver_advisories:
+        print("\nInstruction contract waiver advisories:")
+        for advisory in report.unapplied_waiver_advisories:
+            print(f"  - {advisory}")
 
 
 def fail(message: str) -> NoReturn:

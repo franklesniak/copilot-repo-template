@@ -1,13 +1,13 @@
 <!-- markdownlint-disable MD013 -->
 # Downstream Template Update Procedure
 
-**Version:** 1.3.20261213.7
+**Version:** 1.3.20261215.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-13
+- **Last Updated:** 2026-12-15
 - **Scope:** Defines the selective review procedure for downstream repositories that were created from, or adopted files from, this template repository. Covers manual and agent-assisted syncs from later upstream template changes, first-adoption preflight state, the first-adoption bootstrap command, the read-only first-adoption preflight/questionnaire mode, raw first-adoption state reporting, first-adoption quality-debt reports and suppressions, the adoption difficulties journal, one-shot first-adoption materialization, shell-safe first-adoption args files, package identity and collaboration-policy materialization, first-adoption structural convention assessment, first-adoption working-tree validation and doctor diagnostics, downstream local path ownership records, the human-readable view of the template sync manifest, required/recommended/deferred structural-change classification, protected-file decision records, the marker-aware retained-state validation helper command, the excluded-module cleanup report, the sync candidate table generator, post-adoption issue drafting, the generated adoption ledger review artifact, and the concise adoption summary for PR descriptions. Does not define an automated ongoing upstream sync tool.
 - **Related:**
   - [Optional Configurations](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/OPTIONAL_CONFIGURATIONS.md), [Getting Started for New Repositories](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/GETTING_STARTED_NEW_REPO.md), [Getting Started for Existing Repositories](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/GETTING_STARTED_EXISTING_REPO.md)
@@ -659,7 +659,7 @@ Each waiver entry MUST include:
 
 A valid waiver MAY allow `python .template-sync/scripts/validate_instruction_contracts.py --mode downstream` to exit successfully, but the validator MUST report `passed with waivers` and list each applied waiver. A waiver is not protected-file edit or removal authorization; edits and removals still require the matching `protected_file_decisions` records described below.
 
-One omission can need many entries. For example, the removal of a required section can report its heading, required phrases in it, `section:` anchors for its content and for its child sections, and a `boundary` anchor of the section before it. Add an entry for each reported anchor. The example marker above shows only the entry for the heading. The "Template Sync Marker Records" subsection of `.github/copilot-instructions.md` requires these entries in the same change as the change that needs them. It also says when to remove an entry, because the validator does not report an entry that it does not apply.
+One omission can need many entries. For example, the removal of a required section can report its heading, required phrases in it, `section:` anchors for its content and for its child sections, and a `boundary` anchor of the section before it. Add an entry for each reported anchor. The example marker above shows only the entry for the heading. The "Template Sync Marker Records" subsection of `.github/copilot-instructions.md` requires these entries in the same change as the change that needs them. It also says when to remove an entry. The downstream validator reports unapplied entries as advisories after a complete instruction-contract evaluation. Each advisory gives the entry's one-based position in the marker used by that check. Use that position to find the recorded path and anchor when the output withholds a field because of its length or potential sensitivity.
 
 ### Local Overrides
 
@@ -1764,7 +1764,7 @@ After all decisions are recorded and validation is complete, update `.template-s
 - Add, update, or remove `local_path_ownership` only for downstream-owned project paths; do not use it to bypass template-managed retained-file, excluded-module, protected-file, or inline-block validation.
 - Add, update, or remove `protected_file_decisions` for protected files that were taken, merged, skipped, removed locally, deferred as a decision, or sent through protected review during this sync. Remove the record of a protected file that the sync removed when the upstream template does not have the file at the new `last_reviewed_template_commit`, as [Protected File Decisions](#protected-file-decisions) says. A taken upstream deletion, and the old path of a taken upstream rename, are such removals.
 - Add or refresh `deferred_protected_candidates` for unresolved protected-file changes of paths that have no `protected_file_decisions` record. For a path that has such a record, record the change in that record, as [Deferred Protected Edits](#deferred-protected-edits) in Step 9 says.
-- Keep `instruction_contract_waivers` current: add an entry for each authorized omission of required content in a retained protected file, as [Instruction Contract Waivers](#instruction-contract-waivers) says, and remove each entry that `python .template-sync/scripts/validate_instruction_contracts.py --mode downstream` does not show as applied after the sync.
+- Keep `instruction_contract_waivers` current: add an entry for each authorized omission of required content in a retained protected file, as [Instruction Contract Waivers](#instruction-contract-waivers) says, and remove each entry that `python .template-sync/scripts/validate_instruction_contracts.py --mode downstream` reports as not applied after the sync. If the downstream check skips validation or cannot complete its evaluation, correct the condition and rerun it before reconciling entries.
 - Preserve adoption-mode records: keep the default `minimal-preservation` record in `_TODO-repo-init.md` or the sync summary, represent protected path-specific decisions in `protected_file_decisions`, and, for each non-protected template-managed file, represent a `tailored` selection and each local policy in the file's `local_overrides` record.
 
 Do not set `template_sync.last_reviewed_template_commit` to a commit that was not actually reviewed through the taxonomy and per-file process. Do not store a branch name, tag name, short SHA, or other moving ref in this marker field; store the full 40-character resolved upstream template commit SHA that was reviewed.
