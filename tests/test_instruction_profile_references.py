@@ -2385,7 +2385,7 @@ def test_deployed_cross_family_identity_rejects_inert_catalog_without_sync(
 
 def test_marker_section_only_parser_rejects_cross_family_identity(tmp_path: Path) -> None:
     """The actual marker CLI must inspect identities even when it checks only sections."""
-    from tests.test_validate_instruction_contracts import (
+    from tests.instruction_contract_test_support import (
         _marker,
         _run_validator,
         _write_common_contract_repo,
