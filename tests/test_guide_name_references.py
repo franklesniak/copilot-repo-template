@@ -41,11 +41,10 @@ _REFERENCE = re.compile(
 _DISPLAYED_NAME = re.compile(_CODE_NAME)
 _LIST_MARKER = r"(?:[-+*]|\d{1,9}[.)])[ \t]+"
 _BLOCK_START = re.compile(
-    rf"(?P<fence_indent>[ \t]*)(?P<fence_marker>{_LIST_MARKER})?"
-    r"(?P<fence>`{3,}|~{3,})(?P<info>[^\n]*)$"
+    r"(?P<thematic_break> {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}))$"
+    r"|(?P<fence_indent>[ \t]*)(?P<fence>`{3,}|~{3,})(?P<info>[^\n]*)$"
     rf"|(?P<list_indent>[ \t]*)(?P<list_marker>{_LIST_MARKER})"
     r"|[ \t]*#{1,6}(?:[ \t]+|$)(?P<heading_text>[^\n]*)$"
-    r"|(?P<thematic_break> {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}))$"
 )
 _BLOCK_PREFIX = re.compile(r"[ \t>]+")
 _QUOTE_MARKER = re.compile(r"( *)> ?")
@@ -79,12 +78,16 @@ def is_concrete_source_path(path: str) -> bool:
     )
 
 
-def begin_list_item(indents: list[int], padding: str, marker: str) -> None:
-    """Record a list item's content column within its current quote."""
+def begin_list_item(indents: list[int], padding: str, marker: str) -> bool:
+    """Record the content column and identify code after excess marker padding."""
     marker_indent = len(padding.expandtabs(4))
     while indents[-1] > marker_indent:
         indents.pop()
-    indents.append(len((padding + marker).expandtabs(4)))
+    marker_end = marker_indent + len(marker.rstrip(" \t"))
+    content_indent = len((padding + marker).expandtabs(4))
+    indented_code = content_indent - marker_end > 4
+    indents.append(marker_end + 1 if indented_code else content_indent)
+    return indented_code
 
 
 def leading_quote_markers(line: str, quote_lists: list[list[int]]) -> list[re.Match[str]]:
@@ -146,7 +149,6 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
                     depth == quote_depth
                     and boundary is not None
                     and fence is not None
-                    and boundary["fence_marker"] is None
                     and indentation <= fence_indent + 3
                     and fence.startswith(opened_fence)
                     and not boundary["info"].strip()
@@ -157,8 +159,14 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
                 list_indents.pop()
         opened_fence = None
 
-        if depth < quote_depth and paragraph and line.strip() and boundary is None:
-            depth = quote_depth  # A lazy continuation can omit a quote marker.
+        if depth < quote_depth and paragraph and line.strip():
+            if boundary is not None and fence is not None:
+                indent = len(boundary["fence_indent"].expandtabs(4))
+                outside_fence = any(n <= indent <= n + 3 for n in quote_lists[depth])
+                if not outside_fence or (fence.startswith("`") and "`" in boundary["info"]):
+                    boundary = None
+            if boundary is None:
+                depth = quote_depth  # A lazy continuation can omit a quote marker.
         if depth != quote_depth:
             if paragraph:
                 yield start_line, "\n".join(paragraph)
@@ -183,15 +191,24 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
             indent = len(line) - len(line.lstrip(" "))
             while list_indents[-1] > indent:
                 list_indents.pop()
+            # Indented code can start after a block boundary, but cannot interrupt prose.
+            if not paragraph and list_indents[-1] and indent >= list_indents[-1] + 4:
+                continue
 
-        if boundary is not None and boundary["list_marker"] is not None:
+        while boundary is not None and boundary["list_marker"] is not None:
+            if paragraph:
+                yield start_line, "\n".join(paragraph)
+                paragraph.clear()
+            if begin_list_item(list_indents, boundary["list_indent"], boundary["list_marker"]):
+                line = ""
+                boundary = None
+                break
             item = line[boundary.end() :]
             item_quote = _QUOTE_PREFIX.match(item)
-            if item_quote is not None:
-                if paragraph:
-                    yield start_line, "\n".join(paragraph)
-                    paragraph.clear()
-                begin_list_item(list_indents, boundary["list_indent"], boundary["list_marker"])
+            if item_quote is None:
+                # Keep list-relative columns when classifying the item's first block.
+                line = " " * list_indents[-1] + item
+            else:
                 nested_depth = item_quote[0].count(">")
                 quote_floors.append(list_indents[-1])
                 quote_floors.extend([0] * (nested_depth - 1))
@@ -199,26 +216,20 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
                 quote_depth += nested_depth
                 list_indents = quote_lists[-1]
                 line = item[item_quote.end() :]
-                boundary = _BLOCK_START.match(line)
-                fence = boundary["fence"] if boundary else None
+            boundary = _BLOCK_START.match(line)
 
-        if boundary is not None:
-            kind = "fence" if fence is not None else "list"
-            marker = boundary[f"{kind}_marker"]
-            if marker is not None:
-                begin_list_item(list_indents, boundary[f"{kind}_indent"], marker)
-            if fence is not None:
-                indent = len((boundary["fence_indent"] + (marker or "")).expandtabs(4))
-                enclosing_indent = next(
-                    (n for n in reversed(list_indents) if n <= indent <= n + 3), None
-                )
-                if enclosing_indent is None or (fence.startswith("`") and "`" in boundary["info"]):
-                    boundary = None
-                else:
-                    while list_indents[-1] > enclosing_indent:
-                        list_indents.pop()
-                    fence_indent = enclosing_indent
-                    opened_fence = fence
+        if boundary is not None and (fence := boundary["fence"]) is not None:
+            indent = len(boundary["fence_indent"].expandtabs(4))
+            enclosing_indent = next(
+                (n for n in reversed(list_indents) if n <= indent <= n + 3), None
+            )
+            if enclosing_indent is None or (fence.startswith("`") and "`" in boundary["info"]):
+                boundary = None
+            else:
+                while list_indents[-1] > enclosing_indent:
+                    list_indents.pop()
+                fence_indent = enclosing_indent
+                opened_fence = fence
 
         if boundary is not None or not line.strip():
             if paragraph:
@@ -232,7 +243,6 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
                 continue
             if boundary["thematic_break"] is not None:
                 continue
-            line = line[boundary.end() :]
         if not paragraph:
             start_line = line_number
         paragraph.append(line)
@@ -317,25 +327,38 @@ def scope_statements(body: list[ast.stmt]) -> Iterator[ast.stmt]:
             pending.extend(ast.iter_child_nodes(node))
 
 
+def python_bindings(statement: ast.stmt) -> Iterator[str]:
+    """Yield function and variable names bound by one statement."""
+    match statement:
+        case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name):
+            yield name
+        case ast.Assign(targets=targets):
+            for target in targets:
+                yield from assigned_names(target)
+        case ast.AnnAssign(target=target):
+            yield from assigned_names(target)
+
+
 def python_definitions(source: str | bytes) -> set[str]:
     """Read Python definitions without resolving imports or running the module."""
     names: set[str] = set()
     for statement in scope_statements(ast.parse(source).body):
-        match statement:
-            case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name):
-                names.add(name)
-            case ast.ClassDef(name=name, body=members):
-                names.add(name)
-                names.update(
-                    f"{name}.{member.name}"
-                    for member in scope_statements(members)
-                    if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef))
-                )
-            case ast.Assign(targets=targets):
-                for target in targets:
-                    names.update(assigned_names(target))
-            case ast.AnnAssign(target=target):
-                names.update(assigned_names(target))
+        if isinstance(statement, ast.ClassDef):
+            names.add(statement.name)
+            members = tuple(scope_statements(statement.body))
+            globals_in_class = {
+                name
+                for member in members
+                if isinstance(member, ast.Global)
+                for name in member.names
+            }
+            for member in members:
+                for binding in python_bindings(member):
+                    names.add(
+                        binding if binding in globals_in_class else f"{statement.name}.{binding}"
+                    )
+        else:
+            names.update(python_bindings(statement))
     return names
 
 
@@ -468,9 +491,10 @@ function addBindings(target, names) {
     }
 }
 
-function addMethods(name, definition, names) {
+function addClassMembers(name, definition, names) {
     for (const member of definition.body.body) {
-        if (member.type === "MethodDefinition" && !member.computed && member.key.type === "Identifier") {
+        const supported = member.type === "MethodDefinition" || (member.type === "PropertyDefinition" && member.static);
+        if (supported && !member.computed && member.key.type === "Identifier") {
             names.add(`${name}.${member.key.name}`);
         }
     }
@@ -483,14 +507,14 @@ function declaredNames(statements) {
         if (declaration?.type === "FunctionDeclaration" || declaration?.type === "ClassDeclaration") {
             if (declaration.id) {
                 names.add(declaration.id.name);
-                if (declaration.type === "ClassDeclaration") addMethods(declaration.id.name, declaration, names);
+                if (declaration.type === "ClassDeclaration") addClassMembers(declaration.id.name, declaration, names);
             }
         } else if (declaration?.type === "VariableDeclaration") {
             for (const variable of declaration.declarations) {
                 if (isImport(variable.init)) continue;
                 addBindings(variable.id, names);
                 if (variable.id.type === "Identifier" && variable.init?.type === "ClassExpression") {
-                    addMethods(variable.id.name, variable.init, names);
+                    addClassMembers(variable.id.name, variable.init, names);
                 }
             }
         }
@@ -569,7 +593,7 @@ def _find_node_executable() -> str | None:
 
 
 def javascript_definitions(source: bytes, suffix: str) -> set[str]:
-    """Read top-level JavaScript bindings and class identifier methods without running the file."""
+    """Read top-level JavaScript bindings and named class members without running the file."""
     if suffix not in {".js", ".mjs", ".cjs"}:
         raise SyntaxError("unsupported JavaScript source suffix")
     node = _find_node_executable()
@@ -1069,6 +1093,39 @@ def test_javascript_reference_failures_keep_the_instruction_line(tmp_path: Path)
     ]
 
 
+@pytest.mark.parametrize(
+    ("target", "body", "names", "missing"),
+    [
+        (
+            "status.py",
+            "class Status:\n    global global_value\n    OK = 1\n    py: int = 5\n    global_value = 7\n",
+            "`Status.OK`, `Status.py`, `global_value`, and `Status.global_value`",
+            "Status.global_value",
+        ),
+        (
+            "status.mjs",
+            "class Status { static OK = 1; missing = 2; }",
+            "`Status.OK` or `Status.missing`",
+            "Status.missing",
+        ),
+    ],
+)
+def test_class_binding_references_keep_true_and_stale_claims(
+    tmp_path: Path, request: pytest.FixtureRequest, target: str, body: str, names: str, missing: str
+) -> None:
+    """Class-bound names count, and a valid name does not hide a stale one."""
+    if target.endswith(".mjs"):
+        request.getfixturevalue("javascript_runtime")
+    source = tmp_path / "tools"
+    source.mkdir()
+    (source / target).write_text(body, encoding="utf-8")
+    (tmp_path / "AGENTS.md").write_text(f"See {names} in `tools/{target}`.\n", encoding="utf-8")
+
+    assert scan_instructions(tmp_path).errors == [
+        f"AGENTS.md:1: `{missing}` in `tools/{target}`: missing definition"
+    ]
+
+
 def test_same_file_uses_the_latest_concrete_path_even_without_an_earlier_symbol() -> None:
     """A path mention can initialize or replace the current paragraph's file."""
     text = (
@@ -1426,6 +1483,62 @@ def test_skipped_basenames_do_not_join_the_next_names() -> None:
 def test_list_fences_leave_prose_claims_visible(text: str, line: int) -> None:
     """Recognize fences opened on list items or on their continuation lines."""
     assert list(references_in_instructions(text)) == [CodeReference("load", "tools/a.py", line)]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "See `load` in `tools/a.py`.\n- ```quoted``` then `save` in the same file.",
+            [CodeReference("load", "tools/a.py", 1)],
+        ),
+        ("- - ~~~text\n    See `example` in `tools/ignored.py`.\n    ~~~", []),
+        (
+            "- ## See `read` in `tools/b.py`\n  Call `save` in the same file.",
+            [CodeReference("read", "tools/b.py", 1)],
+        ),
+        (
+            "- # ```\n      See `check` in `tools/ignored.py`.\n      ```\nSee `load` in `tools/a.py`.",
+            [CodeReference("load", "tools/a.py", 4)],
+        ),
+        (
+            "- -    ```\n      See `check` in `tools/ignored.py`.\n      ```\nSee `load` in `tools/a.py`.",
+            [CodeReference("load", "tools/a.py", 4)],
+        ),
+        ("-     - ~~~\n        ~~~\n      See `check` in `tools/ignored.py`.", []),
+        (
+            "> See `load` in `tools/a.py`.\n    ```\nSee `check` in `tools/ignored.py`.\n    ```",
+            [CodeReference("load", "tools/a.py", 1)],
+        ),
+        (
+            "> - ~~~\n    > See `check` in `tools/a.py`.\n> - ~~~",
+            [CodeReference("check", "tools/a.py", 2)],
+        ),
+        (
+            "- > See `load` in `tools/a.py`.\n      ~~~\n      See `check` in `tools/a.py`.\n      ~~~",
+            [CodeReference("load", "tools/a.py", 1), CodeReference("check", "tools/a.py", 3)],
+        ),
+        (
+            "- > See `load` in `tools/a.py`.\n      ```\nSee `check` in `tools/ignored.py`.\n      ```",
+            [CodeReference("load", "tools/a.py", 1)],
+        ),
+    ],
+    ids=[
+        "inline-code-after-marker",
+        "fence-in-nested-item",
+        "heading-in-item",
+        "indented-code-after-heading",
+        "indented-code-after-nested-fence",
+        "indented-code-after-excess-item-padding",
+        "indented-inline-code-in-lazy-quote",
+        "quoted-claim-between-list-fences",
+        "lazy-quoted-list-prose",
+        "lazy-quoted-list-inline-code",
+    ],
+)
+def test_list_items_classify_their_first_block(text: str, expected: list[CodeReference]) -> None:
+    """List-item boundaries keep preceding paths out of a new block."""
+    assert list(references_in_instructions(text)) == expected
 
 
 def test_literal_backticks_do_not_hide_claims() -> None:
