@@ -53,10 +53,30 @@ _DISPLAYED_NAME = re.compile(_CODE_NAME)
 _LIST_MARKER = r"(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)"
 _HTML_LITERAL_TAGS = r"(?:pre|script|style|textarea)"
 _HTML_LITERAL_END = re.compile(rf"</{_HTML_LITERAL_TAGS}>", re.ASCII | re.IGNORECASE)
+_HTML_COMMENT_END = re.compile(r"-->")
+_HTML_PROCESSING_END = re.compile(r"\?>")
+_HTML_DECLARATION_END = re.compile(r">")
+_HTML_CDATA_END = re.compile(r"\]\]>")
+_HTML_BLANK_END = re.compile(r"^[ \t]*$")
+_HTML_BLOCK_TAGS = (
+    r"address|article|aside|base|basefont|blockquote|body|caption|center|col|"
+    r"colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|"
+    r"frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|"
+    r"noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|"
+    r"tfoot|th|thead|title|tr|track|ul"
+)
+_HTML_BLOCK_TAG = rf"</?(?ai:{_HTML_BLOCK_TAGS})(?=[ \t>]|/>|$)"
+_HTML_INTERRUPT = (
+    rf"<!--|<(?ai:{_HTML_LITERAL_TAGS})(?=[ \t>]|$)|<\?|<![A-Za-z]|<!\[CDATA\[|{_HTML_BLOCK_TAG}"
+)
+_HTML_STANDALONE = (
+    rf"(?:(?!<(?ai:{_HTML_LITERAL_TAGS})(?=[ \t/>])){_HTML_OPEN_TAG}|"
+    r"</[A-Za-z][A-Za-z0-9-]*[ \t]*>)[ \t]*$"
+)
 _BLOCK_START = re.compile(
     r"(?P<thematic_break> *(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}))$"
     r"|(?P<literal_indent>[ \t]*)(?:(?P<fence>`{3,}|~{3,})(?P<info>[^\n]*)$"
-    rf"|(?P<html_literal><!--|<(?ai:{_HTML_LITERAL_TAGS})(?=[ \t>]|$)))"
+    rf"|(?P<html_opener>{_HTML_INTERRUPT})|(?P<html_standalone>{_HTML_STANDALONE}))"
     rf"|(?P<list_indent>[ \t]*)(?P<list_marker>{_LIST_MARKER})"
     r"|[ \t]*#{1,6}(?:[ \t]+|$)(?P<heading_text>[^\n]*)$"
 )
@@ -121,11 +141,22 @@ def leading_quote_markers(line: str, quote_lists: list[list[int]]) -> list[re.Ma
     return markers
 
 
-def ends_html_literal(opener: str, line: str) -> bool:
-    """Find a type 1 or type 2 HTML block closer on its current source line."""
+def html_block_end(opening: re.Match[str]) -> re.Pattern[str]:
+    """Get the end condition for the HTML block that opened on this line."""
+    opener = opening["html_opener"]
+    if opener is None:
+        return _HTML_BLANK_END
     if opener == "<!--":
-        return "-->" in line
-    return _HTML_LITERAL_END.search(line) is not None
+        return _HTML_COMMENT_END
+    if opener == "<?":
+        return _HTML_PROCESSING_END
+    if opener == "<![CDATA[":
+        return _HTML_CDATA_END
+    if opener.startswith("<!"):
+        return _HTML_DECLARATION_END
+    if re.fullmatch(rf"<{_HTML_LITERAL_TAGS}", opener, re.ASCII | re.IGNORECASE):
+        return _HTML_LITERAL_END
+    return _HTML_BLANK_END
 
 
 def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
@@ -133,7 +164,7 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
     paragraph: list[str] = []
     start_line = 1
     quote_depth = 0
-    opened_literal = None
+    opened_literal: str | re.Pattern[str] | None = None
     literal_indent = 0
     quote_lists = [[0]]
     quote_floors: list[int] = []
@@ -169,8 +200,8 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
             literal_line = raw_line[prefix_end:].expandtabs(4)
             indentation = len(literal_line) - len(literal_line.lstrip(" "))
             if not literal_line.strip(" \t") or indentation >= literal_indent:
-                if opened_literal.startswith("<"):
-                    if ends_html_literal(opened_literal, literal_line):
+                if isinstance(opened_literal, re.Pattern):
+                    if opened_literal.search(literal_line):
                         opened_literal = None
                     continue
                 # Extra quote markers within a fence are part of its literal content.
@@ -206,8 +237,10 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
                 and indent >= quote_lists[depth][-1]
             ):
                 can_interrupt = can_interrupt and int(marker.rstrip(" .)\t")) == 1
-            if not can_interrupt or (
-                fence is not None and fence.startswith("`") and "`" in boundary["info"]
+            if (
+                not can_interrupt
+                or boundary["html_standalone"] is not None
+                or (fence is not None and fence.startswith("`") and "`" in boundary["info"])
             ):
                 boundary = None
         if depth < quote_depth and paragraph and line.strip(" \t") and boundary is None:
@@ -291,25 +324,38 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
                     break
             boundary = _BLOCK_START.match(line)
 
-        if boundary is not None and (literal := boundary["fence"] or boundary["html_literal"]):
-            indent = len(boundary["literal_indent"].expandtabs(4))
+        if boundary is not None and (literal := boundary["literal_indent"]) is not None:
+            indent = len(literal.expandtabs(4))
             enclosing_indent = next(
                 (n for n in reversed(list_indents) if n <= indent <= n + 3), None
             )
-            if enclosing_indent is None or (literal.startswith("`") and "`" in boundary["info"]):
+            fence = boundary["fence"]
+            if (
+                enclosing_indent is None
+                or (fence is not None and fence.startswith("`") and "`" in boundary["info"])
+                or (paragraph and boundary["html_standalone"] is not None)
+            ):
                 boundary = None
             else:
                 while list_indents[-1] > enclosing_indent:
                     list_indents.pop()
                 literal_indent = enclosing_indent
-                if not literal.startswith("<") or not ends_html_literal(literal, line):
-                    opened_literal = literal
+                if fence is not None:
+                    opened_literal = fence
+                else:
+                    end = html_block_end(boundary)
+                    if not end.search(line):
+                        opened_literal = end
 
         if boundary is not None or not line.strip(" \t"):
             if paragraph:
                 yield start_line, "\n".join(paragraph)
                 paragraph.clear()
-            if boundary is None or opened_literal is not None or boundary["html_literal"]:
+            if (
+                boundary is None
+                or opened_literal is not None
+                or boundary["literal_indent"] is not None
+            ):
                 continue
             heading = boundary["heading_text"]
             if heading is not None:
@@ -1797,6 +1843,74 @@ def test_raw_html_literal_block_boundaries(text: str, visible_line: int) -> None
     """Resume Markdown after an explicit block end or a container boundary."""
     assert tuple(references_in_instructions(text)) == (
         CodeReference("visible", "src/good.py", visible_line),
+    )
+
+
+@pytest.mark.parametrize(
+    ("source", "reference_line"),
+    (
+        pytest.param(
+            "<table><tr><td>\n"
+            "<pre>\n"
+            "\n"
+            "Use `real` in `tools/real.py`.\n"
+            "</pre>\n"
+            "</td></tr></table>\n",
+            4,
+            id="block-tag",
+        ),
+        pytest.param(
+            "<widget>\n<pre>\n\nUse `real` in `tools/real.py`.\n</pre>\n</widget>\n",
+            4,
+            id="standalone-tag",
+        ),
+        pytest.param(
+            "<?tool\n<pre>\n?>\n\nUse `real` in `tools/real.py`.\n",
+            5,
+            id="processing-instruction",
+        ),
+        pytest.param(
+            "<!DOCTYPE\n<pre>\n\nUse `real` in `tools/real.py`.\n",
+            4,
+            id="declaration",
+        ),
+        pytest.param(
+            "<![CDATA[\n<pre>\n]]>\n\nUse `real` in `tools/real.py`.\n",
+            5,
+            id="cdata",
+        ),
+        pytest.param(
+            "> <table>\n> <pre>\n>\n> Use `real` in `tools/real.py`.\n> </pre>\n",
+            4,
+            id="quoted-block-tag",
+        ),
+        pytest.param(
+            "- <table>\n  <pre>\n\n  Use `real` in `tools/real.py`.\n  </pre>\n",
+            4,
+            id="list-block-tag",
+        ),
+        pytest.param(
+            "> - <table>\n>   <pre>\nUse `real` in `tools/real.py`.\n</pre>\n",
+            3,
+            id="quoted-list-exit",
+        ),
+        pytest.param(
+            "Ordinary paragraph.\n"
+            "<widget>\n"
+            "<pre>\n"
+            "\n"
+            "Use `fake` in `tools/example.py`.\n"
+            "</pre>\n"
+            "Use `real` in `tools/real.py`.\n",
+            7,
+            id="standalone-tag-with-active-paragraph",
+        ),
+    ),
+)
+def test_outer_html_block_owns_nested_literal_tags(source: str, reference_line: int) -> None:
+    """Keep nested tag text within its owning block and resume real prose."""
+    assert tuple(references_in_instructions(source)) == (
+        CodeReference("real", "tools/real.py", reference_line),
     )
 
 
