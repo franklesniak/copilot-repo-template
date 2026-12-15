@@ -39,7 +39,7 @@ _REFERENCE = re.compile(
     re.DOTALL,
 )
 _DISPLAYED_NAME = re.compile(_CODE_NAME)
-_LIST_MARKER = r"(?:[-+*]|\d{1,9}[.)])[ \t]+"
+_LIST_MARKER = r"(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)"
 _BLOCK_START = re.compile(
     r"(?P<thematic_break> {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}))$"
     r"|(?P<fence_indent>[ \t]*)(?P<fence>`{3,}|~{3,})(?P<info>[^\n]*)$"
@@ -90,9 +90,7 @@ def begin_list_item(indents: list[int], padding: str, marker: str) -> bool:
     return indented_code
 
 
-def leading_quote_markers(
-    line: str, quote_lists: list[list[int]], fenced_list_quote_depth: int = 0
-) -> list[re.Match[str]]:
+def leading_quote_markers(line: str, quote_lists: list[list[int]]) -> list[re.Match[str]]:
     """Read quote markers at ordinary or active list-relative indentation."""
     markers: list[re.Match[str]] = []
     offset = 0
@@ -100,11 +98,7 @@ def leading_quote_markers(
         depth = len(markers)
         indent = len(marker[1])
         list_indents = quote_lists[depth] if depth < len(quote_lists) else [0]
-        if (
-            indent > 3
-            and depth >= fenced_list_quote_depth
-            and not any(n <= indent <= n + 3 for n in list_indents)
-        ):
+        if indent > 3 and not any(n <= indent <= n + 3 for n in list_indents):
             break
         markers.append(marker)
         offset = marker.end()
@@ -120,14 +114,13 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
     fence_indent = 0
     quote_lists = [[0]]
     quote_floors: list[int] = []
-    for line_number, raw_line in enumerate(content.split("\n"), 1):
+    lines = content.split("\n")
+    for line_number, raw_line in enumerate(lines, 1):
         prefix = _BLOCK_PREFIX.match(raw_line)
         if prefix is not None and "\t" in prefix[0]:
             # A quote consumes one column of padding even if a tab supplied more.
             raw_line = prefix[0].expandtabs(4) + raw_line[prefix.end() :]
-        # An explicit marker can continue the quote while ending its fenced list item.
-        fenced_list_quote_depth = quote_depth if opened_fence is not None and fence_indent else 0
-        quote_markers = leading_quote_markers(raw_line, quote_lists, fenced_list_quote_depth)
+        quote_markers = leading_quote_markers(raw_line, quote_lists)
         for index, (quote_marker, floor) in enumerate(
             zip(quote_markers, quote_floors, strict=False)
         ):
@@ -204,14 +197,32 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
                 continue
 
         while boundary is not None and boundary["list_marker"] is not None:
+            marker = boundary["list_marker"]
+            padding = boundary["list_indent"]
+            item = line[boundary.end() :]
+            if not item and paragraph and len(padding) >= list_indents[-1]:
+                # An empty item cannot interrupt a paragraph in its current container.
+                boundary = None
+                break
             if paragraph:
                 yield start_line, "\n".join(paragraph)
                 paragraph.clear()
-            if begin_list_item(list_indents, boundary["list_indent"], boundary["list_marker"]):
+            if not item:
+                begin_list_item(list_indents, padding, marker.rstrip(" \t") + " ")
+                next_line = lines[line_number].expandtabs(4) if line_number < len(lines) else ""
+                if quote_depth:
+                    next_quotes = leading_quote_markers(next_line, quote_lists)
+                    if len(next_quotes) >= quote_depth:
+                        next_line = next_line[next_quotes[quote_depth - 1].end() :]
+                if not next_line.strip():
+                    list_indents.pop()
                 line = ""
                 boundary = None
                 break
-            item = line[boundary.end() :]
+            if begin_list_item(list_indents, padding, marker):
+                line = ""
+                boundary = None
+                break
             item_quote = _QUOTE_PREFIX.match(item)
             if item_quote is None:
                 # Keep list-relative columns when classifying the item's first block.
@@ -1547,7 +1558,11 @@ def test_list_fences_leave_prose_claims_visible(text: str, line: int) -> None:
         ),
         (
             "> - ~~~\n    > See `check` in `tools/a.py`.\n> - ~~~",
-            [CodeReference("check", "tools/a.py", 2)],
+            [],
+        ),
+        (
+            "> - ~~~\n    >   example\n>   See `load` in `tools/a.py`.",
+            [CodeReference("load", "tools/a.py", 3)],
         ),
         (
             "- > See `load` in `tools/a.py`.\n      ~~~\n      See `check` in `tools/a.py`.\n      ~~~",
@@ -1566,7 +1581,8 @@ def test_list_fences_leave_prose_claims_visible(text: str, line: int) -> None:
         "indented-code-after-nested-fence",
         "indented-code-after-excess-item-padding",
         "indented-inline-code-in-lazy-quote",
-        "quoted-claim-between-list-fences",
+        "indented-code-between-quoted-list-fences",
+        "quoted-claim-after-indented-code",
         "lazy-quoted-list-prose",
         "lazy-quoted-list-inline-code",
     ],
@@ -1595,6 +1611,47 @@ def test_indented_continuation_is_prose() -> None:
         CodeReference("read", "tools/a.py", 1),
         CodeReference("check", "tools/a.py", 2),
     ]
+
+
+@pytest.mark.parametrize("marker", ["-", "1.   "], ids=["bullet", "ordered-with-padding"])
+def test_list_without_text_on_marker_has_indented_prose(marker: str) -> None:
+    """An item can start immediately after its marker and contain several paragraphs."""
+    text = f"{marker}\n    Check the loader.\n\n    See `retired` in `tools/a.py`.\n"
+    assert list(references_in_instructions(text)) == [CodeReference("retired", "tools/a.py", 4)]
+
+
+def test_empty_list_item_cannot_interrupt_prose_or_own_later_code() -> None:
+    """Keep the path across a paragraph marker and leave code after an empty item unread."""
+    text = (
+        "See `load` in `tools/a.py`.\n1.\n    Call `check` in the same file.\n\n"
+        "-\n\n    See `ignored` in `tools/code.py`.\n"
+    )
+    assert list(references_in_instructions(text)) == [
+        CodeReference("load", "tools/a.py", 1),
+        CodeReference("check", "tools/a.py", 3),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "-\n    >\n    See `check` in `tools/a.py`.",
+            [CodeReference("check", "tools/a.py", 3)],
+        ),
+        (
+            "-\n    >\n    > See `check` in `tools/a.py`.",
+            [CodeReference("check", "tools/a.py", 3)],
+        ),
+        ("> -\n>\n>     See `ignored` in `tools/code.py`.", []),
+    ],
+    ids=["after-nested-quote", "inside-nested-quote", "blank-in-enclosing-quote"],
+)
+def test_empty_list_item_distinguishes_a_quote_marker_from_a_blank_line(
+    text: str, expected: list[CodeReference]
+) -> None:
+    """A nested quote starts content, while a blank in the enclosing quote ends the item."""
+    assert list(references_in_instructions(text)) == expected
 
 
 def test_literal_backticks_do_not_hide_claims() -> None:
