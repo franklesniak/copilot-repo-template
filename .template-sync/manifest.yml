@@ -847,6 +847,15 @@ template_manifest:
     - pattern: 'tests/test_validate_instruction_contracts.py'
       requires_all:
         - template-sync-support
+    - pattern: 'tests/test_validate_instruction_contracts_claude.py'
+      requires_all:
+        - template-sync-support
+    - pattern: 'tests/test_validate_instruction_contracts_rendered.py'
+      requires_all:
+        - template-sync-support
+    - pattern: 'tests/instruction_contract_test_support.py'
+      requires_all:
+        - template-sync-support
     - pattern: 'tests/test_instruction_input_limits.py'
       requires_all:
         - template-sync-support

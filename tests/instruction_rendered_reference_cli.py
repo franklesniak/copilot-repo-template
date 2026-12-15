@@ -11,13 +11,13 @@ from pathlib import Path
 
 from tests._instruction_rendered_reference_recording import OBSERVER, observe_reference
 from tests._pytest_compat import pytest
-from tests.test_instruction_profile import profile, write
-from tests.test_validate_instruction_contracts import (
+from tests.instruction_contract_test_support import (
     _contracts,
     _marker,
     _write_common_contract_repo,
 )
-from tests.test_validate_instruction_contracts import _write_yaml as write_yaml
+from tests.instruction_contract_test_support import _write_yaml as write_yaml
+from tests.test_instruction_profile import profile, write
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ".github/scripts/validate_instruction_profile.py"
