@@ -440,7 +440,8 @@ def instruction_contract_report_items(
             f"reason: {protected_guide_waiver.reason})"
         )
 
-    return tuple(failures), tuple(report.warnings), tuple(waiver_items), explanation_after
+    warnings = (*report.warnings, *report.unapplied_waiver_advisories)
+    return tuple(failures), warnings, tuple(waiver_items), explanation_after
 
 
 def retained_relation(
