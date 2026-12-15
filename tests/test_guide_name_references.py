@@ -524,16 +524,63 @@ function addClassMembers(name, definition, names) {
     }
 }
 
+function* ownScopeDeclarations(statements) {
+    const pending = statements.map(statement => [statement, true]);
+    function addNested(...statements) {
+        for (const statement of statements) {
+            if (statement) pending.push([statement, false]);
+        }
+    }
+
+    while (pending.length) {
+        const [statement, direct] = pending.pop();
+        const node = direct && statement.type.startsWith("Export") ? statement.declaration : statement;
+        if (!node) continue;
+        if (direct || (node.type === "VariableDeclaration" && node.kind === "var")) yield node;
+
+        // Statement containers share the module's var scope. Never descend into
+        // expressions, function bodies, or class bodies (including static blocks).
+        switch (node.type) {
+            case "BlockStatement":
+                for (const child of node.body) addNested(child);
+                break;
+            case "IfStatement":
+                addNested(node.consequent, node.alternate);
+                break;
+            case "ForStatement":
+                addNested(node.init, node.body);
+                break;
+            case "ForInStatement":
+            case "ForOfStatement":
+                addNested(node.left, node.body);
+                break;
+            case "LabeledStatement":
+            case "WhileStatement":
+            case "DoWhileStatement":
+            case "WithStatement":
+                addNested(node.body);
+                break;
+            case "SwitchStatement":
+                for (const branch of node.cases) {
+                    for (const child of branch.consequent) addNested(child);
+                }
+                break;
+            case "TryStatement":
+                addNested(node.block, node.handler?.body, node.finalizer);
+                break;
+        }
+    }
+}
+
 function declaredNames(statements) {
     const names = new Set();
-    for (const statement of statements) {
-        const declaration = statement.type.startsWith("Export") ? statement.declaration : statement;
-        if (declaration?.type === "FunctionDeclaration" || declaration?.type === "ClassDeclaration") {
+    for (const declaration of ownScopeDeclarations(statements)) {
+        if (declaration.type === "FunctionDeclaration" || declaration.type === "ClassDeclaration") {
             if (declaration.id) {
                 names.add(declaration.id.name);
                 if (declaration.type === "ClassDeclaration") addClassMembers(declaration.id.name, declaration, names);
             }
-        } else if (declaration?.type === "VariableDeclaration") {
+        } else if (declaration.type === "VariableDeclaration") {
             for (const variable of declaration.declarations) {
                 if (isImport(variable.init)) continue;
                 addBindings(variable.id, names);
@@ -1052,6 +1099,55 @@ return;
 """.lstrip()
 
     assert javascript_definitions(source, suffix) == {"ready"}
+
+
+@pytest.mark.usefixtures("javascript_runtime")
+@pytest.mark.parametrize("suffix", [".mjs", ".cjs", ".js"])
+def test_javascript_var_bindings_in_module_control_flow(tmp_path: Path, suffix: str) -> None:
+    """Check var claims without accepting narrower scopes or imported names."""
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    source = """
+if (true) { var conditional = 1; let blockOnly; } else { var alternate; }
+for (var index = 0; index < 1; index++) { var nestedLoop; }
+for (var key in {}) { var forInBody; }
+for (var { item: renamed } of []) { const forOfOnly = true; }
+while (false) { var whileBody; }
+do { var doBody; } while (false);
+label: { var labelled; }
+switch (0) { case 0: var selected; }
+try { var attempted; } catch (caught) { var recovered; } finally { var finalized; }
+if (false) { var imported = require('./other.cjs'); }
+function local() { var functionOnly; }
+const callback = () => { var arrowOnly; };
+class Scope { static { var staticOnly; } }
+"""
+    source += "export { conditional };\n" if suffix == ".mjs" else "with ({}) { var withBody; }\n"
+    target = f"tools/example{suffix}"
+    (tmp_path / target).write_text(source, encoding="utf-8")
+    valid = (
+        "`conditional`, `alternate`, `index`, `nestedLoop`, `key`, `forInBody`, `renamed`, "
+        "`whileBody`, `doBody`, `labelled`, `selected`, `attempted`, `recovered`, and `finalized`"
+    )
+    if suffix != ".mjs":
+        valid += ", `withBody`"
+    missing = (
+        "blockOnly",
+        "forOfOnly",
+        "caught",
+        "imported",
+        "functionOnly",
+        "arrowOnly",
+        "staticOnly",
+    )
+    instructions = [f"Use {valid} in `{target}`."]
+    instructions.extend(f"Use `{name}` in the same file." for name in missing)
+    (tmp_path / "AGENTS.md").write_text("\n".join(instructions), encoding="utf-8")
+
+    assert scan_instructions(tmp_path).errors == [
+        f"AGENTS.md:{line}: `{name}` in `{target}`: missing definition"
+        for line, name in enumerate(missing, start=2)
+    ]
 
 
 @pytest.mark.usefixtures("javascript_runtime")
