@@ -18,13 +18,16 @@ import pytest
 _IDENTIFIER = r"[A-Za-z_$][\w$]*"
 _QUALIFIED_NAME = rf"{_IDENTIFIER}(?:\.{_IDENTIFIER})*"
 _CALL_SUFFIX = r"(?:\(\))?"
-_NAME_TOKEN = rf"`{_QUALIFIED_NAME}{_CALL_SUFFIX}`"
-_CODE_NAME = rf"`(?P<name>{_QUALIFIED_NAME}){_CALL_SUFFIX}`"
+_CODE_DELIMITER = r"(?<!`)`(?!`)"
+_NAME_TOKEN = rf"{_CODE_DELIMITER}{_QUALIFIED_NAME}{_CALL_SUFFIX}{_CODE_DELIMITER}"
+_CODE_NAME = rf"{_CODE_DELIMITER}(?P<name>{_QUALIFIED_NAME}){_CALL_SUFFIX}{_CODE_DELIMITER}"
 _NAME_LIST = rf"{_NAME_TOKEN}(?:(?:\s*,\s*(?:(?i:and|or)\s+)?|\s+(?i:and|or)\s+){_NAME_TOKEN})*"
 _REFERENCE = re.compile(
-    rf"(?P<names>{_NAME_LIST})\s+(?:(?i:helper|function|class|method|constant)\s+)?"
-    r"(?i:in|of)\s+(?:`(?P<path>[^`\r\n]+)`|(?i:the same file)\b)"
-    r"|`(?P<standalone_path>[^`\r\n]+)`",
+    r"(?P<delimiter>(?<!`)`{2,}(?!`)).*?(?<!`)(?P=delimiter)(?!`)"
+    rf"|(?P<names>{_NAME_LIST})\s+(?:(?i:helper|function|class|method|constant)\s+)?"
+    rf"(?i:in|of)\s+(?:{_CODE_DELIMITER}(?P<path>[^`\r\n]*/[^`\r\n]+){_CODE_DELIMITER}|(?i:the same file)\b)"
+    rf"|{_CODE_DELIMITER}(?P<standalone_path>[^`\r\n]+){_CODE_DELIMITER}",
+    re.DOTALL,
 )
 _DISPLAYED_NAME = re.compile(_CODE_NAME)
 _PARAGRAPH_BREAK = re.compile(r"\n[ \t]*\n(?:[ \t]*\n)*")
@@ -59,9 +62,14 @@ def references_in_instructions(content: str) -> Iterator[CodeReference]:
     for end in (*end_offsets, len(content)):
         previous_path = None
         for reference in _REFERENCE.finditer(content, start, end):
+            if reference["delimiter"] is not None:
+                continue
             standalone_path = reference["standalone_path"]
             if standalone_path is not None:
-                if is_concrete_source_path(standalone_path):
+                # A bare span with spaces can be a command. An explicit claim can name a path with spaces.
+                if not any(char.isspace() for char in standalone_path) and is_concrete_source_path(
+                    standalone_path
+                ):
                     previous_path = standalone_path
                 continue
             path = reference["path"] if reference["path"] is not None else previous_path
@@ -596,9 +604,7 @@ def test_read_and_parse_failures_are_distinguished(
     guide = tmp_path / "GEMINI.md"
     guide.write_text("A present, unreadable instruction.\n", encoding="utf-8")
     (tmp_path / "AGENTS.md").write_text(
-        "\n".join(
-            ("See `VALUE` in `tools/unreadable.py`.", "See `broken()` in `tools/broken.py`.", "")
-        ),
+        "See `VALUE` in `tools/unreadable.py`.\nSee `broken()` in `tools/broken.py`.\n",
         encoding="utf-8",
     )
     original_read = Path.read_bytes
@@ -861,6 +867,55 @@ def test_same_file_uses_the_latest_concrete_path_even_without_an_earlier_symbol(
         CodeReference("run", "tools/b.py", 1),
         CodeReference("load", "tools/a.py", 3),
         CodeReference("run", "tools/b.py", 3),
+    ]
+
+
+def test_backticked_commands_do_not_set_the_previous_path() -> None:
+    """Keep a preceding file through commands and leave an unknown file unresolved."""
+    text = (
+        "See `load` in `tools/a.py`. Run `pytest tests/test_a.py`. Check `save` in the same file.\n\n"
+        "Run `node tools/check.mjs`. Call `run()` in the same file.\n\n"
+        "Read `load` in `tools/my files/a.py`. Check `save` in the same file.\n"
+    )
+
+    assert list(references_in_instructions(text)) == [
+        CodeReference("load", "tools/a.py", 1),
+        CodeReference("save", "tools/a.py", 1),
+        CodeReference("load", "tools/my files/a.py", 5),
+        CodeReference("save", "tools/my files/a.py", 5),
+    ]
+
+
+def test_a_method_phrase_does_not_hide_a_stale_class_claim(tmp_path: Path) -> None:
+    """Treat the class as the name in the claim when a method also appears."""
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "old.py").write_text("from current import Job\n", encoding="utf-8")
+    (tools / "current.py").write_text("class Job: pass\n", encoding="utf-8")
+    (tmp_path / "AGENTS.md").write_text(
+        "Use the `run` method of `Job` in `tools/old.py`.\n"
+        "Use the `run` method of `Job` in `tools/current.py`.\n",
+        encoding="utf-8",
+    )
+
+    assert scan_instructions(tmp_path).errors == [
+        "AGENTS.md:1: `Job` in `tools/old.py`: missing definition"
+    ]
+
+
+def test_longer_code_spans_leave_later_single_backtick_claims_visible() -> None:
+    """Skip quoted syntax while keeping the real assertion on the same line."""
+    text = (
+        "Use ``x`` then `load` in `tools/a.py`.\n"
+        "Example `` `fake` in `tools/example.py` `` then `save` in `tools/a.py`.\n"
+        "Example ``` ``quoted``\n"
+        "`fake` in `tools/example.py` ``` then `read` in `tools/b.py`.\n"
+    )
+
+    assert list(references_in_instructions(text)) == [
+        CodeReference("load", "tools/a.py", 1),
+        CodeReference("save", "tools/a.py", 2),
+        CodeReference("read", "tools/b.py", 4),
     ]
 
 
