@@ -930,6 +930,27 @@ def test_selected_inventory_streams_exact_paths_and_directory_boundaries(
         inventory.consume(b"\0")
 
 
+def test_selected_inventory_distinguishes_exact_entries_from_directory_children(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    """Resolve legacy and descendant-only requests independently for the same path."""
+    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
+    import_module("validate_downstream_adoption")
+    inventory_module = import_module("selected_link_inventory")
+    directory = ".github/instructions/Résumé"
+    strict_request = directory + "/"
+    inventory = inventory_module.SelectedInventory(set(), {directory, strict_request})
+
+    inventory.consume(b"? " + (directory + "-sibling/child.txt").encode() + b"\0")
+    inventory.consume(b"? " + (strict_request + "opaque/").encode() + b"\0")
+    inventory.consume(b"? " + strict_request.encode() + b"\0")
+    assert not inventory.finish()
+    inventory.consume(b"H " + directory.encode() + b"\0")
+    assert inventory.finish() == {directory}
+    inventory.consume(b"H " + (strict_request + "nested/child.txt").encode() + b"\0")
+    assert inventory.finish() == {directory, strict_request}
+
+
 @pytest.mark.parametrize(
     "record",
     [
@@ -1205,6 +1226,206 @@ def test_protected_directory_links_use_retained_manifest_relations(
     (tmp_path / suffixless).rmdir()
     _write_text(tmp_path, suffixless)
     assert validator.selected_git_paths(tmp_path, {suffixless}, directories) == wanted
+
+
+@pytest.mark.parametrize("source_override", [False, True])
+def test_unmapped_instruction_directory_links_preserve_manifest_exclusions(
+    tmp_path: Path, source_override: bool
+) -> None:
+    """Keep the old excluded-target route and require a child for an unmapped target."""
+    directory = ".github/instructions"
+    excluded_file = f"{directory}/optional.json"
+    excluded_directory = f"{directory}/optional"
+    missing_directory = f"{directory}/local-guidance"
+    modules = [module for module in PARTIAL_MODULES if module != "markdown"]
+    overrides = (
+        [{"path": "README.md", "default_decision": "SKIP", "reason": "Fixture owns the README."}]
+        if source_override
+        else []
+    )
+    _write_common_downstream_repo(
+        tmp_path,
+        marker=_marker(modules, local_overrides=overrides),
+        readme_text=(
+            "# Fixture\n\n"
+            f"[Excluded file]({excluded_file}/)\n\n"
+            f"[Excluded directory]({excluded_directory}/)\n\n"
+            f"[Bare path]({missing_directory}#fragment/)\n\n"
+            f"[External](https://example.test/{missing_directory}/)\n\n"
+            f"[Network](//example.test/{missing_directory}/)\n"
+        ),
+    )
+    cursor_source = ".cursor/rules/fixture.mdc"
+    _write_text(
+        tmp_path,
+        cursor_source,
+        f"# Fixture rules\n\n[Local guidance](../../{directory}/./local-guidance%2F#section)\n",
+    )
+    manifest = _manifest()
+    manifest["template_manifest"]["path_mappings"] += [
+        {"pattern": cursor_source, "requires_all": ["baseline"]},
+        {"pattern": f"{directory}/*.instructions.md", "requires_all": ["agent-instructions"]},
+        {"pattern": excluded_file, "requires_all": ["json"]},
+        {"pattern": f"{excluded_directory}/child.txt", "requires_all": ["json"]},
+    ]
+    _write_yaml(tmp_path, ".template-sync/manifest.yml", manifest)
+    if source_override:
+        marker = _marker(
+            modules,
+            local_overrides=[
+                *overrides,
+                {
+                    "path": cursor_source,
+                    "default_decision": "SKIP",
+                    "reason": "Fixture owns its rules.",
+                },
+            ],
+        )
+        _write_yaml(tmp_path, ".template-sync/marker.yml", marker)
+
+    result = _run_validator(tmp_path, "--require-marker")
+    failures = _section_entries(result.stdout, "Failures")
+    absent = [row for row in failures if "targets absent instruction directory" in row]
+    excluded = [row for row in failures if "targets excluded module(s)" in row]
+    assert result.returncode == 1
+    assert len(absent) == 1 and f"{cursor_source}:3:" in absent[0], result.stdout + result.stderr
+    assert absent[0].endswith(f" -> {missing_directory}")
+    assert len(excluded) == (0 if source_override else 1)
+    if excluded:
+        assert excluded_file in excluded[0]
+    assert len(failures) == len(absent) + len(excluded)
+
+
+@pytest.mark.parametrize("source_override", [False, True])
+def test_unmapped_directory_keeps_raw_git_bytes_and_independent_exclusion(
+    tmp_path: Path, source_override: bool
+) -> None:
+    """A differently encoded child cannot prove an unmapped target is present."""
+    prefix = ".github/instructions/local-"
+    target = f"{prefix}%FF/"
+    _write_common_downstream_repo(
+        tmp_path,
+        marker=_marker(
+            local_overrides=(
+                [{"path": "README.md", "default_decision": "SKIP", "reason": "Own the README."}]
+                if source_override
+                else []
+            ),
+        ),
+        readme_text=f"[Local instructions]({target})\n",
+    )
+    manifest = _manifest()
+    manifest["template_manifest"]["path_mappings"] += [
+        {
+            "pattern": ".github/instructions/*.instructions.md",
+            "requires_all": ["agent-instructions"],
+        },
+        {"pattern": f"{prefix}\ufffd", "requires_all": ["json"]},
+    ]
+    _write_yaml(tmp_path, ".template-sync/manifest.yml", manifest)
+    blob = subprocess.check_output(
+        ["git", "hash-object", "-w", "--stdin"], cwd=tmp_path, input=b"Fixture child\n"
+    ).strip()
+
+    def register_child(name: bytes) -> None:
+        subprocess.run(
+            ["git", "update-index", "-z", "--index-info"],
+            input=b"100644 " + blob + b"\t" + prefix.encode() + name + b"/child.txt\0",
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+        )
+
+    def verify_report(absent: bool) -> None:
+        result = _run_validator(tmp_path, "--require-marker")
+        assert result.returncode == int(absent or not source_override), (
+            result.stdout + result.stderr
+        )
+        assert not result.stderr
+        rows = _section_entries(result.stdout, "Failures")
+        assert len(rows) == int(absent) + int(not source_override)
+        assert sum(
+            "targets absent instruction directory" in row and target in row for row in rows
+        ) == int(absent)
+        assert sum("targets excluded module(s)" in row and target in row for row in rows) == int(
+            not source_override
+        )
+
+    register_child(b"\xef\xbf\xbd")
+    verify_report(absent=True)
+    register_child(b"\xff")
+    verify_report(absent=False)
+
+
+@pytest.mark.parametrize("retain_namespace", [False, True])
+def test_unmapped_directory_link_requires_retained_namespace_and_agent_instructions(
+    tmp_path: Path, monkeypatch: MonkeyPatch, retain_namespace: bool
+) -> None:
+    """Leave the link alone when either prerequisite for this check is absent."""
+    source = "README.md"
+    target = ".github/instructions/local-guidance/"
+    content = f"[Local instructions]({target})\n"
+    _write_text(tmp_path, source, content)
+    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
+    validator = import_module("validate_downstream_adoption")
+    mappings = (
+        validator.ManifestMapping(source, frozenset({"baseline"}), frozenset()),
+        validator.ManifestMapping(
+            ".github/instructions/*.instructions.md",
+            frozenset({"baseline" if retain_namespace else "json"}),
+            frozenset(),
+        ),
+    )
+    modules = {"baseline"} if retain_namespace else {"baseline", "agent-instructions"}
+
+    inline, failures, pending = validator.scan_adoption_sources(
+        tmp_path, (source,), mappings, modules, ()
+    )
+
+    assert not inline and not failures and not pending
+
+
+def test_incomplete_git_inventory_cannot_report_unmapped_directory_absent(
+    tmp_path: Path, monkeypatch: MonkeyPatch, capsys: CaptureFixture[str]
+) -> None:
+    """Report the interrupted inventory even when it already emitted a candidate child."""
+    target = ".github/instructions/local-guidance"
+    _write_common_downstream_repo(tmp_path, readme_text=f"[Local guidance]({target}/)\n")
+    manifest = _manifest()
+    manifest["template_manifest"]["path_mappings"].append(
+        {
+            "pattern": ".github/instructions/*.instructions.md",
+            "requires_all": ["agent-instructions"],
+        }
+    )
+    _write_yaml(tmp_path, ".template-sync/manifest.yml", manifest)
+    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
+    validator = import_module("validate_downstream_adoption")
+    selected: Callable[[Path, set[str], set[str]], set[str]] = validator.selected_git_paths
+    native: Callable[..., bytes] = validator.instruction_contract_core.run_bounded_git
+
+    def partial_inventory(root: Path, arguments: list[str], **kwargs: Any) -> bytes:
+        if "ls-files" in arguments:
+            receive = kwargs["receive_stdout"]
+            receive(f"H {target}/child.txt".encode() + b"\0H unframed")
+            return b""
+        return native(root, arguments, **kwargs)
+
+    def selected_paths(root: Path, files: set[str], directories: set[str]) -> set[str]:
+        if target + "/" not in directories:
+            return selected(root, files, directories)
+        with monkeypatch.context() as scoped:
+            scoped.setattr(
+                validator.instruction_contract_core, "run_bounded_git", partial_inventory
+            )
+            return selected(root, files, directories)
+
+    monkeypatch.setattr(validator, "selected_git_paths", selected_paths)
+    assert validator.main(["--repo-root", str(tmp_path), "--require-marker"]) == 1
+    failures = _section_entries(capsys.readouterr().out, "Failures")
+    assert len(failures) == 1
+    assert next(iter(failures)).startswith("Retained Markdown Git inventory failed:")
+    assert not any("targets absent instruction directory" in row for row in failures)
 
 
 @pytest.mark.parametrize("bom", ["", "\ufeff"], ids=["plain", "initial-bom"])

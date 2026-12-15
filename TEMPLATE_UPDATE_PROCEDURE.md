@@ -1,7 +1,7 @@
 <!-- markdownlint-disable MD013 -->
 # Downstream Template Update Procedure
 
-**Version:** 1.3.20261215.0
+**Version:** 1.3.20261215.1
 
 ## Metadata
 
@@ -895,7 +895,7 @@ Manifest version 2 and version 3 rows MAY also use `requires_any`: the path is i
 | `tests/test_schema_examples.py` | one of `schema`, `template-sync-support` |
 | `tests/test_generate_sync_candidates.py`, `tests/test_bootstrap_first_adoption.py`, `tests/test_first_adoption_state.*`, `tests/test_initialize_adoption_journal.*`, `tests/test_report_excluded_module_references.py`, `tests/test_materialize_downstream_adoption.*`, `tests/test_run_first_adoption_checks.*`, `tests/test_first_adoption_quality_reports.*`, `tests/test_template_manifest.py` | `template-sync-support` |
 | `tests/test_vendored_style_guide_provenance.py` | `template-sync-support`, `agent-instructions` plus one of `powershell`, `terraform` |
-| `tests/test_template_sync_materialization_helpers.py`, `tests/test_validate_marker.py`, `tests/test_validate_downstream_adoption.py`, `tests/*instruction_rendered_reference*.py`, `tests/test_validate_instruction_contracts.py`, `tests/test_instruction_input_limits.py`, `tests/test_precommit_runner.py` | `template-sync-support` |
+| `tests/test_template_sync_materialization_helpers.py`, `tests/test_validate_marker.py`, `tests/test_validate_downstream_adoption.py`, `tests/*instruction_rendered_reference*.py`, `tests/test_validate_instruction_contracts.py`, `tests/test_validate_instruction_contracts_claude.py`, `tests/test_validate_instruction_contracts_rendered.py`, `tests/instruction_contract_test_support.py`, `tests/test_instruction_input_limits.py`, `tests/test_precommit_runner.py` | `template-sync-support` |
 | `.github/scripts/terraform_hooks.py`, `tests/test_terraform_hooks.py` | `terraform` |
 | `templates/python/**`, `pyproject.toml`, `pyrightconfig.json`, `src/copilot_repo_template/**`, `tests/*.py`, `tests/**/*.py` | `python` |
 | `templates/terraform/**`, `docs/terraform/**`, `modules/**`, `tests/**/*.tftest.hcl`, `.tflint.hcl`, `*.tf`, `*.tfvars`, `*.tftpl`, `*.tfbackend` | `terraform` |

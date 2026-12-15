@@ -32,11 +32,13 @@ from template_sync_materialization_helpers import (
     directory_prefix_relation,
     inline_block_module_requirement,
     is_protected_instruction_path,
+    manifest_covers_directory,
 )
 
 DEFAULT_CONTRACTS_PATH = validate_instruction_contracts.DEFAULT_CONTRACTS_PATH
 DEFAULT_CONTRACTS_SCHEMA_PATH = validate_instruction_contracts.DEFAULT_CONTRACTS_SCHEMA_PATH
 MARKDOWN_FILE_SUFFIXES = frozenset({".md", ".mdc"})
+GITHUB_INSTRUCTION_DIRECTORY = ".github/instructions"
 REQUIRED_TEMPLATE_SYNC_SUPPORT_FILES = (
     ".template-sync/scripts/validate_marker.py",
     ".template-sync/scripts/validate_instruction_contracts.py",
@@ -78,9 +80,14 @@ class MarkdownLinkFailure:
     line_number: int
     target: str
     target_path: str
-    relation: validate_marker.PathRelation
+    relation: validate_marker.PathRelation | None
     source_read_error: str | None = None
     missing_target: bool = False
+
+    @property
+    def inventory_target(self) -> str:
+        """Use a descendant-only lookup for an unmapped instruction directory."""
+        return self.target_path + "/" if self.relation is None else self.target_path
 
 
 ProtectedGuideReferenceFinding = instruction_contract_core.ProtectedGuideReferenceFinding
@@ -604,30 +611,31 @@ def split_adoption_destination(target: str) -> SplitResult | None:
         raise
 
 
-def retained_protected_target(
-    source_spelling: str,
-    destination: SplitResult,
-    mappings: tuple[ManifestMapping, ...],
-    included_modules: set[str],
-) -> tuple[str, PathRelation] | None:
-    """Return the selected protected file or directory represented by a local link."""
-    if not destination.path:
-        return None
-    decoded = unquote(destination.path, errors="surrogateescape")
-    if decoded.startswith("//"):
+def protected_link_target_path(source_spelling: str, decoded_path: str) -> str | None:
+    """Normalize a local protected target using the source's Git path spelling."""
+    if not decoded_path or decoded_path.startswith("//"):
         return None
     target = posixpath.normpath(
-        decoded[1:]
-        if decoded.startswith("/")
-        else posixpath.join(posixpath.dirname(source_spelling), decoded)
+        decoded_path[1:]
+        if decoded_path.startswith("/")
+        else posixpath.join(posixpath.dirname(source_spelling), decoded_path)
     )
     if target in {".", ".."} or target.startswith("../"):
         return None
-    if not (is_protected_instruction_path(target) or is_protected_instruction_path(target + "/")):
-        return None
+    if is_protected_instruction_path(target) or is_protected_instruction_path(target + "/"):
+        return target
+    return None
+
+
+def retained_protected_relation(
+    target: str,
+    mappings: tuple[ManifestMapping, ...],
+    included_modules: set[str],
+) -> PathRelation | None:
+    """Find the retained manifest relation for a normalized protected target."""
     direct = validate_marker.selected_relation_for_path(target, mappings)
     if direct is not None and direct.is_retained_by(included_modules):
-        return target, direct
+        return direct
     if any(mapping.is_concrete and mapping.pattern == target for mapping in mappings):
         return None
     retained_mappings = tuple(
@@ -636,8 +644,7 @@ def retained_protected_target(
         if mapping.requires_all.issubset(included_modules)
         and (not mapping.requires_any or not mapping.requires_any.isdisjoint(included_modules))
     )
-    relation = directory_prefix_relation(target, retained_mappings)
-    return (target, relation) if relation is not None else None
+    return directory_prefix_relation(target, retained_mappings)
 
 
 def validate_retained_markdown_links(
@@ -651,6 +658,12 @@ def validate_retained_markdown_links(
     pending_retained_targets: list[MarkdownLinkFailure] | None = None,
 ) -> tuple[MarkdownLinkFailure, ...]:
     """Report excluded links and collect links that need retained-target inventory."""
+    check_unmapped_directories = (
+        pending_retained_targets is not None
+        and "agent-instructions" in included_modules
+        and retained_protected_relation(GITHUB_INSTRUCTION_DIRECTORY, mappings, included_modules)
+        is not None
+    )
     failures: list[MarkdownLinkFailure] = []
     for relative_path in relative_paths:
         source_spelling = retained_markdown_spelling(relative_path, mappings, included_modules)
@@ -696,20 +709,31 @@ def validate_retained_markdown_links(
             ):
                 continue
             if pending_retained_targets is not None:
-                retained = retained_protected_target(
-                    source_spelling, destination, mappings, included_modules
-                )
-                if retained is not None:
-                    retained_path, relation = retained
-                    pending_retained_targets.append(
-                        MarkdownLinkFailure(
-                            path=source_spelling,
-                            line_number=line_number,
-                            target=target,
-                            target_path=retained_path,
-                            relation=relation,
-                        )
+                decoded_path = unquote(destination.path, errors="surrogateescape")
+                protected_path = protected_link_target_path(source_spelling, decoded_path)
+                if protected_path is not None:
+                    relation = retained_protected_relation(
+                        protected_path, mappings, included_modules
                     )
+                    unmapped_directory = (
+                        relation is None
+                        and check_unmapped_directories
+                        and decoded_path.endswith("/")
+                        and protected_path.startswith(GITHUB_INSTRUCTION_DIRECTORY + "/")
+                        and validate_marker.selected_relation_for_path(protected_path, mappings)
+                        is None
+                        and not manifest_covers_directory(protected_path, mappings)
+                    )
+                    if relation is not None or unmapped_directory:
+                        pending_retained_targets.append(
+                            MarkdownLinkFailure(
+                                path=source_spelling,
+                                line_number=line_number,
+                                target=target,
+                                target_path=protected_path,
+                                relation=relation,
+                            )
+                        )
             if not check_excluded:
                 continue
             target_path = resolve_relative_markdown_target(source_spelling, target)
@@ -1109,7 +1133,7 @@ def build_report(
         included_modules,
         local_overrides,
     )
-    pending_targets = {item.target_path for item in pending}
+    pending_targets = {item.inventory_target for item in pending}
     if pending_targets and not inventory_errors:
         concrete = {mapping.pattern for mapping in mappings if mapping.is_concrete}
         try:
@@ -1124,7 +1148,7 @@ def build_report(
             markdown_link_failures += tuple(
                 replace(item, missing_target=True)
                 for item in pending
-                if item.target_path not in visible_targets
+                if item.inventory_target not in visible_targets
             )
     for inventory_error in inventory_errors:
         failures.append(
@@ -1144,15 +1168,20 @@ def build_report(
             )
             continue
 
-        label = (
-            "Retained Markdown relative link targets absent protected path"
-            if link_failure.missing_target
-            else "Retained Markdown relative link targets excluded module(s)"
-        )
+        if link_failure.relation is None:
+            label = "Retained Markdown link targets absent instruction directory"
+            relation_detail = ""
+        else:
+            label = (
+                "Retained Markdown relative link targets absent protected path"
+                if link_failure.missing_target
+                else "Retained Markdown relative link targets excluded module(s)"
+            )
+            relation_detail = f" ({link_failure.relation.description})"
         failures.append(
             f"{label}: {markdown_read_display_text(link_failure.path)}:{link_failure.line_number}: "
-            f"{markdown_read_display_text(link_failure.target)} -> {markdown_read_display_text(link_failure.target_path)} "
-            f"({link_failure.relation.description})"
+            f"{markdown_read_display_text(link_failure.target)} -> "
+            f"{markdown_read_display_text(link_failure.target_path)}{relation_detail}"
         )
 
     try:
