@@ -47,6 +47,7 @@ _BLOCK_START = re.compile(
     r"|[ \t]*#{1,6}(?:[ \t]+|$)(?P<heading_text>[^\n]*)$"
 )
 _BLOCK_PREFIX = re.compile(r"[ \t>]+")
+_SETEXT_EQUALS = re.compile(r" *=+[ \t]*$")
 _QUOTE_MARKER = re.compile(r"( *)> ?")
 _QUOTE_PREFIX = re.compile(r"(?: {0,3}> ?)+")
 # Unicode ID_Start/ID_Continue and ECMAScript's additional identifier characters.
@@ -78,13 +79,14 @@ def is_concrete_source_path(path: str) -> bool:
     )
 
 
-def begin_list_item(indents: list[int], padding: str, marker: str) -> bool:
+def begin_list_item(indents: list[int], padding: str, marker: str, column_offset: int) -> bool:
     """Record the content column and identify code after excess marker padding."""
-    marker_indent = len(padding.expandtabs(4))
+    prefix = " " * column_offset + padding
+    marker_indent = len(prefix.expandtabs(4)) - column_offset
     while indents[-1] > marker_indent:
         indents.pop()
     marker_end = marker_indent + len(marker.rstrip(" \t"))
-    content_indent = len((padding + marker).expandtabs(4))
+    content_indent = len((prefix + marker).expandtabs(4)) - column_offset
     indented_code = content_indent - marker_end > 4
     indents.append(marker_end + 1 if indented_code else content_indent)
     return indented_code
@@ -136,7 +138,8 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
                 quote_markers = leading_quote_markers(raw_line, quote_lists)
                 break
         depth = len(quote_markers)
-        line = raw_line[quote_markers[-1].end() :] if quote_markers else raw_line
+        column_offset = quote_markers[-1].end() if quote_markers else 0
+        line = raw_line[column_offset:]
         list_indents = quote_lists[-1]
         boundary = _BLOCK_START.match(line)
         fence = boundary["fence"] if boundary else None
@@ -160,6 +163,13 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
                 list_indents.pop()
         opened_fence = None
 
+        if paragraph and depth == quote_depth and _SETEXT_EQUALS.fullmatch(line):
+            indent = len(line) - len(line.lstrip(" "))
+            if list_indents[-1] <= indent <= list_indents[-1] + 3:
+                yield start_line, "\n".join(paragraph)
+                paragraph.clear()
+                continue
+
         if (
             paragraph
             and depth <= quote_depth
@@ -168,6 +178,9 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
         ):
             indent = len(line) - len(line.lstrip(" "))
             can_interrupt = any(n <= indent <= n + 3 for n in quote_lists[depth])
+            marker = boundary["list_marker"]
+            if marker and marker[0].isdigit() and indent >= quote_lists[depth][-1]:
+                can_interrupt = can_interrupt and int(marker.rstrip(" .)\t")) == 1
             if not can_interrupt or (
                 fence is not None and fence.startswith("`") and "`" in boundary["info"]
             ):
@@ -214,7 +227,7 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
                 yield start_line, "\n".join(paragraph)
                 paragraph.clear()
             if not item:
-                begin_list_item(list_indents, padding, marker.rstrip(" \t") + " ")
+                begin_list_item(list_indents, padding, marker.rstrip(" \t") + " ", column_offset)
                 next_line = lines[line_number].expandtabs(4) if line_number < len(lines) else ""
                 if quote_depth:
                     next_quotes = leading_quote_markers(next_line, quote_lists)
@@ -225,10 +238,15 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
                 line = ""
                 boundary = None
                 break
-            if begin_list_item(list_indents, padding, marker):
+            if begin_list_item(list_indents, padding, marker, column_offset):
                 line = ""
                 boundary = None
                 break
+            item_column = column_offset + list_indents[-1]
+            prefix = _BLOCK_PREFIX.match(item)
+            if prefix is not None and "\t" in prefix[0]:
+                columns = (" " * item_column + prefix[0]).expandtabs(4)
+                item = columns[item_column:] + item[prefix.end() :]
             item_quote = _QUOTE_PREFIX.match(item)
             if item_quote is None:
                 # Keep list-relative columns when classifying the item's first block.
@@ -240,7 +258,12 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
                 quote_lists.extend([0] for _ in range(nested_depth))
                 quote_depth += nested_depth
                 list_indents = quote_lists[-1]
+                column_offset = item_column + item_quote.end()
                 line = item[item_quote.end() :]
+                if len(line) - len(line.lstrip(" ")) >= 4:
+                    line = ""
+                    boundary = None
+                    break
             boundary = _BLOCK_START.match(line)
 
         if boundary is not None and (fence := boundary["fence"]) is not None:
@@ -1727,6 +1750,61 @@ def test_over_indented_marker_cannot_interrupt_root_prose(marker: str) -> None:
         CodeReference("load", "tools/a.py", 1),
         CodeReference("retired", "tools/a.py", 2),
     ]
+
+
+@pytest.mark.parametrize(
+    ("opening", "continuation", "expected_names"),
+    [
+        ("", "2. ", ["load", "retired"]),
+        ("- ", "  2. ", ["load", "retired"]),
+        ("1. ", "2. ", ["load"]),
+        ("", "1. ", ["load"]),
+    ],
+    ids=["root-paragraph", "list-item-paragraph", "next-ordered-item", "start-at-one"],
+)
+def test_ordered_marker_requires_one_to_start_inside_prose(
+    opening: str, continuation: str, expected_names: list[str]
+) -> None:
+    """Keep the path inside prose and reset it at genuine new ordered items."""
+    text = f"{opening}See `load` in `tools/a.py`.\n{continuation}Check `retired` in the same file."
+    assert list(references_in_instructions(text)) == [
+        CodeReference(name, "tools/a.py", line) for line, name in enumerate(expected_names, 1)
+    ]
+
+
+def test_setext_heading_has_its_own_reference_context() -> None:
+    """The following paragraph cannot inherit a file from a setext heading."""
+    text = "See `load` in `tools/a.py`.\n===\nCheck `retired` in the same file.\n"
+    assert list(references_in_instructions(text)) == [CodeReference("load", "tools/a.py", 1)]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "- >     See `fake` in `tools/ignored.py`.\n\nSee `load` in `tools/a.py`.",
+            [CodeReference("load", "tools/a.py", 3)],
+        ),
+        ("- >   See\t`load` in `tools/a.py`.", [CodeReference("load", "tools/a.py", 1)]),
+        ("- >\tSee `load` in `tools/a.py`.", [CodeReference("load", "tools/a.py", 1)]),
+        ("- > \tSee `ignored` in `tools/code.py`.", []),
+        ("> - > \tSee `load` in `tools/a.py`.", [CodeReference("load", "tools/a.py", 1)]),
+        ("- > >\tSee `load` in `tools/a.py`.", [CodeReference("load", "tools/a.py", 1)]),
+    ],
+    ids=[
+        "indent-starts-code",
+        "inline-tab-keeps-prose",
+        "tab-after-quote",
+        "space-then-tab",
+        "tab-in-quoted-list",
+        "tab-after-nested-quote",
+    ],
+)
+def test_quoted_list_marker_classifies_its_first_line(
+    text: str, expected: list[CodeReference]
+) -> None:
+    """Only leading indentation controls the first line of a quoted list item."""
+    assert list(references_in_instructions(text)) == expected
 
 
 @pytest.mark.parametrize(
