@@ -914,7 +914,9 @@ def format_waiver_advisory_value(value: str) -> str:
     if len(value) > max_display_length:
         return "<value exceeds display limit>"
     if ("//" in value and "@" in value) or re.search(
-        r"""(?i)(?:authorization|password|passwd|token|secret|api[_-]?key)['"]?\s*[:=]""", value
+        r"(?i)(?:authorization|password|passwd|passphrase|token|secret|credential|"
+        r"""(?:api|access|private)[_-]?key)[\w-]*['"]?\s*[:=]""",
+        value,
     ):
         return "<potentially sensitive value>"
     escaped = ascii(value)

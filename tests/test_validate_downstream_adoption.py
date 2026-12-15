@@ -2554,13 +2554,18 @@ def test_waivers_deferred_items_and_commands_are_reported(tmp_path: Path) -> Non
 def test_waiver_advisory_preserves_locator_without_sensitive_fields(tmp_path: Path) -> None:
     """Both downstream reports withhold credential-like anchor fields and keep their locators."""
     sample = "synthetic-fixture-value"
-    anchors = [
+    sensitive_anchors = [
         f"token={sample}",
         f"access_token={sample}",
         f"clientSecret={sample}",
         f'"password": "{sample}"',
-        "## Retired guide",
+        f"secret_key={sample}",
+        f"build-secret-key={sample}",
+        f"privateKey={sample}",
+        f"passphrase={sample}",
+        f"credential={sample}",
     ]
+    safe_anchors = ("## Retired guide", "build-mode: release")
     _write_common_downstream_repo(
         tmp_path,
         marker=_marker(
@@ -2571,7 +2576,7 @@ def test_waiver_advisory_preserves_locator_without_sensitive_fields(tmp_path: Pa
                     "reason": "Synthetic waiver reason.",
                     "authorization_basis": "Synthetic waiver authority.",
                 }
-                for anchor in anchors
+                for anchor in (*sensitive_anchors, *safe_anchors)
             ],
         ),
     )
@@ -2588,7 +2593,7 @@ def test_waiver_advisory_preserves_locator_without_sensitive_fields(tmp_path: Pa
     for result in (direct, aggregate):
         assert result.returncode == 0, result.stdout + result.stderr
         output = result.stdout
-        assert sample not in output
+        assert sample not in output + result.stderr
         assert "Synthetic waiver reason." not in output
         assert "Synthetic waiver authority." not in output
         advisories.append(
@@ -2603,13 +2608,18 @@ def test_waiver_advisory_preserves_locator_without_sensitive_fields(tmp_path: Pa
         f"Instruction contract waiver not applied in this check "
         f"(instruction_contract_waivers entry {position}): "
         f"path='AGENTS.md', anchor=<potentially sensitive value>"
-        for position in range(1, 5)
+        for position in range(1, len(sensitive_anchors) + 1)
     ]
-    expected.append(
-        "Instruction contract waiver not applied in this check "
-        "(instruction_contract_waivers entry 5): path='AGENTS.md', anchor='## Retired guide'"
-    )
+    for position, anchor in enumerate(safe_anchors, start=len(sensitive_anchors) + 1):
+        expected.append(
+            "Instruction contract waiver not applied in this check "
+            f"(instruction_contract_waivers entry {position}): path='AGENTS.md', anchor={anchor!r}"
+        )
     assert advisories == [expected, expected]
+    _, warning_heading, warnings = aggregate.stdout.partition("Warnings:\n")
+    assert warning_heading
+    warning_lines = warnings.split("\n\n", 1)[0].splitlines()
+    assert all(f"  - {advisory}" in warning_lines for advisory in expected)
 
 
 @pytest.mark.parametrize("retain_yaml,retain_agents", [(True, True), (False, True), (True, False)])
