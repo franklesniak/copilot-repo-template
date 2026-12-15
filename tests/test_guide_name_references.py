@@ -48,8 +48,8 @@ _BLOCK_START = re.compile(
     r"|(?P<thematic_break> {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}))$"
 )
 _BLOCK_PREFIX = re.compile(r"[ \t>]+")
-_QUOTE_MARKER = r" {0,3}> ?"
-_QUOTE_PREFIX = re.compile(rf"(?:{_QUOTE_MARKER})+")
+_QUOTE_MARKER = re.compile(r"( *)> ?")
+_QUOTE_PREFIX = re.compile(r"(?: {0,3}> ?)+")
 # Unicode ID_Start/ID_Continue and ECMAScript's additional identifier characters.
 # https://tc39.es/ecma262/multipage/ecmascript-language-lexical-grammar.html#sec-names-and-keywords
 # https://www.unicode.org/Public/17.0.0/ucd/PropList.txt
@@ -79,6 +79,29 @@ def is_concrete_source_path(path: str) -> bool:
     )
 
 
+def begin_list_item(indents: list[int], padding: str, marker: str) -> None:
+    """Record a list item's content column within its current quote."""
+    marker_indent = len(padding.expandtabs(4))
+    while indents[-1] > marker_indent:
+        indents.pop()
+    indents.append(len((padding + marker).expandtabs(4)))
+
+
+def leading_quote_markers(line: str, quote_lists: list[list[int]]) -> list[re.Match[str]]:
+    """Read quote markers at ordinary or active list-relative indentation."""
+    markers: list[re.Match[str]] = []
+    offset = 0
+    while (marker := _QUOTE_MARKER.match(line, offset)) is not None:
+        depth = len(markers)
+        indent = len(marker[1])
+        list_indents = quote_lists[depth] if depth < len(quote_lists) else [0]
+        if indent > 3 and not any(n <= indent <= n + 3 for n in list_indents):
+            break
+        markers.append(marker)
+        offset = marker.end()
+    return markers
+
+
 def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
     """Yield prose and its starting line, respecting quote and fence boundaries."""
     paragraph: list[str] = []
@@ -86,21 +109,35 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
     quote_depth = 0
     opened_fence = None
     fence_indent = 0
-    list_indents = [0]
+    quote_lists = [[0]]
+    quote_floors: list[int] = []
     for line_number, raw_line in enumerate(content.split("\n"), 1):
         prefix = _BLOCK_PREFIX.match(raw_line)
         if prefix is not None and "\t" in prefix[0]:
             # A quote consumes one column of padding even if a tab supplied more.
             raw_line = prefix[0].expandtabs(4) + raw_line[prefix.end() :]
-        quote = _QUOTE_PREFIX.match(raw_line)
-        depth = quote[0].count(">") if quote else 0
-        line = raw_line[quote.end() :] if quote else raw_line
+        quote_markers = leading_quote_markers(raw_line, quote_lists)
+        for index, (quote_marker, floor) in enumerate(
+            zip(quote_markers, quote_floors, strict=False)
+        ):
+            if len(quote_marker[1]) < floor:
+                # A dedented quote marker starts a new container outside that list item.
+                if paragraph:
+                    yield start_line, "\n".join(paragraph)
+                    paragraph.clear()
+                del quote_lists[index + 1 :]
+                del quote_floors[index:]
+                quote_depth = index
+                opened_fence = None
+                quote_markers = leading_quote_markers(raw_line, quote_lists)
+                break
+        depth = len(quote_markers)
+        line = raw_line[quote_markers[-1].end() :] if quote_markers else raw_line
+        list_indents = quote_lists[-1]
         boundary = _BLOCK_START.match(line)
         fence = boundary["fence"] if boundary else None
         if opened_fence is not None and depth >= quote_depth:
-            prefix_end = 0
-            if quote_depth and quote is not None:
-                prefix_end = list(re.finditer(_QUOTE_MARKER, quote[0]))[quote_depth - 1].end()
+            prefix_end = quote_markers[quote_depth - 1].end() if quote_depth else 0
             fence_line = raw_line[prefix_end:].expandtabs(4)
             indentation = len(fence_line) - len(fence_line.lstrip(" "))
             if not fence_line.strip() or indentation >= fence_indent:
@@ -126,18 +163,50 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
             if paragraph:
                 yield start_line, "\n".join(paragraph)
                 paragraph.clear()
+            if depth > quote_depth:
+                indent = len(quote_markers[quote_depth][1])
+                while list_indents[-1] > indent:
+                    list_indents.pop()
+                quote_floors.append(list_indents[-1])
+                quote_floors.extend([0] * (depth - quote_depth - 1))
+                quote_lists.extend([0] for _ in range(depth - quote_depth))
+            else:
+                del quote_lists[depth + 1 :]
+                del quote_floors[depth:]
             quote_depth = depth
-            list_indents = [0]
+            list_indents = quote_lists[-1]
+
+        ends_paragraph = boundary is not None and (
+            boundary["heading_text"] is not None or boundary["thematic_break"] is not None
+        )
+        if (not paragraph or ends_paragraph) and line.strip():
+            indent = len(line) - len(line.lstrip(" "))
+            while list_indents[-1] > indent:
+                list_indents.pop()
+
+        if boundary is not None and boundary["list_marker"] is not None:
+            item = line[boundary.end() :]
+            item_quote = _QUOTE_PREFIX.match(item)
+            if item_quote is not None:
+                if paragraph:
+                    yield start_line, "\n".join(paragraph)
+                    paragraph.clear()
+                begin_list_item(list_indents, boundary["list_indent"], boundary["list_marker"])
+                nested_depth = item_quote[0].count(">")
+                quote_floors.append(list_indents[-1])
+                quote_floors.extend([0] * (nested_depth - 1))
+                quote_lists.extend([0] for _ in range(nested_depth))
+                quote_depth += nested_depth
+                list_indents = quote_lists[-1]
+                line = item[item_quote.end() :]
+                boundary = _BLOCK_START.match(line)
+                fence = boundary["fence"] if boundary else None
 
         if boundary is not None:
             kind = "fence" if fence is not None else "list"
             marker = boundary[f"{kind}_marker"]
             if marker is not None:
-                marker_padding = boundary[f"{kind}_indent"]
-                marker_indent = len(marker_padding.expandtabs(4))
-                while list_indents[-1] > marker_indent:
-                    list_indents.pop()
-                list_indents.append(len((marker_padding + marker).expandtabs(4)))
+                begin_list_item(list_indents, boundary[f"{kind}_indent"], marker)
             if fence is not None:
                 indent = len((boundary["fence_indent"] + (marker or "")).expandtabs(4))
                 enclosing_indent = next(
@@ -146,6 +215,8 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
                 if enclosing_indent is None or (fence.startswith("`") and "`" in boundary["info"]):
                     boundary = None
                 else:
+                    while list_indents[-1] > enclosing_indent:
+                        list_indents.pop()
                     fence_indent = enclosing_indent
                     opened_fence = fence
 
@@ -1165,6 +1236,100 @@ def test_quoted_tab_padding_does_not_consume_fence_indentation(
     """Only quotes with at most three content indentation columns open a fence."""
     text = f"{indent}~~~text\n{indent}earlier content\n> See `stale` in `tools/example.py`.\n"
 
+    assert list(references_in_instructions(text)) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "- > See `load` in `tools/a.py`.\n  > Check `retired` in the same file.\n",
+            [CodeReference("load", "tools/a.py", 1), CodeReference("retired", "tools/a.py", 2)],
+        ),
+        (
+            "- Step\n  > Note\n\n    ~~~text\n    See `example` in `tools/ignored.py`.\n    ~~~\n",
+            [],
+        ),
+        (
+            (
+                "1. Item.\n"
+                "\n"
+                "Prose.\n"
+                "\n"
+                "   ~~~text\n"
+                "See `example` in `tools/ignored.py`.\n"
+                "   ~~~\n"
+                "See `stale` in `tools/a.py`.\n"
+            ),
+            [CodeReference("stale", "tools/a.py", 8)],
+        ),
+        (
+            "- > ~~~\n> See `stale` in `tools/a.py`.\n",
+            [CodeReference("stale", "tools/a.py", 2)],
+        ),
+        (
+            "- > See `load` in `tools/a.py`.\n > Check `retired` in the same file.\n",
+            [CodeReference("load", "tools/a.py", 1)],
+        ),
+        (
+            (
+                "10. > ~~~text\n"
+                "    > See `example` in `tools/ignored.py`.\n"
+                "    > ~~~\n"
+                "    > See `stale` in `tools/a.py`.\n"
+            ),
+            [CodeReference("stale", "tools/a.py", 4)],
+        ),
+        (
+            (
+                "1. Item.\n"
+                "## Next\n"
+                "\n"
+                "   ~~~text\n"
+                "See `example` in `tools/ignored.py`.\n"
+                "   ~~~\n"
+                "See `stale` in `tools/a.py`.\n"
+            ),
+            [CodeReference("stale", "tools/a.py", 7)],
+        ),
+        (
+            "- > 10. > Note\n>     > ~~~\n>> See `stale` in `tools/a.py`.\n",
+            [CodeReference("stale", "tools/a.py", 3)],
+        ),
+        (
+            (
+                "1. a\n"
+                "    - > See `load` in `tools/a.py`.\n"
+                "    > Check `retired` in the same file.\n"
+            ),
+            [CodeReference("load", "tools/a.py", 2)],
+        ),
+        (
+            (
+                "1. a\n"
+                "    - > See `load` in `tools/a.py`.\n"
+                "      > Check `retired` in the same file.\n"
+            ),
+            [CodeReference("load", "tools/a.py", 2), CodeReference("retired", "tools/a.py", 3)],
+        ),
+    ],
+    ids=[
+        "list-opens-quote",
+        "list-resumes-after-quote",
+        "dedented-prose-ends-list",
+        "dedented-quote-ends-list-fence",
+        "dedented-quote-does-not-inherit-list-path",
+        "ordered-list-quote-continuation",
+        "heading-ends-list-scope",
+        "dedenting-discards-deeper-list-padding",
+        "dedent-to-enclosing-list-quote",
+        "continue-deep-list-quote",
+    ],
+)
+def test_quote_and_list_containers_preserve_their_own_indentation(
+    text: str, expected: list[CodeReference]
+) -> None:
+    """Distinguish list-owned content from quote content and subsequent prose."""
     assert list(references_in_instructions(text)) == expected
 
 
