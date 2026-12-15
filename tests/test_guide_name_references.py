@@ -339,27 +339,26 @@ def python_bindings(statement: ast.stmt) -> Iterator[str]:
             yield from assigned_names(target)
 
 
+def python_namespace_bindings(body: list[ast.stmt], prefix: str = "") -> Iterator[str]:
+    """Yield static bindings from a module or class without entering function bodies."""
+    statements = tuple(scope_statements(body))
+    global_names = {
+        name for item in statements if isinstance(item, ast.Global) for name in item.names
+    }
+    for statement in statements:
+        if isinstance(statement, ast.ClassDef):
+            name = statement.name
+            qualified_class = name if name in global_names else prefix + name
+            yield qualified_class
+            yield from python_namespace_bindings(statement.body, qualified_class + ".")
+        else:
+            for binding in python_bindings(statement):
+                yield binding if binding in global_names else prefix + binding
+
+
 def python_definitions(source: str | bytes) -> set[str]:
     """Read Python definitions without resolving imports or running the module."""
-    names: set[str] = set()
-    for statement in scope_statements(ast.parse(source).body):
-        if isinstance(statement, ast.ClassDef):
-            names.add(statement.name)
-            members = tuple(scope_statements(statement.body))
-            globals_in_class = {
-                name
-                for member in members
-                if isinstance(member, ast.Global)
-                for name in member.names
-            }
-            for member in members:
-                for binding in python_bindings(member):
-                    names.add(
-                        binding if binding in globals_in_class else f"{statement.name}.{binding}"
-                    )
-        else:
-            names.update(python_bindings(statement))
-    return names
+    return set(python_namespace_bindings(ast.parse(source).body))
 
 
 _FIXED_INSTRUCTIONS = (
@@ -1123,6 +1122,34 @@ def test_class_binding_references_keep_true_and_stale_claims(
 
     assert scan_instructions(tmp_path).errors == [
         f"AGENTS.md:1: `{missing}` in `tools/{target}`: missing definition"
+    ]
+
+
+def test_nested_python_classes_keep_qualified_names(tmp_path: Path) -> None:
+    """Report a stale nested-class claim alongside valid class and member claims."""
+    source = tmp_path / "tools"
+    source.mkdir()
+    (source / "config.py").write_text(
+        "class Config:\n"
+        "    class Meta:\n"
+        "        strict: bool = True\n"
+        "        def check(self):\n"
+        "            class Hidden: pass\n"
+        "    global GlobalConfig\n"
+        "    class GlobalConfig:\n"
+        "        valid = True\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "AGENTS.md").write_text(
+        "See `Config.Meta` class in `tools/config.py`.\n"
+        "Use `Config.Meta.check()`, `Config.Meta.strict`, `Config.Meta.check.Hidden`, and `GlobalConfig.valid` in the same file.\n"
+        "See `Config.GlobalConfig` class in `tools/config.py`.\n",
+        encoding="utf-8",
+    )
+
+    assert scan_instructions(tmp_path).errors == [
+        "AGENTS.md:2: `Config.Meta.check.Hidden` in `tools/config.py`: missing definition",
+        "AGENTS.md:3: `Config.GlobalConfig` in `tools/config.py`: missing definition",
     ]
 
 
