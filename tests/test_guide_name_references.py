@@ -51,10 +51,12 @@ _REFERENCE = re.compile(
 )
 _DISPLAYED_NAME = re.compile(_CODE_NAME)
 _LIST_MARKER = r"(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)"
+_HTML_LITERAL_TAGS = r"(?:pre|script|style|textarea)"
+_HTML_LITERAL_END = re.compile(rf"</{_HTML_LITERAL_TAGS}>", re.ASCII | re.IGNORECASE)
 _BLOCK_START = re.compile(
     r"(?P<thematic_break> *(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}))$"
     r"|(?P<literal_indent>[ \t]*)(?:(?P<fence>`{3,}|~{3,})(?P<info>[^\n]*)$"
-    r"|(?P<html_comment><!--))"
+    rf"|(?P<html_literal><!--|<(?ai:{_HTML_LITERAL_TAGS})(?=[ \t>]|$)))"
     rf"|(?P<list_indent>[ \t]*)(?P<list_marker>{_LIST_MARKER})"
     r"|[ \t]*#{1,6}(?:[ \t]+|$)(?P<heading_text>[^\n]*)$"
 )
@@ -119,6 +121,13 @@ def leading_quote_markers(line: str, quote_lists: list[list[int]]) -> list[re.Ma
     return markers
 
 
+def ends_html_literal(opener: str, line: str) -> bool:
+    """Find a type 1 or type 2 HTML block closer on its current source line."""
+    if opener == "<!--":
+        return "-->" in line
+    return _HTML_LITERAL_END.search(line) is not None
+
+
 def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
     """Yield prose and its starting line outside literal blocks."""
     paragraph: list[str] = []
@@ -160,8 +169,8 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
             literal_line = raw_line[prefix_end:].expandtabs(4)
             indentation = len(literal_line) - len(literal_line.lstrip(" "))
             if not literal_line.strip(" \t") or indentation >= literal_indent:
-                if opened_literal == "<!--":
-                    if "-->" in literal_line:
+                if opened_literal.startswith("<"):
+                    if ends_html_literal(opened_literal, literal_line):
                         opened_literal = None
                     continue
                 # Extra quote markers within a fence are part of its literal content.
@@ -282,7 +291,7 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
                     break
             boundary = _BLOCK_START.match(line)
 
-        if boundary is not None and (literal := boundary["fence"] or boundary["html_comment"]):
+        if boundary is not None and (literal := boundary["fence"] or boundary["html_literal"]):
             indent = len(boundary["literal_indent"].expandtabs(4))
             enclosing_indent = next(
                 (n for n in reversed(list_indents) if n <= indent <= n + 3), None
@@ -293,14 +302,14 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
                 while list_indents[-1] > enclosing_indent:
                     list_indents.pop()
                 literal_indent = enclosing_indent
-                if literal != "<!--" or "-->" not in line:
+                if not literal.startswith("<") or not ends_html_literal(literal, line):
                     opened_literal = literal
 
         if boundary is not None or not line.strip(" \t"):
             if paragraph:
                 yield start_line, "\n".join(paragraph)
                 paragraph.clear()
-            if boundary is None or opened_literal is not None or boundary["html_comment"]:
+            if boundary is None or opened_literal is not None or boundary["html_literal"]:
                 continue
             heading = boundary["heading_text"]
             if heading is not None:
@@ -471,8 +480,12 @@ def python_bindings(statement: ast.stmt) -> Iterator[str]:
         case ast.Assign(targets=targets):
             for target in targets:
                 yield from assigned_names(target)
-        case ast.AnnAssign(target=target) | ast.TypeAlias(name=target):
+        case ast.AnnAssign(target=target) | ast.TypeAlias(name=target) | ast.For(target=target):
             yield from assigned_names(target)
+        case ast.With(items=items):
+            for item in items:
+                if item.optional_vars is not None:
+                    yield from assigned_names(item.optional_vars)
 
 
 def python_namespace_bindings(body: list[ast.stmt], prefix: str = "") -> Iterator[str]:
@@ -955,6 +968,44 @@ object.attribute = 2
         "first",
         "rest",
     }
+
+
+def test_scan_recognizes_loop_and_context_manager_bindings(tmp_path: Path) -> None:
+    """Check destructured targets in module and class scopes without running source."""
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "targets.py").write_text(
+        "for KEY, *OPTIONS in rows:\n"
+        "    pass\n"
+        "with manager() as RECORD, other() as (FIRST, SECOND), cleanup():\n"
+        "    pass\n"
+        "class Settings:\n"
+        "    for ENTRY in rows:\n"
+        "        pass\n"
+        "    with manager() as FLAGS:\n"
+        "        pass\n"
+        "    def example(self):\n"
+        "        for Local in rows:\n"
+        "            pass\n"
+        "        with manager() as LocalContext:\n"
+        "            pass\n"
+        "values = [INNER for INNER in rows]\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "AGENTS.md").write_text(
+        "Use `KEY`, `OPTIONS`, `RECORD`, `FIRST`, `SECOND`, "
+        "`Settings.ENTRY` and `Settings.FLAGS` in `tools/targets.py`.\n"
+        "Use `INNER`, `Local` and `LocalContext` in the same file.\n",
+        encoding="utf-8",
+    )
+
+    result = scan_instructions(tmp_path)
+    assert len(result.references) == 10
+    assert result.errors == [
+        "AGENTS.md:2: `INNER` in `tools/targets.py`: missing definition",
+        "AGENTS.md:2: `Local` in `tools/targets.py`: missing definition",
+        "AGENTS.md:2: `LocalContext` in `tools/targets.py`: missing definition",
+    ]
 
 
 def test_scan_recognizes_module_and_class_type_aliases(tmp_path: Path) -> None:
@@ -1694,6 +1745,58 @@ def test_link_title_scanning_keeps_link_labels_visible() -> None:
     assert tuple(references_in_instructions(text)) == (
         CodeReference("first", "src/good.py", 1),
         CodeReference("second", "src/good.py", 1),
+    )
+
+
+@pytest.mark.parametrize("tag", ("pre", "SCRIPT", "style", "textarea"))
+def test_raw_html_literal_blocks_hide_examples(tag: str) -> None:
+    """Ignore source in a raw HTML literal block, including blank lines."""
+    text = (
+        f'<{tag} class="example">\n'
+        "Use `hidden` in `src/ghost.py`.\n\n"
+        "Use `another` in `src/ghost.py`.\n"
+        f"</{tag.swapcase()}> Use `literal` in `src/ghost.py`.\n"
+        "Use `visible` in `src/good.py`.\n"
+    )
+
+    assert tuple(references_in_instructions(text)) == (CodeReference("visible", "src/good.py", 6),)
+
+
+@pytest.mark.parametrize(
+    ("text", "visible_line"),
+    (
+        pytest.param(
+            '<pre data-example="raw">Use `hidden` in `src/ghost.py`.</style>\n'
+            "Use `visible` in `src/good.py`.\n",
+            2,
+            id="same-line-cross-tag-closer",
+        ),
+        pytest.param(
+            "> <pre>\n> Use `hidden` in `src/ghost.py`.\nUse `visible` in `src/good.py`.\n",
+            3,
+            id="quote-container-end",
+        ),
+        pytest.param(
+            "- <style>\n  Use `hidden` in `src/ghost.py`.\n- Use `visible` in `src/good.py`.\n",
+            3,
+            id="list-container-end",
+        ),
+        pytest.param(
+            "<preview>Use `visible` in `src/good.py`.</preview>\n",
+            1,
+            id="unrelated-tag-prefix",
+        ),
+        pytest.param(
+            "```html\n<pre>\n```\nUse `visible` in `src/good.py`.\n",
+            4,
+            id="literal-marker-inside-markdown-fence",
+        ),
+    ),
+)
+def test_raw_html_literal_block_boundaries(text: str, visible_line: int) -> None:
+    """Resume Markdown after an explicit block end or a container boundary."""
+    assert tuple(references_in_instructions(text)) == (
+        CodeReference("visible", "src/good.py", visible_line),
     )
 
 
