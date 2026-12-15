@@ -95,12 +95,14 @@ def _run_git(repo_root: Path, *args: str) -> None:
     )
 
 
-def _run_validator(repo_root: Path, *extra_args: str) -> subprocess.CompletedProcess[str]:
-    """Run the aggregate downstream adoption validator."""
+def _run_validator(
+    repo_root: Path, *extra_args: str, script_name: str = SCRIPT_PATH.name
+) -> subprocess.CompletedProcess[str]:
+    """Run a template-sync validator, defaulting to the aggregate command."""
     return subprocess.run(
         [
             sys.executable,
-            str(SCRIPT_PATH),
+            str(SCRIPT_PATH.with_name(script_name)),
             "--repo-root",
             str(repo_root),
             *extra_args,
@@ -2102,6 +2104,404 @@ def test_protected_guide_reference_waiver_passes_and_is_reported(
         result.stdout
     )
     assert "target_path: docs/azure-devops-support.md" in result.stdout
+
+
+CURSOR_RULES_PATH = ".cursor/rules/repository-instructions.mdc"
+CONSTITUTION_PATH = ".github/copilot-instructions.md"
+AZURE_GUIDE_PATH = "docs/azure-devops-support.md"
+CURSOR_AZURE_HEADING = "## Azure DevOps PR Review Protocol"
+CONSTITUTION_AZURE_HEADING = "### Azure DevOps Services with Azure Repos"
+HOST_PROTOCOL_HEADING = "## Host-Specific PR Review Protocols"
+LINTING_HEADING = "## Linting and Validation Configurations"
+AZURE_COLLABORATION = "azure-devops-collaboration"
+AZURE_FINDINGS = {
+    "cursor-section": (
+        CURSOR_RULES_PATH,
+        "cursor-azure-devops-pr-review-protocol",
+        CURSOR_AZURE_HEADING,
+    ),
+    "constitution-section": (
+        CONSTITUTION_PATH,
+        "copilot-instructions-azure-devops-services-with-azure-repos",
+        CONSTITUTION_AZURE_HEADING,
+    ),
+    "cursor-reference": (CURSOR_RULES_PATH, "cursor-azure-devops-support-guide-path", None),
+}
+ALL_AZURE_FINDINGS = tuple(AZURE_FINDINGS)
+
+
+def _write_azure_guide_catalogs(repo_root: Path, catalog: dict[str, Any]) -> None:
+    """Keep both fixture catalogs identical, including during record mutations."""
+    _write_yaml(repo_root, ".template-sync/instruction-contracts.yml", catalog)
+    shutil.copyfile(
+        repo_root / ".template-sync/instruction-contracts.yml",
+        repo_root / ".github/instruction-contracts.yml",
+    )
+
+
+def _write_azure_guide_repo(
+    repo_root: Path, azure_module: str | None = None, *, retain_cursor: bool = True
+) -> dict[str, Any]:
+    """Retain the actual host contracts and relevant path mappings in a small adopter."""
+    modules = [*PARTIAL_MODULES, "instruction-enforcement"]
+    if retain_cursor:
+        modules.append("agent-cursor")
+    if azure_module is not None:
+        modules.append(azure_module)
+    _write_common_downstream_repo(repo_root, marker=_marker(modules))
+
+    manifest = _manifest()
+    actual_manifest = yaml.safe_load(
+        (REPO_ROOT / ".template-sync/manifest.yml").read_text(encoding="utf-8")
+    )["template_manifest"]
+    manifest["template_manifest"]["modules"].extend(
+        module
+        for module in actual_manifest["modules"]
+        if module["name"] in {"agent-cursor", "instruction-enforcement"}
+    )
+    workflow = ".github/workflows/instruction-contracts.yml"
+    mappings = manifest["template_manifest"]["path_mappings"]
+    mappings[:] = [mapping for mapping in mappings if mapping["pattern"] != AZURE_GUIDE_PATH]
+    mappings.extend(
+        mapping
+        for mapping in actual_manifest["path_mappings"]
+        if mapping["pattern"]
+        in {
+            CONSTITUTION_PATH,
+            ".cursor/rules/**",
+            ".github/instruction-contracts.yml",
+            ".github/instruction-profile.yml",
+            AZURE_GUIDE_PATH,
+            workflow,
+        }
+    )
+    _write_yaml(repo_root, ".template-sync/manifest.yml", manifest)
+    shutil.copyfile(REPO_ROOT / workflow, repo_root / workflow)
+    schema = "schemas/instruction-profile.schema.json"
+    shutil.copyfile(REPO_ROOT / schema, repo_root / schema)
+    _write_yaml(
+        repo_root,
+        ".github/instruction-profile.yml",
+        {"version": 1, "mode": "marker", "context": "downstream"},
+    )
+    if azure_module is not None:
+        _write_text(repo_root, AZURE_GUIDE_PATH, "# Azure DevOps Services support\n")
+    if azure_module == AZURE_COLLABORATION:
+        _write_text(repo_root, ".azuredevops/pull_request_template.md", "# Pull request\n")
+
+    catalog: dict[str, Any] = yaml.safe_load(
+        (REPO_ROOT / ".template-sync/instruction-contracts.yml").read_text(encoding="utf-8")
+    )
+    for group in (
+        "instruction_contracts",
+        "protected_guide_section_obligations",
+        "protected_guide_reference_obligations",
+    ):
+        catalog[group] = [
+            record
+            for record in catalog[group]
+            if record["path"] in {CONSTITUTION_PATH, CURSOR_RULES_PATH}
+        ]
+    contracts = catalog["instruction_contracts"]
+    constitution = next(contract for contract in contracts if contract["path"] == CONSTITUTION_PATH)
+    constitution.pop("required_headings")
+    sections = constitution["required_sections"]
+    sections[:] = [
+        section
+        for section in sections
+        if section["heading"] in {HOST_PROTOCOL_HEADING, CONSTITUTION_AZURE_HEADING}
+    ]
+    contracts.extend(_contracts()["instruction_contracts"][:1])
+    _write_azure_guide_catalogs(repo_root, catalog)
+    return catalog
+
+
+def _write_azure_guide_content(
+    repo_root: Path, restored: tuple[str, ...], *, control: str = ""
+) -> None:
+    """Restore the shipped headings and reference independently in their actual protocol text."""
+    constitution = (REPO_ROOT / CONSTITUTION_PATH).read_text(encoding="utf-8")
+    host = constitution[constitution.index(HOST_PROTOCOL_HEADING) :]
+    host, azure = host.split(CONSTITUTION_AZURE_HEADING, 1)
+    azure = CONSTITUTION_AZURE_HEADING + azure.split(LINTING_HEADING, 1)[0]
+    linting = f"{LINTING_HEADING}\n"
+    if "constitution-section" in restored:
+        if control == "fenced":
+            linting += f"\n```markdown\n{azure}```\n"
+        else:
+            host += azure
+    _write_text(repo_root, CONSTITUTION_PATH, host + linting)
+    if control == "cursor-omitted":
+        return
+
+    cursor = (REPO_ROOT / CURSOR_RULES_PATH).read_text(encoding="utf-8")
+    protected_heading = "## Protected Instruction Files"
+    canonical = cursor[cursor.index("## Canonical Instructions") : cursor.index(protected_heading)]
+    protocol = cursor[cursor.index(CURSOR_AZURE_HEADING) :]
+    before, _, guide = protocol.partition(
+        "<!-- template-sync: begin azure-devops-guide-reference-only -->\n"
+    )
+    guide, _, after = guide.partition(
+        "<!-- template-sync: end azure-devops-guide-reference-only -->\n"
+    )
+    assert AZURE_GUIDE_PATH in guide
+    reference = guide if "cursor-reference" in restored else ""
+    reference_spellings = {
+        "longer-token": f"{AZURE_GUIDE_PATH}.bak",
+        "nearby-path": "docs/azure-devops-setup.md",
+    }
+    if control in reference_spellings:
+        reference = reference.replace(AZURE_GUIDE_PATH, reference_spellings[control])
+    content = before + reference + after if "cursor-section" in restored else reference
+    if control == "fenced":
+        content = f"```markdown\n{content}```\n"
+    _write_text(repo_root, CURSOR_RULES_PATH, f"{canonical}{protected_heading}\n\n{content}")
+
+
+def _assert_azure_marker_findings(
+    repo_root: Path, expected: tuple[str, ...]
+) -> subprocess.CompletedProcess[str]:
+    """Assert both marker commands report their exact applicable findings."""
+    aggregate = _run_validator(repo_root, "--require-marker")
+    direct = _run_validator(
+        repo_root,
+        "--mode",
+        "downstream",
+        "--require-marker",
+        script_name="validate_instruction_contracts.py",
+    )
+    aggregate_findings: set[str] = set()
+    direct_findings: set[str] = set()
+    for issue in expected:
+        path, key, heading = AZURE_FINDINGS[issue]
+        if heading is not None:
+            target = f"(target modules: {AZURE_COLLABORATION})"
+            direct_findings.add(f"{path}: {key}: stale heading: {heading} {target}")
+            aggregate_findings.add(
+                "Protected guide section requires owner review for excluded module(s): "
+                f"{path}: {key}: heading: {heading} {target}"
+            )
+            continue
+        cursor = (repo_root / path).read_text(encoding="utf-8")
+        line_number = next(
+            number for number, line in enumerate(cursor.splitlines(), 1) if AZURE_GUIDE_PATH in line
+        )
+        aggregate_findings.add(
+            "Protected guide reference requires owner review for excluded module(s): "
+            f"{path}:{line_number}: {key}: prose-reference: {AZURE_GUIDE_PATH} -> {AZURE_GUIDE_PATH} "
+            f"(target modules: azure-devops-platform, azure-pipelines, {AZURE_COLLABORATION})"
+        )
+    assert aggregate.returncode == (1 if aggregate_findings else 0), (
+        aggregate.stdout + aggregate.stderr
+    )
+    assert direct.returncode == (1 if direct_findings else 0), direct.stdout + direct.stderr
+    assert _section_entries(aggregate.stdout, "Failures") == aggregate_findings
+    assert (
+        _section_entries(direct.stdout, "Stale protected-guide sections requiring owner review")
+        == direct_findings
+    )
+    assert "Stale protected-guide references" not in direct.stdout
+    return aggregate
+
+
+@pytest.mark.upstream_template_only
+@pytest.mark.parametrize(
+    "restored",
+    [
+        pytest.param((), id="clean"),
+        pytest.param(("cursor-section",), id="cursor-section"),
+        pytest.param(("constitution-section",), id="constitution-section"),
+        pytest.param(("cursor-reference",), id="cursor-reference"),
+        pytest.param(("cursor-section", "constitution-section"), id="both-sections"),
+        pytest.param(("cursor-section", "cursor-reference"), id="cursor-section-and-reference"),
+        pytest.param(("constitution-section", "cursor-reference"), id="constitution-and-reference"),
+        pytest.param(ALL_AZURE_FINDINGS, id="all"),
+    ],
+)
+def test_azure_guide_catalog_distinguishes_marker_findings(
+    tmp_path: Path, restored: tuple[str, ...]
+) -> None:
+    """Independently restore the three findings without the validators editing the sources."""
+    _write_azure_guide_repo(tmp_path)
+    _write_azure_guide_content(tmp_path, restored)
+    paths = [tmp_path / CURSOR_RULES_PATH, tmp_path / CONSTITUTION_PATH]
+    original = [path.read_bytes() for path in paths]
+    _assert_azure_marker_findings(tmp_path, restored)
+    assert [path.read_bytes() for path in paths] == original
+
+
+@pytest.mark.upstream_template_only
+@pytest.mark.parametrize(
+    ("control", "restored", "expected"),
+    [
+        pytest.param("fenced", ALL_AZURE_FINDINGS, (), id="fenced"),
+        pytest.param("nearby-path", ("cursor-reference",), (), id="nearby-path"),
+        pytest.param("cursor-omitted", (), (), id="cursor-omitted"),
+        pytest.param(
+            "longer-token", ("cursor-reference",), ("cursor-reference",), id="longer-token"
+        ),
+    ],
+)
+def test_azure_guide_marker_controls(
+    tmp_path: Path, control: str, restored: tuple[str, ...], expected: tuple[str, ...]
+) -> None:
+    """Only visible occurrences of the shipped prose token trigger the reference check."""
+    _write_azure_guide_repo(tmp_path, retain_cursor=control != "cursor-omitted")
+    _write_azure_guide_content(tmp_path, restored, control=control)
+    _assert_azure_marker_findings(tmp_path, expected)
+
+
+@pytest.mark.upstream_template_only
+@pytest.mark.parametrize(
+    "azure_module", ["azure-devops-platform", "azure-pipelines", AZURE_COLLABORATION]
+)
+def test_azure_guide_marker_retains_reference_with_each_azure_module(
+    tmp_path: Path, azure_module: str
+) -> None:
+    """Each Azure module retains the guide, while only collaboration retains the protocols."""
+    _write_azure_guide_repo(tmp_path, azure_module)
+    _write_azure_guide_content(tmp_path, ALL_AZURE_FINDINGS)
+    expected = (
+        () if azure_module == AZURE_COLLABORATION else ("cursor-section", "constitution-section")
+    )
+    _assert_azure_marker_findings(tmp_path, expected)
+
+
+@pytest.mark.upstream_template_only
+@pytest.mark.parametrize(
+    "retain_collaboration", [True, False], ids=["cursor-clause", "host-successor"]
+)
+def test_azure_marker_preserves_required_host_protocol(
+    tmp_path: Path, retain_collaboration: bool
+) -> None:
+    """Retaining collaboration requires Cursor clauses and omitting it preserves the host boundary."""
+    _write_azure_guide_repo(tmp_path, AZURE_COLLABORATION if retain_collaboration else None)
+    _write_azure_guide_content(tmp_path, ALL_AZURE_FINDINGS if retain_collaboration else ())
+    _assert_azure_marker_findings(tmp_path, ())
+    if retain_collaboration:
+        path, heading = CURSOR_RULES_PATH, CURSOR_AZURE_HEADING
+        original = "does not satisfy required-reviewer policies"
+        replacement = "satisfies required-reviewer policies"
+        anchor_kind = "paragraph"
+    else:
+        path, heading = CONSTITUTION_PATH, HOST_PROTOCOL_HEADING
+        original = LINTING_HEADING
+        replacement = f"## Unexpected host protocol boundary\n\n{LINTING_HEADING}"
+        anchor_kind = "boundary"
+    source = (tmp_path / path).read_text(encoding="utf-8")
+    assert original in source
+    _write_text(tmp_path, path, source.replace(original, replacement, 1))
+
+    aggregate = _run_validator(tmp_path, "--require-marker")
+    direct = _run_validator(
+        tmp_path,
+        "--mode",
+        "downstream",
+        "--require-marker",
+        script_name="validate_instruction_contracts.py",
+    )
+    assert aggregate.returncode == 1, aggregate.stdout + aggregate.stderr
+    anchor = f"section content: section:{heading}:{anchor_kind}:"
+    assert f"{path}: {anchor}" in aggregate.stdout
+    assert direct.returncode == 1, direct.stdout + direct.stderr
+    assert f"{path}: missing required {anchor}" in direct.stdout
+
+
+@pytest.mark.upstream_template_only
+def test_azure_guide_direct_upstream_does_not_apply_exclusion(tmp_path: Path) -> None:
+    """Upstream checks the required live text without a downstream module selection."""
+    _write_azure_guide_repo(tmp_path)
+    (tmp_path / ".template-sync/marker.yml").unlink()
+    _write_yaml(
+        tmp_path,
+        ".github/instruction-profile.yml",
+        {"version": 1, "mode": "marker", "context": "upstream-template"},
+    )
+    _write_azure_guide_content(tmp_path, ALL_AZURE_FINDINGS)
+    result = _run_validator(
+        tmp_path, "--mode", "upstream-template", script_name="validate_instruction_contracts.py"
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "requiring owner review" not in result.stdout
+
+
+@pytest.mark.upstream_template_only
+@pytest.mark.parametrize("issue", AZURE_FINDINGS)
+def test_azure_guide_marker_finding_depends_on_catalog_record(tmp_path: Path, issue: str) -> None:
+    """Remove and restore one catalog record while its source stays live."""
+    from tests.test_validate_instruction_contracts import assert_azure_catalog_parity
+
+    catalog = _write_azure_guide_repo(tmp_path)
+    catalog_path = tmp_path / ".template-sync/instruction-contracts.yml"
+    assert_azure_catalog_parity(catalog_path)
+    _write_azure_guide_content(tmp_path, (issue,))
+    _, key, heading = AZURE_FINDINGS[issue]
+    group = (
+        "protected_guide_section_obligations"
+        if heading
+        else "protected_guide_reference_obligations"
+    )
+    records = catalog[group]
+    catalog[group] = [record for record in records if record["key"] != key]
+    assert len(records) == len(catalog[group]) + 1
+    _write_azure_guide_catalogs(tmp_path, catalog)
+    _assert_azure_marker_findings(tmp_path, ())
+    assert_azure_catalog_parity(catalog_path, missing_key=key)
+
+    catalog[group] = records
+    _write_azure_guide_catalogs(tmp_path, catalog)
+    _assert_azure_marker_findings(tmp_path, (issue,))
+    assert_azure_catalog_parity(catalog_path)
+
+
+@pytest.mark.upstream_template_only
+@pytest.mark.parametrize("issue", AZURE_FINDINGS)
+def test_azure_guide_marker_waiver_is_scoped(tmp_path: Path, issue: str) -> None:
+    """Match the exact path, key and target, leaving unrelated findings in force."""
+    _write_azure_guide_repo(tmp_path)
+    _write_azure_guide_content(tmp_path, ALL_AZURE_FINDINGS)
+    path, key, heading = AZURE_FINDINGS[issue]
+    field, target, wrong_target = (
+        ("target_module", AZURE_COLLABORATION, "azure-pipelines")
+        if heading
+        else ("target_path", AZURE_GUIDE_PATH, "docs/azure-devops-setup.md")
+    )
+    marker_path = ".template-sync/marker.yml"
+    marker = yaml.safe_load((tmp_path / marker_path).read_text(encoding="utf-8"))
+    selection = marker["template_sync"]
+    waiver = {
+        "path": path,
+        "contract_key": key,
+        field: target,
+        "reason": "Preserve this exact protected guide obligation in the fixture.",
+        "authorization_basis": "Fixture maintainer authorization for this obligation.",
+    }
+    selection["protected_guide_contract_waivers"] = [waiver]
+    _write_yaml(tmp_path, marker_path, marker)
+    result = _assert_azure_marker_findings(
+        tmp_path, tuple(other for other in ALL_AZURE_FINDINGS if other != issue)
+    )
+    assert f"Protected guide contract waiver: {path}: {key}" in result.stdout
+    _write_azure_guide_content(tmp_path, (issue,))
+    result = _assert_azure_marker_findings(tmp_path, ())
+    assert "Downstream adoption validation passed with waivers." in result.stdout
+    _write_azure_guide_content(tmp_path, ALL_AZURE_FINDINGS)
+
+    for mismatch in (
+        {"path": "AGENTS.md"},
+        {"contract_key": "unrelated-guide"},
+        {field: wrong_target},
+    ):
+        selection["protected_guide_contract_waivers"] = [{**waiver, **mismatch}]
+        _write_yaml(tmp_path, marker_path, marker)
+        _assert_azure_marker_findings(tmp_path, ALL_AZURE_FINDINGS)
+
+    del selection["protected_guide_contract_waivers"]
+    selection["local_overrides"] = [
+        {"path": path, "reason": "Ordinary local override.", "default_decision": "SKIP"}
+    ]
+    _write_yaml(tmp_path, marker_path, marker)
+    _assert_azure_marker_findings(tmp_path, ALL_AZURE_FINDINGS)
 
 
 def test_waivers_deferred_items_and_commands_are_reported(tmp_path: Path) -> None:

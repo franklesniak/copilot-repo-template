@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tomllib
+from collections.abc import Callable
 from importlib import metadata, util
 from importlib.machinery import ModuleSpec
 from pathlib import Path
@@ -3852,19 +3853,273 @@ def test_actual_azure_host_exclusion_and_owner_removal_oracle(tmp_path: Path, pa
     assert mutant.returncode == 0, mutant.stdout + mutant.stderr
 
 
+@pytest.fixture
+def protected_instruction_path(monkeypatch: Any) -> Callable[[str], bool]:
+    """Use the same protected path classification as template materialization."""
+    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
+    helpers = importlib.import_module("template_sync_materialization_helpers")
+    return cast(Callable[[str], bool], helpers.is_protected_instruction_path)
+
+
+def _conditional_instruction_obligation_gaps(
+    catalog: dict[str, Any], is_protected: Callable[[str], bool]
+) -> list[str]:
+    """Find missing stale records for conditional sections in protected files."""
+    sections = {
+        (record["path"], heading, frozenset(record["target_modules"]))
+        for record in catalog.get("protected_guide_section_obligations", [])
+        for heading in record.get("stale_headings", [])
+    }
+    reference_sources: dict[str, dict[frozenset[str], set[str]]] = {}
+    for record in catalog.get("protected_guide_reference_obligations", []):
+        target = record.get("target_path")
+        if target is not None:
+            modules = frozenset(record["target_modules"])
+            sources_by_modules = reference_sources.setdefault(target, {})
+            sources_by_modules.setdefault(modules, set()).add(record["path"])
+    target_patterns = {
+        target: re.compile(rf"(?<![\w./\\-]){re.escape(target)}(?![\w/\\-]|\.\w)")
+        for target in reference_sources
+    }
+
+    missing: set[str] = set()
+    for contract in catalog["instruction_contracts"]:
+        path = contract["path"]
+        if not is_protected(path):
+            continue
+        for section in contract.get("required_sections", []):
+            modules = frozenset(section.get("requires_modules", []))
+            if not modules:
+                continue
+            heading = section["heading"]
+            if (path, heading, modules) not in sections:
+                missing.add(
+                    f"{path}: missing stale section {heading!r} "
+                    f"(target modules: {', '.join(sorted(modules))})"
+                )
+
+            required_text = [
+                *section.get("required_paragraphs", []),
+                *section.get("required_table_columns", []),
+            ]
+            for table in section.get("required_tables", []):
+                required_text.extend(table["headers"])
+                for row in table["rows"]:
+                    required_text.extend(row)
+            text = "\n".join(required_text)
+            for target, pattern in target_patterns.items():
+                if not pattern.search(text):
+                    continue
+                sources_by_modules = reference_sources[target]
+                if len(sources_by_modules) != 1:
+                    conditions = sorted(
+                        f"{', '.join(sorted(paths))} ({', '.join(sorted(target_modules))})"
+                        for target_modules, paths in sources_by_modules.items()
+                    )
+                    missing.add(
+                        f"{target}: conflicting stale reference scopes: {'; '.join(conditions)}"
+                    )
+                    continue
+                target_modules, sources = next(iter(sources_by_modules.items()))
+                if path not in sources:
+                    missing.add(
+                        f"{path}: missing stale reference to {target!r} in {heading!r} "
+                        f"(target modules: {', '.join(sorted(target_modules))})"
+                    )
+    return sorted(missing)
+
+
+def assert_azure_catalog_parity(catalog_path: Path, *, missing_key: str | None = None) -> None:
+    """Check the exact catalog used by a fixture's Azure runtime validation."""
+    catalog = yaml.safe_load(catalog_path.read_text(encoding="utf-8"))
+    with pytest.MonkeyPatch.context() as imports:
+        imports.syspath_prepend(str(SCRIPT_PATH.parent))
+        helpers = importlib.import_module("template_sync_materialization_helpers")
+    protected_path = cast(Callable[[str], bool], helpers.is_protected_instruction_path)
+    missing = _conditional_instruction_obligation_gaps(catalog, protected_path)
+    if missing_key is None:
+        assert not missing, "\n".join(missing)
+        return
+    expected = {
+        "cursor-azure-devops-pr-review-protocol": (
+            ".cursor/rules/repository-instructions.mdc: missing stale section "
+            "'## Azure DevOps PR Review Protocol' (target modules: azure-devops-collaboration)"
+        ),
+        "copilot-instructions-azure-devops-services-with-azure-repos": (
+            ".github/copilot-instructions.md: missing stale section "
+            "'### Azure DevOps Services with Azure Repos' (target modules: azure-devops-collaboration)"
+        ),
+        "cursor-azure-devops-support-guide-path": (
+            ".cursor/rules/repository-instructions.mdc: missing stale reference to "
+            "'docs/azure-devops-support.md' in '## Azure DevOps PR Review Protocol' "
+            "(target modules: azure-devops-collaboration, azure-devops-platform, azure-pipelines)"
+        ),
+    }
+    assert missing == [expected[missing_key]]
+
+
 @pytest.mark.upstream_template_only
-def test_retained_azure_contracts_preserve_four_stale_decisions() -> None:
-    """Retained enforcement cannot add an excluded-host policy decision."""
+def test_protected_conditional_sections_have_stale_obligations(
+    protected_instruction_path: Callable[[str], bool],
+) -> None:
+    """Require matching stale records for every protected conditional section."""
     catalog = yaml.safe_load(
         (REPO_ROOT / ".template-sync/instruction-contracts.yml").read_text(encoding="utf-8")
     )
-    paths = {
-        item["path"]
+    missing = _conditional_instruction_obligation_gaps(catalog, protected_instruction_path)
+    assert not missing, "\n".join(missing)
+
+
+@pytest.mark.upstream_template_only
+@pytest.mark.parametrize("path", ["AGENTS.md", "CLAUDE.md", "GEMINI.md", ".hermes.md"])
+def test_protected_conditional_section_parity_detects_existing_agent_omission(
+    protected_instruction_path: Callable[[str], bool], path: str
+) -> None:
+    """Independently remove each existing agent's Azure section obligation in both catalogs."""
+    heading = "## Azure DevOps PR Review Protocol"
+    for relative in (
+        ".template-sync/instruction-contracts.yml",
+        ".github/instruction-contracts.yml",
+    ):
+        catalog = yaml.safe_load((REPO_ROOT / relative).read_text(encoding="utf-8"))
+        assert not _conditional_instruction_obligation_gaps(catalog, protected_instruction_path)
+        obligations = catalog["protected_guide_section_obligations"]
+        (obligation,) = [
+            record
+            for record in obligations
+            if record["path"] == path and heading in record["stale_headings"]
+        ]
+        position = obligations.index(obligation)
+        obligations.pop(position)
+        assert _conditional_instruction_obligation_gaps(catalog, protected_instruction_path) == [
+            f"{path}: missing stale section {heading!r} (target modules: azure-devops-collaboration)"
+        ]
+        obligations.insert(position, obligation)
+        assert not _conditional_instruction_obligation_gaps(catalog, protected_instruction_path)
+
+
+@pytest.mark.upstream_template_only
+def test_protected_conditional_section_parity_detects_an_additional_omission(
+    protected_instruction_path: Callable[[str], bool],
+) -> None:
+    """Check a new protected section and the existing retention rule of its guide."""
+    path = ".github/instructions/additional.instructions.md"
+    heading = "## Report delivery"
+    target = "docs/delivery-guide.md"
+    section = {
+        "heading": heading,
+        "next_heading": None,
+        "requires_modules": ["github-actions"],
+        "required_paragraphs": [f"Use the guide at {target}."],
+    }
+    catalog: dict[str, Any] = {
+        "instruction_contracts": [
+            {
+                "path": relative_path,
+                "requires_modules": ["agent-instructions"],
+                "required_sections": [section],
+            }
+            for relative_path in (
+                path,
+                "docs/PR_REVIEW_PROMPTS.md",
+                ".claude/commands/review-loop.md",
+            )
+        ],
+        "protected_guide_section_obligations": [],
+        "protected_guide_reference_obligations": [
+            {
+                "key": "agents-delivery-guide-path",
+                "path": "AGENTS.md",
+                "reference_kind": "prose-reference",
+                "target_path": target,
+                "target_modules": ["azure-pipelines", "github-actions"],
+                "tokens": [target],
+            }
+        ],
+    }
+    missing_section = f"{path}: missing stale section {heading!r} (target modules: github-actions)"
+    missing_reference = (
+        f"{path}: missing stale reference to {target!r} in {heading!r} "
+        "(target modules: azure-pipelines, github-actions)"
+    )
+    assert _conditional_instruction_obligation_gaps(catalog, protected_instruction_path) == [
+        missing_reference,
+        missing_section,
+    ]
+
+    catalog["protected_guide_section_obligations"].append(
+        {
+            "key": "additional-report-delivery",
+            "path": path,
+            "stale_headings": [heading],
+            "target_modules": ["azure-pipelines"],
+        }
+    )
+    assert _conditional_instruction_obligation_gaps(catalog, protected_instruction_path) == [
+        missing_reference,
+        missing_section,
+    ]
+    catalog["protected_guide_section_obligations"][0]["target_modules"] = ["github-actions"]
+
+    section["required_paragraphs"] = [f"Use the archived copy at {target}.bak."]
+    assert not _conditional_instruction_obligation_gaps(catalog, protected_instruction_path)
+
+    section["required_paragraphs"] = [f"Use the guide at {target}."]
+    catalog["protected_guide_reference_obligations"].append(
+        {
+            "key": "additional-delivery-guide-path",
+            "path": path,
+            "reference_kind": "prose-reference",
+            "target_path": target,
+            "target_modules": ["github-actions"],
+            "tokens": [target],
+        }
+    )
+    assert _conditional_instruction_obligation_gaps(catalog, protected_instruction_path) == [
+        (
+            f"{target}: conflicting stale reference scopes: {path} (github-actions); "
+            "AGENTS.md (azure-pipelines, github-actions)"
+        )
+    ]
+    catalog["protected_guide_reference_obligations"][-1]["target_modules"].append("azure-pipelines")
+    assert not _conditional_instruction_obligation_gaps(catalog, protected_instruction_path)
+
+
+@pytest.mark.upstream_template_only
+def test_retained_azure_contracts_preserve_five_agent_stale_decisions() -> None:
+    """Keep the five agent protocol findings and the separate constitution finding."""
+    catalog = yaml.safe_load(
+        (REPO_ROOT / ".template-sync/instruction-contracts.yml").read_text(encoding="utf-8")
+    )
+    azure_sections = [
+        item
         for item in catalog["protected_guide_section_obligations"]
         if "azure-devops-collaboration" in item["target_modules"]
-        and "## Azure DevOps PR Review Protocol" in item.get("stale_headings", [])
+    ]
+    agent_obligations = [
+        item
+        for item in azure_sections
+        if "## Azure DevOps PR Review Protocol" in item.get("stale_headings", [])
+    ]
+    agent_paths = {
+        ".cursor/rules/repository-instructions.mdc",
+        ".hermes.md",
+        "AGENTS.md",
+        "CLAUDE.md",
+        "GEMINI.md",
     }
-    assert paths == {"AGENTS.md", "CLAUDE.md", "GEMINI.md", ".hermes.md"}
+    assert len(agent_obligations) == len(agent_paths)
+    assert {item["path"] for item in agent_obligations} == agent_paths
+    assert set(RETAINED_AZURE_HOSTS) == agent_paths - {"AGENTS.md"}
+    assert all(
+        item["target_modules"] == ["azure-devops-collaboration"] for item in agent_obligations
+    )
+    assert {
+        "key": "copilot-instructions-azure-devops-services-with-azure-repos",
+        "path": ".github/copilot-instructions.md",
+        "target_modules": ["azure-devops-collaboration"],
+        "stale_headings": ["### Azure DevOps Services with Azure Repos"],
+    } in azure_sections
 
 
 def _write_text(repo_root: Path, relative_path: str, text: str) -> None:

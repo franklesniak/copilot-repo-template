@@ -3176,6 +3176,18 @@ protected_guide_section_obligations:
       - azure-devops-collaboration
     stale_headings:
       - '## Azure DevOps PR Review Protocol'
+  - key: cursor-azure-devops-pr-review-protocol
+    path: .cursor/rules/repository-instructions.mdc
+    target_modules:
+      - azure-devops-collaboration
+    stale_headings:
+      - '## Azure DevOps PR Review Protocol'
+  - key: copilot-instructions-azure-devops-services-with-azure-repos
+    path: .github/copilot-instructions.md
+    target_modules:
+      - azure-devops-collaboration
+    stale_headings:
+      - '### Azure DevOps Services with Azure Repos'
 protected_guide_reference_obligations:
   - key: agents-azure-devops-support-guide-path
     path: AGENTS.md
@@ -3219,6 +3231,16 @@ protected_guide_reference_obligations:
       - docs/azure-devops-support.md
   - key: copilot-instructions-azure-devops-support-guide-path
     path: .github/copilot-instructions.md
+    reference_kind: prose-reference
+    target_path: docs/azure-devops-support.md
+    target_modules:
+      - azure-devops-platform
+      - azure-pipelines
+      - azure-devops-collaboration
+    tokens:
+      - docs/azure-devops-support.md
+  - key: cursor-azure-devops-support-guide-path
+    path: .cursor/rules/repository-instructions.mdc
     reference_kind: prose-reference
     target_path: docs/azure-devops-support.md
     target_modules:
