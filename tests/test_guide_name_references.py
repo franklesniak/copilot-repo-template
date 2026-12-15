@@ -147,7 +147,7 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
             prefix_end = quote_markers[quote_depth - 1].end() if quote_depth else 0
             fence_line = raw_line[prefix_end:].expandtabs(4)
             indentation = len(fence_line) - len(fence_line.lstrip(" "))
-            if not fence_line.strip() or indentation >= fence_indent:
+            if not fence_line.strip(" \t") or indentation >= fence_indent:
                 # Extra quote markers within a fence are part of its literal content.
                 if (
                     depth == quote_depth
@@ -185,7 +185,7 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
                 fence is not None and fence.startswith("`") and "`" in boundary["info"]
             ):
                 boundary = None
-        if depth < quote_depth and paragraph and line.strip() and boundary is None:
+        if depth < quote_depth and paragraph and line.strip(" \t") and boundary is None:
             depth = quote_depth  # A lazy continuation can omit a quote marker.
         if depth != quote_depth:
             if paragraph:
@@ -207,7 +207,7 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
         ends_paragraph = boundary is not None and (
             boundary["heading_text"] is not None or boundary["thematic_break"] is not None
         )
-        if (not paragraph or ends_paragraph) and line.strip():
+        if (not paragraph or ends_paragraph) and line.strip(" \t"):
             indent = len(line) - len(line.lstrip(" "))
             while list_indents[-1] > indent:
                 list_indents.pop()
@@ -233,7 +233,7 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
                     next_quotes = leading_quote_markers(next_line, quote_lists)
                     if len(next_quotes) >= quote_depth:
                         next_line = next_line[next_quotes[quote_depth - 1].end() :]
-                if not next_line.strip():
+                if not next_line.strip(" \t"):
                     list_indents.pop()
                 line = ""
                 boundary = None
@@ -279,7 +279,7 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
                 fence_indent = enclosing_indent
                 opened_fence = fence
 
-        if boundary is not None or not line.strip():
+        if boundary is not None or not line.strip(" \t"):
             if paragraph:
                 yield start_line, "\n".join(paragraph)
                 paragraph.clear()
@@ -1417,6 +1417,52 @@ def test_closing_fence_accepts_only_spaces_and_tabs(
     )
 
     assert list(references_in_instructions(text)) == [expected]
+
+
+@pytest.mark.parametrize(
+    ("gap", "is_blank"),
+    ((" \t", True), ("\u00a0", False), ("\f", False)),
+    ids=("spaces-and-tab", "nonbreaking-space", "form-feed"),
+)
+@pytest.mark.parametrize(
+    ("source", "prior", "following"),
+    (
+        pytest.param(
+            "- ~~~text\n  code\n{gap}\n  See `stale` in `tools/a.py`.\n",
+            (),
+            CodeReference("stale", "tools/a.py", 4),
+            id="list-fence",
+        ),
+        pytest.param(
+            "Intro.\n{gap}\n    See `stale` in `tools/a.py`.\n",
+            (),
+            CodeReference("stale", "tools/a.py", 3),
+            id="indented-paragraph-continuation",
+        ),
+        pytest.param(
+            "See `load` in `tools/a.py`.\n{gap}\nCheck `retired` in the same file.\n",
+            (CodeReference("load", "tools/a.py", 1),),
+            CodeReference("retired", "tools/a.py", 3),
+            id="paragraph-path",
+        ),
+        pytest.param(
+            "> See `load` in `tools/a.py`.\n{gap}\nCheck `retired` in the same file.\n",
+            (CodeReference("load", "tools/a.py", 1),),
+            CodeReference("retired", "tools/a.py", 3),
+            id="lazy-quote-path",
+        ),
+    ),
+)
+def test_only_spaces_and_tabs_count_as_blank_markdown_lines(
+    gap: str,
+    is_blank: bool,
+    source: str,
+    prior: tuple[CodeReference, ...],
+    following: CodeReference,
+) -> None:
+    """Keep reference context across nonblank lines that resemble blank separators."""
+    expected = prior if is_blank else (*prior, following)
+    assert tuple(references_in_instructions(source.format(gap=gap))) == expected
 
 
 def test_quoted_paragraphs_and_nested_fences_keep_reference_context() -> None:
