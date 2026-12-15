@@ -161,10 +161,12 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
         opened_fence = None
 
         if depth < quote_depth and paragraph and line.strip():
-            if boundary is not None and fence is not None:
-                indent = len(boundary["fence_indent"].expandtabs(4))
-                outside_fence = any(n <= indent <= n + 3 for n in quote_lists[depth])
-                if not outside_fence or (fence.startswith("`") and "`" in boundary["info"]):
+            if boundary is not None and boundary["thematic_break"] is None:
+                indent = len(line) - len(line.lstrip(" "))
+                outside_block = any(n <= indent <= n + 3 for n in quote_lists[depth])
+                if not outside_block or (
+                    fence is not None and fence.startswith("`") and "`" in boundary["info"]
+                ):
                     boundary = None
             if boundary is None:
                 depth = quote_depth  # A lazy continuation can omit a quote marker.
@@ -1610,6 +1612,30 @@ def test_indented_continuation_is_prose() -> None:
     assert list(references_in_instructions(text)) == [
         CodeReference("read", "tools/a.py", 1),
         CodeReference("check", "tools/a.py", 2),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("opening", "marker"),
+    [
+        ("> Keep these references current.", "-"),
+        ("> - Keep the loader.", "-"),
+        ("> Keep these references current.", "#"),
+    ],
+    ids=["bullet", "bullet-in-quoted-list", "heading"],
+)
+def test_indented_marker_can_continue_quoted_prose(opening: str, marker: str) -> None:
+    """An over-indented marker cannot interrupt a quote's active paragraph."""
+    text = f"{opening}\n    {marker} See `retired` in `tools/a.py`.\n"
+    assert list(references_in_instructions(text)) == [CodeReference("retired", "tools/a.py", 2)]
+
+
+def test_indented_bare_marker_preserves_path_in_quoted_prose() -> None:
+    """Keep a quote's path through an over-indented bare marker."""
+    text = "> See `load` in `tools/a.py`.\n    -\n> Check `retired` in the same file.\n"
+    assert list(references_in_instructions(text)) == [
+        CodeReference("load", "tools/a.py", 1),
+        CodeReference("retired", "tools/a.py", 3),
     ]
 
 
