@@ -67,41 +67,552 @@ def profile(root: Path, modules: list[str] | None = None) -> dict[str, Any]:
     return document
 
 
-def run(root: Path) -> subprocess.CompletedProcess[str]:
+def run(root: Path, *options: str) -> subprocess.CompletedProcess[str]:
     """Execute the deployed CLI so missing imports and native failures are visible."""
     return subprocess.run(
-        [sys.executable, str(root / RUNTIME[2]), "--repo-root", str(root)],
+        [sys.executable, str(root / RUNTIME[2]), "--repo-root", str(root), *options],
         check=False,
         capture_output=True,
         text=True,
     )
 
 
-@pytest.mark.parametrize(
-    "excluded",
-    [
-        {"template-sync-support", "python"},
-        {"template-sync-support", "python", "baseline", "azure-pipelines"},
-        {"template-sync-support", "python", "baseline", "github-actions"},
-        {"template-sync-support", "python", "powershell"},
-        {"template-sync-support", "python", "terraform"},
-        {
-            "template-sync-support",
-            "python",
-            "powershell",
-            "terraform",
-            "agent-claude",
-            "agent-cursor",
-            "agent-gemini",
-            "agent-hermes",
-            "agent-copilot",
-        },
-    ],
+CURSOR_RULES = ".cursor/rules/repository-instructions.mdc"
+CONSTITUTION = ".github/copilot-instructions.md"
+AZURE_PROTOCOL = "## Azure DevOps PR Review Protocol"
+AZURE_SUBSECTION = "### Azure DevOps Services with Azure Repos"
+AZURE_SUPPORT_GUIDE = "docs/azure-devops-support.md"
+GITHUB_REVIEW_CLAUSE = (
+    "The GitHub plugin protocol and GitHub Copilot review workflows remain the primary/default "
+    "protocol for GitHub-hosted repositories."
 )
-def test_standalone_runs_after_sync_owned_files_are_physically_deleted(
-    tmp_path: Path, excluded: set[str]
+CURSOR_AZURE_CLAUSE = "Use this protocol only for Azure DevOps Services pull requests"
+AZURE_PROFILE_FINDINGS = {
+    "cursor-section": (
+        CURSOR_RULES,
+        "cursor-azure-devops-pr-review-protocol",
+        f"stale:cursor-azure-devops-pr-review-protocol:heading:{AZURE_PROTOCOL}",
+    ),
+    "constitution-section": (
+        CONSTITUTION,
+        "copilot-instructions-azure-devops-services-with-azure-repos",
+        f"stale:copilot-instructions-azure-devops-services-with-azure-repos:heading:{AZURE_SUBSECTION}",
+    ),
+    "cursor-reference": (
+        CURSOR_RULES,
+        "cursor-azure-devops-support-guide-path",
+        f"reference:cursor-azure-devops-support-guide-path:prose-reference:{AZURE_SUPPORT_GUIDE}",
+    ),
+}
+
+
+def _install_azure_profile_fixture(
+    root: Path, *, mode: str, extra_modules: tuple[str, ...] = (), cursor: bool = True
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """Install the shipped catalog, applicable guides and the selected CLI runtime."""
+    with pytest.MonkeyPatch.context() as imports:
+        imports.syspath_prepend(str(ROOT / ".template-sync/scripts"))
+        from template_sync_materialization_helpers import remove_inline_blocks_for_modules
+
+    modules = {
+        "agent-instructions",
+        "instruction-enforcement",
+        "baseline",
+        "agent-codex",
+        *extra_modules,
+    }
+    if cursor:
+        modules.add("agent-cursor")
+    catalog_path = ".github/instruction-contracts.yml"
+    if mode == "marker":
+        modules.add("template-sync-support")
+        catalog_path = ".template-sync/instruction-contracts.yml"
+
+    catalog_text = (ROOT / catalog_path).read_text(encoding="utf-8")
+    write(root, catalog_path, catalog_text)
+    for relative in RUNTIME:
+        write(root, relative, (ROOT / relative).read_text(encoding="utf-8"))
+
+    sources = {}
+    for contract in yaml.safe_load(catalog_text)["instruction_contracts"]:
+        if not modules.issuperset(contract["requires_modules"]):
+            continue
+        relative = contract["path"]
+        sources[relative] = remove_inline_blocks_for_modules(
+            (ROOT / relative).read_text(encoding="utf-8"), modules, relative_path=relative
+        )
+        write(root, relative, sources[relative])
+
+    document: dict[str, Any] = {"version": 1, "mode": mode}
+    if mode == "marker":
+        document["context"] = "downstream"
+        for relative in (
+            ".template-sync/scripts/validate_instruction_contracts.py",
+            ".template-sync/scripts/validate_marker.py",
+            ".template-sync/scripts/template_sync_materialization_helpers.py",
+            ".template-sync/manifest.yml",
+            "schemas/template-sync-manifest.schema.json",
+            "schemas/template-sync-marker.schema.json",
+            "schemas/template-sync-instruction-contracts.schema.json",
+        ):
+            write(root, relative, (ROOT / relative).read_text(encoding="utf-8"))
+        write(
+            root,
+            ".template-sync/marker.yml",
+            yaml.safe_dump(
+                {
+                    "template_sync": {
+                        "source_repo": "https://github.com/franklesniak/copilot-repo-template",
+                        "included_modules": sorted(modules),
+                    }
+                }
+            ),
+        )
+        assert not (root / ".github/instruction-contracts.yml").exists()
+    else:
+        document.update(modules=sorted(modules), exceptions=[])
+        assert not (root / ".template-sync").exists()
+    write(root, ".github/instruction-profile.yml", yaml.safe_dump(document))
+
+    if "azure-devops-collaboration" not in modules:
+        for relative, heading, successor in (
+            ("AGENTS.md", AZURE_PROTOCOL, "## PR Review Workflow (Codex-adapted)"),
+            (CONSTITUTION, AZURE_SUBSECTION, "## Linting and Validation Configurations"),
+            (CURSOR_RULES, AZURE_PROTOCOL, "---"),
+        ):
+            if relative in sources:
+                source = sources[relative]
+                start = source.index(f"\n{heading}\n")
+                end = source.index(f"\n{successor}\n", start + 1)
+                write(root, relative, source[:start] + source[end:])
+    return document, sources
+
+
+def _restore_azure_profile_finding(root: Path, sources: dict[str, str], finding: str) -> str:
+    """Restore one shipped Azure section or the independently pruned prose reference."""
+    relative, _, _ = AZURE_PROFILE_FINDINGS[finding]
+    content = sources[relative]
+    if finding == "cursor-reference":
+        shipped = (ROOT / relative).read_text(encoding="utf-8")
+        (reference_line,) = [line for line in shipped.splitlines() if AZURE_SUPPORT_GUIDE in line]
+        content = (root / relative).read_text(encoding="utf-8") + f"\n{reference_line}\n"
+    write(root, relative, content)
+    return content
+
+
+def _assert_azure_profile_findings(
+    result: subprocess.CompletedProcess[str], expected: set[str]
 ) -> None:
-    """A real selected tree survives deletion of every support-owned path."""
+    """Require exact source and diagnostic identity with no unrelated native failures."""
+    assert result.returncode == int(bool(expected)), result.stdout + result.stderr
+    assert not result.stderr
+    assert "Missing required anchors:" not in result.stdout
+    assert "Required instruction files absent" not in result.stdout
+    assert ("Stale protected-guide sections requiring owner review:" in result.stdout) == bool(
+        expected & {"cursor-section", "constitution-section"}
+    )
+    assert ("Stale protected-guide references requiring owner review:" in result.stdout) == (
+        "cursor-reference" in expected
+    )
+    for finding, (relative, key, anchor) in AZURE_PROFILE_FINDINGS.items():
+        if finding == "cursor-reference":
+            diagnostic = (
+                rf"  - {re.escape(relative)}:[0-9]+: {key}: "
+                rf"prose-reference: {re.escape(AZURE_SUPPORT_GUIDE)} \("
+            )
+        else:
+            heading = anchor.split(":heading:", 1)[1]
+            diagnostic = rf"  - {re.escape(relative)}: {key}: stale heading: {heading} \("
+        assert bool(re.search(diagnostic, result.stdout)) == (finding in expected)
+
+
+@pytest.mark.parametrize("finding", tuple(AZURE_PROFILE_FINDINGS))
+def test_standalone_scopes_shipped_azure_exceptions(tmp_path: Path, finding: str) -> None:
+    """Bind each shipped Azure finding to its path, typed anchor and normalized content."""
+    from tests.test_validate_instruction_contracts import assert_azure_catalog_parity
+
+    document, sources = _install_azure_profile_fixture(tmp_path, mode="standalone")
+    _assert_azure_profile_findings(run(tmp_path), set())
+    content = _restore_azure_profile_finding(tmp_path, sources, finding)
+    _assert_azure_profile_findings(run(tmp_path), {finding})
+    relative, key, anchor = AZURE_PROFILE_FINDINGS[finding]
+
+    catalog_path = ".github/instruction-contracts.yml"
+    original_catalog = (tmp_path / catalog_path).read_text(encoding="utf-8")
+    assert_azure_catalog_parity(tmp_path / catalog_path)
+    catalog = yaml.safe_load(original_catalog)
+    collection = (
+        "protected_guide_reference_obligations"
+        if finding == "cursor-reference"
+        else "protected_guide_section_obligations"
+    )
+    (record,) = [item for item in catalog[collection] if item["key"] == key]
+    catalog[collection].remove(record)
+    write(tmp_path, catalog_path, yaml.safe_dump(catalog))
+    _assert_azure_profile_findings(run(tmp_path), set())
+    assert_azure_catalog_parity(tmp_path / catalog_path, missing_key=key)
+    assert (tmp_path / relative).read_text(encoding="utf-8") == content
+    write(tmp_path, catalog_path, original_catalog)
+    _assert_azure_profile_findings(run(tmp_path), {finding})
+    assert_azure_catalog_parity(tmp_path / catalog_path)
+
+    declaration = {
+        "path": relative,
+        "anchor": anchor,
+        "content_sha256": hashlib.sha256(content.encode("utf-8")).hexdigest(),
+        "reason": "Fixture retains reviewed Azure guidance.",
+        "authorization_basis": "Test owner authorizes this exact finding.",
+    }
+    profile_path = ".github/instruction-profile.yml"
+    document["exceptions"] = [declaration]
+    write(tmp_path, profile_path, yaml.safe_dump(document))
+    original_bytes = content.replace("\n", "\r\n").encode("utf-8")
+    (tmp_path / relative).write_bytes(original_bytes)
+    accepted = run(tmp_path)
+    _assert_azure_profile_findings(accepted, set())
+    assert f"Applied local exception: {relative}: {anchor}" in accepted.stdout
+    assert (tmp_path / relative).read_bytes() == original_bytes
+
+    mutations = [
+        {"path": "AGENTS.md"},
+        {"anchor": anchor.replace(key, "different-azure-key")},
+        {"content_sha256": "0" * 64},
+    ]
+    if finding == "cursor-reference":
+        mutations.extend(
+            (
+                {"anchor": anchor.replace(":prose-reference:", ":markdown-relative-link:")},
+                {"anchor": anchor.replace(AZURE_SUPPORT_GUIDE, "docs/different-guide.md")},
+            )
+        )
+    for update in mutations:
+        document["exceptions"] = [{**declaration, **update}]
+        write(tmp_path, profile_path, yaml.safe_dump(document))
+        rejected = run(tmp_path)
+        assert rejected.returncode == 1, rejected.stdout + rejected.stderr
+        assert "Exception does not match a current failure and exact content" in rejected.stderr
+        assert "Applied local exception:" not in rejected.stdout
+
+    document["exceptions"] = [declaration]
+    write(tmp_path, profile_path, yaml.safe_dump(document))
+    write(tmp_path, relative, content + "\nReviewed text has changed.\n")
+    rejected = run(tmp_path)
+    assert rejected.returncode == 1, rejected.stdout + rejected.stderr
+    assert "Exception does not match a current failure and exact content" in rejected.stderr
+    assert "Applied local exception:" not in rejected.stdout
+    document["exceptions"] = []
+    write(tmp_path, profile_path, yaml.safe_dump(document))
+    _assert_azure_profile_findings(run(tmp_path), {finding})
+    assert not (tmp_path / ".template-sync").exists()
+
+
+@pytest.mark.parametrize("finding", tuple(AZURE_PROFILE_FINDINGS))
+def test_standalone_azure_exception_preserves_independent_missing_clause(
+    tmp_path: Path, finding: str
+) -> None:
+    """An exact Azure exception leaves a missing clause in the same file visible."""
+    document, sources = _install_azure_profile_fixture(tmp_path, mode="standalone")
+    content = _restore_azure_profile_finding(tmp_path, sources, finding)
+    relative, _, anchor = AZURE_PROFILE_FINDINGS[finding]
+    if finding == "constitution-section":
+        heading = "## Host-Specific PR Review Protocols"
+        clause = GITHUB_REVIEW_CLAUSE
+    else:
+        heading = "## Canonical Instructions"
+        clause = "This file intentionally keeps only a minimal inline summary"
+    assert content.count(clause) == 1
+    content = content.replace(clause, "The reviewed text has changed.")
+    write(tmp_path, relative, content)
+    document["exceptions"] = [
+        {
+            "path": relative,
+            "anchor": anchor,
+            "content_sha256": hashlib.sha256(content.encode("utf-8")).hexdigest(),
+            "reason": "Fixture retains reviewed Azure guidance.",
+            "authorization_basis": "Test owner authorizes this exact finding.",
+        }
+    ]
+    write(tmp_path, ".github/instruction-profile.yml", yaml.safe_dump(document))
+    result = run(tmp_path)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert f"Applied local exception: {relative}: {anchor}" in result.stdout
+    assert "Stale protected-guide sections requiring owner review:" not in result.stdout
+    assert "Stale protected-guide references requiring owner review:" not in result.stdout
+    assert (
+        f"{relative}: missing required section content: section:{heading}:paragraph:"
+        in result.stdout
+    )
+
+
+@pytest.mark.parametrize(
+    "module", ["azure-devops-platform", "azure-pipelines", "azure-devops-collaboration"]
+)
+def test_standalone_cursor_reference_accepts_each_azure_module(tmp_path: Path, module: str) -> None:
+    """The exact guide path is allowed by each supported Azure module on its own."""
+    _, sources = _install_azure_profile_fixture(
+        tmp_path, mode="standalone", extra_modules=(module,)
+    )
+    retained = (tmp_path / CURSOR_RULES).read_text(encoding="utf-8")
+    if module != "azure-devops-collaboration":
+        retained = _restore_azure_profile_finding(tmp_path, sources, "cursor-reference")
+    assert AZURE_SUPPORT_GUIDE in retained
+    _assert_azure_profile_findings(run(tmp_path), set())
+    if module == "azure-devops-collaboration":
+        assert retained.count(CURSOR_AZURE_CLAUSE) == 1
+        write(tmp_path, CURSOR_RULES, retained.replace(CURSOR_AZURE_CLAUSE, "Changed scope"))
+        result = run(tmp_path)
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert (
+            f"{CURSOR_RULES}: missing required section content: "
+            f"section:{AZURE_PROTOCOL}:paragraph:"
+        ) in result.stdout
+        write(tmp_path, CURSOR_RULES, retained)
+        catalog_path = ".github/instruction-contracts.yml"
+        original = (tmp_path / catalog_path).read_text(encoding="utf-8")
+        catalog = yaml.safe_load(original)
+        (contract,) = [
+            row for row in catalog["instruction_contracts"] if row["path"] == CONSTITUTION
+        ]
+        (parent,) = [
+            section
+            for section in contract["required_sections"]
+            if section["heading"] == "## Host-Specific PR Review Protocols"
+        ]
+        assert parent["next_heading"] == AZURE_SUBSECTION
+        parent["next_heading"] = None
+        write(tmp_path, catalog_path, yaml.safe_dump(catalog))
+        result = run(tmp_path)
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert (
+            f"{CONSTITUTION}: missing required section content: section:{parent['heading']}:boundary:"
+            in result.stdout
+        )
+        write(tmp_path, catalog_path, original)
+        _assert_azure_profile_findings(run(tmp_path), set())
+
+
+def _assert_constitution_host_successor(root: Path, expected_successor: str) -> None:
+    """Require the next live heading at the constitution's host protocol boundary."""
+    source = (root / CONSTITUTION).read_text(encoding="utf-8")
+    assert source.count(f"\n{expected_successor}\n") == 1
+    text = source.replace(
+        f"\n{expected_successor}\n", f"\n## Added host boundary\n\n{expected_successor}\n"
+    )
+    write(root, CONSTITUTION, text)
+    result = run(root)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert (
+        f"{CONSTITUTION}: missing required section content: "
+        "section:## Host-Specific PR Review Protocols:boundary:"
+    ) in result.stdout
+
+
+@pytest.mark.parametrize("mode", ["marker", "standalone"])
+def test_profile_skips_azure_cursor_checks_with_agent_omitted(tmp_path: Path, mode: str) -> None:
+    """Omitting Cursor and its file needs no exception or missing-file decision."""
+    _install_azure_profile_fixture(tmp_path, mode=mode, cursor=False)
+    assert not (tmp_path / CURSOR_RULES).exists()
+    _assert_azure_profile_findings(run(tmp_path), set())
+
+
+@pytest.mark.parametrize("mode", ["marker", "standalone"])
+def test_profile_azure_section_and_reference_findings_are_independent(
+    tmp_path: Path, mode: str
+) -> None:
+    """Live headings are independent and only standalone checks the Cursor prose."""
+    _, sources = _install_azure_profile_fixture(tmp_path, mode=mode)
+    clean = {
+        relative: (tmp_path / relative).read_text(encoding="utf-8")
+        for relative in (CURSOR_RULES, CONSTITUTION)
+    }
+    _assert_azure_profile_findings(run(tmp_path), set())
+    write(tmp_path, CURSOR_RULES, clean[CURSOR_RULES] + f"\n```text\n{AZURE_PROTOCOL}\n```\n")
+    _assert_azure_profile_findings(run(tmp_path), set())
+    write(tmp_path, CURSOR_RULES, clean[CURSOR_RULES])
+    reference_content = _restore_azure_profile_finding(tmp_path, sources, "cursor-reference")
+    write(
+        tmp_path,
+        CURSOR_RULES,
+        reference_content.replace(AZURE_SUPPORT_GUIDE, "docs/azure-devops-support-extra.md"),
+    )
+    _assert_azure_profile_findings(run(tmp_path), set())
+    reference_findings = {"cursor-reference"} if mode == "standalone" else set()
+    write(
+        tmp_path,
+        CURSOR_RULES,
+        reference_content.replace(AZURE_SUPPORT_GUIDE, f"{AZURE_SUPPORT_GUIDE}.bak"),
+    )
+    _assert_azure_profile_findings(run(tmp_path), reference_findings)
+    write(tmp_path, CURSOR_RULES, reference_content)
+    _assert_azure_profile_findings(run(tmp_path), reference_findings)
+    _restore_azure_profile_finding(tmp_path, sources, "cursor-section")
+    _assert_azure_profile_findings(run(tmp_path), {"cursor-section"})
+    _restore_azure_profile_finding(tmp_path, sources, "cursor-reference")
+    _assert_azure_profile_findings(run(tmp_path), {"cursor-section", *reference_findings})
+    constitution_content = _restore_azure_profile_finding(tmp_path, sources, "constitution-section")
+    _assert_azure_profile_findings(
+        run(tmp_path), {"cursor-section", "constitution-section", *reference_findings}
+    )
+    write(tmp_path, CURSOR_RULES, sources[CURSOR_RULES])
+    _assert_azure_profile_findings(run(tmp_path), {"cursor-section", "constitution-section"})
+    write(tmp_path, CONSTITUTION, clean[CONSTITUTION])
+    _assert_azure_profile_findings(run(tmp_path), {"cursor-section"})
+    write(tmp_path, CONSTITUTION, constitution_content)
+    write(tmp_path, CURSOR_RULES, clean[CURSOR_RULES])
+    _assert_azure_profile_findings(run(tmp_path), {"constitution-section"})
+    write(tmp_path, CONSTITUTION, clean[CONSTITUTION])
+    _assert_azure_profile_findings(run(tmp_path), set())
+    _assert_constitution_host_successor(tmp_path, "## Linting and Validation Configurations")
+
+
+def test_marker_profile_applies_only_the_exact_azure_section_waiver(tmp_path: Path) -> None:
+    """Match the downstream adapter, preserving the other live section during a waiver."""
+    _, sources = _install_azure_profile_fixture(tmp_path, mode="marker")
+    cursor_content = _restore_azure_profile_finding(tmp_path, sources, "cursor-section")
+    constitution_content = _restore_azure_profile_finding(tmp_path, sources, "constitution-section")
+    marker_path = ".template-sync/marker.yml"
+    marker = yaml.safe_load((tmp_path / marker_path).read_text(encoding="utf-8"))
+    fields = marker["template_sync"]
+    _, key, _ = AZURE_PROFILE_FINDINGS["cursor-section"]
+    waiver = {
+        "path": CURSOR_RULES,
+        "contract_key": key,
+        "target_module": "azure-devops-collaboration",
+        "reason": "Fixture retains the Cursor Azure review protocol.",
+        "authorization_basis": "Test owner authorizes this exact section.",
+    }
+    fields["protected_guide_contract_waivers"] = [waiver]
+    write(tmp_path, marker_path, yaml.safe_dump(marker))
+    result = run(tmp_path)
+    _assert_azure_profile_findings(result, {"constitution-section"})
+    assert "Protected guide contract waivers applied:" in result.stdout
+    assert f"  - {CURSOR_RULES}: {key}\n" in result.stdout
+
+    direct = subprocess.run(
+        [
+            sys.executable,
+            str(tmp_path / ".template-sync/scripts/validate_instruction_contracts.py"),
+            "--repo-root",
+            str(tmp_path),
+            "--mode",
+            "downstream",
+            "--require-marker",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert (direct.returncode, direct.stdout, direct.stderr) == (
+        result.returncode,
+        result.stdout,
+        result.stderr,
+    )
+
+    for overrides in (
+        [],
+        [{"path": "AGENTS.md"}],
+        [{"contract_key": AZURE_PROFILE_FINDINGS["constitution-section"][1]}],
+        [{"target_module": "azure-devops-platform"}],
+    ):
+        fields["protected_guide_contract_waivers"] = [{**waiver, **update} for update in overrides]
+        write(tmp_path, marker_path, yaml.safe_dump(marker))
+        rejected = run(tmp_path)
+        _assert_azure_profile_findings(rejected, {"constitution-section", "cursor-section"})
+        assert "Protected guide contract waivers applied:" not in rejected.stdout
+
+    fields["local_overrides"] = [
+        {"path": CURSOR_RULES, "default_decision": "SKIP", "reason": "Fixture local file"}
+    ]
+    del fields["protected_guide_contract_waivers"]
+    write(tmp_path, marker_path, yaml.safe_dump(marker))
+    _assert_azure_profile_findings(run(tmp_path), {"constitution-section", "cursor-section"})
+    assert (tmp_path / CURSOR_RULES).read_text(encoding="utf-8") == cursor_content
+    assert (tmp_path / CONSTITUTION).read_text(encoding="utf-8") == constitution_content
+
+
+@pytest.mark.parametrize("bom", ["", "\ufeff"], ids=["plain", "bom"])
+@pytest.mark.parametrize("outside_metadata", [False, True])
+def test_standalone_checks_required_content_after_alternate_metadata(
+    tmp_path: Path, outside_metadata: bool, bom: str
+) -> None:
+    """Apply the alternate delimiter with the installed standalone entry point."""
+    profile(tmp_path)
+    assert not (tmp_path / ".template-sync").exists()
+    path = ".github/decision-making-stakeholders.md"
+    heading = "## Garden roles"
+    phrase = "Gardeners review the seasonal notes."
+    section_heading = "## Final confirmation"
+    paragraph = "Publish the seasonal notes once."
+    successor = "## Winter notes"
+    checks = {
+        "path": path,
+        "requires_modules": ["agent-instructions"],
+        "required_headings": [heading],
+        "required_phrases": [phrase],
+        "required_sections": [
+            {
+                "heading": section_heading,
+                "next_heading": successor,
+                "required_paragraphs": [paragraph],
+            }
+        ],
+    }
+    write(
+        tmp_path,
+        ".github/instruction-contracts.yml",
+        yaml.safe_dump({"instruction_contracts": [checks]}),
+    )
+    policy = f"{heading}\n\n{phrase}\n\n{section_heading}\n\n{paragraph}\n\n{successor}\n"
+    source = (
+        "---\ntitle: Notes\n...\n\n" + policy if outside_metadata else "---\n" + policy + "...\n"
+    )
+    write(tmp_path, path, bom + source)
+    result = run(tmp_path)
+    assert "Mode: standalone" in result.stdout
+    assert result.returncode == int(not outside_metadata), result.stdout + result.stderr
+    for finding in (
+        f"{path}: missing required heading: {heading}",
+        f"{path}: missing required phrase: {phrase}",
+        f"{path}: missing required section content:",
+    ):
+        assert (finding in result.stdout) is not outside_metadata
+
+
+def test_standalone_combines_raw_and_loaded_claude_import_lines(tmp_path: Path) -> None:
+    """Run the deployed core with a frontmatter fence and an original-source import."""
+    profile(tmp_path)
+    write(
+        tmp_path,
+        ".github/instruction-contracts.yml",
+        yaml.safe_dump(
+            {
+                "instruction_contracts": [
+                    {
+                        "path": "CLAUDE.md",
+                        "requires_modules": ["agent-instructions"],
+                        "required_headings": ["# Fixture"],
+                    }
+                ]
+            }
+        ),
+    )
+    write(
+        tmp_path,
+        "CLAUDE.md",
+        "---\nkey: yaml\n@legacy.md#fragment\nexample: |\n  ```\n---\n@loaded.md\n\n# Fixture\n",
+    )
+    result = run(tmp_path)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "Mode: standalone" in result.stdout
+    assert "Missing required anchors:" not in result.stdout
+    assert result.stdout.split("Active Claude imports:\n", 1)[1].splitlines() == [
+        "  - CLAUDE.md:3: @legacy.md#fragment",
+        "  - CLAUDE.md:7: @loaded.md",
+    ]
+
+
+def deploy_without_sync(tmp_path: Path, excluded: set[str]) -> None:
+    """Build a real selected tree, then physically remove its sync support files."""
     sys.path.insert(0, str(ROOT / ".template-sync/scripts"))
     import materialize_downstream_adoption as adoption
     from instruction_profile_migration import render_instruction_profile
@@ -156,10 +667,53 @@ def test_standalone_runs_after_sync_owned_files_are_physically_deleted(
         if path.is_file():
             relation = selected_relation_for_path(path.relative_to(tmp_path).as_posix(), mappings)
             assert relation is None or relation.is_retained_by(selected)
+
+
+@pytest.mark.parametrize(
+    "excluded",
+    [
+        {"template-sync-support", "python"},
+        {"template-sync-support", "python", "baseline", "azure-pipelines"},
+        {"template-sync-support", "python", "baseline", "github-actions"},
+        {"template-sync-support", "python", "powershell"},
+        {"template-sync-support", "python", "terraform"},
+        {
+            "template-sync-support",
+            "python",
+            "powershell",
+            "terraform",
+            "agent-claude",
+            "agent-cursor",
+            "agent-gemini",
+            "agent-hermes",
+            "agent-copilot",
+        },
+    ],
+)
+def test_standalone_runs_after_sync_owned_files_are_physically_deleted(
+    tmp_path: Path, excluded: set[str]
+) -> None:
+    """A real selected tree survives deletion of every support-owned path."""
+    deploy_without_sync(tmp_path, excluded)
     result = run(tmp_path)
     assert result.returncode == 0, result.stdout + result.stderr
     assert not (tmp_path / "pyproject.toml").exists()
     assert "Mode: standalone" in result.stdout
+    if excluded == {"template-sync-support", "python"}:
+        canonical = tmp_path / ".github/copilot-instructions.md"
+        policy = canonical.read_text(encoding="utf-8")
+        limit = "Keep one batch of at most three required owner responses."
+        assert policy.count(limit) == 1
+        canonical.write_text(
+            policy.replace(limit, "Use a separate unlimited batch for each agent."),
+            encoding="utf-8",
+        )
+        weakened = run(tmp_path)
+        assert weakened.returncode == 1, weakened.stdout + weakened.stderr
+        assert (
+            "section:### Owner decisions and authorization requests:paragraph:" in weakened.stdout
+        )
+        canonical.write_text(policy, encoding="utf-8")
     agents_path = tmp_path / "AGENTS.md"
     if agents_path.exists():
         intact = agents_path.read_text(encoding="utf-8")
@@ -207,6 +761,319 @@ def test_invalid_applicability_is_native_failure(tmp_path: Path, bad: str) -> No
     assert result.returncode == 1, result.stdout + result.stderr
 
 
+@pytest.mark.parametrize(
+    "thematic_break",
+    [pytest.param("", id="plain"), pytest.param("---\n", id="thematic-break")],
+)
+@pytest.mark.parametrize("phrase_break", [" ", "\n "], ids=["single-line", "soft-wrap"])
+def test_roster_shape_in_standalone_without_sync_support(
+    tmp_path: Path, thematic_break: str, phrase_break: str
+) -> None:
+    """The installed profile validates grouped local rows using the standalone schema."""
+    profile(tmp_path)
+    roster_path = ".github/decision-making-stakeholders.md"
+    write(
+        tmp_path,
+        ".github/instruction-contracts.yml",
+        yaml.safe_dump(
+            {
+                "instruction_contracts": [
+                    {
+                        "path": roster_path,
+                        "requires_modules": ["agent-instructions"],
+                        "required_headings": ["## Scope"],
+                        "required_phrases": ["Read every configured perspective."],
+                        "required_sections": [
+                            {
+                                "heading": "## Stakeholders",
+                                "next_heading": "## Checks and research sources",
+                                "required_table_columns": ["ID", "Stakeholder", "What they need"],
+                            }
+                        ],
+                    }
+                ]
+            }
+        ),
+    )
+    source = (
+        "## Scope\n\n"
+        f"Read every configured{phrase_break}perspective.\n\n"
+        "## Stakeholders\n\n"
+        "### On call\n\n"
+        "| ID | Stakeholder | What they need | Local notes |\n"
+        "| --- | --- | --- | --- |\n"
+        "| R1 | Opérateur | Latest supported release | |\n"
+        f"{thematic_break}\n"
+        "### Contributors\n\n"
+        "Stakeholder | What they need | ID\n"
+        ":--- | ---: | :---:\n"
+        "Maintainer | Predictable `x\\|y` output | R2\n\n"
+        "## Checks and research sources\n"
+    )
+    write(tmp_path, roster_path, source)
+    assert not (tmp_path / ".template-sync").exists()
+    clean = run(tmp_path)
+    assert clean.returncode == 0, clean.stdout + clean.stderr
+
+    write(tmp_path, roster_path, source.replace("| R2", "| R1"))
+    invalid = run(tmp_path)
+    assert invalid.returncode == 1, invalid.stdout + invalid.stderr
+    assert "section:## Stakeholders:table-columns:" in invalid.stdout
+
+    hidden = source.replace(
+        f"## Scope\n\nRead every configured{phrase_break}perspective.",
+        "<!--\n## Scope\n\nRead every configured perspective.\n-->",
+    )
+    write(tmp_path, roster_path, hidden)
+    invalid = run(tmp_path)
+    assert invalid.returncode == 1, invalid.stdout + invalid.stderr
+    assert "## Scope" in invalid.stdout
+    assert "Read every configured perspective." in invalid.stdout
+
+    if phrase_break != " ":
+        separate_blocks = source.replace(
+            f"Read every configured{phrase_break}perspective.",
+            "Read every configured\n## perspective.",
+        )
+        write(tmp_path, roster_path, separate_blocks)
+        invalid = run(tmp_path)
+        assert invalid.returncode == 1, invalid.stdout + invalid.stderr
+        assert "Read every configured perspective." in invalid.stdout
+
+
+POLICY_TABLE = "| State | Action |\n| --- | --- |\n| Ready | Save |"
+
+
+def _standalone_policy_table_profile(
+    root: Path, *, following_paragraph: str | None, following_section: bool
+) -> dict[str, Any]:
+    """Deploy the standalone validator with a required table and adjacent policy clauses."""
+    document = profile(root)
+    rules: dict[str, Any] = {
+        "heading": "## Rules",
+        "next_heading": "## Review" if following_section else None,
+        "required_tables": [{"headers": ["State", "Action"], "rows": [["Ready", "Save"]]}],
+    }
+    if following_paragraph is not None:
+        rules["required_paragraphs"] = [following_paragraph]
+        rules["required_block_order"] = ["table", "paragraph"]
+    sections = [rules]
+    if following_section:
+        sections.append(
+            {
+                "heading": "## Review",
+                "next_heading": None,
+                "required_paragraphs": ["Review the copy."],
+            }
+        )
+    catalog = {
+        "instruction_contracts": [
+            {
+                "path": "AGENTS.md",
+                "requires_modules": ["agent-instructions"],
+                "required_sections": sections,
+            }
+        ]
+    }
+    write(root, ".github/instruction-contracts.yml", yaml.safe_dump(catalog))
+    return document
+
+
+@pytest.mark.parametrize(
+    ("suffix", "following_paragraph", "following_section"),
+    [
+        pytest.param("\n\nKeep a copy.\n", "Keep a copy.", False, id="blank"),
+        pytest.param("", None, False, id="end-of-section"),
+        pytest.param("\n## Review\n\nReview the copy.\n", None, True, id="heading"),
+    ],
+)
+def test_standalone_policy_table_boundary_accepts_explicit_endings(
+    tmp_path: Path, suffix: str, following_paragraph: str | None, following_section: bool
+) -> None:
+    """The installed validator accepts a blank, EOF, or a following heading."""
+    _standalone_policy_table_profile(
+        tmp_path, following_paragraph=following_paragraph, following_section=following_section
+    )
+    write(tmp_path, "AGENTS.md", f"## Rules\n\n{POLICY_TABLE}{suffix}")
+    result = run(tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Mode: standalone" in result.stdout
+    assert "Missing required anchors:" not in result.stdout
+
+
+def test_standalone_policy_table_boundary_exception_keeps_block_order(tmp_path: Path) -> None:
+    document = _standalone_policy_table_profile(
+        tmp_path, following_paragraph="Keep a copy.", following_section=False
+    )
+    source = f"## Rules\n\nKeep a copy.\n\n{POLICY_TABLE}\nExtra.\n"
+    write(tmp_path, "AGENTS.md", source)
+    rejected = run(tmp_path)
+    assert rejected.returncode == 1, rejected.stdout + rejected.stderr
+    prefix = "  - AGENTS.md: missing required section content: section:## Rules:"
+    table = re.search(rf"^{re.escape(prefix)}tables:[0-9a-f]{{64}}$", rejected.stdout, re.MULTILINE)
+    order = re.search(rf"^{re.escape(prefix)}blocks:[0-9a-f]{{64}}$", rejected.stdout, re.MULTILINE)
+    assert table is not None and order is not None, rejected.stdout
+    table_anchor = table.group().removeprefix("  - AGENTS.md: missing required section content: ")
+    document["exceptions"] = [
+        {
+            "path": "AGENTS.md",
+            "anchor": table_anchor,
+            "content_sha256": hashlib.sha256(source.encode("utf-8")).hexdigest(),
+            "reason": "Owner accepts this one table ending in the fixture.",
+            "authorization_basis": "Exact unchanged table failure identity.",
+        }
+    ]
+    write(tmp_path, ".github/instruction-profile.yml", yaml.safe_dump(document))
+    waived = run(tmp_path)
+    assert waived.returncode == 1, waived.stdout + waived.stderr
+    lines = waived.stdout.splitlines()
+    assert f"Applied local exception: AGENTS.md: {table_anchor}" in lines
+    assert table.group() not in lines
+    assert order.group() in lines
+
+
+@pytest.mark.parametrize("paragraph", ["Keep a copy.", "- Keep a copy."], ids=["prose", "list"])
+def test_standalone_policy_table_boundary_exception_is_exact(
+    tmp_path: Path, paragraph: str
+) -> None:
+    """A table exception leaves the adjacent clause and separate section failures."""
+    document = _standalone_policy_table_profile(
+        tmp_path, following_paragraph=paragraph, following_section=True
+    )
+    source = f"## Rules\n\n{POLICY_TABLE}\n{paragraph}\n\n## Review\n"
+    write(tmp_path, "AGENTS.md", source)
+    rejected = run(tmp_path)
+    assert rejected.returncode == 1, rejected.stdout + rejected.stderr
+    missing_prefix = "  - AGENTS.md: missing required section content: "
+    table = re.search(
+        rf"^{re.escape(missing_prefix)}(section:## Rules:tables:[0-9a-f]{{64}})$",
+        rejected.stdout,
+        re.MULTILINE,
+    )
+    assert table is not None, rejected.stdout
+    table_anchor = table.group(1)
+    adjacent_digest = hashlib.sha256(paragraph.encode("utf-8")).hexdigest()
+    adjacent_failure = f"{missing_prefix}section:## Rules:paragraph:{adjacent_digest}"
+    review_digest = hashlib.sha256(b"Review the copy.").hexdigest()
+    independent_failure = f"{missing_prefix}section:## Review:paragraph:{review_digest}"
+    rejected_lines = rejected.stdout.splitlines()
+    assert adjacent_failure in rejected_lines, rejected.stdout
+    assert independent_failure in rejected_lines, rejected.stdout
+
+    declaration = {
+        "path": "AGENTS.md",
+        "anchor": table_anchor,
+        "content_sha256": hashlib.sha256(source.encode("utf-8")).hexdigest(),
+        "reason": "Owner accepts this table ending in the fixture.",
+        "authorization_basis": "Fixture owner declaration for this table failure.",
+    }
+    document["exceptions"] = [declaration]
+    write(tmp_path, ".github/instruction-profile.yml", yaml.safe_dump(document))
+    waived = run(tmp_path)
+    assert waived.returncode == 1, waived.stdout + waived.stderr
+    report_lines = waived.stdout.splitlines()
+    assert f"Applied local exception: AGENTS.md: {table_anchor}" in report_lines
+    assert f"{missing_prefix}{table_anchor}" not in report_lines
+    assert adjacent_failure in report_lines, waived.stdout
+    assert independent_failure in report_lines, waived.stdout
+
+    different_digest = hashlib.sha256(b"Different fixture content.").hexdigest()
+    for different_declaration in (
+        {**declaration, "anchor": f"section:## Rules:tables:{different_digest}"},
+        {**declaration, "content_sha256": different_digest},
+    ):
+        document["exceptions"] = [different_declaration]
+        write(tmp_path, ".github/instruction-profile.yml", yaml.safe_dump(document))
+        mismatch = run(tmp_path)
+        assert mismatch.returncode == 1, mismatch.stdout + mismatch.stderr
+        assert "Exception does not match a current failure and exact content" in mismatch.stderr
+        assert "Applied local exception:" not in mismatch.stdout
+
+
+def test_required_phrase_mode_report_uses_only_the_canonical_profile(tmp_path: Path) -> None:
+    """Dependency provisioning can read the mode before installing optional packages."""
+    profile(tmp_path)
+    write(tmp_path, ".github/instruction-contracts.yml", "[\n")
+    result = run(tmp_path, "--print-required-phrase-mode")
+    assert (result.returncode, result.stdout, result.stderr) == (0, "structural\n", "")
+    override = run(tmp_path, "--required-phrase-mode=rendered")
+    assert override.returncode == 2
+    (tmp_path / ".github/instruction-profile.yml").unlink()
+    missing = run(tmp_path, "--print-required-phrase-mode")
+    assert missing.returncode == 1 and not missing.stdout
+    assert ".github/instruction-profile.yml" in missing.stderr
+
+
+@pytest.mark.parametrize("marker", [False, True], ids=["standalone", "marker"])
+@pytest.mark.parametrize(
+    "value",
+    [None, True, 42, ["rendered"], {"mode": "rendered"}, "", " rendered ", "Rendered", "unknown"],
+)
+def test_required_phrase_mode_rejects_invalid_profile_values(
+    tmp_path: Path, marker: bool, value: object
+) -> None:
+    """Reject an invalid mode before optional package or contract selection."""
+    document = profile(tmp_path)
+    if marker:
+        document = {"version": 1, "mode": "marker", "context": "upstream-template"}
+    document["required_phrase_mode"] = value
+    write(tmp_path, ".github/instruction-profile.yml", yaml.safe_dump(document))
+
+    result = run(tmp_path, "--print-required-phrase-mode")
+
+    assert result.returncode == 1 and not result.stdout
+    assert "required_phrase_mode" in result.stderr
+
+
+def test_required_phrase_mode_ignores_environment_and_rejects_catalog_selection(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Only the checked profile selects a mode."""
+    profile(tmp_path)
+    monkeypatch.setenv("REQUIRED_PHRASE_MODE", "rendered")
+    monkeypatch.setenv("INSTRUCTION_REQUIRED_PHRASE_MODE", "rendered")
+    result = run(tmp_path, "--print-required-phrase-mode")
+    assert (result.returncode, result.stdout, result.stderr) == (0, "structural\n", "")
+
+    catalog = tmp_path / ".github/instruction-contracts.yml"
+    with catalog.open("a", encoding="utf-8", newline="\n") as document:
+        document.write("required_phrase_mode: rendered\n")
+    result = run(tmp_path)
+    assert result.returncode == 1 and not result.stdout
+    assert "required_phrase_mode" in result.stderr
+
+
+def test_upstream_profile_rejects_competing_marker_in_active_routes(tmp_path: Path) -> None:
+    """The common dispatcher, mode probe and marker hooks reject the same conflict."""
+    profile(tmp_path)
+    write(
+        tmp_path,
+        ".github/instruction-profile.yml",
+        "version: 1\nmode: marker\ncontext: upstream-template\n",
+    )
+    write(tmp_path, ".template-sync/marker.yml", "{}\n")
+    adapter = ROOT / ".template-sync/scripts/validate_instruction_contracts.py"
+    command = [sys.executable, str(adapter), "--repo-root", str(tmp_path)]
+    for result in (
+        run(tmp_path),
+        run(tmp_path, "--print-required-phrase-mode"),
+        subprocess.run(
+            [*command, "--mode", "upstream-template", "--skip-if-marker-present"],
+            check=False,
+            capture_output=True,
+            text=True,
+        ),
+        subprocess.run(
+            [*command, "--mode", "downstream"],
+            check=False,
+            capture_output=True,
+            text=True,
+        ),
+    ):
+        assert result.returncode == 1 and not result.stdout
+        assert "upstream-template profile cannot coexist with a downstream marker" in result.stderr
+
+
 def test_marker_context_requires_missing_marker(tmp_path: Path) -> None:
     """An explicit downstream context never falls back to upstream-template."""
     profile(tmp_path)
@@ -220,6 +1087,498 @@ def test_marker_context_requires_missing_marker(tmp_path: Path) -> None:
     result = run(tmp_path)
     assert result.returncode == 1, result.stdout + result.stderr
     assert "Marker is required" in result.stderr
+
+
+def marker_profile_fixture(root: Path) -> dict[str, Any]:
+    """Install the shared downstream adapter with one selected contract."""
+    profile(root)
+    retained = (
+        ".template-sync/scripts/validate_instruction_contracts.py",
+        ".template-sync/scripts/validate_marker.py",
+        ".template-sync/scripts/template_sync_materialization_helpers.py",
+        ".template-sync/manifest.yml",
+        "schemas/template-sync-instruction-contracts.schema.json",
+        "schemas/template-sync-manifest.schema.json",
+        "schemas/template-sync-marker.schema.json",
+    )
+    for path in retained:
+        write(root, path, (ROOT / path).read_text(encoding="utf-8"))
+    contracts = (root / ".github/instruction-contracts.yml").read_text(encoding="utf-8")
+    write(root, ".template-sync/instruction-contracts.yml", contracts)
+    write(
+        root, ".github/instruction-profile.yml", "version: 1\nmode: marker\ncontext: downstream\n"
+    )
+    return {
+        "template_sync": {
+            "source_repo": "https://github.com/franklesniak/copilot-repo-template.git",
+            "last_reviewed_template_commit": "a" * 40,
+            "included_modules": ["agent-instructions", "agent-codex"],
+        }
+    }
+
+
+FIXTURE_PROTECTED_REMOVAL = {
+    "path": "AGENTS.md",
+    "decision": "REMOVE-LOCAL",
+    "authorization_basis": "Fixture owner authorized removal.",
+    "authorized_scope": "AGENTS.md only.",
+    "reason": "Fixture replaces the entry point.",
+}
+
+
+@pytest.mark.parametrize("entry_point", ["direct", "profile"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "present",
+        "missing",
+        "removed",
+        "unselected",
+        "unknown-module-in-schema",
+        "duplicate",
+        "mismatched-override",
+        "deferred-conflict",
+        "unavailable",
+    ],
+)
+def test_downstream_entry_points_validate_the_selected_decisions(
+    tmp_path: Path, entry_point: str, case: str
+) -> None:
+    """Validate the exact marker and preserve genuine contract outcomes in both CLIs."""
+    marker = marker_profile_fixture(tmp_path)
+    default_marker = ".template-sync/marker.yml"
+    marker_path = default_marker
+    if entry_point == "direct":
+        write(tmp_path, default_marker, yaml.safe_dump(marker))
+        marker_path = ".template-sync/selected-marker.yml"
+    state = marker["template_sync"]
+    removal_cases = {"removed", "duplicate", "mismatched-override", "deferred-conflict"}
+    if case in removal_cases | {"missing", "unselected"}:
+        (tmp_path / "AGENTS.md").unlink()
+    if case in removal_cases:
+        decision = FIXTURE_PROTECTED_REMOVAL.copy()
+        state["protected_file_decisions"] = [decision]
+        if case == "duplicate":
+            state["protected_file_decisions"].append(
+                {**decision, "reason": "Second fixture record."}
+            )
+        if case == "mismatched-override":
+            state["local_overrides"] = [
+                {"path": "AGENTS.md", "default_decision": "SKIP", "reason": "Fixture conflict."}
+            ]
+        if case == "deferred-conflict":
+            state["deferred_protected_candidates"] = [
+                {
+                    "path": "AGENTS.md",
+                    "source_commit": "b" * 40,
+                    "reason": "Fixture review pending.",
+                }
+            ]
+    if case == "unknown-module-in-schema":
+        state["included_modules"].append("undefined-fixture-module")
+    if case == "unselected":
+        state["included_modules"] = ["baseline"]
+    if case == "unavailable":
+        (tmp_path / "schemas/template-sync-marker.schema.json").unlink()
+    write(tmp_path, marker_path, yaml.safe_dump(marker))
+
+    if entry_point == "profile":
+        result = run(tmp_path)
+    else:
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(tmp_path / ".template-sync/scripts/validate_instruction_contracts.py"),
+                "--repo-root",
+                str(tmp_path),
+                "--mode",
+                "downstream",
+                "--require-marker",
+                "--marker",
+                marker_path,
+            ],
+            check=False,
+            text=True,
+            capture_output=True,
+        )
+    diagnostics = {
+        "duplicate": "Duplicate protected_file_decisions path(s): AGENTS.md",
+        "mismatched-override": "protected decision and local override decisions differ",
+        "deferred-conflict": "deferred candidate is awaiting authorization",
+        "unavailable": "template-sync-marker.schema.json",
+        "unknown-module-in-schema": "'undefined-fixture-module' is not one of",
+    }
+    if case in diagnostics:
+        assert result.returncode == 1 and not result.stdout, result.stdout + result.stderr
+        assert result.stderr.startswith("ERROR:") and diagnostics[case] in result.stderr
+    elif case == "missing":
+        assert result.returncode == 1 and not result.stderr
+        assert "Required instruction files absent without authorized removal:" in result.stdout
+    else:
+        assert result.returncode == 0 and not result.stderr, result.stdout + result.stderr
+        assert "Instruction-contract validation passed" in result.stdout
+        assert ("Authorized removals skipped:" in result.stdout) is (case == "removed")
+        assert ("Contracts skipped by downstream module selection:" in result.stdout) is (
+            case == "unselected"
+        )
+
+
+@pytest.mark.parametrize("case", ["verified", "rejected", "verification-error"])
+def test_downstream_validates_one_marker_snapshot_before_contracts(
+    tmp_path: Path, case: str
+) -> None:
+    """Only a verified snapshot reaches the contract engine in the installed adapter."""
+    marker = marker_profile_fixture(tmp_path)
+    removal = FIXTURE_PROTECTED_REMOVAL.copy()
+    decisions = [removal]
+    if case == "rejected":
+        decisions.append({**removal, "reason": "Second fixture record."})
+    marker["template_sync"]["protected_file_decisions"] = decisions
+    (tmp_path / "AGENTS.md").unlink()
+    selected = ".template-sync/selected-marker.yml"
+    write(tmp_path, selected, yaml.safe_dump(marker))
+    driver = """
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1]).resolve()
+selected, case = sys.argv[2:4]
+sys.path.insert(0, str(root / ".template-sync/scripts"))
+import validate_instruction_contracts as adapter
+import template_sync_materialization_helpers as marker_helpers
+
+load_document = adapter.load_schema_validated_yaml
+parse_decisions = adapter.validate_marker.parse_marker_decision_data
+validate_contracts = adapter.validate_contracts
+events = []
+selected_documents = []
+verified_decisions = []
+
+def load(path, schema, repo_root):
+    document = load_document(path, schema, repo_root)
+    if path == root / selected:
+        selected_documents.append(document)
+        events.append("read")
+    return document
+
+def reject_unavailable(*args, **kwargs):
+    events.append("unavailable")
+    raise adapter.validate_marker.MarkerValidationError("Fixture decision verification unavailable")
+
+def verify(document, **kwargs):
+    assert kwargs["validate_protected_decision_integrity"]
+    assert len(selected_documents) == 1 and document is selected_documents[0]
+    events.append("verify")
+    result = parse_decisions(document, **kwargs)
+    verified_decisions.append(result.protected_decisions)
+    return result
+
+def validate(**kwargs):
+    events.append("contracts")
+    assert len(verified_decisions[0]) == 1
+    assert kwargs["protected_decisions"] is verified_decisions[0]
+    return validate_contracts(**kwargs)
+
+adapter.load_schema_validated_yaml = load
+adapter.validate_marker.parse_marker_decision_data = verify
+adapter.validate_contracts = validate
+if case == "verification-error":
+    marker_helpers.validate_protected_file_decisions = reject_unavailable
+try:
+    status = adapter.main(["--repo-root", str(root), "--mode", "downstream", "--marker", selected])
+except SystemExit as error:
+    status = error.code
+expected = {
+    "verified": ["read", "verify", "contracts"],
+    "rejected": ["read", "verify"],
+    "verification-error": ["read", "verify", "unavailable"],
+}
+assert events == expected[case], events
+sys.exit(status)
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", driver, str(tmp_path), selected, case],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if case == "verified":
+        assert result.returncode == 0 and not result.stderr, result.stdout + result.stderr
+        assert "Authorized removals skipped:" in result.stdout
+    else:
+        diagnostic = {
+            "rejected": "Duplicate protected_file_decisions path(s): AGENTS.md",
+            "verification-error": "Fixture decision verification unavailable",
+        }[case]
+        assert result.returncode == 1 and not result.stdout, result.stdout + result.stderr
+        assert result.stderr == f"ERROR: {diagnostic}\n"
+
+
+@pytest.mark.parametrize(
+    ("included_modules", "checked_count"),
+    [(["agent-instructions", "agent-codex"], 1), (["baseline"], 0)],
+    ids=["active-contract", "no-active-contract"],
+)
+def test_downstream_rejects_duplicate_decision_outside_contract(
+    tmp_path: Path, included_modules: list[str], checked_count: int
+) -> None:
+    """A record for a file outside the active catalog still requires integrity checks."""
+    marker = marker_profile_fixture(tmp_path)
+    decision = {
+        **FIXTURE_PROTECTED_REMOVAL,
+        "path": "CLAUDE.md",
+        "authorized_scope": "CLAUDE.md only.",
+    }
+    decisions = [decision]
+    marker["template_sync"]["protected_file_decisions"] = decisions
+    marker["template_sync"]["included_modules"] = included_modules
+    path = ".template-sync/marker.yml"
+    write(tmp_path, path, yaml.safe_dump(marker))
+    accepted = run(tmp_path)
+    assert accepted.returncode == 0 and not accepted.stderr, accepted.stdout + accepted.stderr
+    assert f"Contracts checked: {checked_count}" in accepted.stdout.splitlines()
+    assert ("Contracts skipped by downstream module selection:" in accepted.stdout) is (
+        checked_count == 0
+    )
+    assert "Authorized removals skipped:" not in accepted.stdout
+
+    decisions.append({**decision, "reason": "Second fixture record."})
+    write(tmp_path, path, yaml.safe_dump(marker))
+    rejected = run(tmp_path)
+    assert rejected.returncode == 1 and not rejected.stdout, rejected.stdout + rejected.stderr
+    assert rejected.stderr == "ERROR: Duplicate protected_file_decisions path(s): CLAUDE.md\n"
+
+
+@pytest.mark.parametrize(
+    ("declarations", "diagnostic"),
+    [
+        (
+            "required_phrase_mode: structural\nrequired_phrase_mode: rendered\n",
+            "duplicate explicit mapping key",
+        ),
+        (
+            "<<: {required_phrase_mode: rendered}\nrequired_phrase_mode: structural\n",
+            "required_phrase_mode must be declared only at the top level",
+        ),
+    ],
+)
+def test_profile_phrase_selection_rejects_conflicting_yaml(
+    tmp_path: Path, declarations: str, diagnostic: str
+) -> None:
+    """The production profile loader rejects misplaced and duplicate declarations."""
+    profile(tmp_path)
+    path = tmp_path / ".github/instruction-profile.yml"
+    path.write_text(path.read_text(encoding="utf-8") + declarations, encoding="utf-8")
+    result = run(tmp_path)
+    assert result.returncode == 1
+    assert diagnostic in result.stderr
+
+
+def test_direct_marker_route_rejects_a_different_profile_context(tmp_path: Path) -> None:
+    """An active direct route may not replace the canonical profile's context."""
+    profile(tmp_path)
+    write(
+        tmp_path,
+        ".github/instruction-profile.yml",
+        "version: 1\nmode: marker\ncontext: downstream\n",
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / ".template-sync/scripts/validate_instruction_contracts.py"),
+            "--repo-root",
+            str(tmp_path),
+            "--mode",
+            "upstream-template",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 1
+    assert "context disagrees with the instruction profile" in result.stderr
+
+
+@pytest.mark.parametrize("authoring_error", [False, True])
+def test_valid_standalone_exception_preserves_independent_authoring_failure(
+    tmp_path: Path, authoring_error: bool
+) -> None:
+    """A digest-bound anchor exception has no effect on the file authoring result."""
+    document = profile(tmp_path)
+    text = "Agents MAY validate.\nAgents MUST preserve authority.\n"
+    if authoring_error:
+        text += "\n<br>\n"
+    write(tmp_path, "AGENTS.md", text)
+    document["exceptions"] = [
+        {
+            "path": "AGENTS.md",
+            "anchor": "Agents MUST validate.",
+            "content_sha256": hashlib.sha256(text.encode()).hexdigest(),
+            "reason": "Owner-reviewed fixture",
+            "authorization_basis": "Fixture declaration",
+        }
+    ]
+    write(tmp_path, ".github/instruction-profile.yml", yaml.safe_dump(document))
+    result = run(tmp_path)
+    assert result.returncode == int(authoring_error), result.stdout + result.stderr
+    assert "Applied local exception" in result.stdout
+    assert "Missing required anchors:" not in result.stdout
+    assert ("AGENTS.md:4:1: raw-html:" in result.stdout) is authoring_error
+
+
+@pytest.mark.parametrize("source_kind", ["plain", "bom", "absent"])
+def test_standalone_claude_exception_binds_to_single_decoded_source(
+    tmp_path: Path, source_kind: str
+) -> None:
+    """Require the exact source already validated, with the existing newline normalization."""
+    document = profile(tmp_path)
+    text = "---\na: Garden notes.\n---\n\nOther content.\n"
+    absent = source_kind == "absent"
+    if source_kind == "bom":
+        text = "\ufeff" + text
+    if not absent:
+        (tmp_path / "CLAUDE.md").write_bytes(text.replace("\n", "\r\n").encode("utf-8"))
+    anchor = "file:absent" if absent else "Garden notes."
+    write(
+        tmp_path,
+        ".github/instruction-contracts.yml",
+        yaml.safe_dump(
+            {
+                "instruction_contracts": [
+                    {
+                        "path": "CLAUDE.md",
+                        "requires_modules": ["agent-instructions"],
+                        "required_phrases": ["Garden notes."],
+                    }
+                ]
+            }
+        ),
+    )
+    document["exceptions"] = [
+        {
+            "path": "CLAUDE.md",
+            "anchor": anchor,
+            "content_sha256": "absent" if absent else hashlib.sha256(text.encode()).hexdigest(),
+            "reason": "Owner-reviewed fixture",
+            "authorization_basis": "Fixture declaration",
+        }
+    ]
+    write(tmp_path, ".github/instruction-profile.yml", yaml.safe_dump(document))
+    driver = """
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+sys.path.insert(0, str(root / ".github/scripts"))
+import instruction_contract_core as core
+import validate_instruction_profile as cli
+
+read = core.read_instruction_file
+observed = []
+
+def observe(root, path, **options):
+    if path == "CLAUDE.md":
+        assert not observed, "CLAUDE.md was decoded again while applying the exception"
+        observed.append(path)
+    return read(root, path, **options)
+
+core.read_instruction_file = observe
+status = cli.main(["--repo-root", str(root)])
+assert observed == ["CLAUDE.md"]
+sys.exit(status)
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", driver, str(tmp_path)],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert ("Claude frontmatter was removed" in result.stdout) == (not absent)
+    assert f"Applied local exception: CLAUDE.md: {anchor}" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        (
+            "prerequisite",
+            "Required phrase mode 'rendered', prerequisite cmarkgfm: fixture unavailable",
+        ),
+        (
+            "evidence",
+            "AGENTS.md: Required phrase mode 'rendered', native evidence: fixture mapping unavailable",
+        ),
+    ],
+)
+@pytest.mark.parametrize("valid_digest", [True, False], ids=["matching-content", "changed-content"])
+def test_standalone_exception_error_preserves_rendered_report(
+    tmp_path: Path, fault: str, diagnostic: str, valid_digest: bool
+) -> None:
+    """A declaration error still reports a partial, accurately filtered result."""
+    document = profile(tmp_path)
+    document["required_phrase_mode"] = "rendered"
+    source = "Ordinary text.\n\nAgents MUST preserve authority.\n\n<em>Ordinary note</em>\n"
+    write(tmp_path, "AGENTS.md", source)
+    catalog_path = ".github/instruction-contracts.yml"
+    contracts = yaml.safe_load((tmp_path / catalog_path).read_text(encoding="utf-8"))
+    contracts["instruction_contracts"][0]["required_headings"] = ["## Waived", "## Retained"]
+    write(tmp_path, catalog_path, yaml.safe_dump(contracts))
+    checksum = hashlib.sha256(source.encode()).hexdigest()
+    document["exceptions"] = [
+        {
+            "path": "AGENTS.md",
+            "anchor": anchor,
+            "content_sha256": checksum if matching else "0" * 64,
+            "reason": "Reviewed fixture",
+            "authorization_basis": "Fixture declaration",
+        }
+        for anchor, matching in (
+            ("## Waived", True),
+            ("Agents MUST validate." if valid_digest else "## Retained", valid_digest),
+        )
+    ]
+    write(tmp_path, ".github/instruction-profile.yml", yaml.safe_dump(document))
+    bootstrap = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import validate_instruction_profile as cli
+
+def unavailable(*_args):
+    if sys.argv[3] == "prerequisite":
+        raise cli.support.RenderedPhrasePrerequisiteError("cmarkgfm", "fixture unavailable")
+    raise cli.support.RenderedPhraseEvidenceError("fixture mapping unavailable")
+
+if sys.argv[3] == "prerequisite":
+    cli.support.load_rendered_phrase_runtime = unavailable
+else:
+    cli.support.load_rendered_phrase_runtime = object
+    cli.support.RenderedNativeTreeAccess = lambda _runtime: object()
+    cli.support.open_rendered_native_tree = unavailable
+raise SystemExit(cli.main(["--repo-root", sys.argv[2]]))
+"""
+    scripts = tmp_path / ".github/scripts"
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", bootstrap, str(scripts), str(tmp_path), fault],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 1
+    assert "Applied local exception: AGENTS.md: ## Waived" in result.stdout
+    assert "missing required heading: ## Waived" not in result.stdout
+    assert "missing required heading: ## Retained" in result.stdout
+    assert result.stdout.count(diagnostic) == 1
+    assert result.stdout.index("Missing required anchors:") < result.stdout.index(diagnostic)
+    assert result.stdout.index(diagnostic) < result.stdout.index("Raw HTML authoring errors:")
+    assert "AGENTS.md:5:1: raw-html:" in result.stdout
+    assert "missing required phrase:" not in result.stdout
+    assert "A required phrase counts" not in result.stdout
+    if valid_digest:
+        assert "Could not verify that the exception matches" in result.stderr
+    else:
+        assert "Exception does not match a current failure and exact content" in result.stderr
 
 
 @pytest.mark.parametrize("change", ["delete", "weaken", "unrelated", "unsafe", "oversized"])
@@ -275,10 +1634,39 @@ def test_content_scope_guard_removal_is_detected_by_fixed_oracle(tmp_path: Path)
     assert run(tmp_path).returncode == 1
     script = tmp_path / RUNTIME[2]
     source = script.read_text(encoding="utf-8")
-    guard = 'declaration["content_sha256"] != file_digest(root, path)'
+    guard = (
+        'declaration["content_sha256"] != (\n'
+        "                claude_digests.get(path) or file_digest(root, path)\n"
+        "            )"
+    )
     assert source.count(guard) == 1
     script.write_text(source.replace(guard, "False"), encoding="utf-8")
     assert run(tmp_path).returncode == 0
+
+
+def test_seed_taxonomy_rejects_a_change_to_only_one_catalog(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """A valid but byte-different standalone mirror must fail the existing equality check."""
+    for name in (
+        ".github/instruction-contracts.yml",
+        ".template-sync/instruction-contracts.yml",
+        ".template-sync/manifest.yml",
+        "schemas/instruction-profile.schema.json",
+    ):
+        target = tmp_path / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / name, target)
+    monkeypatch.setattr(sys.modules[__name__], "ROOT", tmp_path)
+    test_reviewed_seed_and_module_taxonomy_do_not_drift()
+
+    mirror = tmp_path / ".github/instruction-contracts.yml"
+    original = mirror.read_bytes()
+    mirror.write_bytes(original + b"\n")
+    with pytest.raises(AssertionError):
+        test_reviewed_seed_and_module_taxonomy_do_not_drift()
+    mirror.write_bytes(original)
+    test_reviewed_seed_and_module_taxonomy_do_not_drift()
 
 
 def test_reviewed_seed_and_module_taxonomy_do_not_drift() -> None:
@@ -544,16 +1932,16 @@ def run_migration_schema_control(
         assert source.count(guard) == 1
         source = source.replace(guard, "")
     if restore_prior_path_prefilter:
-        guard = '                exceptions.extend(local.get("exceptions", []))'
+        guard = '            exceptions.extend(local.get("exceptions", []))'
         assert source.count(guard) == 1
         source = source.replace(
             guard,
-            "                active_paths = {item.path for item in contracts if set(item.requires_modules) <= modules}\n"
-            '                for declaration in local.get("exceptions", []):\n'
-            '                    if declaration["path"] in active_paths:\n'
-            "                        exceptions.append(declaration)\n"
-            "                    else:\n"
-            "                        retired_exceptions.append(declaration)",
+            "            active_paths = {item.path for item in contracts if set(item.requires_modules) <= modules}\n"
+            '            for declaration in local.get("exceptions", []):\n'
+            '                if declaration["path"] in active_paths:\n'
+            "                    exceptions.append(declaration)\n"
+            "                else:\n"
+            "                    retired_exceptions.append(declaration)",
         )
     if reverse_section_precedence:
         guard = "key=lambda item: len(item.heading), reverse=True"
@@ -578,10 +1966,12 @@ def run_migration_schema_control(
         f"    marker_document={marker_document!r})\n"
     )
     return subprocess.run(
-        [sys.executable, "-c", program, str(stage), str(target)],
+        # The embedded migration source can exceed Windows' argument limit.
+        [sys.executable, "-X", "utf8", "-", str(stage), str(target)],
+        input=program,
         check=False,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
     )
 
 
@@ -678,6 +2068,11 @@ def test_installed_support_only_tool_later_enables_standalone_enforcement(tmp_pa
                         "source_repo": "https://github.com/franklesniak/copilot-repo-template",
                         "included_modules": sorted(modules),
                         "protected_file_decisions": decisions,
+                        "protected_guide_contract_waivers": (
+                            [_constitution_azure_section_waiver()]
+                            if "instruction-enforcement" in modules
+                            else []
+                        ),
                     }
                 }
             ),
@@ -702,6 +2097,8 @@ def test_installed_support_only_tool_later_enables_standalone_enforcement(tmp_pa
     assert initial.returncode == 0, initial.stdout + initial.stderr
     assert not (target / RUNTIME[2]).exists()
     assert not (target / ".github/instruction-profile.yml").exists()
+    assert not (target / ".github/decision-making-process.md").exists()
+    assert not (target / ".github/decision-making-stakeholders.md").exists()
     assert all((target / path).is_file() for path in RUNTIME[3:])
     help_result = subprocess.run(
         [sys.executable, str(target / script_relative), "--help"],
@@ -737,6 +2134,8 @@ def test_installed_support_only_tool_later_enables_standalone_enforcement(tmp_pa
     generated = yaml.safe_load((target / ".github/instruction-profile.yml").read_text())
     assert generated["mode"] == "standalone"
     assert set(generated["modules"]) == selected
+    assert (target / ".github/decision-making-process.md").is_file()
+    assert (target / ".github/decision-making-stakeholders.md").is_file()
     candidate = tmp_path / "candidate"
     for relative in source_paths:
         destination = candidate / relative
@@ -854,8 +2253,9 @@ def test_migration_root_normalization_keeps_external_symlink_escape_rejected(
 
 @pytest.mark.parametrize("source", ["standalone", "marker"])
 @pytest.mark.parametrize("heading", ["## Azure review", "## Azure: review"])
+@pytest.mark.parametrize("kind", ["paragraph", "table-columns"])
 def test_migration_retires_scoped_section_declaration_and_detects_mutant(
-    tmp_path: Path, source: str, heading: str
+    tmp_path: Path, source: str, heading: str, kind: str
 ) -> None:
     """A retained file cannot keep a declaration for an excluded section scope."""
     stage, target = tmp_path / "stage", tmp_path / "target"
@@ -863,7 +2263,11 @@ def test_migration_retires_scoped_section_declaration_and_detects_mutant(
     document = profile(target)
     document["modules"].append("azure-devops-collaboration")
     paragraph = "Owner MUST review Azure changes."
-    anchor = f"section:{heading}:paragraph:{hashlib.sha256(paragraph.encode()).hexdigest()}"
+    obligation = (
+        {"required_paragraphs": [paragraph]}
+        if kind == "paragraph"
+        else {"required_table_columns": ["ID", "Stakeholder", "What they need"]}
+    )
     for root in (stage, target):
         catalog_path = root / ".github/instruction-contracts.yml"
         catalog = yaml.safe_load(catalog_path.read_text())
@@ -871,13 +2275,19 @@ def test_migration_retires_scoped_section_declaration_and_detects_mutant(
             {
                 "heading": heading,
                 "next_heading": None,
-                "required_paragraphs": [paragraph],
+                **obligation,
                 "requires_modules": ["azure-devops-collaboration"],
             }
         ]
         write(root, ".github/instruction-contracts.yml", yaml.safe_dump(catalog))
         with (root / "AGENTS.md").open("a", encoding="utf-8") as stream:
             stream.write(f"\n{heading}\n")
+    write(target, ".github/instruction-profile.yml", yaml.safe_dump(document))
+    active = run(target)
+    assert active.returncode == 1, active.stdout + active.stderr
+    anchors = re.findall(re.escape(f"section:{heading}:{kind}:") + r"[0-9a-f]{64}", active.stdout)
+    assert len(anchors) == 1, active.stdout + active.stderr
+    (anchor,) = anchors
     declaration = {
         "path": "AGENTS.md",
         "anchor": anchor,
@@ -1052,7 +2462,7 @@ def test_migration_reference_waiver_scope_and_module_return(
         catalog["protected_guide_reference_obligations"] = [obligation]
         write(root, ".github/instruction-contracts.yml", yaml.safe_dump(catalog))
         old_text = (root / "AGENTS.md").read_text(encoding="utf-8")
-        write(root, "AGENTS.md", old_text + content + "\n")
+        write(root, "AGENTS.md", old_text + "\n" + content + "\n")
     waiver: dict[str, str] = {
         "path": "CLAUDE.md" if selector == "wrong-path" else "AGENTS.md",
         "contract_key": "wrong-key" if selector == "wrong-key" else "azure-reference",
@@ -1370,6 +2780,52 @@ def test_migration_uses_longest_overlapping_colon_heading_and_detects_mutant(
     assert rejected.returncode == 1, rejected.stdout + rejected.stderr
 
 
+@pytest.mark.parametrize("decision", ["TAKE", "SKIP"])
+@pytest.mark.parametrize("retained_catalog", [False, True])
+@pytest.mark.parametrize("selected_finding", [False, True])
+def test_migration_enforces_authoring_only_on_selected_content(
+    tmp_path: Path, decision: str, retained_catalog: bool, selected_finding: bool
+) -> None:
+    """Reject selected authoring errors before changing a staged or retained profile."""
+    stage, target = tmp_path / "stage", tmp_path / "target"
+    profile(stage)
+    document = profile(target)
+    selection = stage if decision == "TAKE" else target
+    discarded = target if decision == "TAKE" else stage
+    invalid = selection if selected_finding else discarded
+    source = (invalid / "AGENTS.md").read_text(encoding="utf-8")
+    write(invalid, "AGENTS.md", source + "\n<br>\n")
+    decisions = [
+        {
+            "path": "AGENTS.md",
+            "decision": decision,
+            "adoption_mode": "minimal-preservation",
+            "authorization_basis": "Fixture owner",
+            "authorized_scope": "AGENTS.md",
+            "reason": "Reviewed content selection",
+        }
+    ]
+    if retained_catalog:
+        catalog = ".github/instruction-contracts.yml"
+        decisions.append(
+            {**decisions[0], "path": catalog, "decision": "SKIP", "authorized_scope": catalog}
+        )
+    marker = {
+        "template_sync": {
+            "included_modules": document["modules"],
+            "protected_file_decisions": decisions,
+        }
+    }
+    staged_profile = stage / ".github/instruction-profile.yml"
+    original_profile = staged_profile.read_bytes()
+    result = run_migration_schema_control(stage, target, marker_document=marker)
+    assert result.returncode == int(selected_finding), result.stdout + result.stderr
+    if selected_finding:
+        assert "non-exceptable authoring error" in result.stderr
+        assert "AGENTS.md:4:1: raw-html:" in result.stderr
+        assert staged_profile.read_bytes() == original_profile
+
+
 @pytest.mark.parametrize("path", ["AGENTS.md", "docs/review.md"])
 @pytest.mark.parametrize("kind", ["direct", "section", "reference"])
 @pytest.mark.parametrize("decision", ["TAKE", "SKIP"])
@@ -1410,7 +2866,7 @@ def test_migration_binds_only_selected_content(
                 }
             ]
         write(root, ".github/instruction-contracts.yml", yaml.safe_dump(catalog))
-    write(target, path, "<!-- Local bytes. -->\n" + damaged)
+    write(target, path, "<!-- Local bytes. -->\n\n" + damaged)
     write(stage, path, damaged if candidate_failure else intact)
     marker: dict[str, Any] = {"template_sync": {"included_modules": document["modules"]}}
     fields = marker["template_sync"]
@@ -1653,13 +3109,14 @@ def test_materialized_protected_waivers_follow_take_skip_and_noop(tmp_path: Path
                 "included_modules": sorted(modules),
                 "protected_file_decisions": decisions,
                 "protected_guide_contract_waivers": [
+                    _constitution_azure_section_waiver(),
                     {
                         "path": "AGENTS.md",
                         "contract_key": "agents-azure-devops-pr-review-protocol",
                         "target_module": "azure-devops-collaboration",
                         "reason": "Retain reviewed protocol",
                         "authorization_basis": "Fixture owner retains this protocol",
-                    }
+                    },
                 ],
             }
         }
@@ -1688,8 +3145,12 @@ def test_materialized_protected_waivers_follow_take_skip_and_noop(tmp_path: Path
         generated_path = target / ".github/instruction-profile.yml"
         before = generated_path.read_bytes()
         generated = yaml.safe_load(before)
+        assert len(generated["exceptions"]) == 2
+        exceptions = {item["path"]: item for item in generated["exceptions"]}
+        assert set(exceptions) == {CONSTITUTION, "AGENTS.md"}
+        assert exceptions[CONSTITUTION] == _constitution_azure_section_exception(modules)
         assert (
-            generated["exceptions"][0]["content_sha256"]
+            exceptions["AGENTS.md"]["content_sha256"]
             == hashlib.sha256(selected_text.encode()).hexdigest()
         )
         repeated = subprocess.run(command, check=False, capture_output=True, text=True, timeout=60)
@@ -1815,13 +3276,14 @@ def test_retained_declarations_fail_before_real_materializer_writes(tmp_path: Pa
             "included_modules": sorted(modules),
             "protected_file_decisions": decisions,
             "protected_guide_contract_waivers": [
+                _constitution_azure_section_waiver(),
                 {
                     "path": "AGENTS.md",
                     "contract_key": "agents-azure-devops-pr-review-protocol",
                     "target_module": "azure-devops-collaboration",
                     "reason": "Reviewed fixture protocol",
                     "authorization_basis": "Fixture owner retains protocol",
-                }
+                },
             ],
         }
     }
@@ -1992,6 +3454,35 @@ def test_excluded_scope_retires_prior_declaration_before_digest_check(tmp_path: 
     assert validated.returncode == 0, validated.stdout + validated.stderr
 
 
+def _constitution_azure_section_waiver() -> dict[str, str]:
+    """Declare the fixture's retained constitution subsection."""
+    return {
+        "path": CONSTITUTION,
+        "contract_key": AZURE_PROFILE_FINDINGS["constitution-section"][1],
+        "target_module": "azure-devops-collaboration",
+        "reason": "Reviewed fixture constitution subsection",
+        "authorization_basis": "Fixture owner retains this protocol",
+    }
+
+
+def _constitution_azure_section_exception(modules: set[str]) -> dict[str, str]:
+    """Bind a preserved fixture profile to the selected constitution bytes."""
+    with pytest.MonkeyPatch.context() as imports:
+        imports.syspath_prepend(str(ROOT / ".template-sync/scripts"))
+        from template_sync_materialization_helpers import remove_inline_blocks_for_modules
+
+    source = (ROOT / CONSTITUTION).read_text(encoding="utf-8")
+    selected = remove_inline_blocks_for_modules(source, modules, relative_path=CONSTITUTION)
+    waiver = _constitution_azure_section_waiver()
+    return {
+        "path": CONSTITUTION,
+        "anchor": AZURE_PROFILE_FINDINGS["constitution-section"][2],
+        "content_sha256": hashlib.sha256(selected.encode("utf-8")).hexdigest(),
+        "reason": waiver["reason"],
+        "authorization_basis": waiver["authorization_basis"],
+    }
+
+
 def enforcement_adoption_decisions(
     modules: set[str], *, skipped_path: str | None = None
 ) -> dict[str, Any]:
@@ -2028,16 +3519,20 @@ def enforcement_adoption_decisions(
         "included_modules": sorted(modules),
         "source_repo": "https://github.com/franklesniak/copilot-repo-template",
         "protected_file_decisions": decisions,
-        "protected_guide_contract_waivers": [
-            {
-                "path": "AGENTS.md",
-                "contract_key": "agents-azure-devops-pr-review-protocol",
-                "target_module": "azure-devops-collaboration",
-                "reason": "Reviewed fixture protocol",
-                "authorization_basis": "Fixture owner retains protocol",
-            }
-        ],
     }
+    if "agent-instructions" in modules and "azure-devops-collaboration" not in modules:
+        waivers = [_constitution_azure_section_waiver()]
+        if "agent-codex" in modules:
+            waivers.append(
+                {
+                    "path": "AGENTS.md",
+                    "contract_key": "agents-azure-devops-pr-review-protocol",
+                    "target_module": "azure-devops-collaboration",
+                    "reason": "Reviewed fixture protocol",
+                    "authorization_basis": "Fixture owner retains protocol",
+                }
+            )
+        marker["protected_guide_contract_waivers"] = waivers
     if skipped_path is not None and not is_protected_instruction_path(skipped_path):
         marker["local_overrides"] = [
             {
@@ -2123,6 +3618,265 @@ def test_skipped_missing_enforcement_inputs_reject_before_adoption_writes(
         f"Selected enforcement input is missing or not a regular file: {relative}" in result.stderr
     )
     assert snapshot_enforcement_target(tmp_path) == before
+
+
+@pytest.mark.parametrize("mode", ["policy-only", "marker", "standalone"])
+@pytest.mark.parametrize("local", ["missing", "malformed"])
+def test_local_roster_skip_requires_valid_existing_bytes_before_writes(
+    tmp_path: Path, mode: str, local: str
+) -> None:
+    """All adoption modes reject an absent or invalid selected protected roster."""
+    modules = {"agent-instructions", "agent-codex"}
+    if mode != "policy-only":
+        modules.update({"baseline", "instruction-enforcement"})
+    if mode != "standalone":
+        modules.add("template-sync-support")
+    relative = ".github/decision-making-stakeholders.md"
+    marker = enforcement_adoption_decisions(modules, skipped_path=relative)
+    write(tmp_path, "decisions.yml", yaml.safe_dump(marker))
+    if local == "malformed":
+        source = (ROOT / relative).read_text(encoding="utf-8")
+        write(tmp_path, relative, source.replace("| S11 |", "| S12 |", 1))
+    before = snapshot_enforcement_target(tmp_path)
+
+    result = run_enforcement_adoption(tmp_path)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert f"Protected SKIP requires a valid stakeholder roster at {relative}." in result.stderr
+    anchor = "file:absent" if local == "missing" else "section:## Stakeholders:table-columns:"
+    assert anchor in result.stderr
+    assert before == snapshot_enforcement_target(tmp_path)
+
+
+@pytest.mark.parametrize("sync", [False, True])
+@pytest.mark.parametrize(
+    "weakening",
+    ["missing", "columns", "successor", "section-heading", "heading", "phrase", "module"],
+)
+def test_selected_catalog_must_enforce_stakeholder_roster(
+    tmp_path: Path, sync: bool, weakening: str
+) -> None:
+    """A preserved catalog may remain local when it still checks the roster."""
+    modules = {"baseline", "agent-instructions", "agent-codex", "instruction-enforcement"}
+    relative = ".github/instruction-contracts.yml"
+    if sync:
+        modules.add("template-sync-support")
+        relative = ".template-sync/instruction-contracts.yml"
+    roster = ".github/decision-making-stakeholders.md"
+    decisions = enforcement_adoption_decisions(modules, skipped_path=relative)
+    current = (ROOT / relative).read_text(encoding="utf-8")
+    old = yaml.safe_load(current)
+    records = old["instruction_contracts"]
+    record = next(item for item in records if item["path"] == roster)
+    section = next(item for item in record["required_sections"] if "required_table_columns" in item)
+    match weakening:
+        case "missing":
+            records.remove(record)
+        case "columns":
+            section["required_table_columns"].remove("Stakeholder")
+        case "successor":
+            section["next_heading"] = "## A different successor"
+        case "section-heading":
+            section["heading"] = "## Alternate roster"
+        case "heading":
+            record["required_headings"].remove("## Scope")
+        case "phrase":
+            del record["required_phrases"]
+        case "module":
+            section["requires_modules"] = ["azure-devops-collaboration"]
+
+    rejected = tmp_path / "old"
+    write(rejected, relative, yaml.safe_dump(old))
+    write(rejected, "decisions.yml", yaml.safe_dump(decisions))
+    before = snapshot_enforcement_target(rejected)
+    missing = run_enforcement_adoption(rejected)
+    assert missing.returncode == 1, missing.stdout + missing.stderr
+    assert (
+        f"Selected enforcement catalog lacks the active stakeholder roster contract: {relative}."
+        in missing.stderr
+    )
+    assert before == snapshot_enforcement_target(rejected)
+
+    if weakening != "missing":
+        return
+
+    allowed = tmp_path / "reviewed"
+    write(allowed, relative, current)
+    write(allowed, "decisions.yml", yaml.safe_dump(decisions))
+    applied = run_enforcement_adoption(allowed)
+    assert applied.returncode == 0, applied.stdout + applied.stderr
+    assert (allowed / relative).read_text(encoding="utf-8") == current
+    assert (allowed / roster).is_file()
+
+
+def test_roster_skip_migrates_from_marker_to_standalone(tmp_path: Path) -> None:
+    """Both deployed modes validate the same locally tailored roster bytes."""
+    relative = ".github/decision-making-stakeholders.md"
+    marker_modules = {
+        "baseline",
+        "agent-instructions",
+        "agent-codex",
+        "instruction-enforcement",
+        "template-sync-support",
+    }
+    write(tmp_path, "decisions.yml", yaml.safe_dump(enforcement_adoption_decisions(marker_modules)))
+    adopted = run_enforcement_adoption(tmp_path)
+    assert adopted.returncode == 0, adopted.stdout + adopted.stderr
+    marker_profile = yaml.safe_load((tmp_path / ".github/instruction-profile.yml").read_bytes())
+    assert marker_profile["mode"] == "marker"
+
+    roster = tmp_path / relative
+    local = roster.read_text(encoding="utf-8").replace(
+        "## Stakeholders\n", "## Stakeholders\n\n### Besoins locaux\n", 1
+    )
+    customized = local.replace("\n", "\r\n").encode("utf-8")
+    roster.write_bytes(customized)
+    marker_result = run(tmp_path)
+    assert marker_result.returncode == 0, marker_result.stdout + marker_result.stderr
+
+    standalone_modules = marker_modules - {"template-sync-support"}
+    decisions = enforcement_adoption_decisions(standalone_modules, skipped_path=relative)
+    decisions["template_sync"]["local_overrides"] = [
+        {
+            "path": path,
+            "default_decision": "TAKE",
+            "reason": "Fixture owner accepts removal of dependency on sync support.",
+        }
+        for path in (".pre-commit-config.yaml", "CONTRIBUTING.md", "README.md")
+    ]
+    write(tmp_path, "decisions.yml", yaml.safe_dump(decisions))
+    migrated = run_enforcement_adoption(tmp_path)
+    assert migrated.returncode == 0, migrated.stdout + migrated.stderr
+    assert roster.read_bytes() == customized
+
+    sys.path.insert(0, str(ROOT / ".template-sync/scripts"))
+    from template_sync_materialization_helpers import (
+        iter_safe_repository_files,
+        parse_manifest_mappings,
+        selected_relation_for_path,
+    )
+
+    manifest = yaml.safe_load((ROOT / ".template-sync/manifest.yml").read_bytes())
+    _, mappings = parse_manifest_mappings(manifest)
+    for filename in iter_safe_repository_files(tmp_path)[0]:
+        relation = selected_relation_for_path(filename, mappings)
+        if relation is not None and not relation.is_retained_by(standalone_modules):
+            (tmp_path / filename).unlink()
+    support_root = tmp_path / ".template-sync"
+    assert support_root.resolve().parent == tmp_path.resolve()
+    shutil.rmtree(support_root)
+    standalone_result = run(tmp_path)
+    assert standalone_result.returncode == 0, standalone_result.stdout + standalone_result.stderr
+    assert "Mode: standalone" in standalone_result.stdout
+    assert roster.read_bytes() == customized
+
+
+@pytest.mark.parametrize(
+    ("mode", "runtime"),
+    [
+        ("standalone", "missing"),
+        ("marker", "missing"),
+        ("policy-only", "missing"),
+        ("standalone", "nomatch"),
+    ],
+)
+def test_materializer_uses_selected_phrase_mode_for_retained_roster(
+    tmp_path: Path, mode: str, runtime: str
+) -> None:
+    """Prerequisite failures must replace false structural misses before target writes."""
+    roster = ".github/decision-making-stakeholders.md"
+    profile_path = ".github/instruction-profile.yml"
+    installed = {
+        "baseline",
+        "agent-instructions",
+        "agent-codex",
+        "instruction-enforcement",
+        "template-sync-support",
+    }
+    write(tmp_path, "decisions.yml", yaml.safe_dump(enforcement_adoption_decisions(installed)))
+    first = run_enforcement_adoption(tmp_path)
+    assert first.returncode == 0, first.stdout + first.stderr
+    text = (tmp_path / roster).read_text(encoding="utf-8")
+    phrase = (
+        "Consider any other stakeholders that you can think of that are relevant "
+        "to the situation under evaluation."
+    )
+    assert text.count(" " + phrase) == 1
+    replacement = " Other circumstances apply." if runtime == "nomatch" else "\n\n- " + phrase
+    write(tmp_path, roster, text.replace(" " + phrase, replacement, 1))
+    document = yaml.safe_load((tmp_path / profile_path).read_bytes())
+    document["required_phrase_mode"] = "rendered"
+    write(tmp_path, profile_path, yaml.safe_dump(document))
+    retained = set(installed)
+    if mode == "standalone":
+        retained.remove("template-sync-support")
+    elif mode == "policy-only":
+        retained.difference_update({"baseline", "instruction-enforcement"})
+    decisions = enforcement_adoption_decisions(retained, skipped_path=roster)
+    if runtime == "nomatch":
+        decisions["template_sync"]["instruction_contract_waivers"] = [
+            {
+                "path": roster,
+                "anchor": phrase,
+                "reason": "Local declaration fixture",
+                "authorization_basis": "Fixture source evidence",
+            }
+        ]
+    write(tmp_path, "decisions.yml", yaml.safe_dump(decisions))
+    before = snapshot_enforcement_target(tmp_path)
+    script = ROOT / ".template-sync/scripts/materialize_downstream_adoption.py"
+    bootstrap = """
+from contextlib import nullcontext
+import runpy
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(sys.argv[2]).parents[2] / ".github/scripts"))
+import instruction_contract_core as core
+
+def unavailable():
+    raise core.support.RenderedPhrasePrerequisiteError("cmarkgfm", "fixture unavailable")
+
+if sys.argv[1] == "nomatch":
+    core.support.load_rendered_phrase_runtime = object
+    core.support.RenderedNativeTreeAccess = lambda _runtime: object()
+    core.support.open_rendered_native_tree = lambda *_args: nullcontext(object())
+    core.verified_rendered_policy_units = lambda *_args: ()
+    core.match_verified_rendered_phrases = lambda *_args, **_kwargs: set()
+else:
+    core.support.load_rendered_phrase_runtime = unavailable
+sys.argv = sys.argv[2:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-c",
+            bootstrap,
+            runtime,
+            str(script),
+            "--template-root",
+            str(ROOT),
+            "--target-root",
+            str(tmp_path),
+            "--decisions-file",
+            "decisions.yml",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=90,
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    if mode == "policy-only" or runtime == "nomatch":
+        assert "Protected SKIP requires a valid stakeholder roster" in result.stderr
+        assert "Consider any other stakeholders" in result.stderr
+        assert "fixture unavailable" not in result.stderr
+    else:
+        assert "mode 'rendered', prerequisite cmarkgfm: fixture unavailable" in result.stderr
+        assert "Consider any other stakeholders" not in result.stderr
+    assert before == snapshot_enforcement_target(tmp_path)
 
 
 @pytest.mark.parametrize("sync", [False, True])
@@ -2345,6 +4099,13 @@ def test_retained_agent_protection_lists(
         "schemas/instruction-profile.schema.json",
     }
     assert (standalone_paths <= required) == (mode is not None)
+    decision_paths = {
+        ".github/decision-making-process.md",
+        ".github/decision-making-stakeholders.md",
+    }
+    assert decision_paths <= set(re.findall(r"`([^`]+)`", protected_list))
+    required.update(decision_paths)
+    assert all((target / path).is_file() for path in decision_paths)
     assert sync_catalog in required
     assert (workflow_contract in required) == has_workflow_contract
     has_sync = "template-sync-support" in modules
@@ -2369,6 +4130,8 @@ def test_retained_agent_protection_lists(
         if has_workflow_contract:
             missing = workflow_contract
         check_missing_protected_path(target, relative, required, excluded_paths, missing)
+        for decision_path in sorted(decision_paths):
+            check_missing_protected_path(target, relative, required, excluded_paths, decision_path)
         if module == "agent-cursor" and "template-sync-support" in modules:
             check_missing_protected_path(target, relative, required, excluded_paths, sync_catalog)
     if has_workflow_contract:
@@ -2385,6 +4148,36 @@ def test_retained_agent_protection_lists(
             encoding="utf-8",
         )
         assert workflow.returncode == 0, workflow.stdout + workflow.stderr
+
+
+@pytest.mark.parametrize("decision", ["TAKE", "SKIP"])
+def test_policy_only_roster_normalizes_selected_root(tmp_path: Path, decision: str) -> None:
+    """The policy-only roster preflight accepts a trusted caller path alias."""
+    stage = tmp_path / "stage"
+    target = tmp_path / "target"
+    stage.mkdir()
+    target.mkdir()
+    (tmp_path / "unused").mkdir()
+    roster = ".github/decision-making-stakeholders.md"
+    selected = stage if decision == "TAKE" else target
+    write(selected, roster, (ROOT / roster).read_text(encoding="utf-8"))
+    alias = tmp_path / "unused" / ".." / selected.name
+    before = {root: snapshot_enforcement_target(root) for root in (stage, target)}
+    marker = {
+        "template_sync": {
+            "included_modules": ["baseline", "agent-instructions"],
+            "protected_file_decisions": [{"path": roster, "decision": decision}],
+        }
+    }
+
+    result = run_migration_schema_control(
+        alias if decision == "TAKE" else stage,
+        alias if decision == "SKIP" else target,
+        marker_document=marker,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert {root: snapshot_enforcement_target(root) for root in (stage, target)} == before
 
 
 def test_policy_only_materialization_does_not_require_profile(tmp_path: Path) -> None:
@@ -2426,7 +4219,7 @@ def test_actual_adoption_preflights_detect_independent_guard_removal(
             "version": 1,
             "mode": "standalone",
             "modules": sorted(modules - {"agent-codex"}),
-            "exceptions": [],
+            "exceptions": [_constitution_azure_section_exception(modules)],
         }
         write(tmp_path, relative, yaml.safe_dump(local))
     write(tmp_path, "decisions.yml", yaml.safe_dump(marker))
@@ -2661,7 +4454,7 @@ def run_catalog_selection_adoption(
     )
     mutations = {
         "claude-state": (
-            "        validate_selected_claude_state(staging_root, target_root, marker, reports)\n",
+            "        validate_selected_non_exceptable_findings(staging_root, target_root, marker, reports)\n",
             "",
         ),
         "claude-selection": (
@@ -2823,7 +4616,7 @@ def test_selected_local_catalog_controls_native_adoption(tmp_path: Path, case: s
                     "version": 1,
                     "mode": "standalone",
                     "modules": sorted(modules),
-                    "exceptions": [],
+                    "exceptions": [_constitution_azure_section_exception(modules)],
                 }
             ),
         )
@@ -3057,9 +4850,16 @@ def test_selected_removal_preserves_original_absence_declaration(
             }
         ),
     )
+    catalog_path = ".github/instruction-contracts.yml"
+    upstream_catalog = yaml.safe_load((ROOT / catalog_path).read_text(encoding="utf-8"))
+    roster_record = next(
+        record
+        for record in upstream_catalog["instruction_contracts"]
+        if record["path"] == ".github/decision-making-stakeholders.md"
+    )
     write(
         tmp_path,
-        ".github/instruction-contracts.yml",
+        catalog_path,
         yaml.safe_dump(
             {
                 "instruction_contracts": [
@@ -3067,7 +4867,8 @@ def test_selected_removal_preserves_original_absence_declaration(
                         "path": "AGENTS.md",
                         "requires_modules": ["agent-instructions", "agent-codex"],
                         "required_phrases": ["Reviewed absence fixture."],
-                    }
+                    },
+                    roster_record,
                 ],
             }
         ),
@@ -3160,8 +4961,9 @@ def test_skipped_profile_with_taken_catalog_uses_effective_exceptions(
     modules = {"baseline", "agent-instructions", "instruction-enforcement"}
     marker = enforcement_adoption_decisions(modules, skipped_path=".github/instruction-profile.yml")
     # No agent-codex means the new catalog excludes AGENTS; its prior exception is stale.
-    exceptions = (
-        [
+    exceptions = [_constitution_azure_section_exception(modules)]
+    if stale:
+        exceptions.append(
             {
                 "path": "AGENTS.md",
                 "anchor": "file:absent",
@@ -3169,10 +4971,7 @@ def test_skipped_profile_with_taken_catalog_uses_effective_exceptions(
                 "reason": "Earlier catalog clause",
                 "authorization_basis": "Fixture owner",
             }
-        ]
-        if stale
-        else []
-    )
+        )
     write(
         tmp_path,
         ".github/instruction-profile.yml",
