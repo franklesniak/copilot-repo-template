@@ -41,7 +41,7 @@ _REFERENCE = re.compile(
 _DISPLAYED_NAME = re.compile(_CODE_NAME)
 _LIST_MARKER = r"(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)"
 _BLOCK_START = re.compile(
-    r"(?P<thematic_break> {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}))$"
+    r"(?P<thematic_break> *(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}))$"
     r"|(?P<fence_indent>[ \t]*)(?P<fence>`{3,}|~{3,})(?P<info>[^\n]*)$"
     rf"|(?P<list_indent>[ \t]*)(?P<list_marker>{_LIST_MARKER})"
     r"|[ \t]*#{1,6}(?:[ \t]+|$)(?P<heading_text>[^\n]*)$"
@@ -170,12 +170,7 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
                 paragraph.clear()
                 continue
 
-        if (
-            paragraph
-            and depth <= quote_depth
-            and boundary is not None
-            and boundary["thematic_break"] is None
-        ):
+        if paragraph and depth <= quote_depth and boundary is not None:
             indent = len(line) - len(line.lstrip(" "))
             can_interrupt = any(n <= indent <= n + 3 for n in quote_lists[depth])
             marker = boundary["list_marker"]
@@ -1834,6 +1829,47 @@ def test_quoted_list_marker_classifies_its_first_line(
 ) -> None:
     """Only leading indentation controls the first line of a quoted list item."""
     assert list(references_in_instructions(text)) == expected
+
+
+@pytest.mark.parametrize(
+    ("opening", "thematic", "following", "inside_item"),
+    [
+        ("10. ", "    ***", "    ", True),
+        ("- - ", "    ___", "    ", True),
+        ("> 10. ", ">     ***", ">     ", True),
+        ("10. > ", "    ***", "    ", True),
+        ("", "    ***", "", False),
+        ("10. ", "        ***", "    ", False),
+        ("> ", "    ***", "", False),
+    ],
+    ids=[
+        "wide-ordered-item",
+        "nested-item",
+        "quoted-ordered-item",
+        "leave-embedded-quote",
+        "overindented-root",
+        "overindented-list",
+        "overindented-quote-exit",
+    ],
+)
+def test_thematic_break_uses_list_relative_indent(
+    opening: str, thematic: str, following: str, inside_item: bool
+) -> None:
+    """A thematic break ends reference context when its container allows it."""
+    text = (
+        f"{opening}See `load` in `tools/a.py`.\n{thematic}\n"
+        f"{following}Check `retired` in the same file.\n"
+    )
+    expected = [CodeReference("load", "tools/a.py", 1)]
+    if not inside_item:
+        expected.append(CodeReference("retired", "tools/a.py", 3))
+    assert list(references_in_instructions(text)) == expected
+
+
+def test_list_thematic_break_separates_code_span_parsing() -> None:
+    """An unmatched delimiter before the break cannot hide a later claim."""
+    text = "10. Avoid the ` character.\n    ***\n    See `stale` in `tools/a.py`.\n"
+    assert list(references_in_instructions(text)) == [CodeReference("stale", "tools/a.py", 3)]
 
 
 @pytest.mark.parametrize(
