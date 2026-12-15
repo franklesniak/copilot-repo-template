@@ -56,7 +56,7 @@ _IDENTIFIER_START_CATEGORIES = {"Lu", "Ll", "Lt", "Lm", "Lo", "Nl"}
 _IDENTIFIER_CONTINUE_CATEGORIES = {"Mn", "Mc", "Nd", "Pc"}
 _IDENTIFIER_EXTRA_START = "$_\u1885\u1886\u2118\u212e\u309b\u309c"
 _IDENTIFIER_EXTRA_CONTINUE = "\u00b7\u0387\u1369\u136a\u136b\u136c\u136d\u136e\u136f\u1370\u1371\u19da\u200c\u200d\u30fb\uff65"
-_GENERIC_PATH = re.compile(r"<[A-Za-z_][\w.-]*>")
+_GENERIC_PATH = re.compile(r"<[A-Za-z_][\w.-]*(?: +[\w.-]+)*>")
 
 
 class CodeReference(NamedTuple):
@@ -160,16 +160,20 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
                 list_indents.pop()
         opened_fence = None
 
-        if depth < quote_depth and paragraph and line.strip():
-            if boundary is not None and boundary["thematic_break"] is None:
-                indent = len(line) - len(line.lstrip(" "))
-                outside_block = any(n <= indent <= n + 3 for n in quote_lists[depth])
-                if not outside_block or (
-                    fence is not None and fence.startswith("`") and "`" in boundary["info"]
-                ):
-                    boundary = None
-            if boundary is None:
-                depth = quote_depth  # A lazy continuation can omit a quote marker.
+        if (
+            paragraph
+            and depth <= quote_depth
+            and boundary is not None
+            and boundary["thematic_break"] is None
+        ):
+            indent = len(line) - len(line.lstrip(" "))
+            can_interrupt = any(n <= indent <= n + 3 for n in quote_lists[depth])
+            if not can_interrupt or (
+                fence is not None and fence.startswith("`") and "`" in boundary["info"]
+            ):
+                boundary = None
+        if depth < quote_depth and paragraph and line.strip() and boundary is None:
+            depth = quote_depth  # A lazy continuation can omit a quote marker.
         if depth != quote_depth:
             if paragraph:
                 yield start_line, "\n".join(paragraph)
@@ -838,7 +842,8 @@ def test_paths_are_classified_before_reading_concrete_targets(tmp_path: Path) ->
     (tmp_path / "outside.py").write_text("class Secret: pass\n", encoding="utf-8")
     (repo / "CLAUDE.md").write_text(
         "Use `X` in `script.py`, `Y` in `foo/data.json`, and `Z` in `foo/entry.c`.\n"
-        "Use `X` in `src/<package>/example.py`, `G` in `tools/test_*.py`, or `W` in `tools/test_?.mjs`.\n"
+        "Use `X` in `src/<package>/example.py`, `G` in `tools/test_*.py`, "
+        "`W` in `tools/test_?.mjs`, or `Example` in `src/<package name>/example.py`.\n"
         "Use `Absent` in `tools/example.py`.\n"
         "Use `Secret` in `../outside.py`.\n",
         encoding="utf-8",
@@ -1612,6 +1617,19 @@ def test_indented_continuation_is_prose() -> None:
     assert list(references_in_instructions(text)) == [
         CodeReference("read", "tools/a.py", 1),
         CodeReference("check", "tools/a.py", 2),
+    ]
+
+
+@pytest.mark.parametrize("marker", ["-", "#"], ids=["bullet", "heading"])
+def test_over_indented_marker_cannot_interrupt_root_prose(marker: str) -> None:
+    """Keep same-file claims in prose without inventing a container for later code."""
+    text = (
+        f"See `load` in `tools/a.py`.\n    {marker} Check `retired` in the same file.\n\n"
+        "      Use `fake` in `tools/ignored.py`.\n"
+    )
+    assert list(references_in_instructions(text)) == [
+        CodeReference("load", "tools/a.py", 1),
+        CodeReference("retired", "tools/a.py", 2),
     ]
 
 
