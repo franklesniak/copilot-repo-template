@@ -1020,6 +1020,7 @@ def test_skipped_basenames_do_not_join_the_next_names() -> None:
         "Also see `build` in `Makefile.py` or `Job.run` in `tools/b.py`.\n"
         "Also see `marker` in `README` and `worker` in `tools/c.py`.\n"
         "See `run` method in `README` and `build` method in `tools/b.py`.\n"
+        "See `run` method of `setup.py` and `read` in `tools/c.py`.\n"
     )
 
     assert list(references_in_instructions(text)) == [
@@ -1028,6 +1029,7 @@ def test_skipped_basenames_do_not_join_the_next_names() -> None:
         CodeReference("Job.run", "tools/b.py", 3),
         CodeReference("worker", "tools/c.py", 4),
         CodeReference("build", "tools/b.py", 5),
+        CodeReference("read", "tools/c.py", 6),
     ]
 
 
@@ -1044,6 +1046,7 @@ def test_skipped_basenames_do_not_join_the_next_names() -> None:
             8,
         ),
     ],
+    ids=["on-list-marker", "on-continuation-line", "after-nested-item"],
 )
 def test_list_fences_leave_prose_claims_visible(text: str, line: int) -> None:
     """Recognize fences opened on list items or on their continuation lines."""
