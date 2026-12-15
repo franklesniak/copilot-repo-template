@@ -22,16 +22,24 @@ _CODE_DELIMITER = r"(?<!`)`(?!`)"
 _NAME_TOKEN = rf"{_CODE_DELIMITER}{_QUALIFIED_NAME}{_CALL_SUFFIX}{_CODE_DELIMITER}"
 _CODE_NAME = rf"{_CODE_DELIMITER}(?P<name>{_QUALIFIED_NAME}){_CALL_SUFFIX}{_CODE_DELIMITER}"
 _NAME_LIST = rf"{_NAME_TOKEN}(?:(?:\s*,\s*(?:(?i:and|or)\s+)?|\s+(?i:and|or)\s+){_NAME_TOKEN})*"
+_DESCRIPTOR = r"(?:(?i:helper|function|class|method|constant)\s+)?"
+_CONNECTOR = rf"\s+{_DESCRIPTOR}(?i:in|of)\s+"
 _REFERENCE = re.compile(
-    rf"(?P<names>{_NAME_LIST})\s+(?:(?i:helper|function|class|method|constant)\s+)?"
-    rf"(?i:in|of)\s+(?:{_CODE_DELIMITER}(?P<path>[^`\r\n]*/[^`\r\n]+){_CODE_DELIMITER}"
+    r"(?<!\\)(?:\\\\)*\\`"
+    rf"|(?P<names>{_NAME_LIST}){_CONNECTOR}"
+    rf"(?:{_CODE_DELIMITER}(?P<path>[^`\r\n]*/[^`\r\n]+){_CODE_DELIMITER}"
+    rf"|{_CODE_DELIMITER}(?P<basename>[^`/\s]+){_CODE_DELIMITER}(?!{_CONNECTOR})"
     r"|(?i:the\s+same\s+file)\b)"
     r"|(?P<delimiter>(?<!`)`+(?!`))(?P<span>.*?)(?<!`)(?P=delimiter)(?!`)",
     re.DOTALL,
 )
 _DISPLAYED_NAME = re.compile(_CODE_NAME)
+_LIST_MARKER = r"(?:[-+*]|\d{1,9}[.)])[ \t]+"
 _PROSE_BOUNDARY = re.compile(
-    r"\n[ \t]*\n(?:[ \t]*\n)*|^ {0,3}(?P<fence>`{3,}|~{3,})(?P<info>[^\n]*)$",
+    r"\n[ \t]*\n(?:[ \t]*\n)*"
+    rf"|^(?P<indent>[ \t]*)(?P<fence_marker>{_LIST_MARKER})?"
+    r"(?P<fence>`{3,}|~{3,})(?P<info>[^\n]*)$"
+    rf"|^[ \t]*(?P<block_start>{_LIST_MARKER}|#{{1,6}}(?:[ \t]+|$))",
     re.MULTILINE,
 )
 _GENERIC_PATH = re.compile(r"<[A-Za-z_][\w.-]*>")
@@ -61,11 +69,15 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, int]]:
     """Yield prose offsets, keeping fenced examples separate from assertions."""
     start = 0
     opened_fence = None
+    fence_indent = 0
+    list_indent = 0
     for boundary in _PROSE_BOUNDARY.finditer(content):
         fence = boundary["fence"]
         if opened_fence is not None:
             if (
                 fence is not None
+                and boundary["fence_marker"] is None
+                and fence_indent <= len(boundary["indent"].expandtabs(4)) <= fence_indent + 3
                 and fence.startswith(opened_fence)
                 and not boundary["info"].strip()
             ):
@@ -73,9 +85,25 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, int]]:
                 start = boundary.end()
             continue
         if fence is not None:
+            indent = len(boundary["indent"].expandtabs(4))
+            marker = boundary["fence_marker"]
             if fence.startswith("`") and "`" in boundary["info"]:
                 continue
+            if marker is not None:
+                list_indent = len((boundary["indent"] + marker).expandtabs(4))
+                fence_indent = list_indent
+            elif list_indent <= indent <= list_indent + 3:
+                fence_indent = list_indent
+            elif indent <= 3:
+                fence_indent = 0
+            else:
+                continue
             opened_fence = fence
+        elif boundary["block_start"] is not None:
+            prefix = boundary.group()
+            list_indent = (
+                0 if boundary["block_start"].startswith("#") else len(prefix.expandtabs(4))
+            )
         yield start, boundary.start()
         start = boundary.end()
     if opened_fence is None:
@@ -88,6 +116,8 @@ def references_in_instructions(content: str) -> Iterator[CodeReference]:
     for start, end in prose_paragraphs(content):
         previous_path = None
         for reference in _REFERENCE.finditer(content, start, end):
+            if reference["basename"] is not None:
+                continue
             span = reference["span"]
             if span is not None:
                 # A bare span with spaces can be a command. An explicit claim can name a path with spaces.
@@ -97,6 +127,8 @@ def references_in_instructions(content: str) -> Iterator[CodeReference]:
                     and is_concrete_source_path(span)
                 ):
                     previous_path = span
+                continue
+            if reference["names"] is None:
                 continue
             path = reference["path"] if reference["path"] is not None else previous_path
             if path is None or not is_concrete_source_path(path):
@@ -968,6 +1000,59 @@ def test_fenced_examples_do_not_hide_surrounding_claims() -> None:
         CodeReference("load", "tools/a.py", 1),
         CodeReference("read", "tools/b.py", 6),
         CodeReference("write", "tools/c.py", 11),
+    ]
+
+
+def test_skipped_basenames_do_not_join_the_next_names() -> None:
+    """Skip an explicit basename without dropping dotted symbol assertions."""
+    text = (
+        "See `main` in `setup.py` and `load` in `tools/a.py`.\n"
+        "Use `run` method of `Job.prepare` in `tools/a.py`.\n"
+        "Also see `build` in `Makefile.py` or `Job.run` in `tools/b.py`.\n"
+        "Also see `marker` in `README` and `worker` in `tools/c.py`.\n"
+    )
+
+    assert list(references_in_instructions(text)) == [
+        CodeReference("load", "tools/a.py", 1),
+        CodeReference("Job.prepare", "tools/a.py", 2),
+        CodeReference("Job.run", "tools/b.py", 3),
+        CodeReference("worker", "tools/c.py", 4),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("text", "line"),
+    [
+        ("1. ```sh\n   pytest\n   ```\n\nSee `load` in `tools/a.py`.\n", 5),
+        (
+            "- First:\n    ```sh\n    a\n\n    b\n    ```\n  See `load` in `tools/a.py`.\n    ```sh\n    c\n    ```\n",
+            7,
+        ),
+    ],
+)
+def test_list_fences_leave_prose_claims_visible(text: str, line: int) -> None:
+    """Recognize fences opened on list items or on their continuation lines."""
+    assert list(references_in_instructions(text)) == [CodeReference("load", "tools/a.py", line)]
+
+
+def test_literal_backticks_do_not_hide_claims() -> None:
+    """Keep escaped backticks and prose block boundaries outside inline code."""
+    text = (
+        "- Avoid the ` character.\n"
+        "- See `load` in `tools/a.py`.\n"
+        "Keep the literal ` character.\n"
+        "## See `read` in `tools/b.py`\n\n"
+        r"Escape \` first, then see `save` in `tools/a.py`."
+        "\n"
+        r"An even run \\`file` in `tools/c.py` still opens a code span."
+        "\n"
+    )
+
+    assert list(references_in_instructions(text)) == [
+        CodeReference("load", "tools/a.py", 2),
+        CodeReference("read", "tools/b.py", 4),
+        CodeReference("save", "tools/a.py", 6),
+        CodeReference("file", "tools/c.py", 7),
     ]
 
 
