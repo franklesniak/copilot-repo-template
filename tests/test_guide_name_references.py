@@ -12,6 +12,7 @@ import subprocess
 import unicodedata
 from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
+from string import punctuation
 from typing import NamedTuple
 
 import pytest
@@ -28,8 +29,18 @@ _DESCRIPTOR = r"(?:(?i:helper|function|class|method|constant)\s+)?"
 _CONNECTOR = rf"\s+{_DESCRIPTOR}(?i:in|of)\s+"
 _SOURCE_SUFFIXES = {".py", ".js", ".mjs", ".cjs"}
 _SOURCE_BASENAME = rf"[^`/\s]+(?:{'|'.join(map(re.escape, sorted(_SOURCE_SUFFIXES)))})"
+_HTML_ATTRIBUTE = (
+    r"""[A-Za-z_:][A-Za-z0-9_.:-]*(?:[ \t\n]*=[ \t\n]*(?:"[^"]*"|'[^']*'|[^ \t\n"'=<>`]+))?"""
+)
+_HTML_OPEN_TAG = rf"<[A-Za-z][A-Za-z0-9-]*(?:[ \t\n]+{_HTML_ATTRIBUTE})*[ \t\n]*/?>"
+_LINK_SPACE = re.compile(r"[ \t]*(?:\n[ \t]*)?")
+_LINK_ANGLE_DESTINATION = re.compile(r"<(?:\\[<>\\]|[^\\<>\n]|\\(?![<>\\]))*>")
+_LINK_TITLE = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|\((?:\\.|[^()\\])*\)', re.DOTALL)
 _REFERENCE = re.compile(
-    r"(?<!\\)(?:\\\\)*\\`"
+    r"(?<!\\)(?:\\\\)*\\[`<!\[\]]"
+    rf"|(?P<html_tag>{_HTML_OPEN_TAG})"
+    r"|(?P<html_comment><!--(?:-?>)?)"
+    r"|(?P<link_open>!?\[)|(?P<link_close>\])"
     rf"|(?P<names>{_NAME_LIST})\s+"
     r"(?:(?P<method_owner>(?i:method\s+of))|(?i:method\s+in)|(?:(?i:helper|function|class|constant)\s+)?(?i:in|of))\s+"
     rf"(?:{_CODE_DELIMITER}(?P<path>[^`\r\n]*/[^`\r\n]+){_CODE_DELIMITER}"
@@ -42,7 +53,8 @@ _DISPLAYED_NAME = re.compile(_CODE_NAME)
 _LIST_MARKER = r"(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)"
 _BLOCK_START = re.compile(
     r"(?P<thematic_break> *(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}))$"
-    r"|(?P<fence_indent>[ \t]*)(?P<fence>`{3,}|~{3,})(?P<info>[^\n]*)$"
+    r"|(?P<literal_indent>[ \t]*)(?:(?P<fence>`{3,}|~{3,})(?P<info>[^\n]*)$"
+    r"|(?P<html_comment><!--))"
     rf"|(?P<list_indent>[ \t]*)(?P<list_marker>{_LIST_MARKER})"
     r"|[ \t]*#{1,6}(?:[ \t]+|$)(?P<heading_text>[^\n]*)$"
 )
@@ -108,12 +120,12 @@ def leading_quote_markers(line: str, quote_lists: list[list[int]]) -> list[re.Ma
 
 
 def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
-    """Yield prose and its starting line, respecting quote and fence boundaries."""
+    """Yield prose and its starting line outside literal blocks."""
     paragraph: list[str] = []
     start_line = 1
     quote_depth = 0
-    opened_fence = None
-    fence_indent = 0
+    opened_literal = None
+    literal_indent = 0
     quote_lists = [[0]]
     quote_floors: list[int] = []
     lines = content.split("\n")
@@ -134,7 +146,7 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
                 del quote_lists[index + 1 :]
                 del quote_floors[index:]
                 quote_depth = index
-                opened_fence = None
+                opened_literal = None
                 quote_markers = leading_quote_markers(raw_line, quote_lists)
                 break
         depth = len(quote_markers)
@@ -143,25 +155,29 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
         list_indents = quote_lists[-1]
         boundary = _BLOCK_START.match(line)
         fence = boundary["fence"] if boundary else None
-        if opened_fence is not None and depth >= quote_depth:
+        if opened_literal is not None and depth >= quote_depth:
             prefix_end = quote_markers[quote_depth - 1].end() if quote_depth else 0
-            fence_line = raw_line[prefix_end:].expandtabs(4)
-            indentation = len(fence_line) - len(fence_line.lstrip(" "))
-            if not fence_line.strip(" \t") or indentation >= fence_indent:
+            literal_line = raw_line[prefix_end:].expandtabs(4)
+            indentation = len(literal_line) - len(literal_line.lstrip(" "))
+            if not literal_line.strip(" \t") or indentation >= literal_indent:
+                if opened_literal == "<!--":
+                    if "-->" in literal_line:
+                        opened_literal = None
+                    continue
                 # Extra quote markers within a fence are part of its literal content.
                 if (
                     depth == quote_depth
                     and boundary is not None
                     and fence is not None
-                    and indentation <= fence_indent + 3
-                    and fence.startswith(opened_fence)
+                    and indentation <= literal_indent + 3
+                    and fence.startswith(opened_literal)
                     and not boundary["info"].strip(" \t")
                 ):
-                    opened_fence = None
+                    opened_literal = None
                 continue
             while list_indents[-1] > indentation:
                 list_indents.pop()
-        opened_fence = None
+        opened_literal = None
 
         if paragraph and depth == quote_depth and _SETEXT_UNDERLINE.fullmatch(line):
             indent = len(line) - len(line.lstrip(" "))
@@ -266,24 +282,25 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
                     break
             boundary = _BLOCK_START.match(line)
 
-        if boundary is not None and (fence := boundary["fence"]) is not None:
-            indent = len(boundary["fence_indent"].expandtabs(4))
+        if boundary is not None and (literal := boundary["fence"] or boundary["html_comment"]):
+            indent = len(boundary["literal_indent"].expandtabs(4))
             enclosing_indent = next(
                 (n for n in reversed(list_indents) if n <= indent <= n + 3), None
             )
-            if enclosing_indent is None or (fence.startswith("`") and "`" in boundary["info"]):
+            if enclosing_indent is None or (literal.startswith("`") and "`" in boundary["info"]):
                 boundary = None
             else:
                 while list_indents[-1] > enclosing_indent:
                     list_indents.pop()
-                fence_indent = enclosing_indent
-                opened_fence = fence
+                literal_indent = enclosing_indent
+                if literal != "<!--" or "-->" not in line:
+                    opened_literal = literal
 
         if boundary is not None or not line.strip(" \t"):
             if paragraph:
                 yield start_line, "\n".join(paragraph)
                 paragraph.clear()
-            if boundary is None or opened_fence is not None:
+            if boundary is None or opened_literal is not None or boundary["html_comment"]:
                 continue
             heading = boundary["heading_text"]
             if heading is not None:
@@ -320,12 +337,83 @@ def is_code_identifier(name: str) -> bool:
     )
 
 
+def inline_link_end(text: str, opening: int) -> int | None:
+    """Read a complete link destination and optional title after the label."""
+    if not text.startswith("(", opening):
+        return None
+    initial_space = _LINK_SPACE.match(text, opening + 1)
+    assert initial_space is not None
+    position = initial_space.end()
+    if text.startswith("<", position):
+        destination = _LINK_ANGLE_DESTINATION.match(text, position)
+        if destination is None:
+            return None
+        position = destination.end()
+    else:
+        depth = 0
+        while position < len(text):
+            character = text[position]
+            if ord(character) <= 32 or (character == ")" and depth == 0):
+                break
+            if character == "\\" and position + 1 < len(text) and text[position + 1] in punctuation:
+                position += 2
+                continue
+            if character == "(":
+                depth += 1
+                if depth > 32:
+                    return None
+            elif character == ")":
+                depth -= 1
+            position += 1
+        if depth:
+            return None
+    after_destination = _LINK_SPACE.match(text, position)
+    assert after_destination is not None
+    end = after_destination.end()
+    if text.startswith(")", end):
+        return end + 1
+    if end == position:
+        return None
+    title = _LINK_TITLE.match(text, end)
+    if title is None:
+        return None
+    trailing_space = _LINK_SPACE.match(text, title.end())
+    assert trailing_space is not None
+    end = trailing_space.end()
+    return end + 1 if text.startswith(")", end) else None
+
+
 def references_in_instructions(content: str) -> Iterator[CodeReference]:
     """Read code references in source order with paragraph-local path reuse."""
     content = content.replace("\r\n", "\n").replace("\r", "\n")
     for line, paragraph in prose_paragraphs(content):
         previous_path = None
-        for reference in _REFERENCE.finditer(paragraph):
+        offset = 0
+        last_comment_close = paragraph.rfind("-->")
+        link_labels: list[tuple[int, bool]] = []
+        last_link_end = 0
+        while reference := _REFERENCE.search(paragraph, offset):
+            offset = reference.end()
+            if reference["html_tag"] is not None:
+                continue
+            if (label := reference["link_open"]) is not None:
+                link_labels.append((reference.start(), label.startswith("!")))
+                continue
+            if reference["link_close"] is not None:
+                if link_labels:
+                    label_start, image = link_labels.pop()
+                    if image or label_start >= last_link_end:
+                        end = inline_link_end(paragraph, offset)
+                        if end is not None:
+                            offset = end
+                            if not image:
+                                last_link_end = end
+                continue
+            if (opener := reference["html_comment"]) is not None:
+                # Resume lexing after a real comment, including any backticks it contains.
+                if opener == "<!--" and offset <= last_comment_close:
+                    offset = paragraph.index("-->", offset) + len("-->")
+                continue
             if reference["basename"] is not None:
                 continue
             span = reference["span"]
@@ -348,8 +436,8 @@ def references_in_instructions(content: str) -> Iterator[CodeReference]:
                 displayed = name["name"]
                 if not all(is_code_identifier(part) for part in displayed.split(".")):
                     continue
-                offset = reference.start("names") + name.start()
-                yield CodeReference(displayed, path, line + paragraph.count("\n", 0, offset))
+                name_offset = reference.start("names") + name.start()
+                yield CodeReference(displayed, path, line + paragraph.count("\n", 0, name_offset))
 
 
 def assigned_names(target: ast.expr) -> Iterator[str]:
@@ -383,7 +471,7 @@ def python_bindings(statement: ast.stmt) -> Iterator[str]:
         case ast.Assign(targets=targets):
             for target in targets:
                 yield from assigned_names(target)
-        case ast.AnnAssign(target=target):
+        case ast.AnnAssign(target=target) | ast.TypeAlias(name=target):
             yield from assigned_names(target)
 
 
@@ -867,6 +955,38 @@ object.attribute = 2
         "first",
         "rest",
     }
+
+
+def test_scan_recognizes_module_and_class_type_aliases(tmp_path: Path) -> None:
+    """Read type statements without collecting imported or function-local names."""
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "types.py").write_text(
+        "from other import Imported\n"
+        "type Record = dict[str, str]\n"
+        "class Models:\n"
+        "    type Item[T] = list[T]\n"
+        "    def example(self):\n"
+        "        type Local = int\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "AGENTS.md").write_text(
+        "Use `Record` and `Models.Item` in `tools/types.py`.\n"
+        "Use `Local` and `Imported` in the same file.\n",
+        encoding="utf-8",
+    )
+
+    result = scan_instructions(tmp_path)
+    assert [ref for _path, ref in result.references] == [
+        CodeReference("Record", "tools/types.py", 1),
+        CodeReference("Models.Item", "tools/types.py", 1),
+        CodeReference("Local", "tools/types.py", 2),
+        CodeReference("Imported", "tools/types.py", 2),
+    ]
+    assert result.errors == [
+        "AGENTS.md:2: `Local` in `tools/types.py`: missing definition",
+        "AGENTS.md:2: `Imported` in `tools/types.py`: missing definition",
+    ]
 
 
 def test_adopted_instruction_references() -> None:
@@ -1465,6 +1585,118 @@ def test_only_spaces_and_tabs_count_as_blank_markdown_lines(
     assert tuple(references_in_instructions(source.format(gap=gap))) == expected
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    (
+        pytest.param(
+            "Use `src/old.py`.\n"
+            "<!--\nUse `hidden` in `src/ghost.py`.\n```html\n"
+            "--> Use `literal` in `src/ghost.py`.\n"
+            "Use `unresolved` in the same file.\n"
+            "Use `visible` in `src/good.py`.\n",
+            (CodeReference("visible", "src/good.py", 7),),
+            id="block-with-hidden-fence-and-closing-line-tail",
+        ),
+        pytest.param(
+            "Use `src/good.py`. Note <!--\nUse `hidden` in `src/ghost.py`.\n"
+            "--> and `visible` in the same file.\n",
+            (CodeReference("visible", "src/good.py", 3),),
+            id="multiline-inline-comment",
+        ),
+        pytest.param(
+            "```html\n<!--\n```\n``<!--`` and `first` in `src/good.py`.\n"
+            "\nUse `second` in `src/good.py`.\n",
+            (CodeReference("first", "src/good.py", 4), CodeReference("second", "src/good.py", 6)),
+            id="literal-comment-openers",
+        ),
+        pytest.param(
+            "> <!--\n> Use `hidden` in `src/ghost.py`.\nUse `visible` in `src/good.py`.\n",
+            (CodeReference("visible", "src/good.py", 3),),
+            id="quote-container-end",
+        ),
+        pytest.param(
+            "- <!--\n  Use `hidden` in `src/ghost.py`.\n- Use `visible` in `src/good.py`.\n",
+            (CodeReference("visible", "src/good.py", 3),),
+            id="list-container-end",
+        ),
+        pytest.param(
+            "Prose <!--\nUse `visible` in `src/good.py`.\n\n--> separate paragraph.\n",
+            (CodeReference("visible", "src/good.py", 2),),
+            id="incomplete-inline-comment",
+        ),
+        pytest.param(
+            "Prose \\<!-- Use `visible` in `src/good.py`. -->\n",
+            (CodeReference("visible", "src/good.py", 1),),
+            id="escaped-inline-opener",
+        ),
+        pytest.param(
+            "Use `bridged` <!-- partial --> in `src/good.py`. "
+            "Now use `visible` in `src/good.py`.\n",
+            (CodeReference("visible", "src/good.py", 1),),
+            id="inline-token-cannot-join-a-claim",
+        ),
+        pytest.param(
+            "<!--\nUse `hidden` in `src/ghost.py`.\n",
+            (),
+            id="document-end",
+        ),
+        pytest.param(
+            "    <!--\n    Use `hidden` in `src/ghost.py`.\n\nUse `visible` in `src/good.py`.\n",
+            (CodeReference("visible", "src/good.py", 4),),
+            id="indented-code",
+        ),
+        pytest.param(
+            "Use `src/old.py`.\n<!-- hidden -->\nUse `lost` in the same file.\n",
+            (),
+            id="single-line-block-breaks-context",
+        ),
+        pytest.param(
+            "Before <!--> and <!---> use `visible` in `src/good.py`.\n",
+            (CodeReference("visible", "src/good.py", 1),),
+            id="empty-inline-comments",
+        ),
+    ),
+)
+def test_comments_do_not_supply_instruction_references(
+    text: str, expected: tuple[CodeReference, ...]
+) -> None:
+    """Skip comments while preserving Markdown precedence and source locations."""
+    assert tuple(references_in_instructions(text)) == expected
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    (
+        '[guide](./path.md "<!--")',
+        "[guide](./path(a(b)).md '<!--')",
+        '<span title="<!--">label</span>',
+    ),
+    ids=("double-quoted-link-title", "nested-destination", "html-attribute"),
+)
+def test_comment_like_attribute_text_cannot_hide_prose(prefix: str) -> None:
+    """Recognize hidden markup fields before looking for a real comment."""
+    text = (
+        f"Before {prefix} use `first` in `src/good.py`. "
+        "<!-- Use `hidden` in `src/ghost.py`. --> Use `second` in the same file."
+    )
+    assert tuple(references_in_instructions(text)) == (
+        CodeReference("first", "src/good.py", 1),
+        CodeReference("second", "src/good.py", 1),
+    )
+
+
+def test_link_title_scanning_keeps_link_labels_visible() -> None:
+    """Check the visible label and skip a closed comment after the link."""
+    text = (
+        '[Use `first` in `src/good.py`.](./guide.md "<!--") '
+        "Use `second` in the same file. <!-- hidden -->"
+    )
+    assert tuple(references_in_instructions(text)) == (
+        CodeReference("first", "src/good.py", 1),
+        CodeReference("second", "src/good.py", 1),
+    )
+
+
 def test_quoted_paragraphs_and_nested_fences_keep_reference_context() -> None:
     """Quote-only lines and nested quote boundaries reset the previous path."""
     text = (
@@ -1529,7 +1761,7 @@ def test_leaving_a_quoted_list_ends_its_unclosed_fence() -> None:
         (" >\t   ", [CodeReference("stale", "tools/example.py", 3)]),
     ],
 )
-def test_quoted_tab_padding_does_not_consume_fence_indentation(
+def test_quoted_tab_padding_does_not_consume_literal_indentation(
     indent: str, expected: list[CodeReference]
 ) -> None:
     """Only quotes with at most three content indentation columns open a fence."""
