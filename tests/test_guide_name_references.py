@@ -23,14 +23,17 @@ _NAME_TOKEN = rf"{_CODE_DELIMITER}{_QUALIFIED_NAME}{_CALL_SUFFIX}{_CODE_DELIMITE
 _CODE_NAME = rf"{_CODE_DELIMITER}(?P<name>{_QUALIFIED_NAME}){_CALL_SUFFIX}{_CODE_DELIMITER}"
 _NAME_LIST = rf"{_NAME_TOKEN}(?:(?:\s*,\s*(?:(?i:and|or)\s+)?|\s+(?i:and|or)\s+){_NAME_TOKEN})*"
 _REFERENCE = re.compile(
-    r"(?P<delimiter>(?<!`)`{2,}(?!`)).*?(?<!`)(?P=delimiter)(?!`)"
-    rf"|(?P<names>{_NAME_LIST})\s+(?:(?i:helper|function|class|method|constant)\s+)?"
-    rf"(?i:in|of)\s+(?:{_CODE_DELIMITER}(?P<path>[^`\r\n]*/[^`\r\n]+){_CODE_DELIMITER}|(?i:the same file)\b)"
-    rf"|{_CODE_DELIMITER}(?P<standalone_path>[^`\r\n]+){_CODE_DELIMITER}",
+    rf"(?P<names>{_NAME_LIST})\s+(?:(?i:helper|function|class|method|constant)\s+)?"
+    rf"(?i:in|of)\s+(?:{_CODE_DELIMITER}(?P<path>[^`\r\n]*/[^`\r\n]+){_CODE_DELIMITER}"
+    r"|(?i:the\s+same\s+file)\b)"
+    r"|(?P<delimiter>(?<!`)`+(?!`))(?P<span>.*?)(?<!`)(?P=delimiter)(?!`)",
     re.DOTALL,
 )
 _DISPLAYED_NAME = re.compile(_CODE_NAME)
-_PARAGRAPH_BREAK = re.compile(r"\n[ \t]*\n(?:[ \t]*\n)*")
+_PROSE_BOUNDARY = re.compile(
+    r"\n[ \t]*\n(?:[ \t]*\n)*|^ {0,3}(?P<fence>`{3,}|~{3,})(?P<info>[^\n]*)$",
+    re.MULTILINE,
+)
 _GENERIC_PATH = re.compile(r"<[A-Za-z_][\w.-]*>")
 _SOURCE_SUFFIXES = {".py", ".js", ".mjs", ".cjs"}
 
@@ -54,23 +57,46 @@ def is_concrete_source_path(path: str) -> bool:
     )
 
 
+def prose_paragraphs(content: str) -> Iterator[tuple[int, int]]:
+    """Yield prose offsets, keeping fenced examples separate from assertions."""
+    start = 0
+    opened_fence = None
+    for boundary in _PROSE_BOUNDARY.finditer(content):
+        fence = boundary["fence"]
+        if opened_fence is not None:
+            if (
+                fence is not None
+                and fence.startswith(opened_fence)
+                and not boundary["info"].strip()
+            ):
+                opened_fence = None
+                start = boundary.end()
+            continue
+        if fence is not None:
+            if fence.startswith("`") and "`" in boundary["info"]:
+                continue
+            opened_fence = fence
+        yield start, boundary.start()
+        start = boundary.end()
+    if opened_fence is None:
+        yield start, len(content)
+
+
 def references_in_instructions(content: str) -> Iterator[CodeReference]:
     """Read code references in source order with paragraph-local path reuse."""
     content = content.replace("\r\n", "\n").replace("\r", "\n")
-    start = 0
-    end_offsets = [match.start() for match in _PARAGRAPH_BREAK.finditer(content)]
-    for end in (*end_offsets, len(content)):
+    for start, end in prose_paragraphs(content):
         previous_path = None
         for reference in _REFERENCE.finditer(content, start, end):
-            if reference["delimiter"] is not None:
-                continue
-            standalone_path = reference["standalone_path"]
-            if standalone_path is not None:
+            span = reference["span"]
+            if span is not None:
                 # A bare span with spaces can be a command. An explicit claim can name a path with spaces.
-                if not any(char.isspace() for char in standalone_path) and is_concrete_source_path(
-                    standalone_path
+                if (
+                    reference["delimiter"] == "`"
+                    and not any(char.isspace() for char in span)
+                    and is_concrete_source_path(span)
                 ):
-                    previous_path = standalone_path
+                    previous_path = span
                 continue
             path = reference["path"] if reference["path"] is not None else previous_path
             if path is None or not is_concrete_source_path(path):
@@ -79,8 +105,6 @@ def references_in_instructions(content: str) -> Iterator[CodeReference]:
             for name in _DISPLAYED_NAME.finditer(reference["names"]):
                 offset = reference.start("names") + name.start()
                 yield CodeReference(name["name"], path, content.count("\n", 0, offset) + 1)
-        boundary = _PARAGRAPH_BREAK.match(content, end)
-        start = boundary.end() if boundary else end
 
 
 def assigned_names(target: ast.expr) -> Iterator[str]:
@@ -916,6 +940,49 @@ def test_longer_code_spans_leave_later_single_backtick_claims_visible() -> None:
         CodeReference("load", "tools/a.py", 1),
         CodeReference("save", "tools/a.py", 2),
         CodeReference("read", "tools/b.py", 4),
+    ]
+
+
+def test_wrapped_inline_code_leaves_later_claims_visible() -> None:
+    """A command can wrap onto the line that contains the real assertion."""
+    text = "Run `uv run\npytest` before changing `load` in `tools/a.py`.\n"
+
+    assert list(references_in_instructions(text)) == [CodeReference("load", "tools/a.py", 2)]
+
+
+def test_fenced_examples_do_not_hide_surrounding_claims() -> None:
+    """Blank lines in examples leave prose and paragraph-local context intact."""
+    text = (
+        "See `load` in `tools/a.py`.\n"
+        "```markdown\n\n"
+        "See `example` in `tools/ignored.py`.\n"
+        "````\n"
+        "Check `save` in the same file. See `read` in `tools/b.py`.\n"
+        "~~~text\n"
+        "See `fake` in `tools/ignored.py`.\n\n"
+        "~~~\n"
+        "See `write` in `tools/c.py`.\n"
+    )
+
+    assert list(references_in_instructions(text)) == [
+        CodeReference("load", "tools/a.py", 1),
+        CodeReference("read", "tools/b.py", 6),
+        CodeReference("write", "tools/c.py", 11),
+    ]
+
+
+@pytest.mark.parametrize("phrase", ["the\nsame file", "the same\nfile"])
+def test_same_file_phrase_can_wrap(tmp_path: Path, phrase: str) -> None:
+    """Wrapping a same-file reference still reports the stale name on its line."""
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "a.py").write_text("def load(): pass\n", encoding="utf-8")
+    (tmp_path / "AGENTS.md").write_text(
+        f"See `load` in `tools/a.py`. Check `retired()` in {phrase}.\n", encoding="utf-8"
+    )
+
+    assert scan_instructions(tmp_path).errors == [
+        "AGENTS.md:1: `retired` in `tools/a.py`: missing definition"
     ]
 
 
