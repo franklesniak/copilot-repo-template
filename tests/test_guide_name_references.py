@@ -9,13 +9,15 @@ import re
 import shutil
 import stat
 import subprocess
+import unicodedata
 from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
 import pytest
 
-_IDENTIFIER = r"[A-Za-z_$][\w$]*"
+# Keep candidate spans intact, including Unicode combining characters. Validate each name below.
+_IDENTIFIER = r"(?:[A-Za-z_$]|[^\x00-\x7f\s])(?:[A-Za-z_0-9$]|[^\x00-\x7f\s])*"
 _QUALIFIED_NAME = rf"{_IDENTIFIER}(?:\.{_IDENTIFIER})*"
 _CALL_SUFFIX = r"(?:\(\))?"
 _CODE_DELIMITER = r"(?<!`)`(?!`)"
@@ -38,14 +40,23 @@ _REFERENCE = re.compile(
 )
 _DISPLAYED_NAME = re.compile(_CODE_NAME)
 _LIST_MARKER = r"(?:[-+*]|\d{1,9}[.)])[ \t]+"
-_PROSE_BOUNDARY = re.compile(
-    r"\n[ \t]*\n(?:[ \t]*\n)*"
-    rf"|^(?P<fence_indent>[ \t]*)(?P<fence_marker>{_LIST_MARKER})?"
+_BLOCK_START = re.compile(
+    rf"(?P<fence_indent>[ \t]*)(?P<fence_marker>{_LIST_MARKER})?"
     r"(?P<fence>`{3,}|~{3,})(?P<info>[^\n]*)$"
-    rf"|^(?P<list_indent>[ \t]*)(?P<list_marker>{_LIST_MARKER})"
-    r"|^[ \t]*#{1,6}(?:[ \t]+|$)(?P<heading_text>[^\n]*)$",
-    re.MULTILINE,
+    rf"|(?P<list_indent>[ \t]*)(?P<list_marker>{_LIST_MARKER})"
+    r"|[ \t]*#{1,6}(?:[ \t]+|$)(?P<heading_text>[^\n]*)$"
+    r"|(?P<thematic_break> {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}))$"
 )
+_BLOCK_PREFIX = re.compile(r"[ \t>]+")
+_QUOTE_MARKER = r" {0,3}> ?"
+_QUOTE_PREFIX = re.compile(rf"(?:{_QUOTE_MARKER})+")
+# Unicode ID_Start/ID_Continue and ECMAScript's additional identifier characters.
+# https://tc39.es/ecma262/multipage/ecmascript-language-lexical-grammar.html#sec-names-and-keywords
+# https://www.unicode.org/Public/17.0.0/ucd/PropList.txt
+_IDENTIFIER_START_CATEGORIES = {"Lu", "Ll", "Lt", "Lm", "Lo", "Nl"}
+_IDENTIFIER_CONTINUE_CATEGORIES = {"Mn", "Mc", "Nd", "Pc"}
+_IDENTIFIER_EXTRA_START = "$_\u1885\u1886\u2118\u212e\u309b\u309c"
+_IDENTIFIER_EXTRA_CONTINUE = "\u00b7\u0387\u1369\u136a\u136b\u136c\u136d\u136e\u136f\u1370\u1371\u19da\u200c\u200d\u30fb\uff65"
 _GENERIC_PATH = re.compile(r"<[A-Za-z_][\w.-]*>")
 
 
@@ -68,58 +79,124 @@ def is_concrete_source_path(path: str) -> bool:
     )
 
 
-def prose_paragraphs(content: str) -> Iterator[tuple[int, int]]:
-    """Yield prose offsets, keeping fenced examples separate from assertions."""
-    start = 0
+def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
+    """Yield prose and its starting line, respecting quote and fence boundaries."""
+    paragraph: list[str] = []
+    start_line = 1
+    quote_depth = 0
     opened_fence = None
     fence_indent = 0
     list_indents = [0]
-    for boundary in _PROSE_BOUNDARY.finditer(content):
-        fence = boundary["fence"]
-        if opened_fence is not None:
-            if (
-                fence is not None
-                and boundary["fence_marker"] is None
-                and fence_indent <= len(boundary["fence_indent"].expandtabs(4)) <= fence_indent + 3
-                and fence.startswith(opened_fence)
-                and not boundary["info"].strip()
-            ):
-                opened_fence = None
-                start = boundary.end()
-            continue
-        kind = "fence" if fence is not None else "list"
-        marker = boundary[f"{kind}_marker"]
-        if marker is not None:
-            indentation = boundary[f"{kind}_indent"]
-            marker_indent = len(indentation.expandtabs(4))
-            while list_indents[-1] > marker_indent:
+    for line_number, raw_line in enumerate(content.split("\n"), 1):
+        prefix = _BLOCK_PREFIX.match(raw_line)
+        if prefix is not None and "\t" in prefix[0]:
+            # A quote consumes one column of padding even if a tab supplied more.
+            raw_line = prefix[0].expandtabs(4) + raw_line[prefix.end() :]
+        quote = _QUOTE_PREFIX.match(raw_line)
+        depth = quote[0].count(">") if quote else 0
+        line = raw_line[quote.end() :] if quote else raw_line
+        boundary = _BLOCK_START.match(line)
+        fence = boundary["fence"] if boundary else None
+        if opened_fence is not None and depth >= quote_depth:
+            prefix_end = 0
+            if quote_depth and quote is not None:
+                prefix_end = list(re.finditer(_QUOTE_MARKER, quote[0]))[quote_depth - 1].end()
+            fence_line = raw_line[prefix_end:].expandtabs(4)
+            indentation = len(fence_line) - len(fence_line.lstrip(" "))
+            if not fence_line.strip() or indentation >= fence_indent:
+                # Extra quote markers within a fence are part of its literal content.
+                if (
+                    depth == quote_depth
+                    and boundary is not None
+                    and fence is not None
+                    and boundary["fence_marker"] is None
+                    and indentation <= fence_indent + 3
+                    and fence.startswith(opened_fence)
+                    and not boundary["info"].strip()
+                ):
+                    opened_fence = None
+                continue
+            while list_indents[-1] > indentation:
                 list_indents.pop()
-            list_indents.append(len((indentation + marker).expandtabs(4)))
-        if fence is not None:
-            if fence.startswith("`") and "`" in boundary["info"]:
+        opened_fence = None
+
+        if depth < quote_depth and paragraph and line.strip() and boundary is None:
+            depth = quote_depth  # A lazy continuation can omit a quote marker.
+        if depth != quote_depth:
+            if paragraph:
+                yield start_line, "\n".join(paragraph)
+                paragraph.clear()
+            quote_depth = depth
+            list_indents = [0]
+
+        if boundary is not None:
+            kind = "fence" if fence is not None else "list"
+            marker = boundary[f"{kind}_marker"]
+            if marker is not None:
+                marker_padding = boundary[f"{kind}_indent"]
+                marker_indent = len(marker_padding.expandtabs(4))
+                while list_indents[-1] > marker_indent:
+                    list_indents.pop()
+                list_indents.append(len((marker_padding + marker).expandtabs(4)))
+            if fence is not None:
+                indent = len((boundary["fence_indent"] + (marker or "")).expandtabs(4))
+                enclosing_indent = next(
+                    (n for n in reversed(list_indents) if n <= indent <= n + 3), None
+                )
+                if enclosing_indent is None or (fence.startswith("`") and "`" in boundary["info"]):
+                    boundary = None
+                else:
+                    fence_indent = enclosing_indent
+                    opened_fence = fence
+
+        if boundary is not None or not line.strip():
+            if paragraph:
+                yield start_line, "\n".join(paragraph)
+                paragraph.clear()
+            if boundary is None or opened_fence is not None:
                 continue
-            indent = len((boundary["fence_indent"] + (marker or "")).expandtabs(4))
-            enclosing_indent = next(
-                (n for n in reversed(list_indents) if n <= indent <= n + 3), None
-            )
-            if enclosing_indent is None:
+            heading = boundary["heading_text"]
+            if heading is not None:
+                yield line_number, heading
                 continue
-            fence_indent = enclosing_indent
-            opened_fence = fence
-        yield start, boundary.start()
-        if boundary["heading_text"] is not None:
-            yield boundary.span("heading_text")
-        start = boundary.end()
-    if opened_fence is None:
-        yield start, len(content)
+            if boundary["thematic_break"] is not None:
+                continue
+            line = line[boundary.end() :]
+        if not paragraph:
+            start_line = line_number
+        paragraph.append(line)
+    if paragraph:
+        yield start_line, "\n".join(paragraph)
+
+
+def is_code_identifier(name: str) -> bool:
+    """Accept a displayed identifier from either supported source language."""
+    if name.isidentifier():
+        return True
+    # U+2E2F has category Lm but is excluded from both Unicode identifier properties.
+    if "\u2e2f" in name:
+        return False
+    first, rest = name[0], name[1:]
+    if (
+        first not in _IDENTIFIER_EXTRA_START
+        and unicodedata.category(first) not in _IDENTIFIER_START_CATEGORIES
+    ):
+        return False
+    return all(
+        char in _IDENTIFIER_EXTRA_START
+        or char in _IDENTIFIER_EXTRA_CONTINUE
+        or unicodedata.category(char) in _IDENTIFIER_START_CATEGORIES
+        or unicodedata.category(char) in _IDENTIFIER_CONTINUE_CATEGORIES
+        for char in rest
+    )
 
 
 def references_in_instructions(content: str) -> Iterator[CodeReference]:
     """Read code references in source order with paragraph-local path reuse."""
     content = content.replace("\r\n", "\n").replace("\r", "\n")
-    for start, end in prose_paragraphs(content):
+    for line, paragraph in prose_paragraphs(content):
         previous_path = None
-        for reference in _REFERENCE.finditer(content, start, end):
+        for reference in _REFERENCE.finditer(paragraph):
             if reference["basename"] is not None:
                 continue
             span = reference["span"]
@@ -139,8 +216,11 @@ def references_in_instructions(content: str) -> Iterator[CodeReference]:
                 continue
             previous_path = path
             for name in _DISPLAYED_NAME.finditer(reference["names"]):
+                displayed = name["name"]
+                if not all(is_code_identifier(part) for part in displayed.split(".")):
+                    continue
                 offset = reference.start("names") + name.start()
-                yield CodeReference(name["name"], path, content.count("\n", 0, offset) + 1)
+                yield CodeReference(displayed, path, line + paragraph.count("\n", 0, offset))
 
 
 def assigned_names(target: ast.expr) -> Iterator[str]:
@@ -528,9 +608,12 @@ def scan_instructions(repository: Path) -> ScanResult:
             if reference.path not in targets:
                 targets[reference.path] = target_definitions(root, reference.path)
             found = targets[reference.path]
+            name = reference.name
+            if PurePosixPath(reference.path).suffix == ".py":
+                name = unicodedata.normalize("NFKC", name)
             if isinstance(found, str):
                 reason = found
-            elif reference.name not in found:
+            elif name not in found:
                 reason = "missing definition"
             else:
                 continue
@@ -1009,6 +1092,133 @@ def test_fenced_examples_do_not_hide_surrounding_claims() -> None:
         CodeReference("load", "tools/a.py", 1),
         CodeReference("read", "tools/b.py", 6),
         CodeReference("write", "tools/c.py", 11),
+    ]
+
+
+def test_quoted_paragraphs_and_nested_fences_keep_reference_context() -> None:
+    """Quote-only lines and nested quote boundaries reset the previous path."""
+    text = (
+        "> See `load` in `tools/a.py`.\n"
+        "> Check `save` in the\n"
+        "> same file.\n"
+        ">\n"
+        "> Check `unrelated` in the same file.\n"
+        "> > See `read` in `tools/b.py`.\n"
+        "> > ~~~text\n"
+        "> > See `example` in `tools/ignored.py`.\n"
+        "> > ~~~\n"
+        "> Check `outer` in the same file.\n"
+        "> See `execute`\n"
+        "> in `tools/c.py`.\n"
+        "\n"
+        "~~~text\n"
+        "> See `also_ignored` in `tools/ignored.py`.\n"
+        "~~~\n"
+        "> ```text\n"
+        "> See `unclosed_example` in `tools/ignored.py`.\n"
+        "See `outside` in `tools/d.py`.\n"
+    )
+
+    assert list(references_in_instructions(text)) == [
+        CodeReference("load", "tools/a.py", 1),
+        CodeReference("save", "tools/a.py", 2),
+        CodeReference("read", "tools/b.py", 6),
+        CodeReference("execute", "tools/c.py", 11),
+        CodeReference("outside", "tools/d.py", 19),
+    ]
+
+
+@pytest.mark.parametrize("separator", ["---", "***", "___"])
+def test_outer_thematic_break_clears_nested_quote_context(separator: str) -> None:
+    """A break in the outer quote starts a paragraph without the inner quote's path."""
+    text = (
+        "> > See `first` in `tools/example.py`.\n"
+        f"> {separator}\n"
+        "> Check `unrelated` in the same file.\n"
+    )
+
+    assert list(references_in_instructions(text)) == [CodeReference("first", "tools/example.py", 1)]
+
+
+def test_leaving_a_quoted_list_ends_its_unclosed_fence() -> None:
+    """Prose in the containing quote is visible after the list's fenced block ends."""
+    text = (
+        "> - ~~~text\n"
+        ">   See `example` in `tools/ignored.py`.\n"
+        "> See `stale` in `tools/example.py`.\n"
+    )
+
+    assert list(references_in_instructions(text)) == [CodeReference("stale", "tools/example.py", 3)]
+
+
+@pytest.mark.parametrize(
+    ("indent", "expected"),
+    [
+        (">\t ", []),
+        (">\t  ", [CodeReference("stale", "tools/example.py", 3)]),
+        (" >\t   ", [CodeReference("stale", "tools/example.py", 3)]),
+    ],
+)
+def test_quoted_tab_padding_does_not_consume_fence_indentation(
+    indent: str, expected: list[CodeReference]
+) -> None:
+    """Only quotes with at most three content indentation columns open a fence."""
+    text = f"{indent}~~~text\n{indent}earlier content\n> See `stale` in `tools/example.py`.\n"
+
+    assert list(references_in_instructions(text)) == expected
+
+
+def test_python_unicode_references_compare_as_source_identifiers(tmp_path: Path) -> None:
+    """Use Python's normalized definitions while reporting the original spelling."""
+    target = tmp_path / "tools/example.py"
+    target.parent.mkdir()
+    target.write_text(
+        "def \u03c0(): pass\nclass \u0394:\n    def caf\u00e9(self): pass\na\u0301 = 1\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "AGENTS.md").write_text(
+        "Use `\u03c0()`, `\u0394.cafe\u0301`, and `a\u0301` in `tools/example.py`.\n"
+        "Use `\u03c1` in the same file, then `\u0394.re\u0301tired()` in the same file.\n",
+        encoding="utf-8",
+    )
+
+    report = scan_instructions(tmp_path)
+    assert [ref.name for _, ref in report.references] == [
+        "\u03c0",
+        "\u0394.cafe\u0301",
+        "a\u0301",
+        "\u03c1",
+        "\u0394.re\u0301tired",
+    ]
+    assert report.errors == [
+        "AGENTS.md:2: `\u03c1` in `tools/example.py`: missing definition",
+        "AGENTS.md:2: `\u0394.re\u0301tired` in `tools/example.py`: missing definition",
+    ]
+
+
+@pytest.mark.usefixtures("javascript_runtime")
+def test_javascript_unicode_references_keep_distinct_spellings(tmp_path: Path) -> None:
+    """JavaScript references preserve spelling rather than applying Python normalization."""
+    target = tmp_path / "tools/example.mjs"
+    target.parent.mkdir()
+    target.write_text("const caf\u00e9 = 1, $ready = true, a\u037a = 2;\n", encoding="utf-8")
+    (tmp_path / "AGENTS.md").write_text(
+        "Use `caf\u00e9`, `$ready`, and `a\u037a` in `tools/example.mjs`. "
+        "Use `cafe\u0301` and `b\u037a` in the same file.\n",
+        encoding="utf-8",
+    )
+
+    report = scan_instructions(tmp_path)
+    assert [ref.name for _, ref in report.references] == [
+        "caf\u00e9",
+        "$ready",
+        "a\u037a",
+        "cafe\u0301",
+        "b\u037a",
+    ]
+    assert report.errors == [
+        "AGENTS.md:1: `cafe\u0301` in `tools/example.mjs`: missing definition",
+        "AGENTS.md:1: `b\u037a` in `tools/example.mjs`: missing definition",
     ]
 
 
