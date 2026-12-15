@@ -53,6 +53,9 @@ class SelectedInventory:
             prefix = prefix.rsplit(b"/", 1)[0]
             if prefix in self.directories:
                 self.matched.add(prefix)
+            strict = prefix + b"/"
+            if strict in self.directories:
+                self.matched.add(strict)
 
     def consume_fragment(self, piece: bytes) -> None:
         """Read the tag and validate all path components, even beyond the matching prefix."""
@@ -96,7 +99,11 @@ class SelectedInventory:
 
 
 def selected_git_paths(root: Path, files: set[str], directories: set[str]) -> set[str]:
-    """Stream complete visibility for requested paths in reversible Git spelling."""
+    """Stream complete visibility for requested paths in reversible Git spelling.
+
+    A trailing slash on a directory request requires a visible descendant.
+    Other directory requests also accept an exact entry.
+    """
     if not files and not directories:
         return set()
     try:
