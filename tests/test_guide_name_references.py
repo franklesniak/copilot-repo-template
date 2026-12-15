@@ -155,7 +155,7 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
                     and fence is not None
                     and indentation <= fence_indent + 3
                     and fence.startswith(opened_fence)
-                    and not boundary["info"].strip()
+                    and not boundary["info"].strip(" \t")
                 ):
                     opened_fence = None
                 continue
@@ -1393,6 +1393,30 @@ def test_fenced_examples_do_not_hide_surrounding_claims() -> None:
         CodeReference("read", "tools/b.py", 6),
         CodeReference("write", "tools/c.py", 11),
     ]
+
+
+@pytest.mark.parametrize("fence", ("```", "~~~"), ids=("backticks", "tildes"))
+@pytest.mark.parametrize(
+    ("suffix", "expected"),
+    (
+        pytest.param(" \t", CodeReference("first", "tools/a.py", 3), id="spaces-and-tab"),
+        pytest.param("\u00a0", CodeReference("second", "tools/b.py", 5), id="nonbreaking-space"),
+        pytest.param("\f", CodeReference("second", "tools/b.py", 5), id="form-feed"),
+    ),
+)
+def test_closing_fence_accepts_only_spaces_and_tabs(
+    fence: str, suffix: str, expected: CodeReference
+) -> None:
+    """Keep both physical references on the correct side of the fence."""
+    text = (
+        f"{fence}text\n"
+        f"{fence}{suffix}\n"
+        "See `first` in `tools/a.py`.\n"
+        f"{fence}\n"
+        "See `second` in `tools/b.py`.\n"
+    )
+
+    assert list(references_in_instructions(text)) == [expected]
 
 
 def test_quoted_paragraphs_and_nested_fences_keep_reference_context() -> None:
