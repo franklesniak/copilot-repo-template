@@ -23,7 +23,8 @@ _CODE_NAME = rf"`(?P<name>{_QUALIFIED_NAME}){_CALL_SUFFIX}`"
 _NAME_LIST = rf"{_NAME_TOKEN}(?:(?:\s*,\s*(?:(?i:and|or)\s+)?|\s+(?i:and|or)\s+){_NAME_TOKEN})*"
 _REFERENCE = re.compile(
     rf"(?P<names>{_NAME_LIST})\s+(?:(?i:helper|function|class|method|constant)\s+)?"
-    r"(?i:in|of)\s+(?:`(?P<path>[^`\r\n]+)`|(?P<same>(?i:the same file))\b)",
+    r"(?i:in|of)\s+(?:`(?P<path>[^`\r\n]+)`|(?i:the same file)\b)"
+    r"|`(?P<standalone_path>[^`\r\n]+)`",
 )
 _DISPLAYED_NAME = re.compile(_CODE_NAME)
 _PARAGRAPH_BREAK = re.compile(r"\n[ \t]*\n(?:[ \t]*\n)*")
@@ -45,6 +46,8 @@ def is_concrete_source_path(path: str) -> bool:
         "/" in path
         and PurePosixPath(path).suffix in _SOURCE_SUFFIXES
         and not _GENERIC_PATH.search(path)
+        and "*" not in path
+        and "?" not in path
     )
 
 
@@ -56,6 +59,11 @@ def references_in_instructions(content: str) -> Iterator[CodeReference]:
     for end in (*end_offsets, len(content)):
         previous_path = None
         for reference in _REFERENCE.finditer(content, start, end):
+            standalone_path = reference["standalone_path"]
+            if standalone_path is not None:
+                if is_concrete_source_path(standalone_path):
+                    previous_path = standalone_path
+                continue
             path = reference["path"] if reference["path"] is not None else previous_path
             if path is None or not is_concrete_source_path(path):
                 continue
@@ -283,9 +291,16 @@ function main() {
         return;
     }
 
+    let bytes;
+    try {
+        bytes = fs.readFileSync(0);
+    } catch {
+        fail(5);
+        return;
+    }
     let source;
     try {
-        source = new TextDecoder("utf-8", { fatal: true }).decode(fs.readFileSync(0));
+        source = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
     } catch {
         fail(4);
         return;
@@ -295,6 +310,7 @@ function main() {
     const suffix = process.argv[1];
     const modes = suffix === ".js" ? ["script", "module"] : [suffix === ".mjs" ? "module" : "script"];
     let location;
+    let failureOffset = -1;
     for (const sourceType of modes) {
         try {
             const ast = parse(source, {
@@ -309,7 +325,10 @@ function main() {
             return;
         } catch (error) {
             if (!(error instanceof SyntaxError)) throw error;
-            location = error.loc;
+            if (error.pos > failureOffset) {
+                location = error.loc;
+                failureOffset = error.pos;
+            }
         }
     }
     fail(2, `${location.line}:${location.column + 1}`);
@@ -369,7 +388,7 @@ def javascript_definitions(source: bytes, suffix: str) -> set[str]:
             f"could not start the JavaScript parser ({error.strerror or type(error).__name__})"
         ) from error
 
-    if result.returncode == 0 and not result.stderr:
+    if result.returncode == 0:
         try:
             return set(result.stdout.decode("utf-8").splitlines())
         except UnicodeDecodeError as error:
@@ -383,6 +402,8 @@ def javascript_definitions(source: bytes, suffix: str) -> set[str]:
         )
     if result.returncode == 4 and not result.stderr:
         raise SyntaxError("JavaScript source is not valid UTF-8")
+    if result.returncode == 5 and not result.stderr:
+        raise SyntaxError("JavaScript parser could not read its standard input")
     raise SyntaxError(f"JavaScript parser failed (Node.js exit status {result.returncode})")
 
 
@@ -551,7 +572,7 @@ def test_paths_are_classified_before_reading_concrete_targets(tmp_path: Path) ->
     (tmp_path / "outside.py").write_text("class Secret: pass\n", encoding="utf-8")
     (repo / "CLAUDE.md").write_text(
         "Use `X` in `script.py`, `Y` in `foo/data.json`, and `Z` in `foo/entry.c`.\n"
-        "Use `X` in `src/<package>/example.py`.\n"
+        "Use `X` in `src/<package>/example.py`, `G` in `tools/test_*.py`, or `W` in `tools/test_?.mjs`.\n"
         "Use `Absent` in `tools/example.py`.\n"
         "Use `Secret` in `../outside.py`.\n",
         encoding="utf-8",
@@ -826,3 +847,98 @@ def test_javascript_reference_failures_keep_the_instruction_line(tmp_path: Path)
         "AGENTS.md:2: `Imported` in `tools/module.mjs`: missing definition",
         "AGENTS.md:3: `broken` in `tools/broken.cjs`: parse failure: invalid JavaScript syntax at source line and column 1:16",
     ]
+
+
+def test_same_file_uses_the_latest_concrete_path_even_without_an_earlier_symbol() -> None:
+    """A path mention can initialize or replace the current paragraph's file."""
+    text = (
+        "Open `tools/b.py`. Call `run()` in the same file.\n\n"
+        "See `load` in `tools/a.py`. Open `tools/b.py` and call `run()` in the same file.\n\n"
+        "The later paragraph leaves `run()` in the same file unresolved.\n"
+    )
+
+    assert list(references_in_instructions(text)) == [
+        CodeReference("run", "tools/b.py", 1),
+        CodeReference("load", "tools/a.py", 3),
+        CodeReference("run", "tools/b.py", 3),
+    ]
+
+
+def test_python_nul_parse_failure_preserves_unrelated_reference_errors(tmp_path: Path) -> None:
+    """Report NUL as a source parse failure on the supported Python runtimes."""
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "broken.py").write_bytes(b"def visible(): pass\n\x00")
+    (tmp_path / "AGENTS.md").write_text(
+        "See `visible` in `tools/broken.py`.\nSee `missing` in `tools/missing.py`.\n",
+        encoding="utf-8",
+    )
+
+    assert scan_instructions(tmp_path).errors == [
+        "AGENTS.md:1: `visible` in `tools/broken.py`: parse failure: source code string cannot contain null bytes",
+        "AGENTS.md:2: `missing` in `tools/missing.py`: missing file",
+    ]
+
+
+@pytest.mark.usefixtures("javascript_runtime")
+def test_javascript_reports_the_furthest_failure_when_both_modes_reject() -> None:
+    """Report the broken declaration rather than a legal CommonJS top-level return."""
+    with pytest.raises(
+        SyntaxError, match=r"^invalid JavaScript syntax at source line and column 2:16$"
+    ):
+        javascript_definitions(b"return;\nconst broken = ;", ".js")
+
+
+@pytest.mark.parametrize(
+    ("status", "message"),
+    [
+        (3, "the installed Node.js runtime does not expose its bundled JavaScript parser"),
+        (5, "JavaScript parser could not read its standard input"),
+    ],
+)
+def test_javascript_parser_unavailable_failures_are_distinguished(
+    monkeypatch: pytest.MonkeyPatch, status: int, message: str
+) -> None:
+    """Do not confuse an unavailable built-in or input failure with an empty definition set."""
+    monkeypatch.setattr(shutil, "which", lambda _name: "/test/node")
+
+    def run(*args: object, **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.CompletedProcess("node", status, b"", b"")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(SyntaxError, match=rf"^{re.escape(message)}$"):
+        javascript_definitions(b"let valid;", ".js")
+
+
+@pytest.mark.parametrize("failure", ["timeout", "launch"])
+def test_javascript_parser_process_failures_are_reported(
+    monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """Summarize a child-process failure without exposing an absolute filename."""
+    monkeypatch.setattr(shutil, "which", lambda _name: "/test/node")
+
+    def run(*args: object, **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired("node", 10)
+        raise PermissionError(errno.EACCES, "permission denied by fixture", "/private/node")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    expected = (
+        "timed out after 10 seconds" if failure == "timeout" else "permission denied by fixture"
+    )
+    with pytest.raises(SyntaxError, match=expected) as failure_result:
+        javascript_definitions(b"let valid;", ".js")
+    assert "/private/node" not in str(failure_result.value)
+
+
+def test_javascript_parser_success_can_include_a_runtime_warning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Preserve parsed definitions if the runtime emits unrelated stderr output."""
+    monkeypatch.setattr(shutil, "which", lambda _name: "/test/node")
+
+    def run(*args: object, **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.CompletedProcess("node", 0, b"valid\n", b"runtime warning\n")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert javascript_definitions(b"let valid;", ".js") == {"valid"}
