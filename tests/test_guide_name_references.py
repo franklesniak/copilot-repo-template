@@ -24,11 +24,14 @@ _CODE_NAME = rf"{_CODE_DELIMITER}(?P<name>{_QUALIFIED_NAME}){_CALL_SUFFIX}{_CODE
 _NAME_LIST = rf"{_NAME_TOKEN}(?:(?:\s*,\s*(?:(?i:and|or)\s+)?|\s+(?i:and|or)\s+){_NAME_TOKEN})*"
 _DESCRIPTOR = r"(?:(?i:helper|function|class|method|constant)\s+)?"
 _CONNECTOR = rf"\s+{_DESCRIPTOR}(?i:in|of)\s+"
+_SOURCE_SUFFIXES = {".py", ".js", ".mjs", ".cjs"}
+_SOURCE_BASENAME = rf"[^`/\s]+(?:{'|'.join(map(re.escape, sorted(_SOURCE_SUFFIXES)))})"
 _REFERENCE = re.compile(
     r"(?<!\\)(?:\\\\)*\\`"
-    rf"|(?P<names>{_NAME_LIST}){_CONNECTOR}"
+    rf"|(?P<names>{_NAME_LIST})\s+"
+    r"(?:(?P<method_owner>(?i:method\s+of))|(?i:method\s+in)|(?:(?i:helper|function|class|constant)\s+)?(?i:in|of))\s+"
     rf"(?:{_CODE_DELIMITER}(?P<path>[^`\r\n]*/[^`\r\n]+){_CODE_DELIMITER}"
-    rf"|{_CODE_DELIMITER}(?P<basename>[^`/\s]+){_CODE_DELIMITER}(?!{_CONNECTOR})"
+    rf"|{_CODE_DELIMITER}(?P<basename>(?(method_owner){_SOURCE_BASENAME}|[^`/\s]+)){_CODE_DELIMITER}(?!{_CONNECTOR})"
     r"|(?i:the\s+same\s+file)\b)"
     r"|(?P<delimiter>(?<!`)`+(?!`))(?P<span>.*?)(?<!`)(?P=delimiter)(?!`)",
     re.DOTALL,
@@ -37,13 +40,13 @@ _DISPLAYED_NAME = re.compile(_CODE_NAME)
 _LIST_MARKER = r"(?:[-+*]|\d{1,9}[.)])[ \t]+"
 _PROSE_BOUNDARY = re.compile(
     r"\n[ \t]*\n(?:[ \t]*\n)*"
-    rf"|^(?P<indent>[ \t]*)(?P<fence_marker>{_LIST_MARKER})?"
+    rf"|^(?P<fence_indent>[ \t]*)(?P<fence_marker>{_LIST_MARKER})?"
     r"(?P<fence>`{3,}|~{3,})(?P<info>[^\n]*)$"
-    rf"|^[ \t]*(?P<block_start>{_LIST_MARKER}|#{{1,6}}(?:[ \t]+|$))",
+    rf"|^(?P<list_indent>[ \t]*)(?P<list_marker>{_LIST_MARKER})"
+    r"|^[ \t]*#{1,6}(?:[ \t]+|$)(?P<heading_text>[^\n]*)$",
     re.MULTILINE,
 )
 _GENERIC_PATH = re.compile(r"<[A-Za-z_][\w.-]*>")
-_SOURCE_SUFFIXES = {".py", ".js", ".mjs", ".cjs"}
 
 
 class CodeReference(NamedTuple):
@@ -70,41 +73,42 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, int]]:
     start = 0
     opened_fence = None
     fence_indent = 0
-    list_indent = 0
+    list_indents = [0]
     for boundary in _PROSE_BOUNDARY.finditer(content):
         fence = boundary["fence"]
         if opened_fence is not None:
             if (
                 fence is not None
                 and boundary["fence_marker"] is None
-                and fence_indent <= len(boundary["indent"].expandtabs(4)) <= fence_indent + 3
+                and fence_indent <= len(boundary["fence_indent"].expandtabs(4)) <= fence_indent + 3
                 and fence.startswith(opened_fence)
                 and not boundary["info"].strip()
             ):
                 opened_fence = None
                 start = boundary.end()
             continue
+        kind = "fence" if fence is not None else "list"
+        marker = boundary[f"{kind}_marker"]
+        if marker is not None:
+            indentation = boundary[f"{kind}_indent"]
+            marker_indent = len(indentation.expandtabs(4))
+            while list_indents[-1] > marker_indent:
+                list_indents.pop()
+            list_indents.append(len((indentation + marker).expandtabs(4)))
         if fence is not None:
-            indent = len(boundary["indent"].expandtabs(4))
-            marker = boundary["fence_marker"]
             if fence.startswith("`") and "`" in boundary["info"]:
                 continue
-            if marker is not None:
-                list_indent = len((boundary["indent"] + marker).expandtabs(4))
-                fence_indent = list_indent
-            elif list_indent <= indent <= list_indent + 3:
-                fence_indent = list_indent
-            elif indent <= 3:
-                fence_indent = 0
-            else:
-                continue
-            opened_fence = fence
-        elif boundary["block_start"] is not None:
-            prefix = boundary.group()
-            list_indent = (
-                0 if boundary["block_start"].startswith("#") else len(prefix.expandtabs(4))
+            indent = len((boundary["fence_indent"] + (marker or "")).expandtabs(4))
+            enclosing_indent = next(
+                (n for n in reversed(list_indents) if n <= indent <= n + 3), None
             )
+            if enclosing_indent is None:
+                continue
+            fence_indent = enclosing_indent
+            opened_fence = fence
         yield start, boundary.start()
+        if boundary["heading_text"] is not None:
+            yield boundary.span("heading_text")
         start = boundary.end()
     if opened_fence is None:
         yield start, len(content)
@@ -946,16 +950,21 @@ def test_a_method_phrase_does_not_hide_a_stale_class_claim(tmp_path: Path) -> No
     """Treat the class as the name in the claim when a method also appears."""
     tools = tmp_path / "tools"
     tools.mkdir()
-    (tools / "old.py").write_text("from current import Job\n", encoding="utf-8")
-    (tools / "current.py").write_text("class Job: pass\n", encoding="utf-8")
+    (tools / "old.py").write_text("from current import Job\nclass Worker: pass\n", encoding="utf-8")
+    (tools / "current.py").write_text("class Job: pass\nclass Worker: pass\n", encoding="utf-8")
     (tmp_path / "AGENTS.md").write_text(
         "Use the `run` method of `Job` in `tools/old.py`.\n"
-        "Use the `run` method of `Job` in `tools/current.py`.\n",
+        "Use the `run` method of `Job` in `tools/current.py`.\n"
+        "Use the `run` method of `Job` and `Worker` in `tools/old.py`.\n"
+        "Use the `run` method of `Job`, `Worker` in `tools/old.py`.\n"
+        "Use the `run` method of `Job` or `Worker` in `tools/current.py`.\n",
         encoding="utf-8",
     )
 
     assert scan_instructions(tmp_path).errors == [
-        "AGENTS.md:1: `Job` in `tools/old.py`: missing definition"
+        "AGENTS.md:1: `Job` in `tools/old.py`: missing definition",
+        "AGENTS.md:3: `Job` in `tools/old.py`: missing definition",
+        "AGENTS.md:4: `Job` in `tools/old.py`: missing definition",
     ]
 
 
@@ -1010,6 +1019,7 @@ def test_skipped_basenames_do_not_join_the_next_names() -> None:
         "Use `run` method of `Job.prepare` in `tools/a.py`.\n"
         "Also see `build` in `Makefile.py` or `Job.run` in `tools/b.py`.\n"
         "Also see `marker` in `README` and `worker` in `tools/c.py`.\n"
+        "See `run` method in `README` and `build` method in `tools/b.py`.\n"
     )
 
     assert list(references_in_instructions(text)) == [
@@ -1017,6 +1027,7 @@ def test_skipped_basenames_do_not_join_the_next_names() -> None:
         CodeReference("Job.prepare", "tools/a.py", 2),
         CodeReference("Job.run", "tools/b.py", 3),
         CodeReference("worker", "tools/c.py", 4),
+        CodeReference("build", "tools/b.py", 5),
     ]
 
 
@@ -1027,6 +1038,10 @@ def test_skipped_basenames_do_not_join_the_next_names() -> None:
         (
             "- First:\n    ```sh\n    a\n\n    b\n    ```\n  See `load` in `tools/a.py`.\n    ```sh\n    c\n    ```\n",
             7,
+        ),
+        (
+            "1. Check:\n    - Use Node.\n    ```sh\n    a\n\n    b\n    ```\n    See `load` in `tools/a.py`.\n    ```sh\n    c\n    ```\n",
+            8,
         ),
     ],
 )
@@ -1053,6 +1068,21 @@ def test_literal_backticks_do_not_hide_claims() -> None:
         CodeReference("read", "tools/b.py", 4),
         CodeReference("save", "tools/a.py", 6),
         CodeReference("file", "tools/c.py", 7),
+    ]
+
+
+def test_heading_text_has_its_own_paragraph_context() -> None:
+    """Neither an unmatched delimiter nor a path in a heading governs later prose."""
+    text = (
+        "## The ` character\n"
+        "See `load` in `tools/a.py`.\n"
+        "## See `read` in `tools/b.py`\n"
+        "Call `save` in the same file.\n"
+    )
+
+    assert list(references_in_instructions(text)) == [
+        CodeReference("load", "tools/a.py", 2),
+        CodeReference("read", "tools/b.py", 3),
     ]
 
 
