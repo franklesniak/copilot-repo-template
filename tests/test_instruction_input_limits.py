@@ -14,14 +14,14 @@ from random import Random
 from typing import Any
 
 from tests._pytest_compat import pytest
-from tests.test_instruction_profile import profile as write_standalone_profile
-from tests.test_validate_instruction_contracts import (
+from tests.instruction_contract_test_support import (
     SCRIPT_PATH,
     _contracts,
     _marker,
     _write_common_contract_repo,
     _write_yaml,
 )
+from tests.test_instruction_profile import profile as write_standalone_profile
 
 SCRIPT_DIR = SCRIPT_PATH.parent
 SHARED_SCRIPT_DIR = SCRIPT_PATH.parents[2] / ".github" / "scripts"
