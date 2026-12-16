@@ -7,13 +7,13 @@ description: "Documentation standards:  contract-first, traceable, drift-resista
 
 # Documentation Writing Style
 
-**Version:** 1.11.20261211.0
+**Version:** 1.12.20261212.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-11
+- **Last Updated:** 2026-12-12
 - **Scope:** Defines documentation standards for Markdown (`**/*.md`) and Cursor Markdown rule (`**/*.mdc`) files in this repository, including specs, design docs, runbooks, ADRs, instruction files, and developer documentation. Does not cover code comments or inline documentation in source files.
 - **Related:** [Repository Copilot Instructions](../copilot-instructions.md)
 
@@ -450,6 +450,7 @@ Avoid "implementation leakage" in requirements unless the constraint is truly re
 These rules apply to specifications and to the documents that support them, such as data models, samples, and ADRs. A supporting document meets these rules for a behavior that a requirement defines when it cites that requirement. Each rule names a class of gap that lets two conforming implementations behave differently or leaves a reader without a defined result. When a repository tracks formal requirements, these rules apply at their stated requirement levels. A link serves as a citation only when the document identifies the linked requirement as the source of the stated behavior.
 
 - **Configuration keys for configurable behavior.** When a specification defines configuration keys, each requirement that lets an operator set a value or change a behavior MUST name the key, or MUST carry an **Open Question:** entry instead. The key MUST accept every value that the requirement allows and every input of the rule that it changes, or the requirement MUST name the exceptions. When one evaluation uses two or more values of one setting, such as one value per source, the requirement MUST state which value applies, also when a value is missing or empty, and MUST name any processing order that this choice depends on. For example: "Operators MAY set the retry limit with `max_retries`."
+- **Keep derived data current.** When a document defines data derived from other data and kept for later readers, it MUST name every operation or event that can change an input. For each event, it MUST say whether the derived data is updated before a reader can use it or stays out of date until a named later update. For a deferred update, it MUST identify which readers, if any, may use the earlier result and how those readers can tell it is out of date. For example, a manual edit changes a source record while a published report keeps its earlier contents. The report shows its creation time and the exact source revision it read. The next nightly run replaces it. Readers reviewing the historical snapshot may use the earlier report. Readers making a decision about current records use the report only when its source revision matches the current source revision. They check again after a refresh. The check also detects an edit made after the report read its inputs and before the report was published. Each specification determines its own permitted readers, update events, and detection method.
 
 ### Traceability to Implementation
 
