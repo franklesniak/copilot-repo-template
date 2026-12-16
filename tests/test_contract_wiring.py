@@ -10,7 +10,7 @@ from typing import Any, cast
 
 import yaml  # type: ignore[import-untyped]
 
-from tests import test_validate_instruction_contracts as fixtures
+from tests import instruction_contract_test_support as fixtures
 from tests import test_validate_marker as marker_fixtures
 from tests._pytest_compat import pytest
 

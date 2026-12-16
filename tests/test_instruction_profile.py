@@ -657,7 +657,12 @@ def deploy_without_sync(tmp_path: Path, excluded: set[str]) -> None:
             shutil.copyfile(ROOT / relative, destination)
             support_paths.append(relative)
     assert "schemas/template-sync-marker.schema.json" in support_paths
-    assert "tests/test_validate_instruction_contracts.py" in support_paths
+    assert {
+        "tests/instruction_contract_test_support.py",
+        "tests/test_validate_instruction_contracts.py",
+        "tests/test_validate_instruction_contracts_claude.py",
+        "tests/test_validate_instruction_contracts_rendered.py",
+    }.issubset(support_paths)
     for relative in support_paths:
         (tmp_path / relative).unlink()
     shutil.rmtree(tmp_path / ".template-sync")

@@ -2873,6 +2873,63 @@ def test_materialized_markdown_links_preserve_protected_decisions(
 
 
 @pytest.mark.upstream_template_only
+def test_materialized_unmapped_instruction_directories_require_a_git_visible_child(
+    tmp_path: Path,
+) -> None:
+    """Use the shipped validator and Git inventory in an adopter without Markdown tooling."""
+    modules = ("baseline", "agent-instructions", "template-sync-support")
+    downstream = materialize_module_fixture(tmp_path, modules, authorize_protected_files=True)
+    assert not (downstream / "package.json").exists()
+    run_git(downstream, "init", "-q")
+    namespace = ".github/instructions"
+    cached = f"{namespace}/cached/Résumé.txt"
+    index_only = f"{namespace}/index-only/child.txt"
+    untracked = f"{namespace}/untracked/child.txt"
+    ignored = f"{namespace}/ignored/child.txt"
+    exact = f"{namespace}/exact"
+    sibling = f"{namespace}/sibling-other/child.txt"
+    for file in (cached, index_only, untracked, ignored, exact, sibling):
+        write_file(downstream / file, "Local documentation.\n")
+    run_git(downstream, "add", "--", cached, index_only, exact)
+    (downstream / index_only).unlink()
+    (downstream / namespace / "empty").mkdir()
+    write_file(downstream / ".git/info/exclude", f"/{ignored}\n")
+    marker_path = downstream / ".template-sync/marker.yml"
+    marker = yaml.safe_load(read_file(marker_path))
+    marker["template_sync"]["local_path_ownership"] = [
+        {"path": f"{namespace}/reserved/", "reason": "Reserve a name for future local guidance."}
+    ]
+    marker["template_sync"]["local_overrides"] = [
+        {"path": "README.md", "default_decision": "SKIP", "reason": "Fixture owns the README."}
+    ]
+    write_yaml(marker_path, marker)
+
+    present = ("cached", "index-only", "untracked")
+    absent = ("empty", "exact", "ignored", "sibling", "reserved")
+    links = [f"[{name}](/{namespace}/{name}/)" for name in (*present, *absent)]
+    controls = [
+        f"[Namespace](/{namespace}/)",
+        f"[Bare]({namespace}/bare)",
+        "[Ordinary directory](/docs/absent-local-directory/)",
+        "[Cursor](.cursor/rules/absent-local-directory/)",
+    ]
+    write_file(downstream / "README.md", "# Fixture\n\n" + "\n\n".join([*links, *controls]) + "\n")
+
+    result = run_materialized_downstream_adoption_validator(downstream)
+    findings = [
+        line
+        for line in result.stdout.splitlines()
+        if "targets absent instruction directory" in line
+    ]
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert len(findings) == len(absent)
+    assert all(
+        any(line.endswith(f" -> {namespace}/{name}") for line in findings) for name in absent
+    )
+    assert all("README.md:" in line for line in findings)
+
+
+@pytest.mark.upstream_template_only
 def test_materialized_all_modules_except_baseline_has_no_dangling_references(
     tmp_path: Path,
 ) -> None:
