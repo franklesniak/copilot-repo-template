@@ -1,13 +1,13 @@
 <!-- markdownlint-disable MD013 -->
 # Repository Copilot Instructions (Repo-Wide Constitution)
 
-**Version:** 1.8.20261215.1
+**Version:** 1.8.20261216.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-15
+- **Last Updated:** 2026-12-16
 - **Scope:** Repo-wide canonical instructions ("constitution") that govern all changes in this repository. This file is the authoritative source of truth for repository rules; all language-specific instruction files and agent entry points defer to it.
 <!-- template-sync: begin markdown-reference-only -->
 - **Related:** [Documentation Writing Style](instructions/docs.instructions.md)
@@ -270,12 +270,12 @@ This repository includes an optional pre-commit fix-preview workflow (`.github/w
 **How it works:**
 
 - Triggers only on `push` events to `copilot/**` branches
-- Only runs when `github.actor` is `Copilot`, the actor login of the Copilot coding agent (its Git author name `copilot-swe-agent[bot]` never matches); this filter scopes the feature and is not a trust boundary
+- Runs for matching branch pushes without an actor condition, including human follow-up pushes; the branch filter scopes the feature and is not proof of Copilot authorship or a trust boundary
 - Configures the capture code to reject tracked patches over 8 MiB and status output over 1 MiB, and retains the untrusted preview with run/head information for three days
 - Lists untracked outputs separately; reproduce those outputs locally instead of assuming the patch includes them
 - Retains the native pre-commit exit and reports hook failure after capturing the preview
 
-On GitHub.com, `Copilot` is the actor recorded in the inspected push runs. On a rerun, `github.actor` still identifies the original event actor, and `github.triggering_actor` identifies the rerun initiator. The Git author field is separate. When repository settings require workflow approval, a user with write access reviews the pending run and approves it separately.
+Observed Copilot coding-agent pushes on GitHub.com have used both `Copilot` and a human login as `github.actor`. In the recorded human-attributed example, that login also belongs to the user who assigned the issue. This observation does not explain the attribution difference. The original event actor, workflow initiator (`github.triggering_actor`, including a rerun initiator), and Git author are separate fields. None is used here to identify agent work. A `copilot/**` branch can also receive human pushes. When repository settings require workflow approval, a user with write access reviews the pending run and approves it separately. [Recorded attribution example](https://github.com/franklesniak/copilot-repo-template/actions/runs/49725355896) and [GitHub Actions contexts](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#github-context).
 
 **Important notes:**
 
@@ -284,7 +284,7 @@ On GitHub.com, `Copilot` is the actor recorded in the inspected push runs. On a 
 - Review or reproduce the untrusted fixes locally, include them with the substantive change, and run all required checks on the resulting commit
 - Hooks and capture share a runner, so capture limits and provenance are candidate-produced checks, not independent guarantees against hostile hooks
 - The preview is not an acceptance oracle and MUST NOT be automatically consumed by privileged code; `precommit-ci.yml` remains the required final-head enforcement
-- The workflow only applies to `copilot/**` branches—human branches are not affected
+- The workflow applies only to `copilot/**` branches, including human pushes. Branches outside this pattern are unaffected.
 - Manual intervention may still be required for issues that cannot be auto-fixed
 
 ## Workflow Version Pinning

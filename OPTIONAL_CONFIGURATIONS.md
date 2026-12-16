@@ -3055,7 +3055,7 @@ The template includes an optional workflow that automatically runs pre-commit ho
 
 This workflow:
 
-- Triggers on pushes to `copilot/**`. The preview job checks `github.actor == 'Copilot'` on GitHub.com. The condition uses the original event actor on a rerun. Git records `copilot-swe-agent[bot]` as the author name in the observed runs, and GitHub records the rerun initiator separately.
+- Triggers on pushes to `copilot/**` without an actor condition, including matching human pushes and Copilot pushes under either observed attribution. The branch name does not prove Copilot authorship. See the [workflow security guide](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/docs/workflow-security.md) for the distinction between original event actor, rerun initiator, and Git author.
 - Runs pre-commit hooks with auto-fix enabled
 - Uses read-only permissions and does not persist checkout credentials into candidate hook execution
 - Configures capture checks for an 8 MiB tracked-file patch and 1 MiB status output, with run/head information and three-day retention
@@ -3064,7 +3064,7 @@ This workflow:
 
 Hooks and capture share a runner. A hook can affect later executable resolution or shared files, so the capture limits and provenance are candidate-produced checks, not independent guarantees against hostile hooks. Treat the artifact as untrusted proposed data. Review it or rerun pre-commit locally before applying changes. Do not feed it automatically to privileged automation. The ordinary aggregate pre-commit workflow remains the required gate for the final commit.
 
-GitHub requires approval by a user with repository write access by default for Copilot cloud agent pull-request workflows. Repositories can configure automatic execution. The actor condition selects the feature route, and the repository's approval and trust controls still apply.
+GitHub requires approval by a user with repository write access by default for Copilot cloud agent pull-request workflows. Repositories can configure automatic execution. The branch filter selects the feature route, and the repository's approval and trust controls still apply.
 
 ### When to Keep This Workflow
 
