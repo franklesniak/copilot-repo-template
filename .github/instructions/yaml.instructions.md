@@ -7,13 +7,13 @@ description: "YAML authoring standards: explicit, conservative, schema-backed, a
 
 # YAML Writing Style
 
-**Version:** 1.8.20261210.0
+**Version:** 1.8.20261212.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-10
+- **Last Updated:** 2026-12-12
 - **Scope:** Defines authoring standards for all YAML files in this repository, including GitHub Actions workflows, Azure Pipelines YAML, pre-commit configuration, linter configuration, and any other human-authored YAML configuration. Does not cover JSON files (covered by the companion JSON guide, if present) or generated YAML artifacts that are owned by another tool's serializer.
 - **Related:** [Repository Copilot Instructions](../copilot-instructions.md)
 <!-- template-sync: begin baseline-reference-only -->
@@ -343,6 +343,13 @@ The following step sequence uses Bash for the verification step. It reads the sa
 Non-compliant cases include a file containing `24`, `24.x`, `>=24`, `lts/*`, or `24.18.0-rc.1`; both setup inputs; a check of another field; a missing equality check; or verification after `npm ci`. Correct the source or verification before dependent work.
 
 Instruction contracts and focused example tests protect this guidance. They do not validate every downstream workflow or prove agent compliance. When a repository retains a toolchain inventory scanner, its selected-file parsing MUST agree with the action. The inventory does not replace checks of tracked provenance, exactness, or verification ordering. This rule does not require retaining an optional scanner or its module.
+
+**Azure Pipelines inventory.** When a repository retains a toolchain inventory scanner and Azure Pipelines is within its selected scope, the scanner **MUST** identify an Azure Node installer task by its task name or matching GUID, accepting either in any letter case. The suffix after `@` selects the task-definition version. The scanner **MUST** report an in-scope Azure Node installer reference it cannot classify as an inventory problem.
+
+- `UseNode@1.280.0` identifies the installer by name and specifies an exact task-definition version. `usenode@1.280.0` represents the same classification. Use this full-version spelling as a classification example. Check separately whether the Azure organization offers that task version and which Node.js runtime the task's runtime input selects. [Azure task versions](https://learn.microsoft.com/en-us/azure/devops/pipelines/process/tasks?view=azure-devops#task-versions) [UseNode runtime inputs](https://learn.microsoft.com/en-us/azure/devops/pipelines/tasks/reference/use-node-v1?view=azure-pipelines#inputs)
+- `31c75bbb-bcdf-4706-8d7c-4da6a1959bc2@1` identifies UseNode by its GUID and selects task-definition major version 1. `31C75BBB-BCDF-4706-8D7C-4DA6A1959BC2@1` has the same identity. [Published UseNode task identity](https://github.com/microsoft/azure-pipelines-tasks/blob/7a3627af8306be22769c8723c5c0cedaf2ea322e/Tasks/UseNodeV1/task.json#L1-L4)
+- An in-scope `UseNode@2` has a known installer identity and an unresolved task-definition major under this classification. Report it as an inventory problem.
+- `Bash@3` is an unrelated task and should produce no Node installer classification problem.
 
 ## GitHub Actions Documentation Comment URLs
 
