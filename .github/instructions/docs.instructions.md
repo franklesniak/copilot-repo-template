@@ -7,13 +7,13 @@ description: "Documentation standards:  contract-first, traceable, drift-resista
 
 # Documentation Writing Style
 
-**Version:** 1.11.20261211.0
+**Version:** 1.11.20261216.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-11
+- **Last Updated:** 2026-12-16
 - **Scope:** Defines documentation standards for Markdown (`**/*.md`) and Cursor Markdown rule (`**/*.mdc`) files in this repository, including specs, design docs, runbooks, ADRs, instruction files, and developer documentation. Does not cover code comments or inline documentation in source files.
 - **Related:** [Repository Copilot Instructions](../copilot-instructions.md)
 
@@ -335,7 +335,7 @@ This is an explicit carve-out from the "Prefer relative links" rule above. Issue
 
 - Issue-form `value:` Markdown blocks (for example, in `bug_report.yml`) are rendered at `/{owner}/{repo}/issues/new?...`. Relative paths resolve against that rendering URL, not the source file path, and reliably 404. For example, `[SECURITY.md](blob/HEAD/SECURITY.md)` resolves to `/{owner}/{repo}/issues/blob/HEAD/SECURITY.md` (404), and `[Security tab](security)` resolves to `/{owner}/{repo}/issues/security` (404).
 - PR-template Markdown bodies (`.github/pull_request_template.md`) are rendered at `/{owner}/{repo}/pull/<n>`. Properly-constructed relative paths such as `../blob/HEAD/<file>` *do* resolve correctly on GitHub.com PR pages (they walk up one segment from `/pull/<n>` and land on `/{owner}/{repo}/blob/HEAD/<file>`). However, sibling-style relative forms such as `blob/HEAD/<file>` (without `../`) resolve to `/{owner}/{repo}/pull/blob/HEAD/<file>` and 404, and even working relative forms remain unreliable across non-GitHub.com renderers, GitHub Mobile, email notifications, and copied/quoted content. Requiring absolute URLs here keeps the PR template robust across all of those surfaces.
-- `.github/ISSUE_TEMPLATE/config.yml`'s `contact_links` `url:` fields are **not** Markdown links — they are URL fields that GitHub validates at form-load time and rejects outright when given a relative path; only absolute URLs render in the issue chooser.
+- `.github/ISSUE_TEMPLATE/config.yml`'s `contact_links` `url:` fields are **not** Markdown links — they are URL fields that GitHub validates at form-load time and rejects outright when given a relative path; authors **MUST** use only absolute `http://` or `https://` URLs in the issue chooser. For email contact through these fields, authors **MUST** link to an HTTPS page such as `SECURITY.md` that lists the email channel.
 
 For the issue-form `value:` and PR-template cases, relative forms are additionally unreliable across non-GitHub.com renderers, GitHub Mobile, email notifications, and copied/quoted content.
 
