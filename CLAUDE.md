@@ -1,13 +1,13 @@
 <!-- markdownlint-disable MD013 -->
 # Agent Instructions for Claude Code
 
-**Version:** 1.7.20261209.2
+**Version:** 1.7.20261216.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-09
+- **Last Updated:** 2026-12-16
 - **Scope:** Agent-specific entry point for Claude Code and compatible AI coding agents operating in this repository. Mirrors a minimal inline summary of the highest-priority shared rules; `.github/copilot-instructions.md` remains the canonical source of truth.
 <!-- template-sync: begin markdown-reference-only -->
 - **Related:** [Repository Copilot Instructions](.github/copilot-instructions.md), [Documentation Writing Style](.github/instructions/docs.instructions.md)
@@ -219,7 +219,7 @@ These terms apply to the review-comment workflow below and defer to the canonica
 
 8. **Evaluate style guide impact.** Read the full applicable guide and follow P09 and [Protected authority and deferral](.github/copilot-instructions.md#protected-authority-and-deferral). Implement a secondary guide change when explicit current-task authority covers it. Otherwise, post the required ready-to-file fenced prompt. Apply [Owner decisions and authorization requests](.github/copilot-instructions.md#owner-decisions-and-authorization-requests) to any required permission response. For a GitHub inline finding, use the same native review thread. For a GitHub body-only finding, use a standalone PR comment that records its synthetic finding key, source review identity, reviewed commit, and location when available. Record the prompt comment's native identity, keep the guide action pending until attributable disposition, and continue independent authorized work.
 
-9. **Resolve or leave open.** Reply with the fix or refutation evidence and close a complete finding when no guide action remains pending. For body-only findings, record an attributable disposition. Inspect the runtime's actual reaction and thread-resolution capabilities; retrieve the GraphQL thread ID through an authenticated equivalent when needed. If resolution is unavailable, state the manual owner action and leave it incomplete. Remove the temporary `eyes` reaction when supported. A resolved flag alone is not proof that the finding is complete.
+9. **Resolve or leave open.** Reply with the fix or refutation evidence and close a complete finding when no guide action remains pending. For body-only findings, record an attributable disposition. Inspect the runtime's actual reaction and thread-resolution capabilities. For GitHub inline findings, retrieve the GraphQL thread ID through an authenticated equivalent when needed. For Azure DevOps Services with Azure Repos, use this file's retained Azure DevOps PR Review Protocol for native replies and thread status. See the [upstream Azure DevOps PR Review Protocol](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/CLAUDE.md#azure-devops-pr-review-protocol) for the template reference. For a fix, include the implementing commit reachable from the PR head and the validation results. A reply alone leaves an Active Azure Repos thread open. Apply the native thread disposition only when the finding is complete and no guide action remains pending. When using Azure Repos REST for a completed fix, set the thread status to [`fixed`](https://learn.microsoft.com/en-us/rest/api/azure/devops/git/pull-request-threads/update?view=azure-devops-rest-7.1#commentthreadstatus). Follow the [canonical evidence and closure](.github/copilot-instructions.md#finding-inventory-and-decisions) and [authenticated write verification](.github/copilot-instructions.md#agent-execution) rules. If resolution or verification is unavailable, state the manual owner action and leave it incomplete. Remove the temporary `eyes` reaction when supported. A resolved flag alone is not proof that the finding is complete.
 
 ### Rubric weighting
 
