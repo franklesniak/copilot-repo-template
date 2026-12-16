@@ -438,6 +438,116 @@ test('aborts the schedule fetch after the configured timeout', async () => {
     }
 });
 
+function mockScheduleFetch(repoRoot, end) {
+    const preload = 'offline schedule.cjs';
+    writeFile(repoRoot, preload, [
+        'globalThis.fetch = async (url) => {',
+        "    process.stderr.write('Schedule fetch: ' + url + '\\n');",
+        '    return { ok: true, json: async () => (' + JSON.stringify({ v24: { end } }) + ') };',
+        '};',
+    ].join('\n'));
+    return path.join(repoRoot, preload);
+}
+
+function runArgumentCli(cwd, preload, args) {
+    const env = { ...process.env };
+    delete env.TOOLCHAIN_EOL_WARNING_DAYS;
+    const child = spawnSync(process.execPath, [
+        '--require', preload, path.resolve(__dirname, '../../.github/scripts/check-toolchain-eol.js'),
+        '--json', ...args,
+    ], { cwd, encoding: 'utf8', env, timeout: 10000 });
+    assert.ifError(child.error);
+    return child;
+}
+
+test('CLI rejects missing, blank and option-token values before inventory or schedule selection', () => {
+    const repoRoot = makeTempRepo();
+    const preload = mockScheduleFetch(repoRoot, '2099-12-31');
+    writeFile(repoRoot, 'package-lock.json', '{');
+
+    const flags = [
+        '--repo-root', '--azure-pipeline', '--schedule-file', '--schedule-url',
+        '--warning-window-days', '--as-of',
+    ];
+    for (const flag of flags) {
+        for (const values of [[], [''], [' \t '], ['--help'], ['-h'], ['--json'], ['--as-of', '2026-01-01']]) {
+            const description = JSON.stringify([flag, ...values]);
+            const child = runArgumentCli(repoRoot, preload, [flag, ...values]);
+            const expectedValue = flag === '--azure-pipeline' ? 'a repository-relative YAML path' : 'a value';
+            assert.equal(child.status, 1, description);
+            assert.equal(child.stderr.trim(), 'Error: ' + flag + ' requires ' + expectedValue + '.', description);
+            assert.equal(child.stdout, '', description);
+        }
+    }
+});
+
+test('CLI rejects impossible and malformed as-of dates before inventory or schedule selection', () => {
+    const repoRoot = makeTempRepo();
+    const preload = mockScheduleFetch(repoRoot, '2099-12-31');
+    writeFile(repoRoot, 'package-lock.json', '{');
+
+    for (const date of ['2026-02-30', '1900-02-29', '0099-02-29', '2026-13-01', '2026-01-00']) {
+        const child = runArgumentCli(repoRoot, preload, ['--as-of', date]);
+        assert.equal(child.status, 1, date);
+        assert.equal(child.stderr.trim(), 'Error: --as-of: invalid UTC calendar date: ' + date);
+        assert.equal(child.stdout, '', date);
+    }
+
+    const child = runArgumentCli(repoRoot, preload, ['--as-of', '2026-2-01']);
+    assert.equal(child.status, 1);
+    assert.equal(child.stderr.trim(), 'Error: --as-of: expected date in YYYY-MM-DD form: 2026-2-01');
+    assert.equal(child.stdout, '');
+});
+
+test('CLI preserves exact UTC dates, zero warning days and paths with spaces', () => {
+    const cwd = makeTempRepo();
+    const repoRoot = path.join(cwd, 'fixture repository');
+    const pipeline = 'ci/custom pipeline.yml';
+    const schedule = 'node schedule.json';
+    const preload = mockScheduleFetch(cwd, '2099-12-31');
+    writeAzure(repoRoot, pipeline, azureNode('24'));
+
+    for (const [asOf, end] of [
+        ['2028-02-29', '2028-03-01'],
+        ['0099-12-31', '0100-01-01'],
+        ['0000-02-29', '0000-03-01'],
+    ]) {
+        writeFile(cwd, schedule, JSON.stringify({ v24: { end } }));
+        const child = runArgumentCli(cwd, preload, [
+            '--repo-root', repoRoot, '--azure-pipeline', pipeline, '--schedule-file', schedule,
+            '--as-of', asOf, '--warning-window-days', '0',
+        ]);
+        assert.equal(child.stderr, '', asOf);
+        assert.equal(child.status, 0, child.stdout);
+        const result = JSON.parse(child.stdout);
+        assert.deepEqual(result.problems, []);
+        assert.equal(result.findings.length, 1);
+        assert.equal(result.findings[0].path, pipeline);
+        assert.equal(result.findings[0].daysUntilEol, 1);
+        assert.equal(result.findings[0].status, 'supported');
+    }
+});
+
+test('CLI uses the current directory, UTC day, warning window and schedule defaults when omitted', () => {
+    const repoRoot = makeTempRepo();
+    const now = new Date();
+    now.setUTCDate(now.getUTCDate() + 30);
+    const preload = mockScheduleFetch(repoRoot, now.toISOString().slice(0, 10));
+    writeFile(repoRoot, 'package.json', JSON.stringify({ engines: { node: '>=24' } }));
+
+    for (const args of [[], ['--schedule-url', 'https://example.invalid/schedule.json']]) {
+        const child = runArgumentCli(repoRoot, preload, args);
+        assert.equal(child.stderr.trim(), 'Schedule fetch: ' + (args[1] ?? scanner.DEFAULT_NODE_SCHEDULE_URL));
+        assert.equal(child.status, 1, child.stdout);
+        const result = JSON.parse(child.stdout);
+        assert.deepEqual(result.problems, []);
+        assert.equal(result.findings.length, 1);
+        assert.equal(result.findings[0].path, 'package.json');
+        assert.ok([29, 30].includes(result.findings[0].daysUntilEol));
+        assert.equal(result.findings[0].status, 'near-eol');
+    }
+});
+
 test('reports unresolved Azure parameter and macro selector references', () => {
     const repoRoot = makeTempRepo();
     writeFile(
