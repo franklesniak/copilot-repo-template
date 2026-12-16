@@ -1,7 +1,7 @@
 <!-- markdownlint-disable MD013 -->
 # Downstream Template Update Procedure
 
-**Version:** 1.3.20261216.1
+**Version:** 1.3.20261216.2
 
 ## Metadata
 
@@ -1892,11 +1892,11 @@ Example summary skeleton:
 **Unknown modules or unmapped paths:** none
 **Files adopted unchanged:** `templates/markdown/README.md`
 **Files manually merged:** `.github/workflows/powershell-ci.yml`, `.github/pull_request_template.md`
-**Files skipped:** none
+**Files skipped:** `README.md`
 **Files removed locally:** none
 **Protected files applied:** none
 **Protected files deferred:** `.github/copilot-instructions.md` at `2222222222222222222222222222222222222222`
-**Local overrides applied:** `README.md` defaulted to `SKIP`; upstream changed setup prose. `.github/workflows/powershell-ci.yml` defaulted to `MERGE`; upstream updated action pins. `.github/pull_request_template.md` defaulted to `MERGE`; upstream changed the checklist.
+**Local overrides applied:** `README.md` defaulted to `SKIP`; upstream changed setup prose; final decision `SKIP`. `.github/workflows/powershell-ci.yml` defaulted to `MERGE`; upstream updated action pins. `.github/pull_request_template.md` defaulted to `MERGE`; upstream changed the checklist.
 **Local customizations preserved:** self-hosted runner block and its workflow security contract entry; project-specific PR checklist.
 **Line-ending normalization:** not needed; `.gitattributes` unchanged.
 **Validation:** `pre-commit run --all-files` (passed), `npm run lint:md` (passed), `npm run lint:md:nested` (passed), `Invoke-Pester -Path tests/ -Output Detailed` (passed)
