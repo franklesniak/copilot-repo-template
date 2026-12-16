@@ -7,13 +7,13 @@ description: "Documentation standards:  contract-first, traceable, drift-resista
 
 # Documentation Writing Style
 
-**Version:** 1.11.20261211.0
+**Version:** 1.12.20261212.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-11
+- **Last Updated:** 2026-12-12
 - **Scope:** Defines documentation standards for Markdown (`**/*.md`) and Cursor Markdown rule (`**/*.mdc`) files in this repository, including specs, design docs, runbooks, ADRs, instruction files, and developer documentation. Does not cover code comments or inline documentation in source files.
 - **Related:** [Repository Copilot Instructions](../copilot-instructions.md)
 
@@ -65,6 +65,9 @@ If you introduce a new **top-level documentation category** (a bucket that repre
 ## Canonical Source of Truth
 
 Projects SHOULD define a canonical specification document (e.g., `docs/spec/requirements.md`) that serves as the authoritative reference for system behavior and requirements. If a canonical spec is defined, all other documentation (design docs, runbooks, README, etc.) MUST align with it.
+
+- **Canonical documents for different domains.** If the repository chooses two or more canonical documents for different domains, each document must state its own domain and identify any definition delegated to another document. Each document governs only its own domain, and other documentation must align with it within that domain. A statement in a canonical document, including a Scope entry, must not require another canonical document to align with it outside the stating document's domain. When the documents disagree, the document that owns the affected domain governs until the documents are corrected to agree.
+- **Sections split into same-directory parts.** When a canonical document moves a section into a part file in the same directory as the original, preserve the section number if it has one. The original document's Scope must identify each part, and each part's Scope must identify the original. Citations in any document to moved requirement IDs, section numbers, and other items must treat the named part as part of the same canonical document and domain. In the original file, identify the part at the old location or in the parent section. Preserve unnumbered sections without adding numbers.
 
 > **Customize for your project:** The location and structure of your canonical specification is project-specific. Common patterns include `docs/spec/requirements.md`, `docs/SPEC.md`, or similar. Choose a location that fits your project's documentation organization and update this guidance accordingly.
 
