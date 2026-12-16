@@ -24,9 +24,13 @@ _CALL_SUFFIX = r"(?:\(\))?"
 _CODE_DELIMITER = r"(?<!`)`(?!`)"
 _NAME_TOKEN = rf"{_CODE_DELIMITER}{_QUALIFIED_NAME}{_CALL_SUFFIX}{_CODE_DELIMITER}"
 _CODE_NAME = rf"{_CODE_DELIMITER}(?P<name>{_QUALIFIED_NAME}){_CALL_SUFFIX}{_CODE_DELIMITER}"
-_NAME_LIST = rf"{_NAME_TOKEN}(?:(?:\s*,\s*(?:(?i:and|or)\s+)?|\s+(?i:and|or)\s+){_NAME_TOKEN})*"
-_DESCRIPTOR = r"(?:(?i:helper|function|class|method|constant)\s+)?"
-_CONNECTOR = rf"\s+{_DESCRIPTOR}(?i:in|of)\s+"
+_PROSE_SPACE = r"(?:\s|(?<!\\)\\\n)"
+_NAME_LIST = (
+    rf"{_NAME_TOKEN}(?:(?:{_PROSE_SPACE}*,{_PROSE_SPACE}*(?:(?i:and|or){_PROSE_SPACE}+)?"
+    rf"|{_PROSE_SPACE}+(?i:and|or){_PROSE_SPACE}+){_NAME_TOKEN})*"
+)
+_DESCRIPTOR = rf"(?:(?i:helper|function|class|method|constant){_PROSE_SPACE}+)?"
+_CONNECTOR = rf"{_PROSE_SPACE}+{_DESCRIPTOR}(?i:in|of){_PROSE_SPACE}+"
 _SOURCE_SUFFIXES = {".py", ".js", ".mjs", ".cjs"}
 _SOURCE_BASENAME = rf"[^`/\s]+(?:{'|'.join(map(re.escape, sorted(_SOURCE_SUFFIXES)))})"
 _HTML_ATTRIBUTE = (
@@ -41,14 +45,20 @@ _REFERENCE = re.compile(
     rf"|(?P<html_tag>{_HTML_OPEN_TAG})"
     r"|(?P<html_comment><!--(?:-?>)?)"
     r"|(?P<link_open>!?\[)|(?P<link_close>\])"
-    rf"|(?P<names>{_NAME_LIST})\s+"
-    r"(?:(?P<method_owner>(?i:method\s+of))|(?i:method\s+in)|(?:(?i:helper|function|class|constant)\s+)?(?i:in|of))\s+"
+    rf"|(?P<names>{_NAME_LIST}){_PROSE_SPACE}+"
+    rf"(?:(?P<method_owner>(?i:method){_PROSE_SPACE}+(?i:of))"
+    rf"|(?i:method){_PROSE_SPACE}+(?i:in)"
+    rf"|(?:(?i:helper|function|class|constant){_PROSE_SPACE}+)?(?i:in|of)){_PROSE_SPACE}+"
     rf"(?:{_CODE_DELIMITER}(?P<path>[^`\r\n]*/[^`\r\n]+){_CODE_DELIMITER}"
     rf"|{_CODE_DELIMITER}(?P<basename>(?(method_owner){_SOURCE_BASENAME}|[^`/\s]+)){_CODE_DELIMITER}(?!{_CONNECTOR})"
-    r"|(?i:the\s+same\s+file)\b)"
+    rf"|(?i:the){_PROSE_SPACE}+(?i:same){_PROSE_SPACE}+(?i:file)\b)"
     r"|(?P<delimiter>(?<!`)`+(?!`))(?P<span>.*?)(?<!`)(?P=delimiter)(?!`)",
     re.DOTALL,
 )
+_REFERENCE_DEFINITION_LABEL = re.compile(
+    r"[ \t]*\[(?P<label>(?:\\[\\\[\]]|[^\[\]\\]|\\(?![\\\[\]])){1,999})\]:"
+)
+_LINE_END = re.compile(r"[ \t]*(?:\n|$)")
 _DISPLAYED_NAME = re.compile(_CODE_NAME)
 _LIST_MARKER = r"(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)"
 _HTML_LITERAL_TAGS = r"(?:pre|script|style|textarea)"
@@ -159,7 +169,15 @@ def html_block_end(opening: re.Match[str]) -> re.Pattern[str]:
     return _HTML_BLANK_END
 
 
-def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
+class ProseBlock(NamedTuple):
+    """Instruction prose and whether it can start with a reference definition."""
+
+    line: int
+    text: str
+    accepts_definitions: bool = True
+
+
+def prose_paragraphs(content: str) -> Iterator[ProseBlock]:
     """Yield prose and its starting line outside literal blocks."""
     paragraph: list[str] = []
     start_line = 1
@@ -181,7 +199,7 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
             if len(quote_marker[1]) < floor:
                 # A dedented quote marker starts a new container outside that list item.
                 if paragraph:
-                    yield start_line, "\n".join(paragraph)
+                    yield ProseBlock(start_line, "\n".join(paragraph))
                     paragraph.clear()
                 del quote_lists[index + 1 :]
                 del quote_floors[index:]
@@ -222,7 +240,7 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
         if paragraph and depth == quote_depth and _SETEXT_UNDERLINE.fullmatch(line):
             indent = len(line) - len(line.lstrip(" "))
             if list_indents[-1] <= indent <= list_indents[-1] + 3:
-                yield start_line, "\n".join(paragraph)
+                yield ProseBlock(start_line, "\n".join(paragraph))
                 paragraph.clear()
                 continue
 
@@ -247,7 +265,7 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
             depth = quote_depth  # A lazy continuation can omit a quote marker.
         if depth != quote_depth:
             if paragraph:
-                yield start_line, "\n".join(paragraph)
+                yield ProseBlock(start_line, "\n".join(paragraph))
                 paragraph.clear()
             if depth > quote_depth:
                 indent = len(quote_markers[quote_depth][1])
@@ -282,7 +300,7 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
                 boundary = None
                 break
             if paragraph:
-                yield start_line, "\n".join(paragraph)
+                yield ProseBlock(start_line, "\n".join(paragraph))
                 paragraph.clear()
             if not item:
                 begin_list_item(list_indents, padding, marker.rstrip(" \t") + " ", column_offset)
@@ -349,7 +367,7 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
 
         if boundary is not None or not line.strip(" \t"):
             if paragraph:
-                yield start_line, "\n".join(paragraph)
+                yield ProseBlock(start_line, "\n".join(paragraph))
                 paragraph.clear()
             if (
                 boundary is None
@@ -359,7 +377,7 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
                 continue
             heading = boundary["heading_text"]
             if heading is not None:
-                yield line_number, heading
+                yield ProseBlock(line_number, heading, accepts_definitions=False)
                 continue
             if boundary["thematic_break"] is not None:
                 continue
@@ -367,7 +385,7 @@ def prose_paragraphs(content: str) -> Iterator[tuple[int, str]]:
             start_line = line_number
         paragraph.append(line)
     if paragraph:
-        yield start_line, "\n".join(paragraph)
+        yield ProseBlock(start_line, "\n".join(paragraph))
 
 
 def is_code_identifier(name: str) -> bool:
@@ -392,13 +410,8 @@ def is_code_identifier(name: str) -> bool:
     )
 
 
-def inline_link_end(text: str, opening: int) -> int | None:
-    """Read a complete link destination and optional title after the label."""
-    if not text.startswith("(", opening):
-        return None
-    initial_space = _LINK_SPACE.match(text, opening + 1)
-    assert initial_space is not None
-    position = initial_space.end()
+def link_destination_end(text: str, position: int) -> int | None:
+    """Read the destination syntax shared by inline links and reference definitions."""
     if text.startswith("<", position):
         destination = _LINK_ANGLE_DESTINATION.match(text, position)
         if destination is None:
@@ -408,7 +421,7 @@ def inline_link_end(text: str, opening: int) -> int | None:
         depth = 0
         while position < len(text):
             character = text[position]
-            if ord(character) <= 32 or (character == ")" and depth == 0):
+            if ord(character) <= 32 or character == "\x7f" or (character == ")" and depth == 0):
                 break
             if character == "\\" and position + 1 < len(text) and text[position + 1] in punctuation:
                 position += 2
@@ -422,6 +435,20 @@ def inline_link_end(text: str, opening: int) -> int | None:
             position += 1
         if depth:
             return None
+    return position
+
+
+def inline_link_end(text: str, opening: int) -> int | None:
+    """Read a complete link destination and optional title after the label."""
+    if not text.startswith("(", opening):
+        return None
+    initial_space = _LINK_SPACE.match(text, opening + 1)
+    assert initial_space is not None
+    position = initial_space.end()
+    destination = link_destination_end(text, position)
+    if destination is None:
+        return None
+    position = destination
     after_destination = _LINK_SPACE.match(text, position)
     assert after_destination is not None
     end = after_destination.end()
@@ -438,12 +465,40 @@ def inline_link_end(text: str, opening: int) -> int | None:
     return end + 1 if text.startswith(")", end) else None
 
 
+def reference_definition_end(text: str, start: int) -> int | None:
+    """Find a complete reference definition at the start of a prose block."""
+    label = _REFERENCE_DEFINITION_LABEL.match(text, start)
+    if label is None:
+        return None
+    raw_label = label["label"]
+    if len(raw_label) > 999 or not raw_label.strip(" \t\n"):
+        return None
+    if re.fullmatch(r"\^[^ \t\n]+", raw_label):
+        return None  # A GFM footnote definition has a visible body.
+    space = _LINK_SPACE.match(text, label.end())
+    assert space is not None
+    destination = link_destination_end(text, space.end())
+    if destination is None or destination == space.end():
+        return None
+    separator = _LINK_SPACE.match(text, destination)
+    assert separator is not None
+    if separator.end() != destination:
+        title = _LINK_TITLE.match(text, separator.end())
+        if title is not None and (end := _LINE_END.match(text, title.end())) is not None:
+            return end.end()
+    end = _LINE_END.match(text, destination)
+    return end.end() if end is not None else None
+
+
 def references_in_instructions(content: str) -> Iterator[CodeReference]:
     """Read code references in source order with paragraph-local path reuse."""
     content = content.replace("\r\n", "\n").replace("\r", "\n")
-    for line, paragraph in prose_paragraphs(content):
+    for line, paragraph, accepts_definitions in prose_paragraphs(content):
         previous_path = None
         offset = 0
+        if accepts_definitions:
+            while (end := reference_definition_end(paragraph, offset)) is not None:
+                offset = end
         last_comment_close = paragraph.rfind("-->")
         link_labels: list[tuple[int, bool]] = []
         last_link_end = 0
@@ -507,18 +562,26 @@ def assigned_names(target: ast.expr) -> Iterator[str]:
             yield from assigned_names(value)
 
 
-def scope_statements(body: list[ast.stmt]) -> Iterator[ast.stmt]:
-    """Walk declarations inside control-flow blocks without entering nested scopes."""
+def scope_nodes(body: list[ast.stmt]) -> Iterator[ast.stmt | ast.NamedExpr]:
+    """Find local bindings without descending into nested function or class bodies."""
     pending: list[ast.AST] = list(body)
     while pending:
         node = pending.pop()
-        if isinstance(node, ast.stmt):
+        if isinstance(node, (ast.stmt, ast.NamedExpr)):
             yield node
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            pending.extend(node.decorator_list)
+        if isinstance(node, ast.ClassDef):
+            pending.extend(node.bases)
+            pending.extend(node.keywords)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            pending.extend(node.args.defaults)
+            pending.extend(default for default in node.args.kw_defaults if default is not None)
+        else:
             pending.extend(ast.iter_child_nodes(node))
 
 
-def python_bindings(statement: ast.stmt) -> Iterator[str]:
+def python_bindings(statement: ast.stmt | ast.NamedExpr) -> Iterator[str]:
     """Yield function and variable names bound by one statement."""
     match statement:
         case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name):
@@ -526,7 +589,12 @@ def python_bindings(statement: ast.stmt) -> Iterator[str]:
         case ast.Assign(targets=targets):
             for target in targets:
                 yield from assigned_names(target)
-        case ast.AnnAssign(target=target) | ast.TypeAlias(name=target) | ast.For(target=target):
+        case (
+            ast.AnnAssign(target=target)
+            | ast.TypeAlias(name=target)
+            | ast.For(target=target)
+            | ast.NamedExpr(target=target)
+        ):
             yield from assigned_names(target)
         case ast.With(items=items):
             for item in items:
@@ -536,7 +604,7 @@ def python_bindings(statement: ast.stmt) -> Iterator[str]:
 
 def python_namespace_bindings(body: list[ast.stmt], prefix: str = "") -> Iterator[str]:
     """Yield static bindings from a module or class without entering function bodies."""
-    statements = tuple(scope_statements(body))
+    statements = tuple(scope_nodes(body))
     global_names = {
         name for item in statements if isinstance(item, ast.Global) for name in item.names
     }
@@ -553,7 +621,10 @@ def python_namespace_bindings(body: list[ast.stmt], prefix: str = "") -> Iterato
 
 def python_definitions(source: str | bytes) -> set[str]:
     """Read Python definitions without resolving imports or running the module."""
-    return set(python_namespace_bindings(ast.parse(source).body))
+    tree = ast.parse(source)
+    # The parser leaves contextual syntax checks to the compiler.
+    compile(tree, "<instruction reference>", "exec", dont_inherit=True)
+    return set(python_namespace_bindings(tree.body))
 
 
 _FIXED_INSTRUCTIONS = (
@@ -688,8 +759,13 @@ function addBindings(target, names) {
 function addClassMembers(name, definition, names) {
     for (const member of definition.body.body) {
         const supported = member.type === "MethodDefinition" || (member.type === "PropertyDefinition" && member.static);
-        if (supported && !member.computed && member.key.type === "Identifier") {
-            names.add(`${name}.${member.key.name}`);
+        if (!supported) continue;
+        const key = member.key;
+        if (!member.computed && key.type === "Identifier") {
+            names.add(`${name}.${key.name}`);
+        } else if (key.type === "Literal" && typeof key.value === "string" &&
+            /^[$_\\p{ID_Start}][$\\u200c\\u200d\\p{ID_Continue}]*$/u.test(key.value)) {
+            names.add(`${name}.${key.value}`);
         }
     }
 }
@@ -2456,6 +2532,216 @@ def test_empty_list_item_distinguishes_a_quote_marker_from_a_blank_line(
     assert list(references_in_instructions(text)) == expected
 
 
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            (
+                '[setup]: https://example.invalid "Use `stale` in `tools/previous.py`."\n'
+                "Use `unanchored` in the same file.\n"
+                "Use `visible` in `tools/example.py`.\n"
+            ),
+            [CodeReference("visible", "tools/example.py", 3)],
+        ),
+        (
+            (
+                "[Use `visible` in `tools/example.py`][example].\n\n"
+                "[example]:\n"
+                '  <https://example.invalid> "Use `stale` in `tools/previous.py`."\n'
+            ),
+            [CodeReference("visible", "tools/example.py", 1)],
+        ),
+        (
+            (
+                "> [example]: https://example.invalid\n"
+                '>   "Use `stale` in `tools/previous.py`."\n'
+                ">\n"
+                "> Use `visible` in `tools/example.py`.\n"
+            ),
+            [CodeReference("visible", "tools/example.py", 4)],
+        ),
+        (
+            (
+                '- [example]: https://example.invalid "Use `stale` in `tools/previous.py`."\n'
+                "\n"
+                "  Use `visible` in `tools/example.py`.\n"
+            ),
+            [CodeReference("visible", "tools/example.py", 3)],
+        ),
+        (
+            (
+                "Use `first` in `tools/example.py`.\n"
+                '[not-a-definition]: https://example.invalid "Use `second` in the same file."\n'
+            ),
+            [
+                CodeReference("first", "tools/example.py", 1),
+                CodeReference("second", "tools/example.py", 2),
+            ],
+        ),
+        (
+            (
+                '## [shown]: https://example.invalid "Use `heading_name` in `tools/example.py`."\n'
+                '[hidden]: https://example.invalid "Use `stale` in `tools/previous.py`."\n'
+                "Use `visible` in `tools/example.py`.\n"
+            ),
+            [
+                CodeReference("heading_name", "tools/example.py", 1),
+                CodeReference("visible", "tools/example.py", 3),
+            ],
+        ),
+        (
+            '[incomplete]: https://example.invalid "Use `visible` in `tools/example.py`.\n',
+            [CodeReference("visible", "tools/example.py", 1)],
+        ),
+    ],
+    ids=[
+        "title-does-not-set-path",
+        "visible-link-label",
+        "quoted-definition",
+        "definition-in-list",
+        "definition-like-prose",
+        "visible-atx-heading",
+        "malformed-definition",
+    ],
+)
+def test_reference_titles_are_not_instruction_claims(
+    source: str, expected: list[CodeReference]
+) -> None:
+    """Ignore link definitions while retaining links and ordinary surrounding prose."""
+    assert list(references_in_instructions(source)) == expected
+
+
+@pytest.mark.parametrize(
+    ("label", "destination", "defines_link"),
+    [
+        ("ref", "/example\x7f", False),
+        ("\u00a0", "/example", True),
+        (r"\]" * 500, "/example", False),
+        (r"\]" * 499 + "a", "/example", True),
+    ],
+    ids=[
+        "del-destination",
+        "nbsp-label",
+        "overlong-escaped-label",
+        "max-length-escaped-label",
+    ],
+)
+def test_reference_definition_lexical_boundaries(
+    label: str, destination: str, defines_link: bool
+) -> None:
+    """Follow rendered link definitions without hiding malformed visible text."""
+    source = f'[{label}]: {destination} "Use `visible` in `tools/example.py`."'
+    expected = [] if defines_link else [CodeReference("visible", "tools/example.py", 1)]
+    assert list(references_in_instructions(source)) == expected
+
+
+def test_footnote_bodies_remain_instruction_prose() -> None:
+    """Keep visible GFM footnote text out of the ordinary reference definition filter."""
+    source = (
+        "Check the migration note.[^migration]\n\n"
+        '[^migration]: Reminder "Use `visible` in `tools/example.py`."\n\n'
+        '[reference]: /example "Use `hidden` in `tools/previous.py`."\n'
+        '[^migration notes]: /example "Use `hidden` in `tools/previous.py`."\n'
+        '[^]: /example "Use `hidden` in `tools/previous.py`."\n'
+    )
+    assert list(references_in_instructions(source)) == [
+        CodeReference("visible", "tools/example.py", 3)
+    ]
+
+
+def test_backslash_hard_breaks_keep_physical_claim_lines(tmp_path: Path) -> None:
+    """Keep supported wraps working with an explicit Markdown line break."""
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "example.py").write_text("def visible(): ...\n", encoding="utf-8")
+    hard_break = "\\\n"
+    instruction = (
+        f"Use `visible`,{hard_break}"
+        f"and `stale` function in{hard_break}"
+        "`tools/example.py`.\n"
+        f"Use `missing` in the{hard_break}same file.\n"
+        "\n"
+        f"Use `unanchored` in the same{hard_break}file.\n"
+    )
+    (tmp_path / "AGENTS.md").write_text(instruction, encoding="utf-8")
+
+    result = scan_instructions(tmp_path)
+    assert result.errors == [
+        "AGENTS.md:2: `stale` in `tools/example.py`: missing definition",
+        "AGENTS.md:4: `missing` in `tools/example.py`: missing definition",
+    ]
+    assert result.references == [
+        ("AGENTS.md", CodeReference("visible", "tools/example.py", 1)),
+        ("AGENTS.md", CodeReference("stale", "tools/example.py", 2)),
+        ("AGENTS.md", CodeReference("missing", "tools/example.py", 4)),
+    ]
+
+
+def test_assignment_expressions_bind_only_in_their_python_scope(tmp_path: Path) -> None:
+    """Recognize named expressions that create module or class definitions."""
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "example.py").write_text(
+        """
+if (active := True):
+    pass
+values = [(last := n) for n in range(1)]
+def configure(flag=(default := True)):
+    return (local := flag)
+cleaner = lambda: (lambda_only := False)
+class Settings:
+    if (READY := True):
+        pass
+    hidden = lambda: (class_lambda_only := False)
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "AGENTS.md").write_text(
+        "Use `active`, `last`, `default`, and `Settings.READY` in `tools/example.py`.\n"
+        "Use `local`, `lambda_only`, `n`, and `Settings.class_lambda_only` in the same file.\n",
+        encoding="utf-8",
+    )
+    result = scan_instructions(tmp_path)
+    assert result.errors == [
+        f"AGENTS.md:2: `{name}` in `tools/example.py`: missing definition"
+        for name in ("local", "lambda_only", "n", "Settings.class_lambda_only")
+    ]
+
+
+@pytest.mark.usefixtures("javascript_runtime")
+@pytest.mark.parametrize("suffix", [".js", ".mjs", ".cjs"])
+def test_javascript_claims_for_static_string_member_names(tmp_path: Path, suffix: str) -> None:
+    """Treat literal identifier keys as names and leave dynamic or narrower claims stale."""
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    filename = f"example{suffix}"
+    (tools / filename).write_text(
+        """class Job {
+    "read"() {}
+    ["save"]() {}
+    static "READY" = 1;
+    static ["DONE"] = 1;
+    "field" = 1;
+    ["settings.changed"]() {}
+    [computed]() {}
+    #hidden() {}
+}
+const worker = class { "run"() {} };
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "AGENTS.md").write_text(
+        f"Use `Job.read()`, `Job.save`, `Job.READY`, `Job.DONE`, and `worker.run` in `tools/{filename}`.\n"
+        "Use `Job.field`, `Job.settings.changed`, `Job.computed`, and `Job.hidden` in the same file.\n",
+        encoding="utf-8",
+    )
+    result = scan_instructions(tmp_path)
+    assert result.errors == [
+        f"AGENTS.md:2: `{name}` in `tools/{filename}`: missing definition"
+        for name in ("Job.field", "Job.settings.changed", "Job.computed", "Job.hidden")
+    ]
+
+
 def test_literal_backticks_do_not_hide_claims() -> None:
     """Keep escaped backticks and prose block boundaries outside inline code."""
     text = (
@@ -2520,6 +2806,35 @@ def test_python_nul_parse_failure_preserves_unrelated_reference_errors(tmp_path:
     assert scan_instructions(tmp_path).errors == [
         "AGENTS.md:1: `visible` in `tools/broken.py`: parse failure: source code string cannot contain null bytes",
         "AGENTS.md:2: `missing` in `tools/missing.py`: missing file",
+    ]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "class Config:\n    values = [(READY := item) for item in ()]\n",
+        "value: (NAME := int)\n",
+    ],
+    ids=[
+        "class-comprehension",
+        "annotation",
+    ],
+)
+def test_invalid_python_assignment_context_reports_native_parse_failure(
+    tmp_path: Path, source: str
+) -> None:
+    """Reject contextual syntax errors instead of counting impossible bindings."""
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "broken.py").write_text(source, encoding="utf-8")
+    (tmp_path / "AGENTS.md").write_text(
+        "Use `Config.READY` in `tools/broken.py`.\n", encoding="utf-8"
+    )
+    with pytest.raises(SyntaxError) as error:
+        compile(source, "broken.py", "exec", dont_inherit=True)
+
+    assert scan_instructions(tmp_path).errors == [
+        f"AGENTS.md:1: `Config.READY` in `tools/broken.py`: parse failure: {error.value.msg}"
     ]
 
 
