@@ -317,7 +317,7 @@ For Azure DevOps Services-hosted adoptions, see [`docs/azure-devops-support.md`]
 This repository includes retained GitHub Actions workflows that run automatically:
 
 - **Pre-commit CI** (`.github/workflows/precommit-ci.yml`) - Runs the aggregate `pre-commit run --all-files` gate over every hook in `.pre-commit-config.yaml`.
-- **Auto-fix Pre-commit** (`.github/workflows/auto-fix-precommit.yml`) - Produces an untrusted fix preview on matching Copilot-agent branches. The workflow wrapper does not commit or push; review or reproduce the proposed fixes locally and run the required checks before committing them with the substantive change.
+- **Auto-fix Pre-commit** (`.github/workflows/auto-fix-precommit.yml`) - Produces an untrusted fix preview on `copilot/**` branches, regardless of actor. The workflow wrapper does not commit or push; review or reproduce the proposed fixes locally and run the required checks before committing them with the substantive change.
 - **Markdown Lint** (`.github/workflows/markdownlint.yml`) - Validates Markdown formatting and local links.
 - **PowerShell CI** (`.github/workflows/powershell-ci.yml`) - Runs PSScriptAnalyzer and Pester on PowerShell files.
 <!-- template-sync: begin github-data-ci-reference-only -->
@@ -330,7 +330,7 @@ This repository includes retained GitHub Actions workflows that run automaticall
 - **Terraform CI** (`.github/workflows/terraform-ci.yml`) - Runs Terraform format, validate, lint, test, and security checks.
 <!-- template-sync: end terraform-reference-only -->
 
-The **Auto-fix Pre-commit** workflow is scoped specifically to the GitHub Copilot Coding Agent. Human-authored PRs and PRs on non-`copilot/**` branches are not affected; their authors must run `pre-commit run --all-files` locally and integrate the fixes themselves before pushing.
+The **Auto-fix Pre-commit** workflow selects pushes to `copilot/**` branches regardless of actor, including human pushes. Branches outside this pattern receive no preview. All authors must still run `pre-commit run --all-files` locally and integrate fixes before pushing; the preview does not replace required validation.
 
 ### Workflow Version Pinning
 
