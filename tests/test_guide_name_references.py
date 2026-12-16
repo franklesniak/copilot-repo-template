@@ -53,6 +53,7 @@ _REFERENCE = re.compile(
 _REFERENCE_DEFINITION_LABEL = re.compile(
     r"[ \t]*\[(?P<label>(?:\\[\\\[\]]|[^\[\]\\]|\\(?![\\\[\]])){1,999})\]:"
 )
+_SIMPLE_REFERENCE = re.compile(r"!?\[([^\[\]]*)\]\[([^\[\]]*)\]")
 _LINE_END = re.compile(r"[ \t]*(?:\n|$)")
 _LIST_MARKER = r"(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)"
 _HTML_LITERAL_TAGS = r"(?:pre|script|style|textarea)"
@@ -484,6 +485,66 @@ def reference_definition_end(text: str, start: int) -> int | None:
     return end.end() if end is not None else None
 
 
+def simple_reference_key(label: str) -> str | None:
+    """Normalize only nonempty, unescaped ASCII reference labels up to 999 characters."""
+    if (
+        re.fullmatch(r"[ -~\t\n]{1,999}", label) is None
+        or any(character in label for character in "[]\\<>")
+        or not label.strip(" \t\n")
+    ):
+        return None
+    return re.sub(r"[ \t\n]+", " ", label.strip(" \t\n")).lower()
+
+
+def simple_reference_keys(blocks: list[ProseBlock]) -> set[str]:
+    """Collect eligible keys from complete leading definitions throughout the document."""
+    keys: set[str] = set()
+    for _, paragraph, accepts_definitions in blocks:
+        offset = 0
+        while (
+            accepts_definitions and (end := reference_definition_end(paragraph, offset)) is not None
+        ):
+            label = _REFERENCE_DEFINITION_LABEL.match(paragraph, offset)
+            assert label is not None
+            key = simple_reference_key(label["label"])
+            destination = paragraph[label.end() : end].strip(" \t\n")
+            if key is not None and re.fullmatch(r"[A-Za-z0-9/_#.%?=&:+~-]+", destination):
+                keys.add(key)
+            offset = end
+    return keys
+
+
+def simple_reference_suffixes(text: str, offset: int, keys: set[str]) -> dict[int, int]:
+    """Return exact identifier intervals only when the entire remaining block certifies."""
+    # Complex references deliberately fall back to checking, even at the cost of false failures.
+    if any(character in text[offset:] for character in "\\<>"):
+        return {}
+    suffixes: dict[int, int] = {}
+    while offset < len(text):
+        if text[offset] == "`":
+            span = _CODE_SPAN.match(text, offset)
+            if span is None:
+                return {}
+            offset = span.end()
+        elif text[offset] == "[" or text.startswith("![", offset):
+            reference = _SIMPLE_REFERENCE.match(text, offset)
+            if (
+                reference is None
+                or any(
+                    not " " <= character <= "~" or character == "`" for character in reference[1]
+                )
+                or simple_reference_key(reference[2]) not in keys
+            ):
+                return {}
+            suffixes[reference.start(2) - 1] = reference.end()
+            offset = reference.end()
+        elif text[offset] == "]":
+            return {}
+        else:
+            offset += 1
+    return suffixes
+
+
 def code_span_value(span: re.Match[str]) -> tuple[str, int]:
     """Return normalized Markdown code and the source offset of its first character."""
     value = span["span"].replace("\n", " ")
@@ -544,12 +605,15 @@ def code_claim(paragraph: str, first: re.Match[str], previous_path: str | None) 
 def references_in_instructions(content: str) -> Iterator[CodeReference]:
     """Read code references in source order with paragraph-local path reuse."""
     content = content.replace("\r\n", "\n").replace("\r", "\n")
-    for line, paragraph, accepts_definitions in prose_paragraphs(content):
+    blocks = list(prose_paragraphs(content))
+    keys = simple_reference_keys(blocks)
+    for line, paragraph, accepts_definitions in blocks:
         previous_path = None
         offset = 0
         if accepts_definitions:
             while (end := reference_definition_end(paragraph, offset)) is not None:
                 offset = end
+        suffixes = simple_reference_suffixes(paragraph, offset, keys)
         last_comment_close = paragraph.rfind("-->")
         link_labels: list[tuple[int, bool]] = []
         last_link_end = 0
@@ -564,7 +628,9 @@ def references_in_instructions(content: str) -> Iterator[CodeReference]:
                 if link_labels:
                     label_start, image = link_labels.pop()
                     if image or label_start >= last_link_end:
-                        end = inline_link_end(paragraph, offset)
+                        end = suffixes.get(offset)
+                        if end is None:
+                            end = inline_link_end(paragraph, offset)
                         if end is not None:
                             offset = end
                             if not image:
@@ -655,6 +721,16 @@ def python_bindings(statement: ast.stmt | ast.NamedExpr) -> Iterator[str]:
             for item in items:
                 if item.optional_vars is not None:
                     yield from assigned_names(item.optional_vars)
+        case ast.Match(cases=cases):
+            for match_case in cases:
+                for pattern in ast.walk(match_case.pattern):
+                    match pattern:
+                        case ast.MatchAs(name=name) | ast.MatchStar(name=name):
+                            if name is not None:
+                                yield name
+                        case ast.MatchMapping(rest=name):
+                            if name is not None:
+                                yield name
 
 
 def python_namespace_bindings(body: list[ast.stmt], prefix: str = "") -> Iterator[str]:
@@ -1145,6 +1221,89 @@ object.attribute = 2
         "first",
         "rest",
     }
+
+
+@pytest.mark.parametrize("in_class", [False, True], ids=["module", "class"])
+@pytest.mark.parametrize(
+    ("pattern", "names"),
+    [
+        ("CAPTURE", {"CAPTURE"}),
+        ('{"items": [FIRST, *TAIL], **REST}', {"FIRST", "TAIL", "REST"}),
+        ("[ITEM] as WHOLE", {"ITEM", "WHOLE"}),
+        ("[CHOICE] | (CHOICE,)", {"CHOICE"}),
+        ("Record(FIRST, value=SECOND)", {"FIRST", "SECOND"}),
+    ],
+    ids=["capture", "nested-star-and-rest", "as", "or", "class-pattern"],
+)
+def test_python_pattern_captures_bind_in_namespace(
+    pattern: str, names: set[str], in_class: bool
+) -> None:
+    """Collect only capture fields, with the enclosing class qualification."""
+    source = f"match subject:\n    case {pattern}:\n        pass\n"
+    expected = names
+    if in_class:
+        source = "class Settings:\n" + "".join(f"    {line}\n" for line in source.splitlines())
+        expected = {"Settings", *(f"Settings.{name}" for name in names)}
+    assert python_definitions(source) == expected
+
+
+def test_python_pattern_captures_preserve_scope_exclusions() -> None:
+    """Ignore wildcards, references, imports and captures in function bodies."""
+    source = """
+from external import Record, constants
+match subject:
+    case constants.VALUE:
+        pass
+    case Record():
+        pass
+    case [_, *_]:
+        pass
+    case _:
+        pass
+def configure():
+    global FUNCTION_GLOBAL
+    match subject:
+        case LOCAL as FUNCTION_GLOBAL:
+            pass
+class Settings:
+    def method(self):
+        match subject:
+            case METHOD_LOCAL:
+                pass
+"""
+    assert python_definitions(source) == {"configure", "Settings", "Settings.method"}
+
+
+def test_scan_python_pattern_captures_and_rename(tmp_path: Path) -> None:
+    """Keep class globals unqualified and diagnose a renamed capture precisely."""
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    target = tools / "settings.py"
+    source = """
+def unrelated(): pass
+class Settings:
+    global SHARED
+    match subject:
+        case {"timeout": TIMEOUT, "shared": SHARED}:
+            pass
+"""
+    target.write_text(source, encoding="utf-8")
+    (tmp_path / "AGENTS.md").write_text(
+        "Use `Settings.TIMEOUT`, `SHARED`, and `unrelated` in `tools/settings.py`.\n"
+        "Use `TIMEOUT` and `Settings.SHARED` in the same file.\n",
+        encoding="utf-8",
+    )
+    scope_errors = [
+        f"AGENTS.md:2: `{name}` in `tools/settings.py`: missing definition"
+        for name in ("TIMEOUT", "Settings.SHARED")
+    ]
+    assert scan_instructions(tmp_path).errors == scope_errors
+
+    target.write_text(source.replace("TIMEOUT", "RENAMED"), encoding="utf-8")
+    assert scan_instructions(tmp_path).errors == [
+        "AGENTS.md:1: `Settings.TIMEOUT` in `tools/settings.py`: missing definition",
+        *scope_errors,
+    ]
 
 
 def test_scan_recognizes_loop_and_context_manager_bindings(tmp_path: Path) -> None:
@@ -2754,6 +2913,184 @@ def test_reference_definition_lexical_boundaries(
     source = f'[{label}]: {destination} "Use `visible` in `tools/example.py`."'
     expected = [] if defines_link else [CodeReference("visible", "tools/example.py", 1)]
     assert list(references_in_instructions(source)) == expected
+
+
+@pytest.mark.parametrize("before", [False, True], ids=["definition-after", "definition-before"])
+@pytest.mark.parametrize("image", ["", "!"], ids=["link", "image"])
+def test_simple_reference_identifiers_are_hidden(tmp_path: Path, before: bool, image: str) -> None:
+    """Suppress the original hidden claim regardless of definition order or image syntax."""
+    claim = "Use `stale` in `tools/old.py`."
+    definition = f"[{claim}]: /guide"
+    reference = f"{image}[Guide][{claim}]"
+    source = f"{definition}\n{reference}" if before else f"{reference}\n\n{definition}"
+    (tmp_path / "AGENTS.md").write_text(source, encoding="utf-8")
+    assert list(references_in_instructions(source)) == []
+    result = scan_instructions(tmp_path)
+    assert result.references == []
+    assert result.errors == []
+
+
+@pytest.mark.parametrize(
+    ("prose", "lines"),
+    [
+        pytest.param("[Outer [Inner]][{claim}]", [1], id="challenge-shortcut"),
+        pytest.param("[Outer [Inner][]][{claim}]", [1], id="challenge-collapsed"),
+        pytest.param("[Outer [Inner](/inner)][{claim}]", [1], id="inner-inline"),
+        pytest.param("[Outer [Inner][ref]][{claim}]", [1], id="inner-full"),
+        pytest.param("[Outer ![Inner][ref]][{claim}]", [1], id="image-in-link"),
+        pytest.param("![Outer [Inner][ref]][{claim}]", [1], id="link-in-image"),
+        pytest.param("![Outer ![Inner][ref]][{claim}]", [1], id="image-in-image"),
+        pytest.param("![{claim}][ref]", [1], id="visible-image-description"),
+        pytest.param("[{claim}][ref]", [1], id="visible-link-text"),
+        pytest.param("[{claim}]", [1], id="visible-shortcut"),
+        pytest.param("[{claim}][]", [1], id="visible-collapsed"),
+        pytest.param("[Guide][unknown {claim}]", [1], id="unresolved"),
+        pytest.param("[Guide] [{claim}]", [1], id="separated-space"),
+        pytest.param("[Guide]\t[{claim}]", [1], id="separated-tab"),
+        pytest.param("[Guide]\n[{claim}]", [2], id="separated-newline"),
+        pytest.param(r"\[Guide][{claim}]", [1], id="escaped-opener"),
+        pytest.param("[Guid\u00e9][{claim}]", [1], id="unicode-text"),
+        pytest.param("[Guide\ttext][{claim}]", [1], id="tab-in-text"),
+        pytest.param("[Guide\ntext][{claim}]", [2], id="multiline-text"),
+        pytest.param("[Guide][{claim}] `unmatched", [1], id="unmatched-backtick"),
+        pytest.param("[Guide][{claim}] ]", [1], id="stray-close-rollback"),
+        pytest.param("[Guide][{claim}] [unfinished", [1], id="stray-open-rollback"),
+        pytest.param("[Guide][{claim}] [Inner]", [1], id="shortcut-rollback"),
+        pytest.param("[Guide][{claim}] [Inner][]", [1], id="collapsed-rollback"),
+        pytest.param("[Guide][{claim}] [Inner](/inner)", [1], id="inline-rollback"),
+        pytest.param("[Guide][{claim}] [Inner][unknown]", [1], id="unresolved-rollback"),
+        pytest.param("[Guide][{claim}] prose <!-- comment -->", [1], id="comment-rollback"),
+        pytest.param("[Guide][{claim}] `<tag>`", [1], id="angle-in-code-rollback"),
+        pytest.param(r"[Guide][{claim}] `\escape`", [1], id="escape-in-code-rollback"),
+        pytest.param("``[Guide][{claim}]`` [Guide][{claim}]", [], id="apparent-link-in-code"),
+        pytest.param("`[stray` [Guide][{claim}]", [], id="stray-bracket-in-code"),
+        pytest.param("[][ {claim} ]", [], id="empty-text"),
+        pytest.param("[Guide][{claim}] ![Image][{claim}] {claim}", [1], id="visible-sibling"),
+        pytest.param("[Guide][{claim}]\n\n[Inner] {claim}", [3], id="paragraph-boundary"),
+        pytest.param("[Guide][{claim}]\n# {claim}", [2], id="heading-boundary"),
+        pytest.param("[Guide][{claim}]\n\n[^note]: {claim}", [3], id="footnote-body"),
+        pytest.param('[{claim}](/guide "hidden")', [1], id="inline-title-fallback"),
+    ],
+)
+def test_reference_certification_preserves_visible_claims(
+    tmp_path: Path, prose: str, lines: list[int]
+) -> None:
+    """Keep exact references and diagnostics when a block falls outside the simple grammar."""
+    claim = "Use `stale` in `tools/old.py`."
+    source = prose.replace("{claim}", claim) + f"\n\n[Inner]: /inner\n[{claim}]: /guide"
+    if "[ref]" in prose:
+        source += "\n[ref]: /ref"
+    expected = [CodeReference("stale", "tools/old.py", line) for line in lines]
+    assert list(references_in_instructions(source)) == expected
+    (tmp_path / "AGENTS.md").write_text(source, encoding="utf-8")
+    result = scan_instructions(tmp_path)
+    assert result.references == [("AGENTS.md", reference) for reference in expected]
+    assert result.errors == [
+        f"AGENTS.md:{line}: `stale` in `tools/old.py`: missing file" for line in lines
+    ]
+
+
+@pytest.mark.parametrize(
+    ("label", "definition_label", "destination", "hidden"),
+    [
+        pytest.param("{claim}", "{claim}", "/guide", True, id="plain"),
+        pytest.param("{claim}", "USE `STALE` IN `TOOLS/OLD.PY`.", "/guide", True, id="ascii-case"),
+        pytest.param(" \t{claim} \t", "{claim}", "/guide", True, id="edge-whitespace"),
+        pytest.param("Use\t`stale`  in\t`tools/old.py`.", "{claim}", "/guide", True, id="tabs"),
+        pytest.param(
+            "Use\n`stale` in\n`tools/old.py`.", "{claim}", "/guide", True, id="multiline-use"
+        ),
+        pytest.param(
+            "{claim}", "Use\n`stale` in\n`tools/old.py`.", "/guide", True, id="multiline-definition"
+        ),
+        pytest.param("{claim}", "{claim}", "\n /guide\t", True, id="destination-whitespace"),
+        pytest.param(
+            "{claim}", "{claim}", "https://a/b_~.-%20?x=1&y=2+#z", True, id="destination-characters"
+        ),
+        pytest.param("{claim}", "{claim}", '/guide "title"', False, id="titled-definition"),
+        pytest.param("{claim}", "{claim}", "<guide>", False, id="angle-destination"),
+        pytest.param("{claim}", "{claim}", "/guide(part)", False, id="complex-destination"),
+        pytest.param("{claim}\u00e9", "{claim}\u00e9", "/guide", False, id="unicode-label"),
+        pytest.param("{claim}\\!", "{claim}\\!", "/guide", False, id="escaped-label"),
+        pytest.param("{claim}<tag>", "{claim}<tag>", "/guide", False, id="angle-label"),
+    ],
+)
+def test_simple_reference_definition_subset(
+    label: str, definition_label: str, destination: str, hidden: bool
+) -> None:
+    """Admit only the exact ASCII label and destination subset, with normalized lookup."""
+    claim = "Use `stale` in `tools/old.py`."
+    source = f"[Guide][{label}]\n\n[{definition_label}]: {destination}".replace("{claim}", claim)
+    assert list(references_in_instructions(source)) == (
+        [] if hidden else [CodeReference("stale", "tools/old.py", 1)]
+    )
+
+
+@pytest.mark.parametrize(
+    ("label", "key"),
+    [("", None), (" \t\n", None), ("a" * 999, "a" * 999), ("a" * 1000, None)]
+    + [(f"a{character}b", None) for character in "[]\\<>\x00\x1f\x7f\u00a0"],
+)
+def test_simple_reference_label_boundaries(label: str, key: str | None) -> None:
+    """Reject empty, oversized, non-ASCII, control and excluded label characters."""
+    assert simple_reference_key(label) == key
+
+
+@pytest.mark.parametrize("length", [999, 1000])
+def test_simple_reference_length_limit(length: int) -> None:
+    """Check both definition admission and suffix certification at the raw length limit."""
+    claim = "Use `stale` in `tools/old.py`."
+    label = claim + "x" * (length - len(claim))
+    source = f"[Guide][{label}]\n\n[{label}]: /guide"
+    assert list(references_in_instructions(source)) == (
+        [] if length == 999 else [CodeReference("stale", "tools/old.py", line) for line in (1, 3)]
+    )
+
+
+@pytest.mark.parametrize(
+    "definition",
+    [
+        "```\n[{claim}]: /guide\n```",
+        "<!--\n[{claim}]: /guide\n-->",
+        "prose <!-- [{claim}]: /guide -->",
+        "    [{claim}]: /guide",
+        "# [{claim}]: /guide",
+        "prose\n[{claim}]: /guide",
+        "[{claim}]:",
+        "[{claim}]: /guide extra",
+        '[{claim}]: /guide "unfinished',
+    ],
+    ids=[
+        "fence",
+        "html-block",
+        "inline-comment",
+        "code-block",
+        "heading",
+        "prose",
+        "empty",
+        "extra",
+        "malformed-title",
+    ],
+)
+def test_ineligible_definition_locations_do_not_hide_references(definition: str) -> None:
+    """Definition-like text outside complete leading definitions cannot authorize suppression."""
+    source = f"[Guide][{{claim}}]\n\n{definition}".replace(
+        "{claim}", "Use `stale` in `tools/old.py`."
+    )
+    assert next(references_in_instructions(source)) == CodeReference("stale", "tools/old.py", 1)
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
+@pytest.mark.parametrize("before", [False, True], ids=["definition-after", "definition-before"])
+def test_hidden_reference_paths_preserve_context_and_lines(newline: str, before: bool) -> None:
+    """Hidden paths cannot replace visible paragraph-local paths or alter physical lines."""
+    definition = "[Use `stale` in `tools/old.py`.]: /guide"
+    prose = "`tools/right.py`\n[Guide][Use\n`stale` in `tools/old.py`.]\nUse `visible` in the same file."
+    source = "\n\n".join([definition, prose] if before else [prose, definition])
+    source += "\n\nUse `unanchored` in the same file."
+    assert list(references_in_instructions(source.replace("\n", newline))) == [
+        CodeReference("visible", "tools/right.py", 6 if before else 4)
+    ]
 
 
 def test_footnote_bodies_remain_instruction_prose() -> None:
