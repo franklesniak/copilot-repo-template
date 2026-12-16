@@ -1,4 +1,19 @@
-"""Check that named code references in instructions identify a definition."""
+"""Check source-text claims about code definitions in instruction files.
+
+Support backticked names, comma/and/or lists, singular descriptors, in/of,
+multiline claims, and paragraph-local "in the same file" in ordinary prose.
+Retain existing block handling and complete leading-definition skipping.
+Suppress simple full-reference identifiers at use sites within a guarded
+subset; this does not guarantee rendered-Markdown coverage.
+The pipe and URL guards apply to the entire remaining block, including text inside code spans.
+
+Tables and interactions among links, reference identifiers, autolinks,
+HTML, and unusual whitespace remain unsupported. They can cause false
+failures, missed claims, or hidden paths replacing same-file targets.
+
+Write claims in separate prose paragraphs with explicit paths.
+Keep claim-like text and backticked paths out of reference identifiers.
+"""
 
 from __future__ import annotations
 
@@ -515,9 +530,11 @@ def simple_reference_keys(blocks: list[ProseBlock]) -> set[str]:
 
 
 def simple_reference_suffixes(text: str, offset: int, keys: set[str]) -> dict[int, int]:
-    """Return exact identifier intervals only when the entire remaining block certifies."""
+    """Return identifier intervals within the guarded source-text subset."""
     # Complex references deliberately fall back to checking, even at the cost of false failures.
-    if any(character in text[offset:] for character in "\\<>"):
+    if any(character in text[offset:] for character in "\\<>|"):
+        return {}
+    if re.search(r"(?i:https?://|www\.)", text[offset:]) is not None:
         return {}
     suffixes: dict[int, int] = {}
     while offset < len(text):
@@ -527,6 +544,8 @@ def simple_reference_suffixes(text: str, offset: int, keys: set[str]) -> dict[in
                 return {}
             offset = span.end()
         elif text[offset] == "[" or text.startswith("![", offset):
+            if offset and text[offset - 1] not in " \t\n":
+                return {}
             reference = _SIMPLE_REFERENCE.match(text, offset)
             if (
                 reference is None
@@ -725,12 +744,12 @@ def python_bindings(statement: ast.stmt | ast.NamedExpr) -> Iterator[str]:
             for match_case in cases:
                 for pattern in ast.walk(match_case.pattern):
                     match pattern:
-                        case ast.MatchAs(name=name) | ast.MatchStar(name=name):
-                            if name is not None:
-                                yield name
-                        case ast.MatchMapping(rest=name):
-                            if name is not None:
-                                yield name
+                        case ast.MatchAs(name=capture_name) | ast.MatchStar(name=capture_name):
+                            if capture_name is not None:
+                                yield capture_name
+                        case ast.MatchMapping(rest=capture_name):
+                            if capture_name is not None:
+                                yield capture_name
 
 
 def python_namespace_bindings(body: list[ast.stmt], prefix: str = "") -> Iterator[str]:
@@ -2972,7 +2991,7 @@ def test_simple_reference_identifiers_are_hidden(tmp_path: Path, before: bool, i
         pytest.param('[{claim}](/guide "hidden")', [1], id="inline-title-fallback"),
     ],
 )
-def test_reference_certification_preserves_visible_claims(
+def test_guarded_reference_fallback_preserves_source_claims(
     tmp_path: Path, prose: str, lines: list[int]
 ) -> None:
     """Keep exact references and diagnostics when a block falls outside the simple grammar."""
@@ -2988,6 +3007,111 @@ def test_reference_certification_preserves_visible_claims(
     assert result.errors == [
         f"AGENTS.md:{line}: `stale` in `tools/old.py`: missing file" for line in lines
     ]
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
+@pytest.mark.parametrize(
+    ("prose", "line"),
+    [
+        pytest.param("| A | B |\n| --- | --- |\n| [Guide | text][{claim}] |", 3, id="table-pipe"),
+        pytest.param("See https://example.com/docs[Guide][{claim}]", 1, id="bare-url"),
+    ],
+)
+def test_reference_guards_report_source_claims(
+    tmp_path: Path, newline: str, prose: str, line: int
+) -> None:
+    """Report both guarded regressions at their physical source lines."""
+    claim = "Use `stale` in `tools/old.py`."
+    source = (prose.replace("{claim}", claim) + f"\n\n[{claim}]: /guide").replace("\n", newline)
+    expected = [CodeReference("stale", "tools/old.py", line)]
+    assert list(references_in_instructions(source)) == expected
+    (tmp_path / "AGENTS.md").write_bytes(source.encode("utf-8"))
+    result = scan_instructions(tmp_path)
+    assert result.references == [("AGENTS.md", reference) for reference in expected]
+    assert result.errors == [f"AGENTS.md:{line}: `stale` in `tools/old.py`: missing file"]
+
+
+@pytest.mark.parametrize(
+    ("prose", "lines"),
+    [
+        pytest.param("[Guide][{claim}]", [], id="start"),
+        pytest.param("See [Guide][{claim}]", [], id="space"),
+        pytest.param("See\t[Guide][{claim}]", [], id="tab"),
+        pytest.param("See\n[Guide][{claim}]", [], id="newline"),
+        pytest.param("See[Guide][{claim}]", [1], id="adjacent-letter"),
+        pytest.param("([Guide][{claim}])", [1], id="adjacent-punctuation"),
+        pytest.param("See\u00a0[Guide][{claim}]", [1], id="adjacent-nbsp"),
+        pytest.param("See ![Guide][{claim}]", [], id="image-space"),
+        pytest.param("See![Guide][{claim}]", [1], id="image-adjacent"),
+        pytest.param("Pipe: | [Guide][{claim}]", [1], id="pipe-before"),
+        pytest.param("[Guide][{claim}] Pipe: |", [1], id="pipe-after"),
+        pytest.param("[Guide][{claim}] `|`", [1], id="pipe-in-code"),
+        pytest.param("http://example.com [Guide][{claim}]", [1], id="http-before"),
+        pytest.param("[Guide][{claim}] https://example.com", [1], id="https-after"),
+        pytest.param("[Guide][{claim}] www.example.com", [1], id="www-after"),
+        pytest.param("[Guide][{claim}] HTTPS://example.com", [1], id="uppercase-url"),
+        pytest.param("[Guide][{claim}] `WwW.example.com`", [1], id="url-in-code"),
+        pytest.param("[Guide][{claim}] https:/example.com", [], id="incomplete-scheme"),
+        pytest.param("[Guide][{claim}] www-example.com", [], id="www-without-dot"),
+    ],
+)
+def test_simple_reference_guard_controls(tmp_path: Path, prose: str, lines: list[int]) -> None:
+    """Keep simple suppression and expose source claims when a guard rejects the block."""
+    claim = "Use `stale` in `tools/old.py`."
+    source = prose.replace("{claim}", claim) + f"\n\n[{claim}]: /guide"
+    expected = [CodeReference("stale", "tools/old.py", line) for line in lines]
+    assert list(references_in_instructions(source)) == expected
+    (tmp_path / "AGENTS.md").write_text(source, encoding="utf-8")
+    result = scan_instructions(tmp_path)
+    assert result.references == [("AGENTS.md", reference) for reference in expected]
+    assert result.errors == [
+        f"AGENTS.md:{line}: `stale` in `tools/old.py`: missing file" for line in lines
+    ]
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
+def test_table_cell_backtick_limitation(tmp_path: Path, newline: str) -> None:
+    """Characterize the missed claim when a code span crosses table-cell boundaries."""
+    source = (
+        "| Character | Rule |\n| --- | --- |\n"
+        "| ` | Escape it with `quote_tick` in `tools/old.py`. |"
+    ).replace("\n", newline)
+    assert list(references_in_instructions(source)) == []
+    (tmp_path / "AGENTS.md").write_bytes(source.encode("utf-8"))
+    result = scan_instructions(tmp_path)
+    assert result.references == []
+    assert result.errors == []
+
+
+@pytest.mark.parametrize(
+    ("prefix", "path", "errors"),
+    [
+        pytest.param(
+            "",
+            "tools/old.py",
+            ["AGENTS.md:1: `stale` in `tools/old.py`: missing definition"],
+            id="guarded-reuse",
+        ),
+        pytest.param("Pipe: | ", "tools/good.py", [], id="fallback-wrong-target"),
+    ],
+)
+def test_reference_path_reuse_boundary(
+    tmp_path: Path, prefix: str, path: str, errors: list[str]
+) -> None:
+    """Contrast ordinary path reuse with the documented pipe-fallback wrong-target limit."""
+    source = (
+        f"{prefix}See `tools/old.py`. [Guide][`tools/good.py`] Use `stale` in the same file.\n\n"
+        "[`tools/good.py`]: /guide"
+    )
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "tools/old.py").write_text("present = 1\n", encoding="utf-8")
+    (tmp_path / "tools/good.py").write_text("stale = 1\n", encoding="utf-8")
+    (tmp_path / "AGENTS.md").write_text(source, encoding="utf-8")
+    expected = [CodeReference("stale", path, 1)]
+    assert list(references_in_instructions(source)) == expected
+    result = scan_instructions(tmp_path)
+    assert result.references == [("AGENTS.md", reference) for reference in expected]
+    assert result.errors == errors
 
 
 @pytest.mark.parametrize(
@@ -3038,7 +3162,7 @@ def test_simple_reference_label_boundaries(label: str, key: str | None) -> None:
 
 @pytest.mark.parametrize("length", [999, 1000])
 def test_simple_reference_length_limit(length: int) -> None:
-    """Check both definition admission and suffix certification at the raw length limit."""
+    """Check both definition admission and suffix suppression at the raw length limit."""
     claim = "Use `stale` in `tools/old.py`."
     label = claim + "x" * (length - len(claim))
     source = f"[Guide][{label}]\n\n[{label}]: /guide"
@@ -3083,7 +3207,7 @@ def test_ineligible_definition_locations_do_not_hide_references(definition: str)
 @pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"], ids=["lf", "crlf", "cr"])
 @pytest.mark.parametrize("before", [False, True], ids=["definition-after", "definition-before"])
 def test_hidden_reference_paths_preserve_context_and_lines(newline: str, before: bool) -> None:
-    """Hidden paths cannot replace visible paragraph-local paths or alter physical lines."""
+    """Preserve visible paragraph-local paths and physical lines in the guarded subset."""
     definition = "[Use `stale` in `tools/old.py`.]: /guide"
     prose = "`tools/right.py`\n[Guide][Use\n`stale` in `tools/old.py`.]\nUse `visible` in the same file."
     source = "\n\n".join([definition, prose] if before else [prose, definition])
