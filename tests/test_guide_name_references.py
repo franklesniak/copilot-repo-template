@@ -21,18 +21,20 @@ import pytest
 _IDENTIFIER = r"(?:[A-Za-z_$]|[^\x00-\x7f\s])(?:[A-Za-z_0-9$]|[^\x00-\x7f\s])*"
 _QUALIFIED_NAME = rf"{_IDENTIFIER}(?:\.{_IDENTIFIER})*"
 _CALL_SUFFIX = r"(?:\(\))?"
-_CODE_DELIMITER = r"(?<!`)`(?!`)"
-_NAME_TOKEN = rf"{_CODE_DELIMITER}{_QUALIFIED_NAME}{_CALL_SUFFIX}{_CODE_DELIMITER}"
-_CODE_NAME = rf"{_CODE_DELIMITER}(?P<name>{_QUALIFIED_NAME}){_CALL_SUFFIX}{_CODE_DELIMITER}"
+_CODE_NAME = re.compile(rf"(?P<name>{_QUALIFIED_NAME}){_CALL_SUFFIX}")
 _PROSE_SPACE = r"(?:\s|(?<!\\)\\\n)"
-_NAME_LIST = (
-    rf"{_NAME_TOKEN}(?:(?:{_PROSE_SPACE}*,{_PROSE_SPACE}*(?:(?i:and|or){_PROSE_SPACE}+)?"
-    rf"|{_PROSE_SPACE}+(?i:and|or){_PROSE_SPACE}+){_NAME_TOKEN})*"
+_NAME_SEPARATOR = re.compile(
+    rf"(?:{_PROSE_SPACE}*,{_PROSE_SPACE}*(?:(?i:and|or){_PROSE_SPACE}+)?"
+    rf"|{_PROSE_SPACE}+(?i:and|or){_PROSE_SPACE}+)"
 )
-_DESCRIPTOR = rf"(?:(?i:helper|function|class|method|constant){_PROSE_SPACE}+)?"
-_CONNECTOR = rf"{_PROSE_SPACE}+{_DESCRIPTOR}(?i:in|of){_PROSE_SPACE}+"
+_CONNECTOR = re.compile(
+    rf"{_PROSE_SPACE}+(?:(?P<method_owner>(?i:method){_PROSE_SPACE}+(?i:of))"
+    rf"|(?i:method){_PROSE_SPACE}+(?i:in)"
+    rf"|(?:(?i:helper|function|class|constant){_PROSE_SPACE}+)?(?i:in|of)){_PROSE_SPACE}+"
+)
+_SAME_FILE = re.compile(rf"(?i:the){_PROSE_SPACE}+(?i:same){_PROSE_SPACE}+(?i:file)\b")
+_CODE_SPAN = re.compile(r"(?P<delimiter>`+(?!`))(?P<span>.*?)(?<!`)(?P=delimiter)(?!`)", re.DOTALL)
 _SOURCE_SUFFIXES = {".py", ".js", ".mjs", ".cjs"}
-_SOURCE_BASENAME = rf"[^`/\s]+(?:{'|'.join(map(re.escape, sorted(_SOURCE_SUFFIXES)))})"
 _HTML_ATTRIBUTE = (
     r"""[A-Za-z_:][A-Za-z0-9_.:-]*(?:[ \t\n]*=[ \t\n]*(?:"[^"]*"|'[^']*'|[^ \t\n"'=<>`]+))?"""
 )
@@ -41,25 +43,17 @@ _LINK_SPACE = re.compile(r"[ \t]*(?:\n[ \t]*)?")
 _LINK_ANGLE_DESTINATION = re.compile(r"<(?:\\[<>\\]|[^\\<>\n]|\\(?![<>\\]))*>")
 _LINK_TITLE = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|\((?:\\.|[^()\\])*\)', re.DOTALL)
 _REFERENCE = re.compile(
-    r"(?<!\\)(?:\\\\)*\\[`<!\[\]]"
+    r"(?<!\\)(?:\\\\)*\\(?P<escaped>[`<!\[\]])"
     rf"|(?P<html_tag>{_HTML_OPEN_TAG})"
     r"|(?P<html_comment><!--(?:-?>)?)"
     r"|(?P<link_open>!?\[)|(?P<link_close>\])"
-    rf"|(?P<names>{_NAME_LIST}){_PROSE_SPACE}+"
-    rf"(?:(?P<method_owner>(?i:method){_PROSE_SPACE}+(?i:of))"
-    rf"|(?i:method){_PROSE_SPACE}+(?i:in)"
-    rf"|(?:(?i:helper|function|class|constant){_PROSE_SPACE}+)?(?i:in|of)){_PROSE_SPACE}+"
-    rf"(?:{_CODE_DELIMITER}(?P<path>[^`\r\n]*/[^`\r\n]+){_CODE_DELIMITER}"
-    rf"|{_CODE_DELIMITER}(?P<basename>(?(method_owner){_SOURCE_BASENAME}|[^`/\s]+)){_CODE_DELIMITER}(?!{_CONNECTOR})"
-    rf"|(?i:the){_PROSE_SPACE}+(?i:same){_PROSE_SPACE}+(?i:file)\b)"
-    r"|(?P<delimiter>(?<!`)`+(?!`))(?P<span>.*?)(?<!`)(?P=delimiter)(?!`)",
+    rf"|(?<!`){_CODE_SPAN.pattern}",
     re.DOTALL,
 )
 _REFERENCE_DEFINITION_LABEL = re.compile(
     r"[ \t]*\[(?P<label>(?:\\[\\\[\]]|[^\[\]\\]|\\(?![\\\[\]])){1,999})\]:"
 )
 _LINE_END = re.compile(r"[ \t]*(?:\n|$)")
-_DISPLAYED_NAME = re.compile(_CODE_NAME)
 _LIST_MARKER = r"(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)"
 _HTML_LITERAL_TAGS = r"(?:pre|script|style|textarea)"
 _HTML_LITERAL_END = re.compile(rf"</{_HTML_LITERAL_TAGS}>", re.ASCII | re.IGNORECASE)
@@ -490,6 +484,63 @@ def reference_definition_end(text: str, start: int) -> int | None:
     return end.end() if end is not None else None
 
 
+def code_span_value(span: re.Match[str]) -> tuple[str, int]:
+    """Return normalized Markdown code and the source offset of its first character."""
+    value = span["span"].replace("\n", " ")
+    start = span.start("span")
+    if value.startswith(" ") and value.endswith(" ") and value.strip(" "):
+        return value[1:-1], start + 1
+    return value, start
+
+
+class CodeClaim(NamedTuple):
+    """One syntactic claim and the location where prose scanning should resume."""
+
+    names: list[tuple[str, int]]
+    path: str | None
+    end: int
+
+
+def code_claim(paragraph: str, first: re.Match[str], previous_path: str | None) -> CodeClaim | None:
+    """Read a claim from whole code spans without inspecting the prose inside a span."""
+    value, start = code_span_value(first)
+    if (name := _CODE_NAME.fullmatch(value)) is None:
+        return None
+    names = [(name["name"], start)]
+    end = first.end()
+    while (separator := _NAME_SEPARATOR.match(paragraph, end)) is not None:
+        following = _CODE_SPAN.match(paragraph, separator.end())
+        if following is None:
+            break
+        value, start = code_span_value(following)
+        if (name := _CODE_NAME.fullmatch(value)) is None:
+            break
+        names.append((name["name"], start))
+        end = following.end()
+
+    if (connector := _CONNECTOR.match(paragraph, end)) is None:
+        return None
+    if (same_file := _SAME_FILE.match(paragraph, connector.end())) is not None:
+        return CodeClaim(names, previous_path, same_file.end())
+    target = _CODE_SPAN.match(paragraph, connector.end())
+    if target is None:
+        return None
+    path, _ = code_span_value(target)
+    if "`" in path:
+        return None
+    if "/" in path:
+        return CodeClaim(names, path, target.end())
+    if any(character.isspace() for character in path):
+        return None
+
+    # A class name after "method of" or before a second connector can start its own claim.
+    if (
+        connector["method_owner"] is not None and PurePosixPath(path).suffix not in _SOURCE_SUFFIXES
+    ) or _CONNECTOR.match(paragraph, target.end()) is not None:
+        return None
+    return CodeClaim(names, None, target.end())
+
+
 def references_in_instructions(content: str) -> Iterator[CodeReference]:
     """Read code references in source order with paragraph-local path reuse."""
     content = content.replace("\r\n", "\n").replace("\r", "\n")
@@ -524,30 +575,34 @@ def references_in_instructions(content: str) -> Iterator[CodeReference]:
                 if opener == "<!--" and offset <= last_comment_close:
                     offset = paragraph.index("-->", offset) + len("-->")
                 continue
-            if reference["basename"] is not None:
-                continue
-            span = reference["span"]
-            if span is not None:
-                # A bare span with spaces can be a command. An explicit claim can name a path with spaces.
-                if (
-                    reference["delimiter"] == "`"
-                    and not any(char.isspace() for char in span)
-                    and is_concrete_source_path(span)
-                ):
-                    previous_path = span
-                continue
-            if reference["names"] is None:
-                continue
-            path = reference["path"] if reference["path"] is not None else previous_path
-            if path is None or not is_concrete_source_path(path):
-                continue
-            previous_path = path
-            for name in _DISPLAYED_NAME.finditer(reference["names"]):
-                displayed = name["name"]
-                if not all(is_code_identifier(part) for part in displayed.split(".")):
+            if reference["escaped"] == "`":
+                # An escaped tick may precede a separate, unescaped delimiter run.
+                following = _CODE_SPAN.match(paragraph, offset)
+                if following is None:
                     continue
-                name_offset = reference.start("names") + name.start()
-                yield CodeReference(displayed, path, line + paragraph.count("\n", 0, name_offset))
+                reference = following
+                offset = following.end()
+            elif reference["span"] is None:
+                continue
+            claim = code_claim(paragraph, reference, previous_path)
+            if claim is None:
+                value, _ = code_span_value(reference)
+                if (
+                    "`" not in value
+                    and not any(character.isspace() for character in value)
+                    and is_concrete_source_path(value)
+                ):
+                    previous_path = value
+                continue
+            offset = claim.end
+            if claim.path is None or not is_concrete_source_path(claim.path):
+                continue
+            previous_path = claim.path
+            for displayed, name_offset in claim.names:
+                if all(is_code_identifier(part) for part in displayed.split(".")):
+                    yield CodeReference(
+                        displayed, claim.path, line + paragraph.count("\n", 0, name_offset)
+                    )
 
 
 def assigned_names(target: ast.expr) -> Iterator[str]:
@@ -1657,6 +1712,72 @@ def test_longer_code_spans_leave_later_single_backtick_claims_visible() -> None:
         CodeReference("load", "tools/a.py", 1),
         CodeReference("save", "tools/a.py", 2),
         CodeReference("read", "tools/b.py", 4),
+    ]
+
+
+def test_whole_code_spans_set_the_claim_path_and_keep_its_physical_line(tmp_path: Path) -> None:
+    """Delimiter width and Markdown padding leave the authored claim unchanged."""
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "a.py").write_text("def load(): pass\ndef save(): pass\n", encoding="utf-8")
+    (tools / "b.py").write_text("def moved(): pass\n", encoding="utf-8")
+    (tmp_path / "AGENTS.md").write_text(
+        "See `load` in `tools/a.py`.\n"
+        "Check ``moved()`` and\n"
+        "` retired ` in\n"
+        "`` tools/b.py ``.\n"
+        "Call ``save`` in the same file.\n\n"
+        "Call ``elsewhere`` in the same file.\n",
+        encoding="utf-8",
+    )
+    result = scan_instructions(tmp_path)
+    assert result.references == [
+        ("AGENTS.md", CodeReference("load", "tools/a.py", 1)),
+        ("AGENTS.md", CodeReference("moved", "tools/b.py", 2)),
+        ("AGENTS.md", CodeReference("retired", "tools/b.py", 3)),
+        ("AGENTS.md", CodeReference("save", "tools/b.py", 5)),
+    ]
+    assert result.errors == [
+        "AGENTS.md:3: `retired` in `tools/b.py`: missing definition",
+        "AGENTS.md:5: `save` in `tools/b.py`: missing definition",
+    ]
+
+
+def test_inline_samples_and_bare_paths_preserve_their_own_scope() -> None:
+    """A sample stays opaque while a whole path can initialize the paragraph."""
+    text = (
+        "Open `` tools/a.py ``. Example ``See `retired` in `tools/b.py`!``.\n"
+        "Call `save` in the same file.\n\n"
+        "Open ``node tools/b.py``. Call `retired` in the same file.\n"
+    )
+    assert list(references_in_instructions(text)) == [CodeReference("save", "tools/a.py", 2)]
+
+
+def test_code_span_padding_removes_one_ascii_space_at_each_edge() -> None:
+    """Code span padding preserves meaningful remaining spaces and physical lines."""
+    text = (
+        "Call ``\n"
+        "read\n"
+        "`` in `` tools/local\n"
+        "file.py ``.\n"
+        "Call ``  ignored  `` in `tools/a.py`.\n"
+        "Call ``\tignored\t`` in `tools/a.py`.\n"
+    )
+    assert list(references_in_instructions(text)) == [
+        CodeReference("read", "tools/local file.py", 2)
+    ]
+
+
+def test_escaped_tick_can_precede_a_wider_code_span() -> None:
+    """An escaped tick is literal and leaves the following delimiter available."""
+    text = (
+        r"See \```retired`` in ``tools/a.py``. See ``good`` in ``tools/b.py``."
+        "\nCall `save` in the same file."
+    )
+    assert list(references_in_instructions(text)) == [
+        CodeReference("retired", "tools/a.py", 1),
+        CodeReference("good", "tools/b.py", 1),
+        CodeReference("save", "tools/b.py", 2),
     ]
 
 
