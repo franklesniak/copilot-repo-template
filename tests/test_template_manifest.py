@@ -1385,7 +1385,8 @@ def test_fix_preview_routing_oracle_detects_reintroduced_actor_guards() -> None:
 
 
 @pytest.mark.parametrize(
-    "mutation", ["write", "job-write", "persist", "token", "push", "failure", "hook-exit"]
+    "mutation",
+    ["write", "job-write", "persist", "token", "push", "failure", "hook-exit", "native-exit"],
 )
 def test_fix_preview_boundary_oracle_detects_unsafe_mutations(mutation: str) -> None:
     """Removing a credential, branch-write, or failure-truth assertion is observable."""
@@ -1406,6 +1407,11 @@ def test_fix_preview_boundary_oracle_detects_unsafe_mutations(mutation: str) -> 
     elif mutation == "hook-exit":
         step = next(step for step in job["steps"] if step.get("id") == "preview")
         step["env"]["HOOK_EXIT"] = "0"
+    elif mutation == "native-exit":
+        step = next(step for step in job["steps"] if step.get("id") == "hooks")
+        mutated = step["run"].replace('exit "$hook_exit"', "exit 0")
+        assert mutated != step["run"]
+        step["run"] = mutated
     else:
         step = next(step for step in job["steps"] if step["name"] == "Preserve pre-commit failure")
         step["run"] = "exit 0"
