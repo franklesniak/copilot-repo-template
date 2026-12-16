@@ -669,6 +669,177 @@ def test_ledger_only_reports_manifest_marker_and_todo_decisions(tmp_path: Path) 
     assert "| `_TODO-repo-init.md` link |" in written_ledger
 
 
+@pytest.mark.parametrize("mode", ("ledger-only", "first-adoption", "ranged", "preflight"))
+def test_detailed_ledger_lists_pending_candidates_without_a_manifest_row(
+    tmp_path: Path, mode: str
+) -> None:
+    """Every marker record has a dedicated entry even if an earlier row hides it."""
+    _init_repo(
+        tmp_path,
+        extra_mappings=[
+            {
+                "pattern": ".github/instructions/*.instructions.md",
+                "requires_all": ["agent-instructions"],
+            },
+            {"pattern": "CLAUDE.md", "requires_all": ["agent-instructions"]},
+        ],
+    )
+    _write_text(tmp_path, "README.md", "old\n")
+    base = _commit_all(tmp_path, "base")
+    _write_text(tmp_path, "README.md", "new\n")
+    head = _commit_all(tmp_path, "template change")
+    exact = ".github/copilot-instructions.md"
+    wildcard = ".github/instructions/guide.instructions.md"
+    neighbor = ".github/instructions/neighbor.instructions.md"
+    unmapped = ".cursor/rules/unmapped.mdc"
+    unmapped_override = "AGENTS.md"
+    rows = [
+        (unmapped, head, "Unmapped protected instruction."),
+        (exact, head, "Exact overlap."),
+        (wildcard, head, "Wildcard with directory override."),
+        (neighbor, head, "Neighboring path remains separate."),
+        (unmapped_override, base, "Unmapped path with an override."),
+        ("CLAUDE.md", head, "Mapped pending candidate without an override."),
+        (exact, base, "Earlier source for the same path."),
+    ]
+    overrides = [
+        {
+            "path": path,
+            "reason": "Locally owned.",
+            "default_decision": "SKIP",
+        }
+        for path in (exact, ".github/instructions/", unmapped_override)
+    ]
+    _write_yaml(
+        tmp_path,
+        ".template-sync/marker.yml",
+        _marker(
+            ["baseline", "agent-instructions"],
+            last_reviewed_template_commit=base,
+            local_overrides=overrides,
+            deferred_candidates=[
+                {"path": path, "source_commit": source, "reason": reason}
+                for path, source, reason in rows
+            ],
+        ),
+    )
+    modes = {
+        "ledger-only": ("--ledger-only",),
+        "first-adoption": ("--ledger-only", "--first-adoption"),
+        "ranged": ("--ledger", "--range-head", head),
+        "preflight": ("--preflight",),
+    }
+
+    result = _run_generator(tmp_path, *modes[mode])
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.count("## Deferred Protected Candidates\n") == 1
+    legacy_output, _, section = result.stdout.partition("## Deferred Protected Candidates\n\n")
+    assert f"| {exact} | all: agent-instructions | local override |" in legacy_output
+    assert "| CLAUDE.md | all: agent-instructions |" in legacy_output
+    assert "Mapped pending candidate without an override." in legacy_output
+    expected = "".join(
+        f"- `{path}` from `{source}`\n  - `{reason}`\n" for path, source, reason in sorted(rows)
+    )
+    assert section.startswith(expected)
+    if mode == "ledger-only":
+        for flags in (("--summary",), ("--range-head", head)):
+            without_ledger = _run_generator(tmp_path, *flags)
+            assert without_ledger.returncode == 0, without_ledger.stderr
+            assert "## Deferred Protected Candidates" not in without_ledger.stdout
+
+
+@pytest.mark.parametrize("multiline", (False, True), ids=("one-line", "multiline"))
+@pytest.mark.parametrize("with_range", (False, True), ids=("ledger-only", "ranged"))
+def test_deferred_ledger_escapes_only_the_redirected_view_when_needed(
+    tmp_path: Path, monkeypatch: Any, with_range: bool, multiline: bool
+) -> None:
+    """Both save routes preserve UTF-8 while respecting a legacy stdout codec."""
+    _init_repo(tmp_path)
+    _write_text(tmp_path, "README.md", "base\n")
+    base = _commit_all(tmp_path, "base")
+    _write_text(tmp_path, "README.md", "head\n")
+    head = _commit_all(tmp_path, "head")
+    reason = "Review 雪 with `a|b` and literal " + r"\u96ea"
+    utf8_reason = reason
+    redirected_reason = r"Review \u96ea with `a|b` and literal \\u96ea"
+    if multiline:
+        reason += "\r\nSeparate line."
+        utf8_reason = r"Review 雪 with `a|b` and literal \\u96ea\r\nSeparate line."
+        redirected_reason += r"\r\nSeparate line."
+    _write_yaml(
+        tmp_path,
+        ".template-sync/marker.yml",
+        _marker(
+            ["baseline", "agent-instructions"],
+            last_reviewed_template_commit=base,
+            deferred_candidates=[
+                {"path": ".cursor/rules/unmapped.mdc", "source_commit": head, "reason": reason}
+            ],
+        ),
+    )
+    path = ".cache/template-sync/ledger.md"
+    mode = ("--ledger", "--range-head", head) if with_range else ("--ledger-only",)
+    monkeypatch.setenv("PYTHONIOENCODING", "cp1252")
+    result = _run_generator(tmp_path, *mode, "--write-ledger", path)
+    assert result.returncode == 0, result.stderr
+    assert (
+        "Escaped display. Control characters, lone surrogates, or non-ASCII text" in result.stdout
+    )
+    assert redirected_reason in result.stdout
+    assert utf8_reason in (tmp_path / path).read_text(encoding="utf-8")
+
+    monkeypatch.setenv("PYTHONIOENCODING", "utf-8")
+    utf8 = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT_PATH),
+            "--repo-root",
+            str(tmp_path),
+            *mode,
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        check=False,
+        encoding="utf-8",
+    )
+    assert utf8.returncode == 0, utf8.stderr
+    assert ("Escaped display." in utf8.stdout) is multiline
+    assert utf8_reason in utf8.stdout
+
+
+def test_pending_ledger_preserves_line_breaks_as_distinct_escaped_field_text() -> None:
+    """A multiline reason and a reason with spaces retain distinct spellings."""
+    reason = "Review 雪\r\nthen decide " + r"\x0d"
+    records = (
+        sync_candidates.DeferredProtectedCandidate(
+            path="AGENTS.md", source_commit="a" * 40, reason=reason
+        ),
+        sync_candidates.DeferredProtectedCandidate(
+            path="AGENTS.md", source_commit="b" * 40, reason=reason.replace("\r\n", " ")
+        ),
+    )
+
+    rendered = sync_candidates.append_deferred_candidate_section("existing ledger", records)
+
+    assert rendered.startswith("existing ledger\n\n## Deferred Protected Candidates\n\n")
+    assert "Literal backslashes are doubled." in rendered
+    assert r"Review 雪\r\nthen decide \\x0d" in rendered
+    assert r"Review 雪 then decide \\x0d" in rendered
+
+
+def test_pending_ledger_displays_a_lone_surrogate_without_escaping_valid_unicode() -> None:
+    """A schema-valid escaped surrogate must not make a new UTF-8 ledger unwritable."""
+    candidate = sync_candidates.DeferredProtectedCandidate(
+        path="AGENTS.md", source_commit="a" * 40, reason="Review \u96ea and escaped \ud800."
+    )
+
+    for encoding in (None, "utf-8"):
+        section = sync_candidates.format_deferred_candidate_section((candidate,), encoding=encoding)
+        assert "Escaped display." in section
+        assert "Review \u96ea and escaped \\ud800." in section.encode("utf-8").decode("utf-8")
+
+
 def test_ledger_and_summary_report_local_path_ownership(tmp_path: Path) -> None:
     """Local path ownership records render separately from local overrides."""
     _init_repo(
