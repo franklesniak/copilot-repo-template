@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -1180,6 +1181,80 @@ def test_protected_questions_reuse_preflight_output(tmp_path: Path) -> None:
         "- [ ] Does the maintainer authorize the selected action for "
         "`AGENTS.md`? Ledger decision:"
     ) in protected_section
+
+
+@pytest.mark.parametrize("encoding", ("utf-8", "cp1252"))
+def test_read_only_bootstrap_includes_pending_evidence_in_the_reused_ledger(
+    tmp_path: Path, encoding: str
+) -> None:
+    """Bootstrap renders the same pending records using its actual output stream codec."""
+    _init_fixture_repo(tmp_path)
+    marker = ".template-sync/marker.yml"
+    reason = "Review 雪 with `a|b` and literal " + r"\u96ea"
+    source = "e" * 40
+    marker_data: dict[str, Any] = {
+        "template_sync": {
+            "source_repo": SOURCE_REPO,
+            "included_modules": ["baseline", "agent-instructions", "template-sync-support"],
+            "deferred_protected_candidates": [
+                {
+                    "path": ".cursor/rules/unmapped.mdc",
+                    "source_commit": source,
+                    "reason": reason,
+                }
+            ],
+        }
+    }
+    _write_yaml(tmp_path, marker, marker_data)
+    before = {
+        path.relative_to(tmp_path): path.read_bytes()
+        for path in tmp_path.rglob("*")
+        if path.is_file() and ".git" not in path.relative_to(tmp_path).parts
+    }
+    result = io.BytesIO()
+    with io.TextIOWrapper(result, encoding=encoding, newline="\n") as stdout:
+        code = bootstrap.main(
+            ["--repo-root", str(tmp_path), "--source-repo", SOURCE_REPO, "--draft-marker", "never"],
+            stdout=stdout,
+        )
+        stdout.flush()
+        assert stdout.encoding == encoding
+        output = result.getvalue().decode(encoding)
+
+    assert code == 0
+    _, _, ledger = output.partition("## Reused Adoption Ledger\n")
+    assert ledger.startswith("\n# Template Adoption Ledger\n")
+    assert ledger.count("## Deferred Protected Candidates\n") == 1
+    _, _, pending = ledger.partition("## Deferred Protected Candidates\n\n")
+    assert f"- `.cursor/rules/unmapped.mdc` from `{source}`" in pending
+    standalone = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT_DIR / "generate_sync_candidates.py"),
+            "--repo-root",
+            str(tmp_path),
+            "--ledger-only",
+            "--first-adoption",
+        ],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONIOENCODING": encoding},
+        capture_output=True,
+        check=False,
+        encoding=encoding,
+    )
+    assert standalone.returncode == 0, standalone.stderr
+    assert pending == standalone.stdout.partition("## Deferred Protected Candidates\n\n")[2]
+    if encoding == "utf-8":
+        assert reason in pending
+        assert "Escaped display." not in pending
+    else:
+        assert r"Review \u96ea with `a|b` and literal \\u96ea" in pending
+        assert "Escaped display. Control characters, lone surrogates, or non-ASCII text" in pending
+    assert {
+        path.relative_to(tmp_path): path.read_bytes()
+        for path in tmp_path.rglob("*")
+        if path.is_file() and ".git" not in path.relative_to(tmp_path).parts
+    } == before
 
 
 def test_write_draft_marker_validates_and_creates_absent_marker(tmp_path: Path) -> None:

@@ -4172,6 +4172,73 @@ def format_adoption_ledger(
     return "\n".join(lines)
 
 
+DEFERRED_FIELD_ESCAPE = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
+
+
+def escape_deferred_field(value: str, *, ascii_only: bool) -> str:
+    """Escape a displayed field while keeping its literal backslashes distinguishable."""
+    value = value.replace("\\", "\\\\")
+    value = DEFERRED_FIELD_ESCAPE.sub(
+        lambda match: match[0].encode("unicode_escape").decode("ascii"), value
+    )
+    if ascii_only:
+        value = value.encode("ascii", "backslashreplace").decode("ascii")
+    return value
+
+
+def format_deferred_candidate_section(
+    candidates: tuple[DeferredProtectedCandidate, ...],
+    *,
+    encoding: str | None = None,
+) -> str:
+    """Render pending marker records with safe field text inside Markdown code spans."""
+    if not candidates:
+        return ""
+    records = sorted((item.path, item.source_commit, item.reason) for item in candidates)
+    requires_escape = any(
+        DEFERRED_FIELD_ESCAPE.search(value) for record in records for value in record
+    )
+    ascii_only = False
+    if encoding is not None:
+        field_text = "\n".join(
+            DEFERRED_FIELD_ESCAPE.sub("", value) for record in records for value in record
+        )
+        try:
+            ascii_only = field_text.encode(encoding).decode(encoding) != field_text
+        except UnicodeError:
+            ascii_only = True
+
+    lines = ["## Deferred Protected Candidates", ""]
+    escaped_display = requires_escape or ascii_only
+    if escaped_display:
+        notice = (
+            "Escaped display. Control characters, lone surrogates, or non-ASCII text "
+            "may use Python-style escapes. Literal backslashes are doubled."
+        )
+        lines.extend([notice, ""])
+    for record in records:
+        path, source_commit, reason = (
+            markdown_code_span(
+                escape_deferred_field(value, ascii_only=ascii_only) if escaped_display else value,
+                table_cell=False,
+            )
+            for value in record
+        )
+        lines.extend([f"- {path} from {source_commit}", f"  - {reason}"])
+    return "\n".join(lines)
+
+
+def append_deferred_candidate_section(
+    ledger_document: str,
+    candidates: tuple[DeferredProtectedCandidate, ...],
+    *,
+    encoding: str | None = None,
+) -> str:
+    """Append pending evidence without changing the preexisting ledger body."""
+    section = format_deferred_candidate_section(candidates, encoding=encoding)
+    return f"{ledger_document}\n\n{section}" if section else ledger_document
+
+
 def format_summary_module_list(modules: frozenset[str]) -> str:
     """Render a deterministic bullet list of module names."""
     if not modules:
@@ -6259,6 +6326,11 @@ def main(argv: list[str] | None = None) -> int:
                 default_adoption_mode=args.adoption_mode,
                 privacy_section=privacy_section,
             )
+            ledger_document = append_deferred_candidate_section(
+                ledger_document,
+                marker_data.deferred_candidates,
+                encoding=sys.stdout.encoding,
+            )
             discovery = discover_repository_state(
                 repo_root=repo_root,
                 marker_path=marker_path,
@@ -6355,7 +6427,6 @@ def main(argv: list[str] | None = None) -> int:
                 marker_schema_path=marker_schema_path,
                 manifest_schema_path=manifest_schema_path,
             )
-        ledger_document = None
         if args.ledger or args.ledger_only or write_ledger_path is not None:
             todo_text = load_todo_text(todo_path, repo_root) or ""
             ledger_privacy_section = (
@@ -6390,9 +6461,17 @@ def main(argv: list[str] | None = None) -> int:
             if ledger_document is None:
                 raise CandidateGenerationError("Unable to generate adoption ledger.")
             if write_ledger_path is not None:
-                write_adoption_ledger(repo_root, write_ledger_path, ledger_document)
+                write_adoption_ledger(
+                    repo_root,
+                    write_ledger_path,
+                    append_deferred_candidate_section(
+                        ledger_document, marker_data.deferred_candidates
+                    ),
+                )
             print_ledger_only_report(
-                ledger_document=ledger_document,
+                ledger_document=append_deferred_candidate_section(
+                    ledger_document, marker_data.deferred_candidates, encoding=sys.stdout.encoding
+                ),
                 write_ledger_path=write_ledger_path,
                 repo_root=repo_root,
             )
@@ -6415,7 +6494,11 @@ def main(argv: list[str] | None = None) -> int:
         if write_ledger_path is not None:
             if ledger_document is None:
                 raise CandidateGenerationError("Unable to generate adoption ledger.")
-            write_adoption_ledger(repo_root, write_ledger_path, ledger_document)
+            write_adoption_ledger(
+                repo_root,
+                write_ledger_path,
+                append_deferred_candidate_section(ledger_document, marker_data.deferred_candidates),
+            )
     except (
         BootstrapStateError,
         CandidateGenerationError,
@@ -6439,7 +6522,13 @@ def main(argv: list[str] | None = None) -> int:
         procedure_warning=procedure_warning,
         write_candidates_path=write_candidates_path,
         write_ledger_path=write_ledger_path,
-        ledger_document=ledger_document if args.ledger else None,
+        ledger_document=(
+            append_deferred_candidate_section(
+                ledger_document, marker_data.deferred_candidates, encoding=sys.stdout.encoding
+            )
+            if args.ledger and ledger_document is not None
+            else None
+        ),
     )
     return 0
 

@@ -1230,6 +1230,7 @@ def format_report(
     write_result: BootstrapWriteResult,
     full_state: bool,
     max_command_length: int,
+    output_encoding: str | None = None,
 ) -> str:
     """Render the full first-adoption bootstrap report."""
     active_decisions, resolved_decisions = active_and_resolved_decisions(merged_state)
@@ -1329,7 +1330,11 @@ def format_report(
             "",
             "## Reused Adoption Ledger",
             "",
-            inputs.ledger_document,
+            sync_candidates.append_deferred_candidate_section(
+                inputs.ledger_document,
+                inputs.marker_data.deferred_candidates,
+                encoding=output_encoding,
+            ),
         ]
     )
     return "\n".join(lines)
@@ -1484,6 +1489,7 @@ def main(argv: list[str] | None = None, *, stdout: TextIO = sys.stdout) -> int:
                 write_result=write_result,
                 full_state=args.full_state,
                 max_command_length=args.max_command_length,
+                output_encoding=stdout.encoding,
             ),
             file=stdout,
         )
