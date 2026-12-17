@@ -606,12 +606,15 @@ def main(argv: list[str] | None = None) -> int:
                     if set(contract.requires_modules).intersection(agent_modules)
                 ]
                 spellings = instruction_file_spellings(repo_root, candidate_agent_paths)
-                retained_agent_paths = [
-                    path
-                    for path in candidate_agent_paths
-                    if (repo_root / path).exists()
-                    or spellings[instruction_input_lookup_path(repo_root, path)] - {path}
-                ]
+                retained_agent_paths: list[str] = []
+                for path in candidate_agent_paths:
+                    if (repo_root / path).exists():
+                        retained_agent_paths.append(path)
+                        continue
+                    lookup_path = instruction_input_lookup_path(repo_root, path)
+                    # Root keys have no spelling entry; preserve raw absence.
+                    if lookup_path != "." and spellings[lookup_path] - {path}:
+                        retained_agent_paths.append(path)
                 if retained_agent_paths:
                     raise InstructionContractValidationError(
                         "Legacy agent selection requires explicit agent modules before validation: "

@@ -6855,6 +6855,122 @@ def test_legacy_agent_selection_counts_a_misspelled_agent_contract(tmp_path: Pat
     )
 
 
+@pytest.mark.parametrize(
+    ("contract_path", "kind"),
+    [
+        ("CLAUDE.md", "file-link"),
+        ("AGENTS.md", "file-link"),
+        ("GEMINI.md", "file-link"),
+        (".hermes.md", "file-link"),
+        (".claude/CLAUDE.md", "directory-link"),
+        (".cursor/rules/repository-instructions.mdc", "directory-link"),
+        (".claude/CLAUDE.md", "junction"),
+        (".cursor/rules/repository-instructions.mdc", "junction"),
+    ],
+)
+def test_legacy_agent_selection_refuses_links_with_absent_targets(
+    tmp_path: Path, contract_path: str, kind: str
+) -> None:
+    """A legacy candidate link is an entry even when its contract target is absent."""
+    contracts = _contracts(required_headings=["# Fixture"])
+    contracts["instruction_contracts"][0]["path"] = contract_path
+    contracts["instruction_contracts"][0]["requires_modules"].append("agent-claude")
+    _write_common_contract_repo(tmp_path, contracts)
+    _write_yaml(
+        tmp_path,
+        ".template-sync/marker.yml",
+        {
+            "template_sync": {
+                "source_repo": SOURCE_REPO,
+                "last_reviewed_template_commit": FULL_SHA,
+                "included_modules": ["agent-instructions"],
+            }
+        },
+    )
+    missing = _run_validator(tmp_path, "--mode", "downstream")
+    assert missing.returncode == 0, missing.stdout + missing.stderr
+    assert "Contracts checked: 0" in missing.stdout
+    if kind == "file-link":
+        entry = tmp_path / contract_path
+        target = tmp_path / "missing-agent.md"
+    else:
+        entry = tmp_path / Path(contract_path).parts[0]
+        target = tmp_path / "ordinary-agent-directory"
+        target.mkdir()
+    if kind == "junction":
+        if sys.platform != "win32":
+            pytest.skip("Native Windows legacy directory junction control")
+        created = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(entry), str(target)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert created.returncode == 0, created.stderr
+        assert entry.is_junction()
+    else:
+        try:
+            entry.symlink_to(target, target_is_directory=kind == "directory-link")
+        except OSError as error:
+            pytest.skip(f"Symlink creation unavailable: {type(error).__name__}")
+        assert entry.is_symlink()
+    assert not (tmp_path / contract_path).exists()
+    result = _run_validator(tmp_path, "--mode", "downstream")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert f"ERROR: Symlinked validator input: {entry.name}." in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    "contract_path", [" ", "...", ".../ ", " /...", ".../...", "missing-agent.md", "CLAUDE.md"]
+)
+def test_legacy_agent_selection_preserves_root_normalized_absence(
+    tmp_path: Path, rendered_source_core: Any, contract_path: str
+) -> None:
+    """Host-normalized root keys preserve raw presence without indexing an omitted key."""
+    contracts = _contracts(required_headings=["# Fixture"])
+    contracts["instruction_contracts"][0]["path"] = contract_path
+    contracts["instruction_contracts"][0]["requires_modules"].append("agent-claude")
+    _write_common_contract_repo(tmp_path, contracts)
+    _write_yaml(
+        tmp_path,
+        ".template-sync/marker.yml",
+        {
+            "template_sync": {
+                "source_repo": SOURCE_REPO,
+                "last_reviewed_template_commit": FULL_SHA,
+                "included_modules": ["agent-instructions"],
+            }
+        },
+    )
+    if contract_path == "CLAUDE.md":
+        _write_text(tmp_path, contract_path, "# Fixture\n")
+    expected_present = contract_path == "CLAUDE.md" or (
+        sys.platform == "win32" and contract_path in {" ", "..."}
+    )
+    assert (tmp_path / contract_path).exists() is expected_present
+    if sys.platform == "win32" and contract_path not in {"missing-agent.md", "CLAUDE.md"}:
+        assert rendered_source_core.instruction_input_lookup_path(tmp_path, contract_path) == "."
+        assert rendered_source_core.instruction_file_spellings(tmp_path, (contract_path,)) == {}
+    result = _run_validator(tmp_path, "--mode", "downstream")
+    assert "Traceback" not in result.stderr
+    if expected_present:
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert (
+            "Legacy agent selection requires explicit agent modules before validation: "
+            + contract_path
+        ) in result.stderr
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "Contracts checked: 0" in result.stdout
+        skipped = result.stdout.split("Contracts skipped by downstream module selection:\n", 1)[1]
+        section = skipped.split("\n\n", 1)[0]
+        assert (
+            f"  - {contract_path} (requires: agent-instructions, agent-claude)"
+            in section.splitlines()
+        )
+
+
 def test_upstream_mode_with_marker_present_warns_without_failing(
     tmp_path: Path,
 ) -> None:
