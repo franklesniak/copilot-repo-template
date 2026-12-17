@@ -6,6 +6,7 @@ import copy
 import errno
 import hashlib
 import importlib
+import io
 import json
 import os
 import plistlib
@@ -11668,3 +11669,161 @@ def test_yaml_encoding_and_live_placeholder_contract_rejects_policy_drift(
     result = _run_validator(tmp_path, "--mode", "upstream-template")
     assert result.returncode == 1, result.stdout + result.stderr
     assert ".github/instructions/yaml.instructions.md" in result.stdout
+
+
+def test_agent_link_routing_depends_on_explicit_agent_selection(
+    tmp_path: Path, monkeypatch: Any, capsys: Any
+) -> None:
+    """Legacy rejects the link; an explicit module reaches the separate reader boundary."""
+    contracts = _contracts(required_headings=["# Fixture"])
+    contracts["instruction_contracts"][0]["requires_modules"].append("agent-claude")
+    _write_common_contract_repo(tmp_path, contracts)
+    target = tmp_path / "agent-target.md"
+    target.write_text("# Fixture\n", encoding="utf-8")
+    link = tmp_path / "CLAUDE.md"
+    try:
+        link.symlink_to(target)
+    except OSError as error:
+        pytest.skip(f"File symlink creation unavailable: {type(error).__name__}")
+    assert link.is_symlink() and link.exists()
+
+    def set_modules(modules: list[str]) -> None:
+        _write_yaml(
+            tmp_path,
+            ".template-sync/marker.yml",
+            {
+                "template_sync": {
+                    "source_repo": SOURCE_REPO,
+                    "last_reviewed_template_commit": FULL_SHA,
+                    "included_modules": modules,
+                }
+            },
+        )
+
+    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
+    validator = importlib.import_module("validate_instruction_contracts")
+
+    class ReaderReached(Exception):
+        pass
+
+    def reader_spy(root: Path, relative_path: str, **kwargs: Any) -> None:
+        assert root == tmp_path.resolve()
+        assert relative_path == "CLAUDE.md"
+        assert link.is_symlink()
+        raise ReaderReached
+
+    monkeypatch.setitem(
+        validator.validate_contracts.__globals__, "read_instruction_file", reader_spy
+    )
+    set_modules(["agent-instructions"])
+    with pytest.raises(SystemExit) as legacy:
+        validator.main(["--repo-root", str(tmp_path), "--mode", "downstream"])
+    assert legacy.value.code == 1
+    assert "Symlinked validator input: CLAUDE.md." in capsys.readouterr().err
+
+    set_modules(["agent-instructions", "agent-claude"])
+    with pytest.raises(ReaderReached):
+        validator.main(["--repo-root", str(tmp_path), "--mode", "downstream"])
+
+
+@pytest.mark.parametrize("variant", ["valid", "empty-record", "final-tail", "arbitrary-error"])
+def test_streamed_index_worker_preserves_safe_failure_and_cleanup(
+    tmp_path: Path, rendered_source_core: Any, monkeypatch: Any, variant: str
+) -> None:
+    """Exercise real reader threads rather than a synchronous query callback stub."""
+    core = rendered_source_core
+    prefix = ["--no-optional-locks"]
+    monkeypatch.setattr(core, "own_worktree_git_prefix", lambda root: prefix)
+    _write_text(tmp_path, "input.yml", "ordinary input\n")
+    queries: list[list[str]] = []
+    processes: list[SimpleNamespace] = []
+    directory_calls: list[str] = []
+    real_directory_lookup = core.directory_input_spellings
+
+    def directory_lookup(root: Path, path: str) -> set[str]:
+        directory_calls.append(path)
+        assert variant == "valid", "Failed index lookup reached directory fallback"
+        return cast(set[str], real_directory_lookup(root, path))
+
+    def spawn(command: list[str], **kwargs: Any) -> SimpleNamespace:
+        assert command[:3] == ["git", "-C", str(tmp_path.resolve())]
+        assert kwargs["stdout"] == subprocess.PIPE and kwargs["stderr"] == subprocess.PIPE
+        arguments = command[3:]
+        queries.append(arguments)
+        if variant == "arbitrary-error":
+            assert arguments == ["ls-files", "-z"]
+            payload = b"record\0"
+        elif len(queries) == 1:
+            assert arguments == [
+                *prefix,
+                "ls-files",
+                "-z",
+                "--cached",
+                "--",
+                ":(icase,literal)input.yml",
+            ]
+            payload = b"input.yml\0"
+        else:
+            assert arguments == [*prefix, "ls-files", "-z", "--cached", "--"]
+            payload = {"valid": b"input.yml\0", "empty-record": b"\0", "final-tail": b"tail"}[
+                variant
+            ]
+        process = SimpleNamespace(
+            stdout=io.BytesIO(payload), stderr=io.BytesIO(), returncode=0, kills=0, waits=0
+        )
+
+        def kill() -> None:
+            process.kills += 1
+            process.returncode = -9
+
+        def wait(*, timeout: float) -> int:
+            assert timeout >= 0
+            process.waits += 1
+            return cast(int, process.returncode)
+
+        process.kill = kill
+        process.wait = wait
+        processes.append(process)
+        return process
+
+    monkeypatch.setattr(core, "directory_input_spellings", directory_lookup)
+    monkeypatch.setattr(core.subprocess, "Popen", spawn)
+    if variant == "arbitrary-error":
+        original = ValueError("private callback detail")
+
+        def receive(_chunk: bytes) -> None:
+            raise original
+
+        with pytest.raises(
+            core.InstructionContractValidationError,
+            match=r"^Git inventory path records could not be processed\.$",
+        ) as caught:
+            core.run_bounded_git(tmp_path.resolve(), ["ls-files", "-z"], receive_stdout=receive)
+        assert caught.value.__cause__ is original
+        assert "private callback detail" not in str(caught.value)
+    elif variant == "valid":
+        core.refuse_misspelled_inputs(tmp_path, ("input.yml",))
+        assert directory_calls == ["input.yml"]
+    else:
+        message = (
+            r"^Git inventory path records could not be processed\.$"
+            if variant == "empty-record"
+            else r"^Git index spelling lookup returned malformed output\.$"
+        )
+        with pytest.raises(core.InstructionContractValidationError, match=message) as caught:
+            core.refuse_misspelled_inputs(tmp_path, ("input.yml",))
+        assert not directory_calls
+        if variant == "empty-record":
+            assert isinstance(caught.value.__cause__, core.InstructionContractValidationError)
+            assert (
+                str(caught.value.__cause__)
+                == "Git index spelling lookup returned malformed output."
+            )
+    assert len(processes) == (1 if variant == "arbitrary-error" else 2)
+    for index, process in enumerate(processes):
+        assert process.stdout.closed and process.stderr.closed
+        assert process.waits == 1
+        expected_kills = int(
+            variant in {"empty-record", "arbitrary-error"} and index == len(processes) - 1
+        )
+        assert process.kills == expected_kills
