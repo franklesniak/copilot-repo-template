@@ -26,7 +26,7 @@ from itertools import groupby, pairwise, zip_longest
 from pathlib import Path
 from string import punctuation
 from typing import Any, Literal, NoReturn, cast, overload
-from unicodedata import category
+from unicodedata import category, normalize
 from urllib.parse import SplitResult, unquote, urlsplit
 
 import instruction_contract_support as support
@@ -433,6 +433,7 @@ def load_schema_validated_yaml(
 
 def load_instruction_profile(repo_root: Path) -> dict[str, Any]:
     """Read the sole repository instruction profile from its canonical path."""
+    refuse_misspelled_inputs(repo_root, (INSTRUCTION_PROFILE_PATH, INSTRUCTION_PROFILE_SCHEMA))
     path = support.resolve_repo_path(repo_root, INSTRUCTION_PROFILE_PATH)
     document = support.load_yaml_mapping(
         path, repo_root, maximum_bytes=MAXIMUM_INPUT_BYTES, instruction_profile=True
@@ -444,14 +445,13 @@ def load_instruction_profile(repo_root: Path) -> dict[str, Any]:
     )
     support.validate_schema(document, schema, path, repo_root)
     parse_required_phrase_mode(document.get("required_phrase_mode", "structural"))
-    if (
-        document["mode"] == "marker"
-        and document["context"] == "upstream-template"
-        and (repo_root / ".template-sync/marker.yml").exists()
-    ):
-        raise InstructionContractValidationError(
-            "Conflicting modes: the upstream-template profile cannot coexist with a downstream marker."
-        )
+    if document["mode"] == "marker" and document["context"] == "upstream-template":
+        marker = ".template-sync/marker.yml"
+        refuse_misspelled_inputs(repo_root, (marker,))
+        if (repo_root / marker).exists():
+            raise InstructionContractValidationError(
+                "Conflicting modes: the upstream-template profile cannot coexist with a downstream marker."
+            )
     return document
 
 
@@ -6830,15 +6830,13 @@ def git_inventory_safe_prefix(repo_root: Path) -> list[str]:
     return []
 
 
-def tracked_claude_local_memory(
-    repo_root: Path,
-) -> tuple[tuple[TrackedClaudeLocalMemory, ...], bool]:
-    """Return matching Git-index paths and whether this root has its own worktree."""
+def own_worktree_git_prefix(repo_root: Path) -> list[str] | None:
+    """Return safe Git options for this root, or None for an export without its own index."""
     git_marker = repo_root / ".git"
     try:
         marker_status = git_marker.lstat()
     except FileNotFoundError:
-        return (), False
+        return None
     except OSError as error:
         raise InstructionContractValidationError(
             f"Cannot inspect the repository Git marker: {os_error_diagnostic(error)}."
@@ -6871,7 +6869,16 @@ def tracked_claude_local_memory(
         raise InstructionContractValidationError(
             "The present root .git marker did not resolve to the validation root."
         )
+    return safe_prefix
 
+
+def tracked_claude_local_memory(
+    repo_root: Path,
+) -> tuple[tuple[TrackedClaudeLocalMemory, ...], bool]:
+    """Return matching Git-index paths and whether this root has its own worktree."""
+    safe_prefix = own_worktree_git_prefix(repo_root)
+    if safe_prefix is None:
+        return (), False
     index_output = run_bounded_git(
         repo_root,
         [
@@ -6897,6 +6904,91 @@ def tracked_claude_local_memory(
         if parts[-1].casefold() == "claude.local.md":
             matches.add(path)
     return tuple(TrackedClaudeLocalMemory(path=path) for path in sorted(matches)), True
+
+
+def instruction_spelling_key(name: str) -> str:
+    """Compare Git and directory names while preserving the original spelling."""
+    return normalize("NFD", normalize("NFD", name).casefold())
+
+
+def directory_input_spellings(repo_root: Path, relative: str) -> set[str]:
+    """Find normalized component matches without descending through symlinks."""
+    directories = [repo_root]
+    parts = relative.split("/")
+    for index, part in enumerate(parts):
+        matches: list[Path] = []
+        key = instruction_spelling_key(part)
+        for directory in directories:
+            try:
+                for entry in directory.iterdir():
+                    if instruction_spelling_key(entry.name) != key:
+                        continue
+                    status = entry.lstat()
+                    if stat.S_ISLNK(status.st_mode) or entry.is_junction():
+                        location = entry.relative_to(repo_root).as_posix()
+                        raise InstructionContractValidationError(
+                            f"Symlinked validator input: {location}."
+                        )
+                    if index == len(parts) - 1 or stat.S_ISDIR(status.st_mode):
+                        matches.append(entry)
+            except FileNotFoundError, NotADirectoryError:
+                continue
+            except OSError as error:
+                location = directory.relative_to(repo_root).as_posix()
+                raise InstructionContractValidationError(
+                    f"Cannot list input directory {location}: {os_error_diagnostic(error)}."
+                ) from error
+        directories = matches
+    return {path.relative_to(repo_root).as_posix() for path in directories}
+
+
+def instruction_file_spellings(repo_root: Path, paths: Iterable[str]) -> dict[str, set[str]]:
+    """Read fixed-input spellings from this root's own index and local directory entries."""
+    repo_root = repo_root.resolve()
+    try:
+        relative_paths = [
+            Path(os.path.abspath(repo_root / path)).relative_to(repo_root).as_posix()
+            for path in paths
+        ]
+    except ValueError as error:
+        raise InstructionContractValidationError(
+            "A validator input path escapes the repository root."
+        ) from error
+    found: dict[str, set[str]] = {path: set() for path in relative_paths if path != "."}
+    if not found:
+        return {}
+    prefix = own_worktree_git_prefix(repo_root)
+    if prefix is not None:
+        pathspecs = [f":(icase,literal){path}" for path in found]
+        index = run_bounded_git(
+            repo_root, [*prefix, "ls-files", "-z", "--cached", "--", *pathspecs]
+        )
+        if index and not index.endswith(b"\0"):
+            raise InstructionContractValidationError(
+                "Git index spelling lookup returned malformed output."
+            )
+        matches = decode_git_output(index, "index spelling lookup").split("\0")
+        indexed_paths: dict[str, set[str]] = {}
+        for match in matches:
+            indexed_paths.setdefault(instruction_spelling_key(match), set()).add(match)
+        for path, spellings in found.items():
+            spellings.update(indexed_paths.get(instruction_spelling_key(path), ()))
+    for path, spellings in found.items():
+        if not spellings - {path}:
+            spellings.update(directory_input_spellings(repo_root, path))
+    return found
+
+
+def refuse_misspelled_inputs(repo_root: Path, paths: Iterable[str]) -> None:
+    """Raise a contract-domain error before a misspelled fixed input can be used."""
+    for expected, spellings in instruction_file_spellings(repo_root, paths).items():
+        for observed in sorted(spellings - {expected}):
+            raise InstructionContractValidationError(
+                f"Incorrect spelling for {expected!r}: found {observed!r}. "
+                "For an indexed path, restore its indexed spelling on disk if needed, then use git mv through "
+                "an unused temporary path to correct the spelling. "
+                "For an untracked path, use a filesystem rename through an unused temporary path."
+            )
 
 
 def index_policy_lines(lines: list[str]) -> PolicyLineIndex:

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import copy
+import errno
 import hashlib
 import importlib
 import json
+import plistlib
 import re
 import shutil
 import subprocess
@@ -22,8 +24,10 @@ from tests._pytest_compat import pytest
 from tests.instruction_contract_test_support import (
     CONTRACTS_SCHEMA_PATH,
     CORE_PATH,
+    FULL_SHA,
     REPO_ROOT,
     SCRIPT_PATH,
+    SOURCE_REPO,
     _contracts,
     _copy_mutation_surface,
     _copy_schemas,
@@ -41,6 +45,213 @@ from tests.instruction_contract_test_support import (
 )
 
 anchor_validator = instruction_contract_test_support.anchor_validator
+rendered_source_core = instruction_contract_test_support.rendered_source_core
+
+
+def test_fixed_input_checks_own_index_before_current_directory(
+    tmp_path: Path, rendered_source_core: Any
+) -> None:
+    """A case-only rename outside Git does not change the spelling stored in its index."""
+    expected = "fixture.yml"
+    observed = "Fixture.yml"
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    source = tmp_path / observed
+    source.write_text("{}\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "--", observed], check=True)
+    intermediate = tmp_path / "temporary-test-path"
+    source.rename(intermediate).rename(tmp_path / expected)
+    core = rendered_source_core
+    with pytest.raises(
+        core.InstructionContractValidationError, match="Incorrect spelling.*Fixture.yml"
+    ):
+        core.refuse_misspelled_inputs(tmp_path, (expected,))
+    (tmp_path / expected).rename(intermediate).rename(source)
+    subprocess.run(
+        ["git", "-C", str(tmp_path), "mv", "--", observed, intermediate.name], check=True
+    )
+    subprocess.run(
+        ["git", "-C", str(tmp_path), "mv", "--", intermediate.name, expected], check=True
+    )
+    core.refuse_misspelled_inputs(tmp_path, (expected,))
+
+
+def test_fixed_input_directory_comparison_uses_normalized_components(
+    tmp_path: Path, rendered_source_core: Any
+) -> None:
+    """Discover wrong Unicode directory spelling without reading the leaf."""
+    subdirectory = tmp_path / "Cafe\u0301"
+    subdirectory.mkdir()
+    (subdirectory / "input.yml").write_text("{}\n", encoding="utf-8")
+    (actual_name,) = (path.name for path in tmp_path.iterdir())
+    expected_directory = "caf\u00e9"
+    assert actual_name != expected_directory
+    core = rendered_source_core
+    expected = f"{expected_directory}/input.yml"
+    assert core.instruction_file_spellings(tmp_path, (expected,)) == {
+        expected: {f"{actual_name}/input.yml"}
+    }
+    core.refuse_misspelled_inputs(tmp_path, (f"{actual_name}/input.yml", "missing/optional.yml"))
+    (tmp_path / "not-a-directory").write_text("", encoding="utf-8")
+    core.refuse_misspelled_inputs(tmp_path, ("not-a-directory/optional.yml",))
+
+
+@pytest.mark.parametrize(("error_class", "reason"), [(PermissionError, "denied"), (OSError, None)])
+def test_fixed_input_listing_failure_is_safe_and_does_not_become_absence(
+    tmp_path: Path,
+    rendered_source_core: Any,
+    monkeypatch: Any,
+    error_class: type[OSError],
+    reason: str | None,
+) -> None:
+    """Keep expected listing failures distinct from an absent optional path."""
+    core = rendered_source_core
+    blocked = tmp_path / "blocked"
+    blocked.mkdir()
+    original = Path.iterdir
+
+    def list_directory(path: Path) -> Any:
+        if path == blocked:
+            raise error_class(errno.EIO, reason, str(blocked / "private.txt"))
+        return original(path)
+
+    monkeypatch.setattr(Path, "iterdir", list_directory)
+    with pytest.raises(core.InstructionContractValidationError) as raised:
+        core.refuse_misspelled_inputs(tmp_path, ("blocked/optional.yml",))
+    assert (
+        str(raised.value)
+        == f"Cannot list input directory blocked: {error_class.__name__}: {reason or 'I/O error'}."
+    )
+
+
+@pytest.mark.upstream_template_only
+@pytest.mark.skipif(sys.platform != "darwin", reason="APFS fixture qualification requires macOS")
+def test_native_apfs_case_and_unicode_aliases_preserve_fixed_input_spelling(
+    tmp_path: Path, tmp_path_factory: Any, capsys: Any, rendered_source_core: Any
+) -> None:
+    """Require native APFS aliases to preserve the directory's input spelling."""
+    assert tmp_path.stat().st_dev == tmp_path_factory.getbasetemp().stat().st_dev
+    filesystem = subprocess.run(
+        ["/bin/df", "-P", str(tmp_path)],
+        capture_output=True,
+        check=True,
+        encoding="utf-8",
+        timeout=15,
+    )
+    device = filesystem.stdout.splitlines()[-1].split(maxsplit=1)[0]
+    details = subprocess.run(
+        ["/usr/sbin/diskutil", "info", "-plist", device],
+        capture_output=True,
+        check=True,
+        timeout=30,
+    )
+    volume = plistlib.loads(details.stdout)
+    filesystem_type = volume["FilesystemType"]
+    if filesystem_type.casefold() != "apfs":
+        pytest.skip("The pytest fixture is not on APFS.")
+
+    core = rendered_source_core
+    observed_names = {}
+    for kind, first, alternate in (
+        ("case", "Fixed.yml", "fixed.yml"),
+        ("unicode", "caf\u00e9.yml", "cafe\u0301.yml"),
+    ):
+        pair = tmp_path / kind
+        pair.mkdir()
+        (pair / first).write_bytes(b"fixture")
+        alias = pair / alternate
+        if kind == "case" and not alias.is_file():
+            pytest.skip("The APFS fixture volume uses case-sensitive lookup.")
+        assert alias.read_bytes() == b"fixture"
+        with pytest.raises(FileExistsError), alias.open("xb"):
+            pass
+        (observed,) = tuple(entry.name for entry in pair.iterdir())
+        assert observed in (first, alternate)
+        wrong = alternate if observed == first else first
+        core.refuse_misspelled_inputs(pair, (observed,))
+        with pytest.raises(core.InstructionContractValidationError, match="Incorrect spelling"):
+            core.refuse_misspelled_inputs(pair, (wrong,))
+        observed_names[kind] = observed
+
+    with capsys.disabled():
+        print(
+            "Fixed validator input APFS evidence "
+            + json.dumps(
+                {
+                    "filesystem": filesystem_type,
+                    "ascii_case_alias": True,
+                    "canonical_unicode_alias": True,
+                    "observed_entries": observed_names,
+                },
+                ensure_ascii=True,
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    ("module", "mode_options"),
+    [
+        ("validate_instruction_contracts", ["--mode", "downstream"]),
+        ("validate_downstream_adoption", []),
+    ],
+)
+def test_fixed_input_non_directory_preserves_optional_marker_absence(
+    tmp_path: Path, monkeypatch: Any, capsys: Any, module: str, mode_options: list[str]
+) -> None:
+    """An exact-spelled non-directory component still leaves the marker absent."""
+    (tmp_path / ".template-sync").write_text("regular file\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
+    validator = importlib.import_module(module)
+    assert validator.main(["--repo-root", str(tmp_path), *mode_options]) == 0
+    assert "No marker found at .template-sync/marker.yml" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("module", "mode_options"),
+    [
+        ("validate_instruction_contracts", ["--mode", "downstream"]),
+        ("validate_downstream_adoption", []),
+    ],
+)
+@pytest.mark.parametrize(("error_class", "reason"), [(PermissionError, "denied"), (OSError, None)])
+def test_fixed_input_listing_error_stops_receiving_validator_before_marker_presence(
+    tmp_path: Path,
+    monkeypatch: Any,
+    capsys: Any,
+    module: str,
+    mode_options: list[str],
+    error_class: type[OSError],
+    reason: str | None,
+) -> None:
+    """Both callers preserve the safe listing error and stop before choosing a mode."""
+    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
+    validator = importlib.import_module(module)
+    blocked = tmp_path.resolve() / ".template-sync"
+    blocked.mkdir()
+    marker = blocked / "marker.yml"
+    ordinary_iterdir = Path.iterdir
+    ordinary_exists = Path.exists
+
+    def list_directory(path: Path) -> Any:
+        if path == blocked:
+            raise error_class(errno.EIO, reason, str(blocked / "private.txt"))
+        return ordinary_iterdir(path)
+
+    def check_presence(path: Path, **kwargs: Any) -> bool:
+        assert path != marker, "The caller checked marker presence before spelling lookup."
+        return ordinary_exists(path, **kwargs)
+
+    monkeypatch.setattr(Path, "iterdir", list_directory)
+    monkeypatch.setattr(Path, "exists", check_presence)
+    with pytest.raises(SystemExit) as raised:
+        validator.main(["--repo-root", str(tmp_path), *mode_options])
+    assert raised.value.code == 1
+    output = capsys.readouterr()
+    assert "No marker found" not in output.out
+    assert (
+        f"Cannot list input directory .template-sync: {error_class.__name__}: {reason or 'I/O error'}."
+        in output.err
+    )
+    assert "private.txt" not in output.err
 
 
 @pytest.mark.parametrize("mode", ["upstream-template", "downstream"])
@@ -5027,6 +5238,33 @@ def test_downstream_missing_marker_skips_by_default_and_fails_when_required(
     assert "instruction-contract validation skipped" in default_result.stdout
     assert required_result.returncode == 1
     assert "Marker is required but was not found" in required_result.stderr
+
+
+def test_legacy_agent_selection_counts_a_misspelled_agent_contract(tmp_path: Path) -> None:
+    """A case-mismatched agent file still needs an explicit retained-agent choice."""
+    contracts = _contracts(required_headings=["# Fixture"])
+    contracts["instruction_contracts"][0]["requires_modules"].append("agent-claude")
+    _write_common_contract_repo(tmp_path, contracts)
+    _write_yaml(
+        tmp_path,
+        ".template-sync/marker.yml",
+        {
+            "template_sync": {
+                "source_repo": SOURCE_REPO,
+                "last_reviewed_template_commit": FULL_SHA,
+                "included_modules": ["agent-instructions"],
+            }
+        },
+    )
+    missing = _run_validator(tmp_path, "--mode", "downstream")
+    assert missing.returncode == 0, missing.stdout + missing.stderr
+    _write_text(tmp_path, "claude.md", "# Fixture\n")
+    result = _run_validator(tmp_path, "--mode", "downstream")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert (
+        "Legacy agent selection requires explicit agent modules before validation: CLAUDE.md"
+        in result.stderr
+    )
 
 
 def test_upstream_mode_with_marker_present_warns_without_failing(

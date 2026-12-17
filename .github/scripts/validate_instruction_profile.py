@@ -43,6 +43,7 @@ def validate_selection(modules: set[str]) -> None:
 
 def validate_standalone(root: Path, profile: dict[str, Any]) -> core.InstructionContractReport:
     """Apply exact path, failure anchor and content-bound local declarations."""
+    core.refuse_misspelled_inputs(root, (CATALOG_PATH, CATALOG_SCHEMA))
     modules = set(profile["modules"])
     validate_selection(modules)
     schema = support.load_json_mapping(
@@ -169,10 +170,13 @@ def main(argv: list[str] | None = None) -> int:
         profile = core.load_instruction_profile(root)
         # Presence is a conflict check only: standalone never reads, imports or
         # requires any sync-owned file, and works when the directory is absent.
-        if profile["mode"] == "standalone" and (root / ".template-sync/marker.yml").exists():
-            raise core.InstructionContractValidationError(
-                "Conflicting modes: remove the reviewed marker during standalone migration."
-            )
+        if profile["mode"] == "standalone":
+            marker_path = ".template-sync/marker.yml"
+            core.refuse_misspelled_inputs(root, (marker_path,))
+            if (root / marker_path).exists():
+                raise core.InstructionContractValidationError(
+                    "Conflicting modes: remove the reviewed marker during standalone migration."
+                )
         if args.print_required_phrase_mode:
             print(
                 core.parse_required_phrase_mode(profile.get("required_phrase_mode", "structural"))
@@ -180,9 +184,9 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if profile["mode"] == "marker":
             # Only the explicitly selected adapter uses sync-owned inputs.
-            adapter = support.resolve_repo_path(
-                root, ".template-sync/scripts/validate_instruction_contracts.py"
-            )
+            adapter_path = ".template-sync/scripts/validate_instruction_contracts.py"
+            core.refuse_misspelled_inputs(root, (adapter_path,))
+            adapter = support.resolve_repo_path(root, adapter_path)
             mode = profile["context"]
             command = [sys.executable, str(adapter), "--repo-root", str(root), "--mode", mode]
             if mode == "downstream":

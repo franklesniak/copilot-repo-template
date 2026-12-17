@@ -73,6 +73,7 @@ from instruction_contract_core import (
     git_inventory_safe_prefix,
     heading_is_present,
     index_policy_lines,
+    instruction_file_spellings,
     is_policy_heading,
     is_policy_thematic_break,
     load_instruction_profile,
@@ -95,6 +96,7 @@ from instruction_contract_core import (
     protected_guide_obligation_applies,
     quoted_policy_paragraph,
     read_instruction_file,
+    refuse_misspelled_inputs,
     run_bounded_git,
     sanitized_git_environment,
     section_applies,
@@ -438,10 +440,12 @@ def load_marker_for_downstream(
 
 def load_marker_instruction_profile(repo_root: Path) -> dict[str, Any] | None:
     """Read retained profile authority while allowing legacy sync-only validation."""
+    profile_tool = ".github/scripts/validate_instruction_profile.py"
+    refuse_misspelled_inputs(repo_root, (INSTRUCTION_PROFILE_PATH, profile_tool))
     declared_path = repo_root / INSTRUCTION_PROFILE_PATH
     path = validate_marker.resolve_repo_path(repo_root, INSTRUCTION_PROFILE_PATH)
     if not path.exists() and not declared_path.is_symlink():
-        if (repo_root / ".github/scripts/validate_instruction_profile.py").is_file():
+        if (repo_root / profile_tool).is_file():
             raise InstructionContractValidationError(
                 f"The retained instruction profile is required at {INSTRUCTION_PROFILE_PATH}."
             )
@@ -465,11 +469,28 @@ def marker_required_phrase_mode(profile: dict[str, Any] | None, context: str) ->
     return parse_required_phrase_mode(profile.get("required_phrase_mode", "structural"))
 
 
+def refuse_misspelled_marker_inputs(repo_root: Path, args: argparse.Namespace) -> None:
+    """Guard the fixed inputs shared by marker and adoption validation before mode selection."""
+    refuse_misspelled_inputs(
+        repo_root,
+        (
+            INSTRUCTION_PROFILE_PATH,
+            args.contracts,
+            args.contracts_schema,
+            args.marker,
+            args.marker_schema,
+            args.manifest,
+            args.manifest_schema,
+        ),
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run instruction-contract validation."""
     args = parse_args(sys.argv[1:] if argv is None else argv)
     try:
         repo_root = validate_marker.resolve_repo_root(args.repo_root)
+        refuse_misspelled_marker_inputs(repo_root, args)
         profile = load_marker_instruction_profile(repo_root)
         contracts_path = validate_marker.resolve_repo_path(repo_root, args.contracts)
         contracts_schema_path = validate_marker.resolve_repo_path(repo_root, args.contracts_schema)
@@ -569,11 +590,16 @@ def main(argv: list[str] | None = None) -> int:
                 and agent_modules
                 and not included_modules.intersection(agent_modules)
             ):
-                retained_agent_paths = [
+                candidate_agent_paths = [
                     contract.path
                     for contract in contracts
                     if set(contract.requires_modules).intersection(agent_modules)
-                    and (repo_root / contract.path).exists()
+                ]
+                spellings = instruction_file_spellings(repo_root, candidate_agent_paths)
+                retained_agent_paths = [
+                    path
+                    for path in candidate_agent_paths
+                    if (repo_root / path).exists() or spellings[path] - {path}
                 ]
                 if retained_agent_paths:
                     raise InstructionContractValidationError(

@@ -316,11 +316,14 @@ def marker_report_warnings(report: validate_marker.MarkerValidationReport) -> tu
 
 
 def retained_support_file_failures(repo_root: Path, included_modules: set[str]) -> tuple[str, ...]:
-    """Return missing retained template-sync helper and schema contract files."""
-    required_paths: list[str] = []
-    if "template-sync-support" in included_modules:
-        required_paths.extend(REQUIRED_TEMPLATE_SYNC_SUPPORT_FILES)
-        required_paths.extend(REQUIRED_TEMPLATE_SYNC_SCHEMA_FILES)
+    """Report missing retained support files after checking their exact spelling."""
+    if "template-sync-support" not in included_modules:
+        return ()
+    required_paths = (*REQUIRED_TEMPLATE_SYNC_SUPPORT_FILES, *REQUIRED_TEMPLATE_SYNC_SCHEMA_FILES)
+    try:
+        instruction_contract_core.refuse_misspelled_inputs(repo_root, required_paths)
+    except instruction_contract_core.InstructionContractValidationError as error:
+        raise DownstreamAdoptionValidationError(str(error)) from error
 
     failures: list[str] = []
     for relative_path in required_paths:
@@ -1274,6 +1277,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
     try:
         repo_root = validate_marker.resolve_repo_root(args.repo_root)
+        try:
+            validate_instruction_contracts.refuse_misspelled_marker_inputs(repo_root, args)
+        except instruction_contract_core.InstructionContractValidationError as error:
+            raise DownstreamAdoptionValidationError(str(error)) from error
         marker_path = validate_marker.resolve_repo_path(repo_root, args.marker)
         manifest_path = validate_marker.resolve_repo_path(repo_root, args.manifest)
         marker_schema_path = validate_marker.resolve_repo_path(repo_root, args.marker_schema)

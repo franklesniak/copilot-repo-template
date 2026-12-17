@@ -578,6 +578,116 @@ def test_standalone_checks_required_content_after_alternate_metadata(
         assert (finding in result.stdout) is not outside_metadata
 
 
+@pytest.mark.parametrize(
+    ("spelling", "expected"),
+    [
+        (".github/Instruction-profile.yml", ".github/instruction-profile.yml"),
+        ("schemas/Instruction-profile.schema.json", "schemas/instruction-profile.schema.json"),
+        (".template-sync/Marker.yml", ".template-sync/marker.yml"),
+        (".github/Instruction-contracts.yml", ".github/instruction-contracts.yml"),
+        ("schemas/Instruction-contracts.schema.json", "schemas/instruction-contracts.schema.json"),
+    ],
+)
+def test_standalone_rejects_fixed_input_spelling(
+    tmp_path: Path, spelling: str, expected: str
+) -> None:
+    """Read the exact untracked files, but reject an alternate input before using it."""
+    profile(tmp_path)
+    control = run(tmp_path)
+    assert control.returncode == 0, control.stderr
+    path = tmp_path / expected
+    if path.exists():
+        staging = path.with_name("temporary-exact-spelling")
+        path.rename(staging).rename(tmp_path / spelling)
+    else:
+        write(tmp_path, spelling, "{}\n")
+    result = run(tmp_path)
+    assert result.returncode == 1 and not result.stdout
+    assert f"Incorrect spelling for {expected!r}: found {spelling!r}" in result.stderr
+    assert "git mv" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "expected",
+    [
+        ".github/instruction-profile.yml",
+        ".template-sync/instruction-contracts.yml",
+        "schemas/template-sync-instruction-contracts.schema.json",
+        ".template-sync/marker.yml",
+        "schemas/template-sync-marker.schema.json",
+        ".template-sync/manifest.yml",
+        "schemas/template-sync-manifest.schema.json",
+    ],
+)
+def test_marker_validators_reject_all_fixed_inputs_before_optional_skip(
+    tmp_path: Path, expected: str
+) -> None:
+    """A malformed alternate spelling fails before either entry point can skip or load it."""
+    relative = Path(expected)
+    spelling = relative.with_name(relative.name.upper()).as_posix()
+    write(tmp_path, spelling, "[\n")
+    for script, options in (
+        ("validate_instruction_contracts.py", ("--mode", "downstream")),
+        ("validate_downstream_adoption.py", ()),
+    ):
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / ".template-sync/scripts" / script),
+                "--repo-root",
+                str(tmp_path),
+                *options,
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 1 and not result.stdout
+        assert f"Incorrect spelling for {expected!r}: found {spelling!r}" in result.stderr
+
+
+def test_marker_dispatch_rejects_misspelled_adapter_before_launch(tmp_path: Path) -> None:
+    """Marker mode distinguishes a wrong spelling from a missing delegated command."""
+    profile(tmp_path)
+    write(
+        tmp_path,
+        ".github/instruction-profile.yml",
+        "version: 1\nmode: marker\ncontext: downstream\n",
+    )
+    write(
+        tmp_path,
+        ".template-sync/scripts/Validate_instruction_contracts.py",
+        "raise SystemExit(42)\n",
+    )
+    result = run(tmp_path)
+    assert result.returncode == 1 and not result.stdout
+    assert (
+        "Incorrect spelling for '.template-sync/scripts/validate_instruction_contracts.py'"
+        in result.stderr
+    )
+
+
+def test_retained_support_with_misspelled_profile_fails_before_skip(tmp_path: Path) -> None:
+    """Retained profile support must distinguish a typo from profile absence."""
+    write(tmp_path, ".github/scripts/validate_instruction_profile.py", "")
+    write(tmp_path, ".github/Instruction-profile.yml", "[\n")
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / ".template-sync/scripts/validate_instruction_contracts.py"),
+            "--repo-root",
+            str(tmp_path),
+            "--mode",
+            "downstream",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 1 and not result.stdout
+    assert "Incorrect spelling for '.github/instruction-profile.yml'" in result.stderr
+
+
 def test_standalone_combines_raw_and_loaded_claude_import_lines(tmp_path: Path) -> None:
     """Run the deployed core with a frontmatter fence and an original-source import."""
     profile(tmp_path)
