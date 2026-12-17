@@ -6679,7 +6679,8 @@ def run_bounded_git(
         )
     except FileNotFoundError as error:
         raise InstructionContractValidationError(
-            "Git is required to inspect tracked Claude local memory for this worktree."
+            "Git is required to inspect the selected repository's index. "
+            "Install Git and ensure it is on PATH."
         ) from error
     except OSError as error:
         raise InstructionContractValidationError(
@@ -6942,18 +6943,137 @@ def directory_input_spellings(repo_root: Path, relative: str) -> set[str]:
     return {path.relative_to(repo_root).as_posix() for path in directories}
 
 
+def instruction_ordinary_link_target(target: Path) -> Path:
+    """Decode supported Windows link namespaces without resolving repository inputs."""
+    value = str(target)
+    if os.name == "nt" and value.startswith(("\\\\.\\", "\\??\\")):
+        raise InstructionContractValidationError("Unsupported input ancestor link namespace.")
+    if os.name == "nt" and value.startswith("\\\\?\\"):
+        tail = value[4:]
+        if tail[:4].casefold() == "unc\\":
+            return Path("\\\\" + tail[4:])
+        if len(tail) >= 3 and tail[0].isalpha() and tail[1:3] == ":\\":
+            return Path(tail)
+        raise InstructionContractValidationError("Unsupported input ancestor link namespace.")
+    return target
+
+
+def instruction_check_input_anchor(path: Path) -> None:
+    """Reject partially anchored Windows paths that depend on ambient drive state."""
+    if os.name == "nt" and ((path.drive and not path.root) or (path.root and not path.drive)):
+        raise InstructionContractValidationError(
+            "A validator input path must be relative or fully absolute."
+        )
+
+
+def instruction_input_raw_suffix(repo_root: Path, path: str) -> str:
+    """Expand external ancestors and preserve the checked repository suffix spelling."""
+    requested = Path(path)
+    instruction_check_input_anchor(requested)
+    requested = instruction_ordinary_link_target(requested)
+    candidate = repo_root / requested
+    if not requested.is_absolute():
+        try:
+            Path(os.path.abspath(candidate)).relative_to(repo_root)
+        except ValueError as error:
+            raise InstructionContractValidationError(
+                "A validator input path escapes the repository root."
+            ) from error
+    if not candidate.is_absolute():
+        raise InstructionContractValidationError(
+            "A validator input path escapes the repository root."
+        )
+    current = Path(candidate.anchor) if requested.is_absolute() else repo_root
+    pending = list(candidate.parts[1:] if requested.is_absolute() else requested.parts)
+    seen: set[tuple[str, tuple[str, ...]]] = set()
+    links = 0
+    while True:
+        try:
+            prefix = current.relative_to(repo_root)
+        except ValueError:
+            pass
+        else:
+            suffix = (*prefix.parts, *pending)
+            if ".." in suffix:
+                raise InstructionContractValidationError(
+                    "A validator input path contains parent traversal inside the repository root."
+                )
+            return Path(*suffix).as_posix()
+        if not pending:
+            raise InstructionContractValidationError(
+                "A validator input path escapes the repository root."
+            )
+        component = pending.pop(0)
+        if component == "..":
+            current = current.parent
+            continue
+        selected = current / component
+        if selected == repo_root:
+            current = selected
+            continue
+        if not pending:
+            raise InstructionContractValidationError(
+                "A validator input path escapes the repository root."
+            )
+        try:
+            status = selected.lstat()
+            if stat.S_ISLNK(status.st_mode) or selected.is_junction():
+                if links == 40:
+                    raise InstructionContractValidationError(
+                        "Input ancestor aliases exceed the supported link limit."
+                    )
+                links += 1
+                target = instruction_ordinary_link_target(selected.readlink())
+                instruction_check_input_anchor(target)
+                if not target.is_absolute():
+                    target = selected.parent / target
+                pending = [*target.parts[1:], *pending]
+                current = Path(target.anchor)
+                identity = (str(current), tuple(pending))
+                if identity in seen:
+                    raise InstructionContractValidationError(
+                        "Input ancestor aliases contain a cycle."
+                    )
+                seen.add(identity)
+                continue
+        except OSError as error:
+            raise InstructionContractValidationError(
+                f"Cannot inspect input ancestor: {os_error_diagnostic(error)}."
+            ) from error
+        if not stat.S_ISDIR(status.st_mode):
+            raise InstructionContractValidationError(
+                "A validator input ancestor is not a directory."
+            )
+        current = selected
+
+
+def instruction_normalized_suffix_path(repo_root: Path, suffix: str) -> str:
+    """Normalize each suffix component lexically without traversing above its prior path."""
+    current = repo_root
+    for part in Path(suffix).parts:
+        selected = Path(os.path.abspath(current / part))
+        try:
+            selected.relative_to(current)
+            selected.relative_to(repo_root)
+        except ValueError as error:
+            raise InstructionContractValidationError(
+                "A validator input path escapes the repository root."
+            ) from error
+        current = selected
+    return current.relative_to(repo_root).as_posix()
+
+
+def instruction_input_lookup_path(repo_root: Path, path: str) -> str:
+    """Return a normalized lookup key while preserving the checked no-follow boundary."""
+    return instruction_normalized_suffix_path(
+        repo_root, instruction_input_raw_suffix(repo_root, path)
+    )
+
+
 def instruction_file_spellings(repo_root: Path, paths: Iterable[str]) -> dict[str, set[str]]:
     """Read fixed-input spellings from this root's own index and local directory entries."""
     repo_root = repo_root.resolve()
-    try:
-        relative_paths = [
-            Path(os.path.abspath(repo_root / path)).relative_to(repo_root).as_posix()
-            for path in paths
-        ]
-    except ValueError as error:
-        raise InstructionContractValidationError(
-            "A validator input path escapes the repository root."
-        ) from error
+    relative_paths = [instruction_input_lookup_path(repo_root, path) for path in paths]
     found: dict[str, set[str]] = {path: set() for path in relative_paths if path != "."}
     if not found:
         return {}
@@ -6981,13 +7101,24 @@ def instruction_file_spellings(repo_root: Path, paths: Iterable[str]) -> dict[st
 
 def refuse_misspelled_inputs(repo_root: Path, paths: Iterable[str]) -> None:
     """Raise a contract-domain error before a misspelled fixed input can be used."""
-    for expected, spellings in instruction_file_spellings(repo_root, paths).items():
-        for observed in sorted(spellings - {expected}):
-            raise InstructionContractValidationError(
-                f"Incorrect spelling for {expected!r}: found {observed!r}. "
-                "For an indexed path, restore its indexed spelling on disk if needed, then use git mv through "
+    repo_root = repo_root.resolve()
+    expected_paths = [instruction_input_raw_suffix(repo_root, path) for path in paths]
+    found = instruction_file_spellings(repo_root, expected_paths)
+    for expected in expected_paths:
+        lookup = instruction_normalized_suffix_path(repo_root, expected)
+        if lookup == ".":
+            continue
+        for observed in sorted(found[lookup] - {expected}):
+            remedy = (
+                "Correct the input option or declaration to use the observed spelling. "
+                "The host normalizes the requested spelling."
+                if lookup != expected
+                else "For an indexed path, restore its indexed spelling on disk if needed, then use git mv through "
                 "an unused temporary path to correct the spelling. "
                 "For an untracked path, use a filesystem rename through an unused temporary path."
+            )
+            raise InstructionContractValidationError(
+                f"Incorrect spelling for {expected!r}: found {observed!r}. {remedy}"
             )
 
 

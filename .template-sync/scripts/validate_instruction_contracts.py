@@ -74,6 +74,7 @@ from instruction_contract_core import (
     heading_is_present,
     index_policy_lines,
     instruction_file_spellings,
+    instruction_input_lookup_path,
     is_policy_heading,
     is_policy_thematic_break,
     load_instruction_profile,
@@ -599,7 +600,8 @@ def main(argv: list[str] | None = None) -> int:
                 retained_agent_paths = [
                     path
                     for path in candidate_agent_paths
-                    if (repo_root / path).exists() or spellings[path] - {path}
+                    if (repo_root / path).exists()
+                    or spellings[instruction_input_lookup_path(repo_root, path)] - {path}
                 ]
                 if retained_agent_paths:
                     raise InstructionContractValidationError(

@@ -6,6 +6,7 @@ import argparse
 import copy
 import hashlib
 import json
+import os
 import re
 import sys
 import urllib.request
@@ -152,20 +153,27 @@ def input_spelling_key(name: str) -> str:
 def refuse_misspelled_input(root: Path, relative: PurePosixPath, *, is_directory: bool) -> None:
     """Check each component against the directory view without descending through symlinks."""
     resolved_root = root.resolve()
+    lexical_root = Path(os.path.abspath(root))
     candidates = [root]
+    host_changed = False
     for part in relative.parts:
         matches: list[Path] = []
-        key = input_spelling_key(part)
         for directory in candidates:
             if directory.is_symlink():
                 continue
             if not directory.resolve().is_relative_to(resolved_root):
                 location = directory.relative_to(root).as_posix()
                 raise PolicyError(f"Input directory escapes the repository root: {location}")
+            lexical_directory = Path(os.path.abspath(directory))
+            lookup = Path(os.path.abspath(lexical_directory / part))
+            if lookup.parent != lexical_directory or not lookup.is_relative_to(lexical_root):
+                raise PolicyError(f"Unsafe input component: {relative.as_posix()}")
+            host_changed = host_changed or lookup.name != part
+            key = input_spelling_key(lookup.name)
+            entries = input_directory_entries(root, directory)
+            exact = [entry for entry in entries if entry.name == part]
             matches.extend(
-                entry
-                for entry in input_directory_entries(root, directory)
-                if input_spelling_key(entry.name) == key
+                exact or [entry for entry in entries if input_spelling_key(entry.name) == key]
             )
         candidates = matches
 
@@ -176,6 +184,11 @@ def refuse_misspelled_input(root: Path, relative: PurePosixPath, *, is_directory
             is_directory and not candidate.is_dir(follow_symlinks=False)
         ):
             continue
+        if host_changed:
+            raise PolicyError(
+                f"Incorrect spelling for {expected!r}: found {observed.as_posix()!r}. "
+                f"Correct the input declaration to {observed.as_posix()!r}."
+            )
         for index, (expected_part, observed_part) in enumerate(zip(relative.parts, observed.parts)):
             if expected_part != observed_part:
                 original = PurePosixPath(*observed.parts[: index + 1]).as_posix()

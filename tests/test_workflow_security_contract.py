@@ -876,6 +876,229 @@ def test_input_spelling_normalizes_for_comparison(tmp_path: Path) -> None:
         policy.read_text(tmp_path, expected)
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Native Windows trailing-dot alias")
+@pytest.mark.parametrize("requested", ["docs./example.md", "Docs./example.md"])
+def test_example_directory_alias_refused_before_presence_and_open(
+    tmp_path: Path, monkeypatch: Any, requested: str
+) -> None:
+    """A schema-valid example alias is refused in the real repository example loop."""
+    contract = copy_policy(tmp_path)
+    example = tmp_path / "docs/example.md"
+    example.parent.mkdir(exist_ok=True)
+    example.write_text("Private example fixture.\n", encoding="utf-8")
+    contract_path = tmp_path / policy.CONTRACT
+
+    def set_example(relative: str) -> None:
+        contract["examples"] = [relative]
+        contract_path.write_text(yaml.safe_dump(contract, sort_keys=False), encoding="utf-8")
+
+    def no_release(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("Unexpected release lookup")
+
+    monkeypatch.setattr(policy, "release_commit", no_release)
+    set_example("docs/example.md")
+    assert policy.validate_repository(tmp_path, verify_releases=False) == OWNED_WORKFLOW_COUNT
+    example.unlink()
+    for absent in ("docs/example.md", requested):
+        set_example(absent)
+        with pytest.raises(policy.PolicyError, match="Missing regular input"):
+            policy.validate_repository(tmp_path, verify_releases=False)
+    example.write_text("Private example fixture.\n", encoding="utf-8")
+    set_example(requested)
+    is_file, open_file = Path.is_file, Path.open
+
+    def no_presence(path: Path, *args: Any, **kwargs: Any) -> bool:
+        assert path.name != "example.md", "Example presence was checked before spelling refusal."
+        return is_file(path, *args, **kwargs)
+
+    def no_open(path: Path, *args: Any, **kwargs: Any) -> Any:
+        assert path.name != "example.md", "Example was opened before spelling refusal."
+        return open_file(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "is_file", no_presence)
+    monkeypatch.setattr(Path, "open", no_open)
+    with pytest.raises(policy.PolicyError) as raised:
+        policy.validate_repository(tmp_path, verify_releases=False)
+    assert str(raised.value) == (
+        f"Incorrect spelling for {requested!r}: found 'docs/example.md'. "
+        "Correct the input declaration to 'docs/example.md'."
+    )
+
+
+@pytest.mark.parametrize("normalized", ["outside", "root", "nested"])
+def test_host_component_boundary_stops_before_directory_lookup(
+    tmp_path: Path, monkeypatch: Any, normalized: str
+) -> None:
+    """An invalid lexical lookup cannot reach directory enumeration or input use."""
+    root = tmp_path.resolve()
+    example = root / "docs/example.md"
+    example.parent.mkdir()
+    example.write_text("Example\n", encoding="utf-8")
+    assert policy.read_text(root, "docs/example.md") == "Example\n"
+    original = os.path.abspath
+    invalid = {
+        "outside": root.parent / "outside",
+        "root": root,
+        "nested": root / "extra/docs",
+    }[normalized]
+
+    def invalid_lookup(path: Any) -> str:
+        return str(invalid) if Path(path) == root / "docs" else original(path)
+
+    def no_lookup(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("Invalid host component reached directory lookup")
+
+    monkeypatch.setattr(policy.os.path, "abspath", invalid_lookup)
+    monkeypatch.setattr(policy, "input_directory_entries", no_lookup)
+    with pytest.raises(policy.PolicyError, match="Unsafe input component: docs/example.md"):
+        policy.read_text(root, "docs/example.md")
+
+
+def test_example_exact_literal_trailing_dot_directory_is_preserved(tmp_path: Path) -> None:
+    """A genuinely distinct trailing-dot directory remains valid on capable filesystems."""
+    contract = copy_policy(tmp_path)
+    ordinary = tmp_path / "docs"
+    dotted = tmp_path / "docs."
+    ordinary.mkdir(exist_ok=True)
+    if dotted.exists():
+        pytest.skip("Fixture filesystem aliases trailing-dot directory names")
+    dotted.mkdir()
+    (dotted / "example.md").write_text("Private example fixture.\n", encoding="utf-8")
+    contract["examples"] = ["docs./example.md"]
+    (tmp_path / policy.CONTRACT).write_text(
+        yaml.safe_dump(contract, sort_keys=False), encoding="utf-8"
+    )
+    assert policy.validate_repository(tmp_path, verify_releases=False) == OWNED_WORKFLOW_COUNT
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Native Windows trailing-dot alias")
+def test_later_host_alias_uses_declaration_remedy(tmp_path: Path) -> None:
+    """A later host alias takes priority over an earlier ordinary case mismatch."""
+    example = tmp_path / "docs/sub/example.md"
+    example.parent.mkdir(parents=True)
+    example.write_text("Example\n", encoding="utf-8")
+    with pytest.raises(policy.PolicyError) as raised:
+        policy.read_text(tmp_path, "Docs/sub./example.md")
+    assert str(raised.value) == (
+        "Incorrect spelling for 'Docs/sub./example.md': found 'docs/sub/example.md'. "
+        "Correct the input declaration to 'docs/sub/example.md'."
+    )
+
+
+def test_directory_containment_refuses_before_enumeration(tmp_path: Path, monkeypatch: Any) -> None:
+    """An escaping directory is not enumerated even if a later leaf check could refuse it."""
+    directory = tmp_path / "inputs"
+    directory.mkdir()
+    (directory / "example.md").write_text("Inside\n", encoding="utf-8")
+    assert policy.read_text(tmp_path, "inputs/example.md") == "Inside\n"
+    resolve = Path.resolve
+    entries = policy.input_directory_entries
+
+    def escaped(path: Path, *args: Any, **kwargs: Any) -> Path:
+        return tmp_path.parent / "outside" if path == directory else resolve(path, *args, **kwargs)
+
+    def no_outside_listing(root: Path, selected: Path) -> list[Path]:
+        assert selected != directory, "An escaping directory was enumerated."
+        return cast(list[Path], entries(root, selected))
+
+    monkeypatch.setattr(Path, "resolve", escaped)
+    monkeypatch.setattr(policy, "input_directory_entries", no_outside_listing)
+    with pytest.raises(
+        policy.PolicyError, match="^Input directory escapes the repository root: inputs$"
+    ):
+        policy.read_text(tmp_path, "inputs/example.md")
+
+
+def test_final_input_containment_refuses_before_opening(tmp_path: Path, monkeypatch: Any) -> None:
+    """An escaping final candidate is refused independently of directory enumeration."""
+    selected = tmp_path / "example.md"
+    selected.write_text("Inside\n", encoding="utf-8")
+    assert policy.read_text(tmp_path, "example.md") == "Inside\n"
+    resolve = Path.resolve
+    open_file = Path.open
+
+    def escaped(path: Path, *args: Any, **kwargs: Any) -> Path:
+        return (
+            tmp_path.parent / "outside.md" if path == selected else resolve(path, *args, **kwargs)
+        )
+
+    def no_open(path: Path, *args: Any, **kwargs: Any) -> Any:
+        assert path != selected, "An escaping final candidate was opened."
+        return open_file(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", escaped)
+    monkeypatch.setattr(Path, "open", no_open)
+    with pytest.raises(policy.PolicyError, match="^Input escapes the repository root: example.md$"):
+        policy.read_text(tmp_path, "example.md")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Native Windows junction containment")
+@pytest.mark.parametrize("stage", ["directory", "final"])
+def test_native_junction_containment_is_distinct(tmp_path: Path, stage: str) -> None:
+    """Real junctions exercise enumeration and final containment, not Unix symlink refusal."""
+    root = tmp_path / "repository"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "example.md").write_text("Outside\n", encoding="utf-8")
+    link = root / "inputs"
+    created = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(link), str(outside)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert created.returncode == 0, created.stderr
+    assert link.is_junction() and not link.is_symlink()
+    relative = "inputs/example.md" if stage == "directory" else "inputs"
+    expected = "Input directory escapes" if stage == "directory" else "Input escapes"
+    with pytest.raises(policy.PolicyError, match=expected):
+        policy.input_path(root, relative)
+
+
+@pytest.mark.parametrize("directories", [False, True])
+def test_exact_case_colliding_inputs_remain_distinct(tmp_path: Path, directories: bool) -> None:
+    """Exact entries coexist on a verified case-sensitive fixture; wrong-only aliases still fail."""
+    first = tmp_path / ("Docs" if directories else "CI.yml")
+    second = tmp_path / ("docs" if directories else "ci.yml")
+    if directories:
+        first.mkdir()
+    else:
+        first.write_text("Upper\n", encoding="utf-8")
+    if second.exists():
+        pytest.skip("Fixture filesystem aliases ASCII case; distinct sibling control unavailable")
+    if directories:
+        second.mkdir()
+        (first / "example.md").write_text("Upper\n", encoding="utf-8")
+        (second / "example.md").write_text("Lower\n", encoding="utf-8")
+    else:
+        second.write_text("Lower\n", encoding="utf-8")
+    assert sorted(path.name for path in tmp_path.iterdir()) == sorted([first.name, second.name])
+    first_relative = "Docs/example.md" if directories else "CI.yml"
+    second_relative = "docs/example.md" if directories else "ci.yml"
+    assert policy.read_text(tmp_path, first_relative) == "Upper\n"
+    assert policy.read_text(tmp_path, second_relative) == "Lower\n"
+    wrong = "DOCS/example.md" if directories else "Ci.yml"
+    with pytest.raises(policy.PolicyError, match="Incorrect spelling"):
+        policy.read_text(tmp_path, wrong)
+    with pytest.raises(policy.PolicyError, match="Missing regular input"):
+        policy.read_text(tmp_path, "absent/optional.md")
+
+
+def test_strict_real_contract_accepts_distinct_case_workflows(tmp_path: Path) -> None:
+    """The real contract permits each correctly discovered additional workflow."""
+    contract = copy_policy(tmp_path)
+    first = tmp_path / ".github/workflows/CI.yml"
+    second = first.with_name("ci.yml")
+    first.write_bytes((ROOT / next(iter(contract["workflows"]))).read_bytes())
+    if second.exists():
+        pytest.skip("Fixture filesystem aliases ASCII case; distinct workflow control unavailable")
+    second.write_bytes(first.read_bytes())
+    assert first.read_bytes() == second.read_bytes()
+    assert {first.name, second.name}.issubset(path.name for path in first.parent.iterdir())
+    assert policy.validate_repository(tmp_path, strict=True) == OWNED_WORKFLOW_COUNT
+
+
 def test_workflow_input_spelling_uses_directory_view_only(tmp_path: Path) -> None:
     """A filesystem rename can fix the local spelling while retaining old spelling in Git."""
     environment = {name: os.environ[name] for name in ("PATH", "SYSTEMROOT") if name in os.environ}

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import importlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -688,6 +690,104 @@ def test_retained_support_with_misspelled_profile_fails_before_skip(tmp_path: Pa
     assert "Incorrect spelling for '.github/instruction-profile.yml'" in result.stderr
 
 
+@pytest.mark.parametrize("state", ["absent", "helper-only", "wrong-helper", "profile-and-helper"])
+def test_retained_profile_tool_guard_is_independent(
+    tmp_path: Path, monkeypatch: Any, state: str
+) -> None:
+    """The helper spelling guard preserves both legacy absence and required profile errors."""
+    monkeypatch.syspath_prepend(str(ROOT / ".template-sync/scripts"))
+    adapter = importlib.import_module("validate_instruction_contracts")
+    helper = ".github/scripts/validate_instruction_profile.py"
+    if state == "profile-and-helper":
+        profile(tmp_path)
+        write(
+            tmp_path,
+            ".github/instruction-profile.yml",
+            "version: 1\nmode: marker\ncontext: downstream\n",
+        )
+    if state != "absent":
+        selected = (
+            helper.replace("validate_", "Validate_", 1) if state == "wrong-helper" else helper
+        )
+        write(tmp_path, selected, "")
+    if state == "wrong-helper":
+        original_is_file = Path.is_file
+
+        def no_helper_use(path: Path, *args: Any, **kwargs: Any) -> bool:
+            assert path != tmp_path / helper, "The helper was used before its spelling was checked."
+            return original_is_file(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "is_file", no_helper_use)
+        with pytest.raises(
+            adapter.InstructionContractValidationError,
+            match="Incorrect spelling.*validate_instruction_profile",
+        ):
+            adapter.load_marker_instruction_profile(tmp_path)
+    elif state == "helper-only":
+        with pytest.raises(
+            adapter.InstructionContractValidationError,
+            match="retained instruction profile is required",
+        ):
+            adapter.load_marker_instruction_profile(tmp_path)
+    else:
+        observed = adapter.load_marker_instruction_profile(tmp_path)
+        assert (observed is None) is (state == "absent")
+        if observed is not None:
+            assert observed["mode"] == "marker" and observed["context"] == "downstream"
+
+
+@pytest.mark.parametrize("marker", ["absent", "marker.yml", "Marker.yml"])
+def test_direct_upstream_profile_marker_guard(
+    tmp_path: Path, monkeypatch: Any, marker: str
+) -> None:
+    """The profile reader itself distinguishes absence, exact conflict and wrong spelling."""
+    profile(tmp_path)
+    write(
+        tmp_path,
+        ".github/instruction-profile.yml",
+        "version: 1\nmode: marker\ncontext: upstream-template\n",
+    )
+    if marker != "absent":
+        write(tmp_path, ".template-sync/" + marker, "[\n")
+    monkeypatch.syspath_prepend(str(ROOT / ".github/scripts"))
+    core = importlib.import_module("instruction_contract_core")
+    if marker == "absent":
+        assert core.load_instruction_profile(tmp_path)["context"] == "upstream-template"
+    else:
+        expected = (
+            "Conflicting modes: the upstream-template profile"
+            if marker == "marker.yml"
+            else "Incorrect spelling.*marker.yml"
+        )
+        with pytest.raises(core.InstructionContractValidationError, match=expected):
+            core.load_instruction_profile(tmp_path)
+
+
+def test_print_profile_mode_reports_actionable_missing_git(tmp_path: Path) -> None:
+    """A required own-index lookup names Git and its remedy before the early print route."""
+    profile(tmp_path)
+    (tmp_path / ".git").mkdir()
+    environment = dict(os.environ, PATH="")
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(tmp_path / RUNTIME[2]),
+            "--repo-root",
+            str(tmp_path),
+            "--print-required-phrase-mode",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=environment,
+    )
+    assert result.returncode == 1 and not result.stdout
+    assert result.stderr == (
+        "ERROR: Git is required to inspect the selected repository's index. "
+        "Install Git and ensure it is on PATH.\n"
+    )
+
+
 def test_standalone_combines_raw_and_loaded_claude_import_lines(tmp_path: Path) -> None:
     """Run the deployed core with a frontmatter fence and an original-source import."""
     profile(tmp_path)
@@ -874,6 +974,12 @@ def test_invalid_applicability_is_native_failure(tmp_path: Path, bad: str) -> No
         path.write_text(yaml.safe_dump(document), encoding="utf-8")
     result = run(tmp_path)
     assert result.returncode == 1, result.stdout + result.stderr
+    if bad == "conflicting-marker":
+        assert (
+            "Conflicting modes: remove the reviewed marker during standalone migration."
+            in result.stderr
+        )
+        assert "Incorrect spelling" not in result.stderr
 
 
 @pytest.mark.parametrize(
