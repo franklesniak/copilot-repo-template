@@ -11827,3 +11827,344 @@ def test_streamed_index_worker_preserves_safe_failure_and_cleanup(
             variant in {"empty-record", "arbitrary-error"} and index == len(processes) - 1
         )
         assert process.kills == expected_kills
+
+
+@pytest.mark.parametrize("bad_first", [False, True])
+@pytest.mark.parametrize("receiver", ["provider", "guard"])
+def test_nul_input_stops_before_git_or_directory_lookup(
+    tmp_path: Path,
+    rendered_source_core: Any,
+    monkeypatch: Any,
+    bad_first: bool,
+    receiver: str,
+) -> None:
+    """Mixed one-shot relative inputs cannot reach Git or directory lookup."""
+    core = rendered_source_core
+    good = "missing-agent.md"
+    bad = "NUL_PRIVATE_TOKEN" + "\0" + "name.md"
+    requested = [bad, good] if bad_first else [good, bad]
+
+    def no_lookup(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("Malformed input reached Git or directory lookup")
+
+    monkeypatch.setattr(core, "own_worktree_git_prefix", no_lookup)
+    monkeypatch.setattr(core, "directory_input_spellings", no_lookup)
+    with pytest.raises(core.InstructionContractValidationError) as raised:
+        if receiver == "provider":
+            core.instruction_file_spellings(tmp_path, iter(requested))
+        else:
+            core.refuse_misspelled_inputs(tmp_path, iter(requested))
+    assert str(raised.value) == (
+        "A validator input path contains a NUL character. "
+        "Remove the NUL character from the input path."
+    )
+    assert "NUL_PRIVATE_TOKEN" not in str(raised.value)
+
+
+def test_nul_input_retains_trusted_option_label(
+    tmp_path: Path, rendered_source_core: Any, monkeypatch: Any
+) -> None:
+    """A safe option label identifies the malformed input without echoing it."""
+    core = rendered_source_core
+
+    def no_lookup(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("Malformed input reached Git or directory lookup")
+
+    monkeypatch.setattr(core, "own_worktree_git_prefix", no_lookup)
+    monkeypatch.setattr(core, "directory_input_spellings", no_lookup)
+    with pytest.raises(core.InstructionContractValidationError) as raised:
+        core.refuse_misspelled_inputs(
+            tmp_path, ("NUL_PRIVATE_TOKEN\0marker.yml",), input_labels=("--marker",)
+        )
+    assert str(raised.value) == (
+        "Invalid --marker input: A validator input path contains a NUL character. "
+        "Remove the NUL character from the input path."
+    )
+    assert "NUL_PRIVATE_TOKEN" not in str(raised.value)
+
+
+@pytest.mark.parametrize("own_git", [False, True])
+def test_legacy_agent_selection_rejects_nul_catalog_path_safely(
+    tmp_path: Path, own_git: bool
+) -> None:
+    """A schema-valid malformed candidate fails safely with and without an own index."""
+    contracts = _contracts(required_headings=["# Fixture"])
+    contracts["instruction_contracts"][0]["requires_modules"].append("agent-claude")
+    _write_common_contract_repo(tmp_path, contracts)
+    _write_yaml(
+        tmp_path,
+        ".template-sync/marker.yml",
+        {
+            "template_sync": {
+                "source_repo": SOURCE_REPO,
+                "last_reviewed_template_commit": FULL_SHA,
+                "included_modules": ["agent-instructions"],
+            }
+        },
+    )
+    if own_git:
+        _owned_fixture_git(tmp_path, "init", "--quiet", "--template=")
+
+    absent = _run_validator(tmp_path, "--mode", "downstream")
+    assert absent.returncode == 0, absent.stdout + absent.stderr
+    assert "Contracts checked: 0" in absent.stdout
+
+    _write_text(tmp_path, "CLAUDE.md", "# Fixture\n")
+    present = _run_validator(tmp_path, "--mode", "downstream")
+    assert present.returncode == 1, present.stdout + present.stderr
+    assert "Legacy agent selection requires explicit agent modules" in present.stderr
+    (tmp_path / "CLAUDE.md").unlink()
+
+    contracts["instruction_contracts"][0]["path"] = "NUL_PRIVATE_TOKEN\0name.md"
+    _write_yaml(tmp_path, ".template-sync/instruction-contracts.yml", contracts)
+    malformed = _run_validator(tmp_path, "--mode", "downstream")
+    assert malformed.returncode == 1, malformed.stdout + malformed.stderr
+    assert (
+        "ERROR: A validator input path contains a NUL character. "
+        "Remove the NUL character from the input path."
+    ) in malformed.stderr
+    assert "Traceback" not in malformed.stderr
+    assert "NUL_PRIVATE_TOKEN" not in malformed.stdout + malformed.stderr
+    assert "\0" not in malformed.stdout + malformed.stderr
+
+
+@pytest.mark.parametrize(
+    ("status", "diagnostic", "allowed", "strict", "outcome"),
+    [
+        (0, b"", (0,), False, "pass"),
+        (0, b"local diagnostic", (0,), False, "pass"),
+        (7, b"local diagnostic", (0, 7), False, "pass"),
+        (7, b"", (0, 7), True, "pass"),
+        (0, b"local diagnostic", (0,), True, "unexpected"),
+        (0, b" \n", (0,), True, "unexpected"),
+        (7, b"local diagnostic", (0, 7), True, "unexpected"),
+        (7, b"local diagnostic", (0,), False, "failed"),
+        (7, b"", (0,), False, "failed"),
+        (7, b"\xff", (0,), False, "decode"),
+        (0, b"\xff", (0,), True, "decode"),
+    ],
+)
+def test_git_command_failure_preserves_status_and_diagnostic_policy(
+    tmp_path: Path,
+    rendered_source_core: Any,
+    monkeypatch: Any,
+    status: int,
+    diagnostic: bytes,
+    allowed: tuple[int, ...],
+    strict: bool,
+    outcome: str,
+) -> None:
+    """Direct inventory callers retain raw causes and allowed-status behavior."""
+    core = rendered_source_core
+    process = SimpleNamespace(
+        stdout=io.BytesIO(b"ordinary output"), stderr=io.BytesIO(diagnostic), returncode=status
+    )
+    process.wait = lambda **kwargs: status
+    process.kill = lambda: pytest.fail("Ordinary command completion required no kill")
+    monkeypatch.setattr(core.subprocess, "Popen", lambda *args, **kwargs: process)
+
+    def run() -> bytes:
+        return cast(
+            bytes,
+            core.run_bounded_git(
+                tmp_path,
+                ["status"],
+                allowed_returncodes=allowed,
+                require_empty_stderr=strict,
+            ),
+        )
+
+    if outcome == "pass":
+        assert run() == b"ordinary output"
+    elif outcome == "decode":
+        with pytest.raises(core.InstructionContractValidationError) as caught:
+            run()
+        assert type(caught.value) is core.InstructionContractValidationError
+        assert str(caught.value) == "Git inventory failed and emitted non-UTF-8 diagnostics."
+        assert isinstance(caught.value.__cause__, UnicodeDecodeError)
+    else:
+        with pytest.raises(core.GitInventoryCommandError) as caught:
+            run()
+        assert caught.value.exit_code == status
+        assert caught.value.unexpected_stderr is (outcome == "unexpected")
+        if diagnostic.strip():
+            assert str(caught.value) == "Git inventory failed: local diagnostic"
+        elif outcome == "unexpected":
+            assert str(caught.value) == "Git inventory emitted unexpected diagnostics."
+        else:
+            assert str(caught.value) == "Git inventory failed with exit code 7."
+    assert process.stdout.closed and process.stderr.closed
+
+
+@pytest.mark.parametrize("failed_query", [0, 1, 2, 3])
+def test_spelling_lookup_omits_raw_git_diagnostic_at_each_query(
+    tmp_path: Path, rendered_source_core: Any, monkeypatch: Any, failed_query: int
+) -> None:
+    """Every own-index query has the same safe failure before directory fallback."""
+    core = rendered_source_core
+    (tmp_path / ".git").mkdir()
+    queries: list[list[str]] = []
+    processes: list[SimpleNamespace] = []
+    private_detail = "local fixture diagnostic to omit"
+
+    def spawn(command: list[str], **kwargs: Any) -> SimpleNamespace:
+        assert command[:3] == ["git", "-C", str(tmp_path.resolve())]
+        query = command[3:]
+        index = len(queries)
+        queries.append(query)
+        replies = [b"git version 2.56.1\n", (str(tmp_path.resolve()) + "\n").encode(), b"", b""]
+        status = 128 if index == failed_query else 0
+        process = SimpleNamespace(
+            stdout=io.BytesIO(replies[index]),
+            stderr=io.BytesIO(private_detail.encode() if status else b""),
+            returncode=status,
+        )
+        process.wait = lambda **kwargs: status
+        process.kill = lambda: pytest.fail("Command failure required no kill")
+        processes.append(process)
+        return process
+
+    def no_fallback(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("Failed Git query reached directory fallback")
+
+    monkeypatch.setattr(core.subprocess, "Popen", spawn)
+    monkeypatch.setattr(core, "directory_input_spellings", no_fallback)
+    with pytest.raises(core.InstructionContractValidationError) as caught:
+        core.refuse_misspelled_inputs(tmp_path, ("missing-agent.md",))
+    assert str(caught.value) == (
+        "Git index spelling lookup failed (exit code 128). "
+        "Check repository ownership, access permissions, and Git configuration, then retry."
+    )
+    assert private_detail not in str(caught.value)
+    assert isinstance(caught.value.__cause__, core.GitInventoryCommandError)
+    assert private_detail in str(caught.value.__cause__)
+    assert len(queries) == failed_query + 1
+    prefix = ["-c", "core.fsmonitor=false"]
+    expected = [
+        ["--version"],
+        [*prefix, "rev-parse", "--show-toplevel"],
+        [*prefix, "ls-files", "-z", "--cached", "--", ":(icase,literal)missing-agent.md"],
+        [*prefix, "ls-files", "-z", "--cached", "--"],
+    ]
+    assert queries == expected[: failed_query + 1]
+    assert all(process.stdout.closed and process.stderr.closed for process in processes)
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Git is required to inspect the selected repository's index. Install Git and ensure it is on PATH.",
+        "Git inventory timed out after 30 seconds.",
+        "Git inventory streams did not close within 30 seconds.",
+        "Git inventory path records could not be processed.",
+        "Git inventory output could not be read: PermissionError: denied.",
+        "Git inventory output exceeded the one-mebibyte per-stream limit.",
+        "Git version output is not valid UTF-8.",
+    ],
+)
+def test_spelling_lookup_preserves_other_domain_failures(
+    tmp_path: Path, rendered_source_core: Any, monkeypatch: Any, message: str
+) -> None:
+    """The command subtype cannot hide distinct startup, stream, or decoding errors."""
+    core = rendered_source_core
+    (tmp_path / ".git").mkdir()
+    original = core.InstructionContractValidationError(message)
+
+    def fail_query(*args: Any, **kwargs: Any) -> Any:
+        raise original
+
+    monkeypatch.setattr(core, "run_bounded_git", fail_query)
+    with pytest.raises(core.InstructionContractValidationError) as caught:
+        core.instruction_file_spellings(tmp_path, ("missing-agent.md",))
+    assert caught.value is original
+
+
+@pytest.mark.parametrize(
+    "module",
+    [
+        "validate_instruction_contracts",
+        "validate_downstream_adoption",
+        "validate_instruction_profile",
+    ],
+)
+@pytest.mark.parametrize("unexpected", [False, True])
+def test_validator_cli_omits_raw_spelling_query_diagnostics(
+    tmp_path: Path,
+    rendered_source_core: Any,
+    monkeypatch: Any,
+    capsys: Any,
+    module: str,
+    unexpected: bool,
+) -> None:
+    """Receiving entry points expose the safe message and retain their error exits."""
+    core = rendered_source_core
+    (tmp_path / ".git").mkdir()
+    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
+    monkeypatch.syspath_prepend(str(CORE_PATH.parent))
+    validator = importlib.import_module(module)
+    status = 0 if unexpected else 128
+    original = core.GitInventoryCommandError(
+        "Git inventory failed: local detail to omit", status, unexpected_stderr=unexpected
+    )
+
+    def fail_query(*args: Any, **kwargs: Any) -> Any:
+        raise original
+
+    monkeypatch.setattr(core, "run_bounded_git", fail_query)
+    if module == "validate_instruction_profile":
+        assert validator.main(["--repo-root", str(tmp_path)]) == 1
+    else:
+        arguments = ["--repo-root", str(tmp_path)]
+        if module == "validate_instruction_contracts":
+            arguments.extend(["--mode", "downstream"])
+        with pytest.raises(SystemExit) as caught:
+            validator.main(arguments)
+        assert caught.value.code == 1
+    output = capsys.readouterr()
+    reason = "emitted unexpected diagnostics" if unexpected else "failed"
+    assert f"ERROR: Git index spelling lookup {reason} (exit code {status})." in output.err
+    assert "local detail to omit" not in output.out + output.err
+    assert "Traceback" not in output.err
+
+
+def test_nonspelling_inventory_preserves_git_diagnostic(
+    tmp_path: Path, rendered_source_core: Any, monkeypatch: Any
+) -> None:
+    """The later tracked-memory consumer retains the bounded Git cause."""
+    core = rendered_source_core
+    (tmp_path / ".git").mkdir()
+    queries: list[list[str]] = []
+
+    def spawn(command: list[str], **kwargs: Any) -> SimpleNamespace:
+        query = command[3:]
+        index = len(queries)
+        queries.append(query)
+        replies = [b"git version 2.56.1\n", (str(tmp_path.resolve()) + "\n").encode(), b""]
+        status = 128 if index == 2 else 0
+        process = SimpleNamespace(
+            stdout=io.BytesIO(replies[index]),
+            stderr=io.BytesIO(b"local inventory cause" if status else b""),
+            returncode=status,
+        )
+        process.wait = lambda **kwargs: status
+        process.kill = lambda: pytest.fail("Ordinary completion required no kill")
+        return process
+
+    monkeypatch.setattr(core.subprocess, "Popen", spawn)
+    with pytest.raises(core.GitInventoryCommandError) as caught:
+        core.tracked_claude_local_memory(tmp_path)
+    assert str(caught.value) == "Git inventory failed: local inventory cause"
+    assert queries == [
+        ["--version"],
+        ["-c", "core.fsmonitor=false", "rev-parse", "--show-toplevel"],
+        [
+            "-c",
+            "core.fsmonitor=false",
+            "ls-files",
+            "-z",
+            "--cached",
+            "--",
+            ":(icase)CLAUDE.local.md",
+            ":(glob,icase)**/CLAUDE.local.md",
+        ],
+    ]

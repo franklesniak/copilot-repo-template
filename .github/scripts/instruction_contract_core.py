@@ -325,6 +325,15 @@ RENDERED_REQUIRED_PHRASE_EXPLANATION = (
 )
 
 
+class GitInventoryCommandError(InstructionContractValidationError):
+    """Keep a Git command's failure kind separate from its local diagnostic."""
+
+    def __init__(self, message: str, exit_code: int, *, unexpected_stderr: bool) -> None:
+        super().__init__(message)
+        self.exit_code = exit_code
+        self.unexpected_stderr = unexpected_stderr
+
+
 def parse_required_phrase_mode(value: object) -> RequiredPhraseMode:
     """Accept only the exact authoritative repository phrase modes."""
     if isinstance(value, str) and value in {"structural", "rendered"}:
@@ -6790,13 +6799,15 @@ def run_bounded_git(
             ) from error
         if detail:
             detail = detail.splitlines()[-1][:500]
-            raise InstructionContractValidationError(f"Git inventory failed: {detail}")
-        if process.returncode in allowed_returncodes:
-            raise InstructionContractValidationError(
-                "Git inventory emitted unexpected diagnostics."
-            )
-        raise InstructionContractValidationError(
-            f"Git inventory failed with exit code {process.returncode}."
+            message = f"Git inventory failed: {detail}"
+        elif process.returncode in allowed_returncodes:
+            message = "Git inventory emitted unexpected diagnostics."
+        else:
+            message = f"Git inventory failed with exit code {process.returncode}."
+        raise GitInventoryCommandError(
+            message,
+            process.returncode,
+            unexpected_stderr=process.returncode in allowed_returncodes,
         )
     return bytes(stdout)
 
@@ -7040,6 +7051,11 @@ def instruction_external_input_prefix(path: Path) -> Path:
 
 def instruction_input_raw_suffix(repo_root: Path, path: str) -> str:
     """Expand external ancestors and preserve the checked repository suffix spelling."""
+    if "\0" in path:
+        raise InstructionContractValidationError(
+            "A validator input path contains a NUL character. "
+            "Remove the NUL character from the input path."
+        )
     requested = Path(path)
     instruction_check_input_anchor(requested)
     requested = instruction_ordinary_link_target(requested)
@@ -7152,6 +7168,18 @@ def instruction_input_lookup_path(repo_root: Path, path: str) -> str:
 
 
 def instruction_file_spellings(repo_root: Path, paths: Iterable[str]) -> dict[str, set[str]]:
+    """Return spelling witnesses without exposing raw Git command diagnostics."""
+    try:
+        return _instruction_file_spellings(repo_root, paths)
+    except GitInventoryCommandError as error:
+        reason = "emitted unexpected diagnostics" if error.unexpected_stderr else "failed"
+        raise InstructionContractValidationError(
+            f"Git index spelling lookup {reason} (exit code {error.exit_code}). "
+            "Check repository ownership, access permissions, and Git configuration, then retry."
+        ) from error
+
+
+def _instruction_file_spellings(repo_root: Path, paths: Iterable[str]) -> dict[str, set[str]]:
     """Return observed spelling witnesses from this root's index and directory entries.
 
     The supplemental index stream keeps its two smallest distinct spellings per
