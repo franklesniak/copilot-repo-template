@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import errno
 import hashlib
 import importlib.util
 import json
@@ -13,6 +14,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import yaml  # type: ignore[import-untyped]
@@ -712,6 +714,173 @@ def test_owned_scope_and_strict_opt_in(tmp_path: Path) -> None:
 def rename_input(path: Path, name: str) -> Path:
     """Change spelling through an intermediate name on any filesystem."""
     return path.rename(path.with_name("temporary-spelling")).rename(path.with_name(name))
+
+
+def native_short_path(path: Path) -> Path:
+    """Get a real distinct short spelling of one owned ordinary Windows fixture."""
+    if sys.platform != "win32":
+        raise AssertionError("Native short paths require Windows.")
+    import ctypes
+    from ctypes import wintypes
+
+    function = ctypes.WinDLL("kernel32", use_last_error=True).GetShortPathNameW
+    function.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD]
+    function.restype = wintypes.DWORD
+    buffer = ctypes.create_unicode_buffer(32768)
+    length = function(str(path), buffer, len(buffer))
+    if not length or length >= len(buffer):
+        pytest.skip("Fixture filesystem does not provide a bounded Windows short path")
+    result = Path(buffer.value)
+    if result.name == path.name:
+        pytest.skip("Fixture filesystem does not provide a distinct Windows short name")
+    assert result.samefile(path)
+    return result
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Native Windows short-name capability")
+@pytest.mark.parametrize("location", ["directory", "leaf"])
+def test_native_short_example_refuses_before_presence_and_read(
+    tmp_path: Path, monkeypatch: Any, location: str
+) -> None:
+    """Native short aliases stop at the reader and example loop's post-schema boundary."""
+    contract = copy_policy(tmp_path)
+    example = tmp_path / "ordinary-example-directory/ordinary-example-filename.md"
+    example.parent.mkdir()
+    example.write_text("Private fixture.\n", encoding="utf-8")
+    observed = example.relative_to(tmp_path).as_posix()
+    short = native_short_path(example.parent if location == "directory" else example)
+    requested = (
+        f"{short.name}/{example.name}"
+        if location == "directory"
+        else f"{example.parent.name}/{short.stem}.md"
+    )
+    assert (tmp_path / requested).samefile(example)
+    contract_path = tmp_path / policy.CONTRACT
+
+    def set_example(relative: str) -> None:
+        contract["examples"] = [relative]
+        contract_path.write_text(yaml.safe_dump(contract, sort_keys=False), encoding="utf-8")
+
+    set_example(observed)
+    assert policy.read_text(tmp_path, observed) == "Private fixture.\n"
+    assert policy.validate_repository(tmp_path) == OWNED_WORKFLOW_COUNT
+    schema = policy.parse_yaml(policy.read_text(ROOT, policy.SCHEMA))
+    contract["examples"] = [requested]
+    with pytest.raises(policy.jsonschema.ValidationError):
+        policy.jsonschema.validate(contract, schema)
+    # The schema excludes '~'; inject only after the real loader to test the
+    # example loop independently of that earlier, separately verified refusal.
+    contract["examples"] = [observed]
+    declaration = observed
+    load_contract = policy.load_contract
+
+    def selected_contract(root: Path, *args: Any, **kwargs: Any) -> Any:
+        loaded = load_contract(root, *args, **kwargs)
+        loaded["examples"] = [declaration]
+        return loaded
+
+    monkeypatch.setattr(policy, "load_contract", selected_contract)
+    with pytest.raises(policy.PolicyError, match="Incorrect spelling"):
+        policy.read_text(
+            tmp_path, observed.replace("ordinary-example-directory", "Ordinary-example-directory")
+        )
+    example.unlink()
+    for absent in (observed, requested):
+        declaration = absent
+        with pytest.raises(policy.PolicyError, match="Missing regular input"):
+            policy.validate_repository(tmp_path)
+    example.write_text("Private fixture.\n", encoding="utf-8")
+    assert (tmp_path / requested).samefile(example)
+    declaration = requested
+    is_file, open_file = Path.is_file, Path.open
+
+    def no_use(method: Any) -> Any:
+        def checked(path: Path, *args: Any, **kwargs: Any) -> Any:
+            assert path.name.casefold() not in {
+                example.name.casefold(),
+                Path(requested).name.casefold(),
+            }, "Short example reached presence or reading"
+            return method(path, *args, **kwargs)
+
+        return checked
+
+    monkeypatch.setattr(Path, "is_file", no_use(is_file))
+    monkeypatch.setattr(Path, "open", no_use(open_file))
+    for reader in (
+        lambda: policy.read_text(tmp_path, requested),
+        lambda: policy.validate_repository(tmp_path),
+    ):
+        with pytest.raises(policy.PolicyError) as raised:
+            reader()
+        assert str(raised.value) == (
+            f"Incorrect spelling for {requested!r}: found {observed!r}. "
+            f"Correct the input declaration to {observed!r}."
+        )
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Native Windows short-name capability")
+@pytest.mark.parametrize(
+    "fault", ["zero-identity", "changed-identity", "lookup-failure", "hardlink-ambiguity"]
+)
+def test_native_short_reader_identity_failure_is_safe(
+    tmp_path: Path, monkeypatch: Any, fault: str
+) -> None:
+    """Unavailable or ambiguous identity refuses reading while exact hard links retain priority."""
+    selected = tmp_path / "ordinary-long-example-filename.md"
+    selected.write_text("Private fixture.\n", encoding="utf-8")
+    short = tmp_path / native_short_path(selected).name
+    assert policy.read_text(tmp_path, selected.name) == "Private fixture.\n"
+    with pytest.raises(policy.PolicyError, match="Missing regular input"):
+        policy.read_text(tmp_path, "absent.md")
+    if fault == "hardlink-ambiguity":
+        second = tmp_path / "another-ordinary-long-example.md"
+        try:
+            second.hardlink_to(selected)
+        except OSError as error:
+            pytest.skip(f"Fixture hard links unavailable: {type(error).__name__}")
+        assert selected.samefile(second)
+        assert {selected.name, second.name} == {entry.name for entry in tmp_path.iterdir()}
+        assert policy.read_text(tmp_path, selected.name) == "Private fixture.\n"
+        assert policy.read_text(tmp_path, second.name) == "Private fixture.\n"
+    lstat = Path.lstat
+    calls = 0
+
+    def injected(path: Path, *args: Any, **kwargs: Any) -> Any:
+        nonlocal calls
+        status = lstat(path, *args, **kwargs)
+        if path == short:
+            calls += 1
+            if fault == "lookup-failure":
+                raise PermissionError(errno.EACCES, "denied", str(tmp_path / "private-canary"))
+            if fault == "zero-identity" or (fault == "changed-identity" and calls > 1):
+                return SimpleNamespace(st_mode=status.st_mode, st_dev=status.st_dev, st_ino=0)
+        return status
+
+    open_file, is_file = Path.open, Path.is_file
+
+    def no_use(method: Any) -> Any:
+        def checked(path: Path, *args: Any, **kwargs: Any) -> Any:
+            assert path not in {selected, short}, "Inconclusive input reached presence or opening"
+            return method(path, *args, **kwargs)
+
+        return checked
+
+    monkeypatch.setattr(Path, "lstat", injected)
+    monkeypatch.setattr(Path, "open", no_use(open_file))
+    monkeypatch.setattr(Path, "is_file", no_use(is_file))
+    with pytest.raises(policy.PolicyError) as raised:
+        policy.read_text(tmp_path, short.name)
+    assert calls >= (2 if fault == "changed-identity" else 1)
+    message = str(raised.value)
+    if fault == "lookup-failure":
+        assert message == "Cannot inspect input directory .: PermissionError: denied."
+    else:
+        assert (
+            message
+            == "Cannot determine input spelling in .: ambiguous or unavailable file identity."
+        )
+    assert str(tmp_path) not in message
+    assert "private-canary" not in message
 
 
 @pytest.mark.parametrize(

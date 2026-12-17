@@ -483,6 +483,15 @@ def refuse_misspelled_marker_inputs(repo_root: Path, args: argparse.Namespace) -
             args.manifest,
             args.manifest_schema,
         ),
+        input_labels=(
+            "instruction profile",
+            "--contracts",
+            "--contracts-schema",
+            "--marker",
+            "--marker-schema",
+            "--manifest",
+            "--manifest-schema",
+        ),
     )
 
 

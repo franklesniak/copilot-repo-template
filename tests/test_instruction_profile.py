@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import importlib
 import json
@@ -67,6 +68,85 @@ def profile(root: Path, modules: list[str] | None = None) -> dict[str, Any]:
     )
     write(root, "AGENTS.md", "Agents MUST validate.\nAgents MUST preserve authority.\n")
     return document
+
+
+def test_profile_listing_failure_stops_before_read_or_mode(
+    tmp_path: Path, monkeypatch: Any, capsys: Any
+) -> None:
+    """The real profile entry point preserves a safe listing failure before its early mode."""
+    profile(tmp_path)
+    monkeypatch.syspath_prepend(str(ROOT / ".github/scripts"))
+    validator = importlib.import_module("validate_instruction_profile")
+    options = ["--repo-root", str(tmp_path), "--print-required-phrase-mode"]
+    assert validator.main(options) == 0
+    assert capsys.readouterr().out == "structural\n"
+    selected = tmp_path / ".github/instruction-profile.yml"
+    marker = tmp_path / ".template-sync/marker.yml"
+    iterdir, open_file, exists = Path.iterdir, Path.open, Path.exists
+    fault = PermissionError(errno.EACCES, "denied", str(tmp_path / "private-canary"))
+
+    def fail_listing(path: Path) -> Any:
+        if path == tmp_path / ".github":
+            raise fault
+        return iterdir(path)
+
+    def no_input_use(method: Any) -> Any:
+        def checked(path: Path, *args: Any, **kwargs: Any) -> Any:
+            assert path not in {selected, marker}, "Failed lookup reached profile read or mode"
+            return method(path, *args, **kwargs)
+
+        return checked
+
+    monkeypatch.setattr(Path, "iterdir", fail_listing)
+    monkeypatch.setattr(Path, "open", no_input_use(open_file))
+    monkeypatch.setattr(Path, "exists", no_input_use(exists))
+    assert validator.main(options) == 1
+    output = capsys.readouterr()
+    assert not output.out
+    assert output.err == "ERROR: Cannot list input directory .github: PermissionError: denied.\n"
+    assert str(tmp_path) not in output.err and "private-canary" not in output.err
+
+
+def test_retained_support_listing_failure_stops_before_file_presence(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """The retained-support receiver wraps the original error before inspecting required files."""
+    monkeypatch.syspath_prepend(str(ROOT / ".template-sync/scripts"))
+    validator = importlib.import_module("validate_downstream_adoption")
+    core = importlib.import_module("instruction_contract_core")
+    required = (
+        *validator.REQUIRED_TEMPLATE_SYNC_SUPPORT_FILES,
+        *validator.REQUIRED_TEMPLATE_SYNC_SCHEMA_FILES,
+    )
+    for relative in required:
+        write(tmp_path, relative, "fixture\n")
+    modules = {"template-sync-support"}
+    assert validator.retained_support_file_failures(tmp_path, modules) == ()
+    selected = {tmp_path / relative for relative in required}
+    iterdir, is_file, open_file = Path.iterdir, Path.is_file, Path.open
+    fault = OSError(errno.EIO, None, str(tmp_path / "private-canary"))
+
+    def fail_listing(path: Path) -> Any:
+        if path == tmp_path:
+            raise fault
+        return iterdir(path)
+
+    def no_input_use(method: Any) -> Any:
+        def checked(path: Path, *args: Any, **kwargs: Any) -> Any:
+            assert path not in selected, "Failed lookup reached retained input presence or read"
+            return method(path, *args, **kwargs)
+
+        return checked
+
+    monkeypatch.setattr(Path, "iterdir", fail_listing)
+    monkeypatch.setattr(Path, "is_file", no_input_use(is_file))
+    monkeypatch.setattr(Path, "open", no_input_use(open_file))
+    with pytest.raises(validator.DownstreamAdoptionValidationError) as raised:
+        validator.retained_support_file_failures(tmp_path, modules)
+    assert str(raised.value) == "Cannot list input directory .: OSError: I/O error."
+    assert isinstance(raised.value.__cause__, core.InstructionContractValidationError)
+    assert raised.value.__cause__.__cause__ is fault
+    assert str(tmp_path) not in str(raised.value) and "private-canary" not in str(raised.value)
 
 
 def run(root: Path, *options: str) -> subprocess.CompletedProcess[str]:

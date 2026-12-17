@@ -51,6 +51,398 @@ anchor_validator = instruction_contract_test_support.anchor_validator
 rendered_source_core = instruction_contract_test_support.rendered_source_core
 
 
+def _git_query_reply(output: bytes, *, receive_stdout: Any = None, **kwargs: Any) -> bytes:
+    """Deliver fake Git output through the requested capture or streaming interface."""
+    if receive_stdout is None:
+        return output
+    receive_stdout(output)
+    return b""
+
+
+def _native_short_path(path: Path) -> Path:
+    """Obtain a real distinct short spelling of an owned ordinary Windows fixture."""
+    if sys.platform != "win32":
+        raise AssertionError("Native short paths require Windows.")
+    import ctypes
+    from ctypes import wintypes
+
+    function = ctypes.WinDLL("kernel32", use_last_error=True).GetShortPathNameW
+    function.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD]
+    function.restype = wintypes.DWORD
+    buffer = ctypes.create_unicode_buffer(32768)
+    length = function(str(path), buffer, len(buffer))
+    if not length or length >= len(buffer):
+        pytest.skip("Fixture filesystem does not provide a bounded Windows short path")
+    result = Path(buffer.value)
+    if result.name == path.name:
+        pytest.skip("Fixture filesystem does not provide a distinct Windows short name")
+    assert result.samefile(path)
+    return result
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Native Windows short-name capability")
+@pytest.mark.parametrize(
+    "module", ["validate_instruction_contracts", "validate_downstream_adoption"]
+)
+@pytest.mark.parametrize(
+    "option",
+    [
+        "--contracts",
+        "--contracts-schema",
+        "--marker",
+        "--marker-schema",
+        "--manifest",
+        "--manifest-schema",
+    ],
+)
+@pytest.mark.parametrize("location", ["external-ancestor", "root", "directory", "leaf"])
+def test_native_short_fixed_option_receiving_boundary(
+    tmp_path: Path, monkeypatch: Any, capsys: Any, module: str, option: str, location: str
+) -> None:
+    """External short prefixes work; reached short components refuse before marker presence."""
+    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
+    validator = importlib.import_module(module)
+    ancestor = tmp_path / "Ordinary external ancestor"
+    root = ancestor / "Ordinary repository root"
+    selected = root / "Ordinary input directory/Ordinary input filename.yml"
+    selected.parent.mkdir(parents=True)
+    selected.write_text("{}\n", encoding="utf-8")
+    root = root.resolve()
+    relative = selected.relative_to(root).as_posix()
+    if location == "external-ancestor":
+        requested = _native_short_path(ancestor) / root.name / relative
+    elif location == "root":
+        requested = _native_short_path(root) / relative
+    elif location == "directory":
+        requested = Path(_native_short_path(selected.parent).name) / selected.name
+    else:
+        requested = Path(selected.parent.name) / _native_short_path(selected).name
+    marker = selected if option == "--marker" else root / ".template-sync/marker.yml"
+    exists = Path.exists
+
+    class PresenceReached(Exception):
+        """Record the actual optional-mode boundary after all six input checks."""
+
+    def stop_at_presence(path: Path, *args: Any, **kwargs: Any) -> bool:
+        if path == marker:
+            raise PresenceReached
+        return exists(path, *args, **kwargs)
+
+    def options(value: str) -> list[str]:
+        result = ["--repo-root", str(root), option, value]
+        return result + (
+            ["--mode", "downstream"] if module == "validate_instruction_contracts" else []
+        )
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(Path, "exists", stop_at_presence)
+        with pytest.raises(PresenceReached):
+            validator.main(options(relative))
+        if location in {"external-ancestor", "root"}:
+            with pytest.raises(PresenceReached):
+                validator.main(options(str(requested)))
+        else:
+            with pytest.raises(SystemExit) as raised:
+                validator.main(options(requested.as_posix()))
+            assert raised.value.code == 1
+            error = capsys.readouterr().err
+            assert "Incorrect spelling" in error
+            assert relative in error
+            assert "Correct the input option or declaration" in error
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Native Windows short-name capability")
+def test_native_short_external_prefix_keeps_raw_suffix(
+    tmp_path: Path, rendered_source_core: Any, monkeypatch: Any
+) -> None:
+    """Stop canonicalization at the root and preserve absence and wrong suffix spelling."""
+    root = tmp_path / "Ordinary repository root"
+    selected = root / "Ordinary input directory/input.yml"
+    selected.parent.mkdir(parents=True)
+    selected.write_text("fixture\n", encoding="utf-8")
+    root = root.resolve()
+    short_root = _native_short_path(root)
+    core = rendered_source_core
+    resolve = Path.resolve
+
+    def external_only(path: Path, *args: Any, **kwargs: Any) -> Path:
+        assert not path.is_relative_to(root), "Reached repository suffix was resolved"
+        assert path != short_root / selected.parent.name, "Raw suffix was resolved through alias"
+        return resolve(path, *args, **kwargs)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(Path, "resolve", external_only)
+        assert (
+            core.instruction_input_lookup_path(root, str(short_root / "Missing/input.yml"))
+            == "Missing/input.yml"
+        )
+        assert (
+            core.instruction_input_lookup_path(
+                root, str(short_root / "Ordinary input directory/Input.yml")
+            )
+            == "Ordinary input directory/Input.yml"
+        )
+    core.refuse_misspelled_inputs(root, (str(short_root / "Missing/input.yml"),))
+    with pytest.raises(core.InstructionContractValidationError, match="Incorrect spelling"):
+        core.refuse_misspelled_inputs(
+            root, (str(short_root / "Ordinary input directory/Input.yml"),)
+        )
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows external-prefix resolution")
+@pytest.mark.parametrize(
+    "module", ["validate_instruction_contracts", "validate_downstream_adoption"]
+)
+@pytest.mark.parametrize("stage", ["initial-anchor", "restarted-anchor", "ordinary-prefix"])
+@pytest.mark.parametrize("reason", ["denied", None])
+def test_external_prefix_resolve_failure_stops_receiving_presence(
+    tmp_path: Path, monkeypatch: Any, capsys: Any, module: str, stage: str, reason: str | None
+) -> None:
+    """Each new strict-resolution boundary reports safe failures before suffix or mode use."""
+    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
+    validator = importlib.import_module(module)
+    prefix = tmp_path / "ordinary-external-prefix"
+    root = prefix / "repository"
+    root.mkdir(parents=True)
+    root = root.resolve()
+    marker = root / "marker.yml"
+    requested = marker
+    if stage == "restarted-anchor":
+        alias = tmp_path / "external-link"
+        _input_directory_link(alias, root)
+        requested = alias / marker.name
+    options = ["--repo-root", str(root), "--marker", str(requested)]
+    if module == "validate_instruction_contracts":
+        options += ["--mode", "downstream"]
+    exists, resolve, lstat = Path.exists, Path.resolve, Path.lstat
+
+    class PresenceReached(Exception):
+        """Identify successful arrival at the receiving CLI's optional-mode decision."""
+
+    def presence(path: Path, *args: Any, **kwargs: Any) -> bool:
+        if path == marker:
+            raise PresenceReached
+        return exists(path, *args, **kwargs)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(Path, "exists", presence)
+        with pytest.raises(PresenceReached):
+            validator.main(options)
+    capsys.readouterr()
+    anchor_calls = 0
+    inspected: set[Path] = set()
+    failed: list[Path] = []
+
+    def inspect_external(path: Path, *args: Any, **kwargs: Any) -> Any:
+        assert not path.is_relative_to(root), "Failed prefix resolution reached suffix metadata"
+        inspected.add(path)
+        return lstat(path, *args, **kwargs)
+
+    def fail_resolve(path: Path, *args: Any, **kwargs: Any) -> Path:
+        nonlocal anchor_calls
+        if kwargs.get("strict"):
+            assert not path.is_relative_to(root), "Strict resolution reached the raw suffix"
+            if path == Path(root.anchor):
+                anchor_calls += 1
+            selected = (
+                (stage == "initial-anchor" and path == Path(root.anchor) and anchor_calls == 1)
+                or (stage == "restarted-anchor" and path == Path(root.anchor) and anchor_calls == 2)
+                or (stage == "ordinary-prefix" and path == prefix)
+            )
+            if selected:
+                if stage == "ordinary-prefix":
+                    assert (
+                        path in inspected
+                    ), "Ordinary prefix resolved before its no-follow inspection"
+                failed.append(path)
+                if reason is not None:
+                    raise PermissionError(errno.EACCES, reason, str(tmp_path / "private-canary"))
+                raise OSError(errno.EIO, None, str(tmp_path / "private-canary"))
+        return resolve(path, *args, **kwargs)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(Path, "exists", presence)
+        scoped.setattr(Path, "lstat", inspect_external)
+        scoped.setattr(Path, "resolve", fail_resolve)
+        with pytest.raises(SystemExit) as raised:
+            validator.main(options)
+    assert raised.value.code == 1
+    assert len(failed) == 1
+    error = capsys.readouterr().err
+    summary = "PermissionError: denied" if reason is not None else "OSError: I/O error"
+    assert f"Cannot inspect input ancestor: {summary}." in error
+    assert str(tmp_path) not in error
+    assert "private-canary" not in error
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows external-prefix replacement")
+@pytest.mark.parametrize(
+    "module", ["validate_instruction_contracts", "validate_downstream_adoption"]
+)
+def test_external_prefix_replacement_preserves_receiving_suffix_guard(
+    tmp_path: Path, monkeypatch: Any, capsys: Any, module: str
+) -> None:
+    """A deterministic external replacement cannot erase a reached wrong-case suffix."""
+    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
+    validator = importlib.import_module(module)
+    root = tmp_path / "repository"
+    root.mkdir()
+    root = root.resolve()
+    marker = root / "marker.yml"
+    marker.write_text("{}\n", encoding="utf-8")
+    prefix = tmp_path / "external-prefix"
+    prefix.mkdir()
+    capability = tmp_path / "link-capability"
+    _input_directory_link(capability, root)
+    capability.unlink()
+    exists, resolve, lstat = Path.exists, Path.resolve, Path.lstat
+    inspected = False
+    replaced = False
+
+    class PresenceReached(Exception):
+        """Prove the canonical positive reaches optional-marker presence."""
+
+    def presence(path: Path, *args: Any, **kwargs: Any) -> bool:
+        if path == marker:
+            raise PresenceReached
+        return exists(path, *args, **kwargs)
+
+    def options(value: str) -> list[str]:
+        result = ["--repo-root", str(root), "--marker", value]
+        return result + (
+            ["--mode", "downstream"] if module == "validate_instruction_contracts" else []
+        )
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(Path, "exists", presence)
+        with pytest.raises(PresenceReached):
+            validator.main(options(str(marker)))
+    capsys.readouterr()
+
+    def inspected_prefix(path: Path, *args: Any, **kwargs: Any) -> Any:
+        nonlocal inspected
+        status = lstat(path, *args, **kwargs)
+        if path == prefix:
+            assert stat.S_ISDIR(status.st_mode)
+            inspected = True
+        return status
+
+    def replace_prefix(path: Path, *args: Any, **kwargs: Any) -> Path:
+        nonlocal replaced
+        if kwargs.get("strict"):
+            assert path not in {
+                prefix / "Marker.yml",
+                root / "Marker.yml",
+            }, "Replacement resolved the reached raw suffix"
+            if path == prefix and not replaced:
+                assert inspected
+                prefix.rename(tmp_path / "retained-external-directory")
+                prefix.symlink_to(root, target_is_directory=True)
+                replaced = True
+        return resolve(path, *args, **kwargs)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(Path, "exists", presence)
+        scoped.setattr(Path, "lstat", inspected_prefix)
+        scoped.setattr(Path, "resolve", replace_prefix)
+        with pytest.raises(SystemExit) as raised:
+            validator.main(options(str(prefix / "Marker.yml")))
+    assert raised.value.code == 1
+    assert replaced
+    error = capsys.readouterr().err
+    assert "Incorrect spelling for 'Marker.yml': found 'marker.yml'." in error
+    assert marker.read_text(encoding="utf-8") == "{}\n"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Native Windows short-name capability")
+@pytest.mark.parametrize(
+    "fault", ["zero-identity", "changed-identity", "lookup-failure", "link-replacement"]
+)
+def test_native_short_input_identity_failure_is_safe(
+    tmp_path: Path, rendered_source_core: Any, monkeypatch: Any, fault: str
+) -> None:
+    """Inconclusive native alias metadata fails explicitly without any input use."""
+    core = rendered_source_core
+    selected = tmp_path / "Ordinary long input filename.yml"
+    selected.write_text("private fixture\n", encoding="utf-8")
+    short = tmp_path / _native_short_path(selected).name
+    core.refuse_misspelled_inputs(tmp_path, (selected.name, "absent.yml"))
+    lstat = Path.lstat
+    calls = 0
+    link_status = None
+    if fault == "link-replacement":
+        link = tmp_path / "native-replacement-link"
+        try:
+            link.symlink_to(selected)
+        except OSError as error:
+            pytest.skip(f"Native file symlink creation unavailable: {type(error).__name__}")
+        link_status = link.lstat()
+        assert stat.S_ISLNK(link_status.st_mode)
+
+    def injected(path: Path, *args: Any, **kwargs: Any) -> Any:
+        nonlocal calls
+        status = lstat(path, *args, **kwargs)
+        if path == short:
+            calls += 1
+            if fault == "lookup-failure":
+                raise PermissionError(errno.EACCES, "denied", str(tmp_path / "private-canary"))
+            if fault == "link-replacement" and calls > 1:
+                assert link_status is not None
+                return link_status
+            if fault == "zero-identity" or calls > 1:
+                return SimpleNamespace(st_mode=status.st_mode, st_dev=status.st_dev, st_ino=0)
+        return status
+
+    open_file, is_file = Path.open, Path.is_file
+
+    def no_use(method: Any) -> Any:
+        def checked(path: Path, *args: Any, **kwargs: Any) -> Any:
+            assert path not in {selected, short}, "Inconclusive input reached presence or opening"
+            return method(path, *args, **kwargs)
+
+        return checked
+
+    monkeypatch.setattr(Path, "lstat", injected)
+    monkeypatch.setattr(Path, "open", no_use(open_file))
+    monkeypatch.setattr(Path, "is_file", no_use(is_file))
+    with pytest.raises(core.InstructionContractValidationError) as raised:
+        core.refuse_misspelled_inputs(tmp_path, (short.name,))
+    assert calls >= (2 if fault in {"changed-identity", "link-replacement"} else 1)
+    message = str(raised.value)
+    if fault == "lookup-failure":
+        assert message == "Cannot inspect input directory .: PermissionError: denied."
+    else:
+        assert (
+            message
+            == "Cannot determine input spelling in .: ambiguous or unavailable file identity."
+        )
+    assert str(tmp_path) not in message
+    assert "private-canary" not in message
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Native Windows short-name capability")
+def test_native_short_hardlink_ambiguity_keeps_exact_priority(
+    tmp_path: Path, rendered_source_core: Any
+) -> None:
+    """Distinct listed hard links make alias mapping ambiguous; both exact names remain usable."""
+    selected = tmp_path / "Ordinary long input filename.yml"
+    selected.write_text("fixture\n", encoding="utf-8")
+    short = _native_short_path(selected).name
+    second = tmp_path / "Another ordinary long input filename.yml"
+    try:
+        second.hardlink_to(selected)
+    except OSError as error:
+        pytest.skip(f"Fixture hard links unavailable: {type(error).__name__}")
+    assert selected.samefile(second)
+    assert {selected.name, second.name} == {entry.name for entry in tmp_path.iterdir()}
+    core = rendered_source_core
+    core.refuse_misspelled_inputs(tmp_path, (selected.name, second.name))
+    with pytest.raises(
+        core.InstructionContractValidationError, match="ambiguous or unavailable file identity"
+    ):
+        core.refuse_misspelled_inputs(tmp_path, (short,))
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows component spelling normalization")
 @pytest.mark.parametrize(
     "module", ["validate_instruction_contracts", "validate_downstream_adoption"]
@@ -144,7 +536,11 @@ def test_transformed_fixed_input_index_and_association(
     selected.unlink()
     with monkeypatch.context() as scoped:
         scoped.setattr(core, "own_worktree_git_prefix", lambda selected_root: [])
-        scoped.setattr(core, "run_bounded_git", lambda selected_root, args: b"custom/input.yml\0")
+        scoped.setattr(
+            core,
+            "run_bounded_git",
+            lambda selected_root, args, **kwargs: _git_query_reply(b"custom/input.yml\0", **kwargs),
+        )
         with pytest.raises(core.InstructionContractValidationError, match="Incorrect spelling"):
             core.refuse_misspelled_inputs(root, (raw,))
         core.refuse_misspelled_inputs(root, ("custom/input.yml",))
@@ -172,7 +568,11 @@ def test_transformed_absent_marker_skips_and_indexed_marker_refuses(
     assert "No marker found" in capsys.readouterr().out
     with monkeypatch.context() as scoped:
         scoped.setattr(core, "own_worktree_git_prefix", lambda root: [])
-        scoped.setattr(core, "run_bounded_git", lambda root, args: b".template-sync/marker.yml\0")
+        scoped.setattr(
+            core,
+            "run_bounded_git",
+            lambda root, args, **kwargs: _git_query_reply(b".template-sync/marker.yml\0", **kwargs),
+        )
         with pytest.raises(SystemExit) as raised:
             validator.main(options)
     assert raised.value.code == 1
@@ -253,14 +653,19 @@ def test_external_input_ancestor_aliases_preserve_suffix(
     _input_directory_link(tmp_path / "links/relative", "../repository")
     _input_directory_link(root / "internal", root / "subdir")
     original_lstat = Path.lstat
+    original_resolve = Path.resolve
 
     def external_only(path: Path, *args: Any, **kwargs: Any) -> Any:
         assert not path.is_relative_to(root), "Lookup inspected a repository input."
         return original_lstat(path, *args, **kwargs)
 
+    def resolve_external_only(path: Path, *args: Any, **kwargs: Any) -> Path:
+        assert not path.is_relative_to(root), "Lookup resolved a reached repository suffix."
+        return original_resolve(path, *args, **kwargs)
+
     with monkeypatch.context() as scoped:
         scoped.setattr(Path, "lstat", external_only)
-        scoped.setattr(Path, "resolve", lambda *args, **kwargs: pytest.fail("Resolved input path"))
+        scoped.setattr(Path, "resolve", resolve_external_only)
         for alias, expected in [
             ("root-alias/subdir/input.yml", "subdir/input.yml"),
             ("sub-alias/input.yml", "subdir/input.yml"),
@@ -437,6 +842,619 @@ def test_fixed_input_checks_own_index_before_current_directory(
     core.refuse_misspelled_inputs(tmp_path, (expected,))
 
 
+def _owned_fixture_git(root: Path, *arguments: str, input_text: str | None = None) -> str:
+    """Run Git in one disposable fixture with no ambient Git configuration channels."""
+    environment = {name: os.environ[name] for name in ("PATH", "SYSTEMROOT") if name in os.environ}
+    environment.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+    result = subprocess.run(
+        ["git", "-C", str(root), *arguments],
+        env=environment,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        input=input_text,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    return result.stdout.strip()
+
+
+@pytest.mark.parametrize("observed,requested", [("Ä.yml", "ä.yml"), ("K.yml", "K.yml")])
+def test_unicode_own_index_inventory_preserves_literal_first_lookup(
+    tmp_path: Path, rendered_source_core: Any, monkeypatch: Any, observed: str, requested: str
+) -> None:
+    """Index-only Unicode folds come from the same selected repository after its literal query."""
+    core = rendered_source_core
+    root = tmp_path / "selected"
+    root.mkdir()
+    _owned_fixture_git(root, "init", "--template=")
+    for name in ("Exact.yml", observed):
+        (root / name).write_text("fixture\n", encoding="utf-8")
+    (root / "untracked.yml").write_text("untracked\n", encoding="utf-8")
+    _owned_fixture_git(root, "add", "--", "Exact.yml", observed)
+    core.refuse_misspelled_inputs(root, ("Exact.yml", "untracked.yml", "absent.yml"))
+    (root / observed).unlink()
+    prefix = core.own_worktree_git_prefix(root)
+    assert prefix is not None
+    run = core.run_bounded_git
+    queries: list[list[str]] = []
+
+    def selected_query(selected_root: Path, arguments: list[str], **kwargs: Any) -> bytes:
+        assert selected_root == root.resolve()
+        if "ls-files" in arguments:
+            queries.append(arguments)
+        return cast(bytes, run(selected_root, arguments, **kwargs))
+
+    monkeypatch.setattr(core, "run_bounded_git", selected_query)
+    assert core.instruction_file_spellings(root, (requested,)) == {requested: {observed}}
+    assert queries[0] == [
+        *prefix,
+        "ls-files",
+        "-z",
+        "--cached",
+        "--",
+        f":(icase,literal){requested}",
+    ]
+    assert queries[1] in (
+        [*prefix, "ls-files", "-z", "--cached"],
+        [*prefix, "ls-files", "-z", "--cached", "--"],
+    )
+    assert len(queries) == 2
+    with pytest.raises(core.InstructionContractValidationError, match="Incorrect spelling"):
+        core.refuse_misspelled_inputs(root, (requested,))
+
+
+@pytest.mark.parametrize(
+    "chunks",
+    [
+        (b"unrelated.yml",),
+        (b"\0",),
+        (b"unrelated.yml\0", b"\0"),
+        (b"\xc3",),
+        (b"unrelated.yml\0", b"\xc3"),
+        (b"\xc3", b"\0", b"unterminated"),
+        (b"\xff\0", b"\0"),
+        (b"x" * 4096, b"\xc3"),
+        (b"x" * 4096, b"\0", b"\xc3"),
+        (b"x" * 4096,),
+    ],
+)
+def test_supplemental_index_failure_stops_before_directory_or_presence(
+    tmp_path: Path, rendered_source_core: Any, monkeypatch: Any, chunks: tuple[bytes, ...]
+) -> None:
+    """Malformed supplemental records cannot silently become absence or reach input use."""
+    core = rendered_source_core
+    prefix = ["--no-optional-locks"]
+    monkeypatch.setattr(core, "own_worktree_git_prefix", lambda root: prefix)
+    queries: list[list[str]] = []
+
+    def query(root: Path, arguments: list[str], *, receive_stdout: Any = None) -> bytes:
+        assert root == tmp_path.resolve()
+        queries.append(arguments)
+        if len(queries) == 1:
+            assert receive_stdout is None
+            assert arguments == [
+                *prefix,
+                "ls-files",
+                "-z",
+                "--cached",
+                "--",
+                ":(icase,literal)input.yml",
+            ]
+            return b""
+        assert arguments in (
+            [*prefix, "ls-files", "-z", "--cached"],
+            [*prefix, "ls-files", "-z", "--cached", "--"],
+        )
+        assert callable(receive_stdout)
+        for chunk in chunks:
+            receive_stdout(chunk)
+        return b""
+
+    def no_use(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("Malformed supplemental index reached directory lookup or input presence")
+
+    monkeypatch.setattr(core, "run_bounded_git", query)
+    monkeypatch.setattr(core, "directory_input_spellings", no_use)
+    monkeypatch.setattr(Path, "exists", no_use)
+    monkeypatch.setattr(Path, "is_file", no_use)
+    with pytest.raises(core.InstructionContractValidationError) as raised:
+        core.instruction_file_spellings(tmp_path, ("input.yml",))
+    assert len(queries) == 2
+    assert "Git" in str(raised.value)
+    assert str(tmp_path) not in str(raised.value)
+
+
+@pytest.mark.parametrize("output", [b"\xff.yml\0", b"\xed\xb3\xbf.yml\0", b"\xc3\0"])
+def test_literal_index_invalid_utf8_stops_before_supplement_or_presence(
+    tmp_path: Path, rendered_source_core: Any, monkeypatch: Any, output: bytes
+) -> None:
+    """Lossless supplemental decoding does not relax the bounded literal query."""
+    core = rendered_source_core
+    monkeypatch.setattr(core, "own_worktree_git_prefix", lambda root: [])
+    queries: list[list[str]] = []
+
+    def query(root: Path, arguments: list[str], *, receive_stdout: Any = None) -> bytes:
+        assert root == tmp_path.resolve()
+        assert receive_stdout is None, "Invalid literal UTF-8 reached supplemental query"
+        queries.append(arguments)
+        assert arguments == ["ls-files", "-z", "--cached", "--", ":(icase,literal)input.yml"]
+        return output
+
+    def no_use(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("Invalid literal UTF-8 reached directory lookup or presence")
+
+    monkeypatch.setattr(core, "run_bounded_git", query)
+    monkeypatch.setattr(core, "directory_input_spellings", no_use)
+    monkeypatch.setattr(Path, "exists", no_use)
+    monkeypatch.setattr(Path, "is_file", no_use)
+    with pytest.raises(
+        core.InstructionContractValidationError,
+        match="^Git index spelling lookup output is not valid UTF-8\\.$",
+    ):
+        core.instruction_file_spellings(tmp_path, ("input.yml",))
+    assert len(queries) == 1
+
+
+@pytest.mark.parametrize(
+    "raw_name", [b"\xff.yml", b"\xed\xb3\xbf.yml", b"\xef\xbf\xbd.yml", b"\xc3"]
+)
+@pytest.mark.parametrize("long_unrelated", [False, True])
+def test_supplemental_raw_bytes_preserve_untracked_and_absent_inputs(
+    tmp_path: Path,
+    rendered_source_core: Any,
+    monkeypatch: Any,
+    raw_name: bytes,
+    long_unrelated: bool,
+) -> None:
+    """Unrelated byte names preserve a correctly spelled file and genuine optional absence."""
+    core = rendered_source_core
+    untracked = tmp_path / "input.yml"
+    untracked.write_bytes(b"preserved content\n")
+    monkeypatch.setattr(core, "own_worktree_git_prefix", lambda root: [])
+    queries: list[bool] = []
+
+    def query(root: Path, arguments: list[str], *, receive_stdout: Any = None) -> bytes:
+        assert root == tmp_path.resolve()
+        queries.append(receive_stdout is not None)
+        if receive_stdout is None:
+            assert arguments[-2:] == [":(icase,literal)input.yml", ":(icase,literal)absent.yml"]
+            return b""
+        assert arguments == ["ls-files", "-z", "--cached", "--"]
+        if long_unrelated:
+            for _ in range(17):
+                receive_stdout(b"x" * 65536)
+            receive_stdout(b"\xff\0")
+        for byte in raw_name + b"\0":
+            receive_stdout(bytes([byte]))
+        return b""
+
+    directory = core.directory_input_spellings
+    fallbacks: list[str] = []
+
+    def fallback(root: Path, relative: str) -> set[str]:
+        fallbacks.append(relative)
+        return cast(set[str], directory(root, relative))
+
+    monkeypatch.setattr(core, "run_bounded_git", query)
+    monkeypatch.setattr(core, "directory_input_spellings", fallback)
+    core.refuse_misspelled_inputs(tmp_path, ("input.yml", "absent.yml"))
+    assert queries == [False, True]
+    assert fallbacks == ["input.yml", "absent.yml"]
+    assert untracked.read_bytes() == b"preserved content\n"
+
+
+def test_supplemental_raw_byte_keys_preserve_distinct_identities(
+    tmp_path: Path, rendered_source_core: Any, monkeypatch: Any
+) -> None:
+    """Raw FF, surrogate UTF-8, replacement scalar and incomplete bytes remain distinct keys."""
+    core = rendered_source_core
+    requests = ("a\udcff.yml", "a\udced\udcb3\udcbf.yml", "a\ufffd.yml", "a\udcc3.yml")
+    observed = ("A\udcff.yml", "A\udced\udcb3\udcbf.yml", "A\ufffd.yml", "A\udcc3.yml")
+    payload = b"A\xff.yml\0A\xed\xb3\xbf.yml\0A\xef\xbf\xbd.yml\0A\xc3.yml\0"
+    monkeypatch.setattr(core, "own_worktree_git_prefix", lambda root: [])
+    queries: list[bool] = []
+
+    def query(root: Path, arguments: list[str], *, receive_stdout: Any = None) -> bytes:
+        assert root == tmp_path.resolve()
+        queries.append(receive_stdout is not None)
+        if receive_stdout is None:
+            assert arguments[-4:] == [f":(icase,literal){name}" for name in requests]
+            return b""
+        assert arguments == ["ls-files", "-z", "--cached", "--"]
+        for byte in payload:
+            receive_stdout(bytes([byte]))
+        return b""
+
+    def no_use(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("Known opaque-key mismatch reached directory lookup or presence")
+
+    monkeypatch.setattr(core, "run_bounded_git", query)
+    monkeypatch.setattr(core, "directory_input_spellings", no_use)
+    monkeypatch.setattr(Path, "exists", no_use)
+    monkeypatch.setattr(Path, "is_file", no_use)
+    assert core.instruction_file_spellings(tmp_path, iter(requests)) == {
+        requested: {spelling} for requested, spelling in zip(requests, observed, strict=True)
+    }
+    assert queries == [False, True]
+
+
+@pytest.mark.parametrize("tail", [b"\xc3", b"\xe2\x82", b"\xf0\x90\x80"])
+@pytest.mark.parametrize("completed_record", [False, True])
+@pytest.mark.parametrize("terminated", [False, True])
+def test_supplemental_final_decoder_tail_requires_nul(
+    tmp_path: Path,
+    rendered_source_core: Any,
+    monkeypatch: Any,
+    tail: bytes,
+    completed_record: bool,
+    terminated: bool,
+) -> None:
+    """Pending decoder bytes are a real record at EOF, including after a completed record."""
+    core = rendered_source_core
+    monkeypatch.setattr(core, "own_worktree_git_prefix", lambda root: [])
+
+    def query(root: Path, arguments: list[str], *, receive_stdout: Any = None) -> bytes:
+        assert root == tmp_path.resolve()
+        if receive_stdout is None:
+            assert arguments[-1] == ":(icase,literal)absent.yml"
+            return b""
+        assert arguments == ["ls-files", "-z", "--cached", "--"]
+        if completed_record:
+            receive_stdout(b"unrelated.yml\0")
+        for byte in tail:
+            receive_stdout(bytes([byte]))
+        if terminated:
+            receive_stdout(b"\0")
+        return b""
+
+    fallbacks: list[str] = []
+
+    def fallback(root: Path, relative: str) -> set[str]:
+        assert terminated, "Unterminated final decoder tail reached directory lookup"
+        fallbacks.append(relative)
+        return set()
+
+    def no_presence(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("Final decoder tail reached input presence")
+
+    monkeypatch.setattr(core, "run_bounded_git", query)
+    monkeypatch.setattr(core, "directory_input_spellings", fallback)
+    monkeypatch.setattr(Path, "exists", no_presence)
+    monkeypatch.setattr(Path, "is_file", no_presence)
+    if terminated:
+        assert core.instruction_file_spellings(tmp_path, ("absent.yml",)) == {"absent.yml": set()}
+        assert fallbacks == ["absent.yml"]
+    else:
+        with pytest.raises(
+            core.InstructionContractValidationError,
+            match="^Git index spelling lookup returned malformed output\\.$",
+        ):
+            core.instruction_file_spellings(tmp_path, ("absent.yml",))
+        assert not fallbacks
+
+
+def test_full_own_index_stream_preserves_large_untracked_and_absent_inputs(
+    tmp_path: Path, rendered_source_core: Any, monkeypatch: Any
+) -> None:
+    """A real large index preserves untracked/absent inputs and finds late Unicode mismatches."""
+    core = rendered_source_core
+    _owned_fixture_git(tmp_path, "init", "--template=")
+    core.refuse_misspelled_inputs(tmp_path, ("absent.yml",))
+    blob = _owned_fixture_git(tmp_path, "hash-object", "-w", "--stdin", input_text="fixture\n")
+    names = [f"unrelated-{number:05d}-{'x' * 170}.yml" for number in range(6500)]
+    assert sum(len(name.encode("utf-8")) + 1 for name in names) > 1024 * 1024
+    names += ["Ä.yml", "K.yml"]
+    records = "".join(f"100644 {blob}\t{name}\0" for name in names)
+    _owned_fixture_git(tmp_path, "update-index", "--add", "-z", "--index-info", input_text=records)
+    assert len(_owned_fixture_git(tmp_path, "ls-files", "--cached").splitlines()) == len(names)
+    inventory = _owned_fixture_git(tmp_path, "ls-files", "-z", "--cached").encode("utf-8")
+    for observed in ("Ä.yml", "K.yml"):
+        assert inventory.index(observed.encode("utf-8") + b"\0") > 1024 * 1024
+    assert not list(tmp_path.glob("unrelated-*"))
+    untracked = tmp_path / "untracked.yml"
+    untracked.write_bytes(b"preserved untracked content\n")
+    run = core.run_bounded_git
+    queries: list[tuple[list[str], bool]] = []
+
+    def capture(root: Path, arguments: list[str], **kwargs: Any) -> bytes:
+        assert root == tmp_path.resolve()
+        if "ls-files" in arguments:
+            queries.append((arguments, callable(kwargs.get("receive_stdout"))))
+        return cast(bytes, run(root, arguments, **kwargs))
+
+    monkeypatch.setattr(core, "run_bounded_git", capture)
+    core.refuse_misspelled_inputs(tmp_path, ("untracked.yml", "absent.yml"))
+    assert untracked.read_bytes() == b"preserved untracked content\n"
+    assert len(queries) == 2
+    assert not queries[0][1] and queries[1][1]
+    assert queries[0][0][-2:] == [":(icase,literal)untracked.yml", ":(icase,literal)absent.yml"]
+    assert queries[1][0][-4:] == ["ls-files", "-z", "--cached", "--"]
+    for observed, requested in (("Ä.yml", "ä.yml"), ("K.yml", "K.yml")):
+        with pytest.raises(core.InstructionContractValidationError) as raised:
+            core.refuse_misspelled_inputs(tmp_path, (requested,))
+        assert f"Incorrect spelling for {requested!r}: found {observed!r}." in str(raised.value)
+
+
+@pytest.mark.parametrize("long_unrelated", [False, True])
+def test_supplemental_stream_accepts_split_utf8_after_discarded_record(
+    tmp_path: Path, rendered_source_core: Any, monkeypatch: Any, long_unrelated: bool
+) -> None:
+    """Record discard preserves multibyte decoding and later NUL-delimited matches."""
+    core = rendered_source_core
+    chunks: tuple[bytes, ...] = ((b"x" * 65536,) * 17 + (b"\0",)) if long_unrelated else ()
+    chunks += (b"\xc3", b"\x84.yml", b"\0")
+    monkeypatch.setattr(core, "own_worktree_git_prefix", lambda root: [])
+    queries: list[bool] = []
+
+    def query(root: Path, arguments: list[str], *, receive_stdout: Any = None) -> bytes:
+        assert root == tmp_path.resolve()
+        queries.append(receive_stdout is not None)
+        if receive_stdout is None:
+            assert arguments[-1] == ":(icase,literal)ä.yml"
+            return b""
+        assert arguments == ["ls-files", "-z", "--cached", "--"]
+        for chunk in chunks:
+            receive_stdout(chunk)
+        return b""
+
+    def no_use(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("Known streamed mismatch reached directory lookup or presence")
+
+    monkeypatch.setattr(core, "run_bounded_git", query)
+    monkeypatch.setattr(core, "directory_input_spellings", no_use)
+    monkeypatch.setattr(Path, "exists", no_use)
+    monkeypatch.setattr(Path, "is_file", no_use)
+    assert core.instruction_file_spellings(tmp_path, ("ä.yml",)) == {"ä.yml": {"Ä.yml"}}
+    assert queries == [False, True]
+
+
+@pytest.mark.parametrize(
+    "expected", ["SS.yml", "Ss.yml", "sS.yml", "ss.yml", "ß.yml", "ẞ.yml", "sſ.yml"]
+)
+@pytest.mark.parametrize("literal_complete", [False, True])
+def test_supplemental_stream_keeps_two_smallest_distinct_witnesses(
+    tmp_path: Path,
+    rendered_source_core: Any,
+    monkeypatch: Any,
+    expected: str,
+    literal_complete: bool,
+) -> None:
+    """Shared keys preserve first diagnostics, two distinct supplemental witnesses and all literal results."""
+    core = rendered_source_core
+    monkeypatch.setattr(core, "own_worktree_git_prefix", lambda root: [])
+    observed = ("ẞ.yml", "ß.yml", "ss.yml", "sS.yml", "Ss.yml", "SS.yml", "ẞ.yml", "SS.yml")
+    literal_names = {"sS.yml", "ss.yml", "ß.yml"} if literal_complete else set()
+    literal = "".join(name + "\0" for name in sorted(literal_names)).encode("utf-8")
+
+    def query(root: Path, arguments: list[str], *, receive_stdout: Any = None) -> bytes:
+        assert root == tmp_path.resolve()
+        if receive_stdout is None:
+            assert ":(icase,literal)" in arguments[-1]
+            return literal
+        assert arguments == ["ls-files", "-z", "--cached", "--"]
+        for name in observed:
+            payload = (name + "\0").encode("utf-8")
+            receive_stdout(payload[:1])
+            receive_stdout(payload[1:])
+        return b""
+
+    def no_directory(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("Known shared-key mismatches reached directory fallback")
+
+    monkeypatch.setattr(core, "run_bounded_git", query)
+    monkeypatch.setattr(core, "directory_input_spellings", no_directory)
+    witnesses = {"SS.yml", "Ss.yml"} | literal_names
+    requests = (expected, "sſ.yml")
+    assert core.instruction_file_spellings(tmp_path, iter(requests)) == {
+        name: witnesses for name in requests
+    }
+    with pytest.raises(core.InstructionContractValidationError) as raised:
+        core.refuse_misspelled_inputs(tmp_path, (expected,))
+    first_mismatch = "Ss.yml" if expected == "SS.yml" else "SS.yml"
+    assert f"Incorrect spelling for {expected!r}: found {first_mismatch!r}." in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    "module", ["validate_instruction_contracts", "validate_downstream_adoption"]
+)
+@pytest.mark.parametrize(
+    "option",
+    [
+        "--contracts",
+        "--contracts-schema",
+        "--marker",
+        "--marker-schema",
+        "--manifest",
+        "--manifest-schema",
+    ],
+)
+def test_labeled_relative_escape_stops_receiving_mode_and_lookup(
+    tmp_path: Path, monkeypatch: Any, capsys: Any, module: str, option: str
+) -> None:
+    """Each custom option identifies its safe correction before lookup or optional marker mode."""
+    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
+    validator = importlib.import_module(module)
+    core = importlib.import_module("instruction_contract_core")
+    marker = tmp_path / ("inside.yml" if option == "--marker" else ".template-sync/marker.yml")
+    exists = Path.exists
+
+    class PresenceReached(Exception):
+        """Prove the exact in-root control reaches the real optional-mode boundary."""
+
+    def presence(path: Path, *args: Any, **kwargs: Any) -> bool:
+        if path == marker:
+            raise PresenceReached
+        return exists(path, *args, **kwargs)
+
+    def options(value: str) -> list[str]:
+        result = ["--repo-root", str(tmp_path), option, value]
+        return result + (
+            ["--mode", "downstream"] if module == "validate_instruction_contracts" else []
+        )
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(Path, "exists", presence)
+        with pytest.raises(PresenceReached):
+            validator.main(options("inside.yml"))
+    capsys.readouterr()
+
+    def no_lookup(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("Relative lexical escape reached selected-input lookup")
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(Path, "exists", presence)
+        scoped.setattr(core, "own_worktree_git_prefix", no_lookup)
+        scoped.setattr(core, "directory_input_spellings", no_lookup)
+        with pytest.raises(SystemExit) as raised:
+            validator.main(options("../outside.yml"))
+    assert raised.value.code == 1
+    error = capsys.readouterr().err
+    assert (
+        f"Invalid {option} input: A validator input path escapes the repository root. Choose an input path inside the repository root."
+        in error
+    )
+    assert str(tmp_path) not in error
+    assert "../outside.yml" not in error
+
+
+@pytest.mark.parametrize(
+    "labels",
+    [
+        (),
+        ("--contracts", "--marker"),
+        ("",),
+        ("../private",),
+        ("--UPPER",),
+        ("--" + "a" * 63,),
+        ("instruction profile ",),
+    ],
+)
+def test_input_label_shape_fails_before_input_preflight(
+    tmp_path: Path, rendered_source_core: Any, monkeypatch: Any, labels: tuple[str, ...]
+) -> None:
+    """Count and safe static label validation precedes any per-input processing."""
+    core = rendered_source_core
+
+    def no_preflight(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("Invalid label configuration reached per-input processing")
+
+    monkeypatch.setattr(core, "instruction_input_raw_suffix", no_preflight)
+    with pytest.raises(core.InstructionContractValidationError):
+        core.refuse_misspelled_inputs(tmp_path, iter(("inside.yml",)), input_labels=labels)
+
+
+def test_input_label_generators_preserve_raw_slot_association(
+    tmp_path: Path, rendered_source_core: Any
+) -> None:
+    """Generator labels stay associated with their original raw inputs; two-argument use remains valid."""
+    core = rendered_source_core
+    core.refuse_misspelled_inputs(tmp_path, iter(("inside.yml",)))
+    core.refuse_misspelled_inputs(tmp_path, ("inside.yml",), input_labels=("instruction profile",))
+    core.refuse_misspelled_inputs(tmp_path, ("inside.yml",), input_labels=("--" + "a" * 62,))
+    with pytest.raises(core.InstructionContractValidationError) as raised:
+        core.refuse_misspelled_inputs(
+            tmp_path,
+            iter(("inside.yml", "../outside.yml")),
+            input_labels=iter(("--contracts", "--manifest")),
+        )
+    assert (
+        str(raised.value)
+        == "Invalid --manifest input: A validator input path escapes the repository root. Choose an input path inside the repository root."
+    )
+
+
+def test_input_label_prefix_preserves_original_safe_error_cause(
+    tmp_path: Path, rendered_source_core: Any, monkeypatch: Any
+) -> None:
+    """Labels add context without reclassifying an ancestor failure as a path correction."""
+    core = rendered_source_core
+    original = core.InstructionContractValidationError(
+        "Cannot inspect input ancestor: OSError: I/O error."
+    )
+    cause = OSError(errno.EIO, None, str(tmp_path / "private-canary"))
+    original.__cause__ = cause
+
+    def failed(*args: Any, **kwargs: Any) -> Any:
+        raise original
+
+    monkeypatch.setattr(core, "instruction_input_raw_suffix", failed)
+    with pytest.raises(core.InstructionContractValidationError) as raised:
+        core.refuse_misspelled_inputs(tmp_path, ("inside.yml",), input_labels=("--marker",))
+    assert (
+        str(raised.value)
+        == "Invalid --marker input: Cannot inspect input ancestor: OSError: I/O error."
+    )
+    assert raised.value.__cause__ is original
+    assert original.__cause__ is cause
+    assert "Choose an input path" not in str(raised.value)
+
+
+@pytest.mark.parametrize("indexed", ["input.yml", "Input.yml"])
+def test_fixed_input_rename_history_recovery_preserves_contents(
+    tmp_path: Path, rendered_source_core: Any, indexed: str
+) -> None:
+    """Both index/disk histories have a safe indexed-spelling restoration and two-move recovery."""
+    core = rendered_source_core
+    _owned_fixture_git(tmp_path, "init", "--template=")
+    original = tmp_path / indexed
+    original.write_bytes(b"unique indexed fixture\n")
+    _owned_fixture_git(tmp_path, "add", "--", indexed)
+    disk = tmp_path / ("Input.yml" if indexed == "input.yml" else "input.yml")
+    temporary = tmp_path / "unused-temporary.yml"
+    original.rename(temporary).rename(disk)
+    assert _owned_fixture_git(tmp_path, "ls-files") == indexed
+    with pytest.raises(core.InstructionContractValidationError) as raised:
+        core.refuse_misspelled_inputs(tmp_path, ("input.yml",))
+    message = str(raised.value)
+    assert "Do not overwrite an existing entry" in message
+    assert (
+        "restore its indexed spelling on disk if needed and that destination is unused" in message
+    )
+    assert "git mv through an unused temporary path" in message
+    assert "Rename to the expected spelling only when that destination is unused" in message
+    disk.rename(temporary).rename(original)
+    _owned_fixture_git(tmp_path, "mv", "--", indexed, temporary.name)
+    _owned_fixture_git(tmp_path, "mv", "--", temporary.name, "input.yml")
+    assert _owned_fixture_git(tmp_path, "ls-files") == "input.yml"
+    assert (tmp_path / "input.yml").read_bytes() == b"unique indexed fixture\n"
+    core.refuse_misspelled_inputs(tmp_path, ("input.yml",))
+
+
+@pytest.mark.parametrize("tracked", [False, True])
+def test_fixed_input_case_sibling_recovery_preserves_both_contents(
+    tmp_path: Path, rendered_source_core: Any, tracked: bool
+) -> None:
+    """Real distinct siblings require preserving the occupied expected destination."""
+    core = rendered_source_core
+    expected, conflict = tmp_path / "input.yml", tmp_path / "INPUT.yml"
+    if tracked:
+        _owned_fixture_git(tmp_path, "init", "--template=")
+        _owned_fixture_git(tmp_path, "config", "core.ignorecase", "false")
+    expected.write_bytes(b"expected content\n")
+    core.refuse_misspelled_inputs(tmp_path, (expected.name,))
+    if conflict.exists():
+        pytest.skip("Fixture filesystem aliases ASCII case; distinct sibling recovery unavailable")
+    conflict.write_bytes(b"conflicting content\n")
+    if tracked:
+        _owned_fixture_git(tmp_path, "add", "--", expected.name, conflict.name)
+    with pytest.raises(core.InstructionContractValidationError) as raised:
+        core.refuse_misspelled_inputs(tmp_path, (expected.name,))
+    message = str(raised.value)
+    assert "Do not overwrite an existing entry" in message
+    assert "preserve it and move conflicting entries to distinct unused final names" in message
+    assert "filesystem rename through an unused temporary path" in message
+    temporary, retained = tmp_path / "unused-temporary.yml", tmp_path / "retained.yml"
+    if tracked:
+        _owned_fixture_git(tmp_path, "mv", "--", conflict.name, temporary.name)
+        _owned_fixture_git(tmp_path, "mv", "--", temporary.name, retained.name)
+    else:
+        conflict.rename(temporary).rename(retained)
+    assert expected.read_bytes() == b"expected content\n"
+    assert retained.read_bytes() == b"conflicting content\n"
+    core.refuse_misspelled_inputs(tmp_path, (expected.name,))
+
+
 def test_fixed_input_directory_comparison_uses_normalized_components(
     tmp_path: Path, rendered_source_core: Any
 ) -> None:
@@ -585,7 +1603,7 @@ def test_fixed_input_escape_stops_before_lookup(
     requested = "../outside.yml" if outside == "relative" else str(tmp_path.parent / "outside.yml")
     with pytest.raises(
         core.InstructionContractValidationError,
-        match="^A validator input path escapes the repository root\\.$",
+        match="^A validator input path escapes the repository root\\. Choose an input path inside the repository root\\.$",
     ):
         core.instruction_file_spellings(tmp_path, (requested,))
 
@@ -597,7 +1615,9 @@ def test_fixed_input_index_framing_has_independent_controls(
     """Only a complete index result can reach the directory fallback."""
     core = rendered_source_core
     monkeypatch.setattr(core, "own_worktree_git_prefix", lambda root: [])
-    monkeypatch.setattr(core, "run_bounded_git", lambda root, args: output)
+    monkeypatch.setattr(
+        core, "run_bounded_git", lambda root, args, **kwargs: _git_query_reply(output, **kwargs)
+    )
     fallback_calls: list[str] = []
 
     def fallback(root: Path, relative: str) -> set[str]:

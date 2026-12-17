@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import sys
 import urllib.request
 from collections.abc import Callable
@@ -150,13 +151,64 @@ def input_spelling_key(name: str) -> str:
     return normalize("NFD", normalize("NFD", name).casefold())
 
 
+def input_alias_entry(
+    root: Path, lookup: Path, entries: list[Path], *, intermediate: bool
+) -> list[Path]:
+    """Recover one ordinary Windows alias from the already listed parent."""
+    location = lookup.parent.relative_to(root).as_posix()
+    try:
+        status = lookup.lstat()
+    except FileNotFoundError, NotADirectoryError:
+        return []
+    except OSError as error:
+        raise PolicyError(
+            f"Cannot inspect input directory {location}: {os_error_summary(error)}."
+        ) from error
+    try:
+        if stat.S_ISLNK(status.st_mode) or lookup.is_junction():
+            raise PolicyError(f"Symlink input: {lookup.relative_to(root).as_posix()}")
+        if intermediate and not stat.S_ISDIR(status.st_mode):
+            return []
+        matches = []
+        if status.st_ino:
+            for entry in entries:
+                observed = entry.lstat()
+                if (
+                    not stat.S_ISLNK(observed.st_mode)
+                    and not entry.is_junction()
+                    and stat.S_IFMT(observed.st_mode) == stat.S_IFMT(status.st_mode)
+                    and os.path.samestat(status, observed)
+                ):
+                    matches.append(entry)
+        if len(matches) == 1:
+            current = lookup.lstat()
+            observed = matches[0].lstat()
+            if (
+                current.st_ino
+                and os.path.samestat(status, current)
+                and os.path.samestat(current, observed)
+                and stat.S_IFMT(status.st_mode) == stat.S_IFMT(current.st_mode)
+                and stat.S_IFMT(current.st_mode) == stat.S_IFMT(observed.st_mode)
+                and not lookup.is_junction()
+                and not matches[0].is_junction()
+            ):
+                return matches
+    except OSError as error:
+        raise PolicyError(
+            f"Cannot inspect input directory {location}: {os_error_summary(error)}."
+        ) from error
+    raise PolicyError(
+        f"Cannot determine input spelling in {location}: ambiguous or unavailable file identity."
+    )
+
+
 def refuse_misspelled_input(root: Path, relative: PurePosixPath, *, is_directory: bool) -> None:
     """Check each component against the directory view without descending through symlinks."""
     resolved_root = root.resolve()
     lexical_root = Path(os.path.abspath(root))
     candidates = [root]
     host_changed = False
-    for part in relative.parts:
+    for position, part in enumerate(relative.parts):
         matches: list[Path] = []
         for directory in candidates:
             if directory.is_symlink():
@@ -172,9 +224,15 @@ def refuse_misspelled_input(root: Path, relative: PurePosixPath, *, is_directory
             key = input_spelling_key(lookup.name)
             entries = input_directory_entries(root, directory)
             exact = [entry for entry in entries if entry.name == part]
-            matches.extend(
-                exact or [entry for entry in entries if input_spelling_key(entry.name) == key]
-            )
+            selected = exact or [
+                entry for entry in entries if input_spelling_key(entry.name) == key
+            ]
+            if os.name == "nt" and not selected:
+                selected = input_alias_entry(
+                    root, lookup, entries, intermediate=position < len(relative.parts) - 1
+                )
+                host_changed = host_changed or bool(selected)
+            matches.extend(selected)
         candidates = matches
 
     expected = relative.as_posix()
