@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import importlib.util
 import json
 import os
 import re
@@ -14,8 +15,12 @@ import sys
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import lru_cache
 from pathlib import Path
+from types import ModuleType
 from typing import Any, NoReturn, TextIO, cast
+
+SPELLING_SCRIPT_DIR = Path(__file__).resolve().parents[2] / ".github" / "scripts"
 
 DEFAULT_MAX_COMMAND_LENGTH = 30000 if os.name == "nt" else 100000
 DEFAULT_PROBE_TIMEOUT_SECONDS = 10.0
@@ -115,6 +120,44 @@ ProbeExecutor = Callable[[Sequence[str], Path, float], "ProbeExecution"]
 
 class FirstAdoptionCheckError(RuntimeError):
     """Raised when first-adoption checks cannot be planned or run."""
+
+
+@lru_cache(maxsize=1)
+def installed_spelling_provider() -> ModuleType:
+    """Load the exact trusted installation file without consulting module-name caches."""
+    path = SPELLING_SCRIPT_DIR / "fixed_input_spelling.py"
+    try:
+        if path.resolve(strict=True) != path or not path.is_file():
+            raise FirstAdoptionCheckError(
+                "Installed fixed-input spelling helper is not a regular local file."
+            )
+        spec = importlib.util.spec_from_file_location(
+            "_installed_run_first_adoption_checks_fixed_input_spelling", path
+        )
+        if spec is None or spec.loader is None:
+            raise FirstAdoptionCheckError("Cannot load the installed fixed-input spelling helper.")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    except (FileNotFoundError, NotADirectoryError) as error:
+        raise FirstAdoptionCheckError(
+            "Installed fixed-input spelling helper is missing: "
+            ".github/scripts/fixed_input_spelling.py."
+        ) from error
+    except OSError as error:
+        reason = os.strerror(error.errno) if isinstance(error.errno, int) else "I/O error"
+        raise FirstAdoptionCheckError(
+            f"Cannot inspect installed input helper .github/scripts: {type(error).__name__}: {reason}."
+        ) from error
+    return module
+
+
+def check_fixed_input_spelling(repo_root: Path, raw_path: str | Path) -> None:
+    """Check fixed inputs using only the installed standard-library provider."""
+    spelling = installed_spelling_provider()
+    try:
+        spelling.refuse_misspelled_input(repo_root, raw_path)
+    except spelling.FixedInputSpellingError as error:
+        raise FirstAdoptionCheckError(str(error)) from error
 
 
 @dataclass(frozen=True)
@@ -875,6 +918,7 @@ def pre_commit_commands(
 
 def require_regular_script(repo_root: Path, relative_path: str) -> None:
     """Raise if a required helper script is missing or unsafe to execute."""
+    check_fixed_input_spelling(repo_root, relative_path)
     path = repo_root / relative_path
     if not path.exists():
         raise FirstAdoptionCheckError(f"Required helper script is missing: {relative_path}")
@@ -886,6 +930,7 @@ def require_regular_script(repo_root: Path, relative_path: str) -> None:
 
 def optional_regular_file_exists(repo_root: Path, relative_path: str) -> bool:
     """Return whether an optional repository file exists as a regular file."""
+    check_fixed_input_spelling(repo_root, relative_path)
     path = repo_root / relative_path
     if not path.exists():
         return False
@@ -896,6 +941,7 @@ def optional_regular_file_exists(repo_root: Path, relative_path: str) -> bool:
 
 def load_package_scripts(repo_root: Path) -> dict[str, object]:
     """Return the root package.json scripts mapping when package.json exists."""
+    check_fixed_input_spelling(repo_root, "package.json")
     package_path = repo_root / "package.json"
     if not package_path.exists():
         return {}
@@ -1063,6 +1109,7 @@ def parse_manifest_path_mappings_text(manifest_text: str) -> tuple[ManifestPathM
 
 def load_manifest_path_mappings(repo_root: Path) -> tuple[ManifestPathMapping, ...]:
     """Return path mapping relations from ``.template-sync/manifest.yml``."""
+    check_fixed_input_spelling(repo_root, MANIFEST_PATH)
     manifest_path = repo_root / MANIFEST_PATH
     if not manifest_path.exists():
         return ()
@@ -1417,6 +1464,7 @@ def marker_text_includes_markdown_module(marker_text: str) -> bool:
 
 def marker_included_modules(repo_root: Path) -> frozenset[str] | None:
     """Return marker-listed modules, or ``None`` when no marker is present."""
+    check_fixed_input_spelling(repo_root, MARKER_PATH)
     marker_path = repo_root / MARKER_PATH
     if not marker_path.exists():
         return None
@@ -1432,6 +1480,7 @@ def marker_included_modules(repo_root: Path) -> frozenset[str] | None:
 
 def marker_includes_markdown_module(repo_root: Path) -> bool:
     """Return whether the downstream marker appears to retain the markdown module."""
+    check_fixed_input_spelling(repo_root, MARKER_PATH)
     marker_path = repo_root / MARKER_PATH
     if not marker_path.exists():
         return False
@@ -1589,6 +1638,7 @@ def build_check_plan(
     )
 
     if files:
+        check_fixed_input_spelling(repo_root, PRE_COMMIT_CONFIG_PATH)
         commands.extend(
             PlannedCommand(group_label=PRE_COMMIT_GROUP, command=command)
             for command in pre_commit_commands(
@@ -1722,6 +1772,7 @@ def print_doctor_probe_results(
 
 def pre_commit_managed_hook_ids(repo_root: Path) -> tuple[str, ...]:
     """Return hook IDs declared in the pre-commit config, best effort."""
+    check_fixed_input_spelling(repo_root, PRE_COMMIT_CONFIG_PATH)
     config_path = repo_root / PRE_COMMIT_CONFIG_PATH
     if not config_path.exists():
         return ()

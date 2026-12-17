@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import importlib
+import importlib.util
 import json
 import logging
 import os
@@ -18,16 +19,19 @@ import shlex
 import sys
 from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from hashlib import sha256
 from heapq import merge
 from operator import itemgetter
 from pathlib import Path
+from types import ModuleType
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import SplitResult, quote, unquote, urlsplit, urlunsplit
 
 LOGGER = logging.getLogger(__name__)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+SPELLING_SCRIPT_DIR = Path(__file__).resolve().parent
 DEFAULT_PLACEHOLDER_MANIFEST_PATH = ".github/template-placeholders.json"
 DEFAULT_PLACEHOLDER_MANIFEST_SCHEMA_PATH = "schemas/template-placeholders.schema.json"
 DEFAULT_TEMPLATE_SYNC_MANIFEST_PATH = ".template-sync/manifest.yml"
@@ -61,6 +65,53 @@ StructuredObject = dict[str, Any]
 
 class PlaceholderError(RuntimeError):
     """Raised when placeholder substitution or scanning cannot complete."""
+
+
+@lru_cache(maxsize=1)
+def installed_spelling_provider() -> ModuleType:
+    """Load the exact trusted installation file without consulting module-name caches."""
+    path = SPELLING_SCRIPT_DIR / "fixed_input_spelling.py"
+    try:
+        if path.resolve(strict=True) != path or not path.is_file():
+            raise PlaceholderError(
+                "Installed fixed-input spelling helper is not a regular local file."
+            )
+        spec = importlib.util.spec_from_file_location(
+            "_installed_replace_template_placeholders_fixed_input_spelling", path
+        )
+        if spec is None or spec.loader is None:
+            raise PlaceholderError("Cannot load the installed fixed-input spelling helper.")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    except (FileNotFoundError, NotADirectoryError) as error:
+        raise PlaceholderError(
+            "Installed fixed-input spelling helper is missing: "
+            ".github/scripts/fixed_input_spelling.py."
+        ) from error
+    except OSError as error:
+        reason = os.strerror(error.errno) if isinstance(error.errno, int) else "I/O error"
+        raise PlaceholderError(
+            f"Cannot inspect installed input helper .github/scripts: {type(error).__name__}: {reason}."
+        ) from error
+    return module
+
+
+def check_fixed_input_spelling(
+    repo_root: Path,
+    raw_path: str | Path,
+    *,
+    allow_external: bool = False,
+    expand_user: bool = False,
+) -> None:
+    """Check fixed inputs using only the installed standard-library provider."""
+    spelling = installed_spelling_provider()
+    try:
+        value: str | Path = spelling.checked_input_value(raw_path)
+        if expand_user:
+            value = Path(value).expanduser()
+        spelling.refuse_misspelled_input(repo_root, value, allow_external=allow_external)
+    except spelling.FixedInputSpellingError as error:
+        raise PlaceholderError(str(error)) from error
 
 
 @dataclass(frozen=True)
@@ -362,6 +413,8 @@ def load_placeholder_manifest(
     jsonschema_loader: Callable[[str], Any] = importlib.import_module,
 ) -> dict[str, Any]:
     """Load and validate the runtime placeholder manifest."""
+    check_fixed_input_spelling(repo_root, manifest_path)
+    check_fixed_input_spelling(repo_root, schema_path)
     manifest = json_file_mapping(repo_root / manifest_path, manifest_path)
     schema = json_file_mapping(repo_root / schema_path, schema_path)
     validate_placeholder_manifest(
@@ -5173,6 +5226,7 @@ def load_template_sync_manifest_context(
     yaml_module_loader: Callable[[str], Any] = importlib.import_module,
 ) -> tuple[frozenset[str], tuple[ManifestMapping, ...]]:
     """Load template-sync manifest modules and path mappings."""
+    check_fixed_input_spelling(repo_root, manifest_path, allow_external=True, expand_user=True)
     raw_manifest_path = Path(manifest_path).expanduser()
     resolved_manifest_path = (
         raw_manifest_path if raw_manifest_path.is_absolute() else repo_root / raw_manifest_path
@@ -5287,6 +5341,7 @@ def load_marker_scan_state(
     yaml_module_loader: Callable[[str], Any] = importlib.import_module,
 ) -> tuple[frozenset[str], tuple[LocalOverride, ...], tuple[PlaceholderWaiver, ...]]:
     """Load included modules and placeholder scan records from a marker."""
+    check_fixed_input_spelling(repo_root, marker_path, allow_external=True)
     marker = load_yaml_mapping(
         repo_root / marker_path,
         marker_path,
@@ -5390,8 +5445,10 @@ def build_scan_classification_context(
 
     marker_path = getattr(args, "marker", None)
     marker_candidate = repo_root / DEFAULT_TEMPLATE_SYNC_MARKER_PATH
-    if marker_path is None and included_modules is None and marker_candidate.is_file():
-        marker_path = DEFAULT_TEMPLATE_SYNC_MARKER_PATH
+    if marker_path is None and included_modules is None:
+        check_fixed_input_spelling(repo_root, DEFAULT_TEMPLATE_SYNC_MARKER_PATH)
+        if marker_candidate.is_file():
+            marker_path = DEFAULT_TEMPLATE_SYNC_MARKER_PATH
     if marker_path is not None:
         marker_modules, marker_overrides, marker_waivers = load_marker_scan_state(
             repo_root,
@@ -5584,6 +5641,8 @@ def scan_unresolved_placeholders(
     findings: list[ScanFinding] = []
     for name, finding_kind, _placeholder, pattern, paths in build_unresolved_scan_patterns():
         for relative_path in paths:
+            if not has_wildcard(relative_path):
+                check_fixed_input_spelling(repo_root, relative_path)
             path = resolve_repo_path(repo_root, relative_path)
             if not path.exists():
                 continue
