@@ -2283,12 +2283,14 @@ def markdown_line_states(
     *,
     fence_context: str,
     markdown_document: bool = False,
+    consume_initial_bom: bool = False,
 ) -> tuple[MarkdownLineState, ...]:
     """Classify fenced-code and live rows while retaining original text.
 
     Pass markdown_document=True for a whole Markdown document. The supplemental
     footnote scan then ignores leading metadata and the initial BOM. Ordinary
     Markdown fence decisions use UTF-8 tab columns in either document mode.
+    The optional BOM handling removes one mark from the first ordinary row.
     """
     states: list[MarkdownLineState] = []
     active_fence: MarkdownFence | None = None
@@ -2304,6 +2306,8 @@ def markdown_line_states(
     )
 
     for line_number, raw_line in enumerate(physical, 1):
+        if consume_initial_bom and line_number == 1:
+            raw_line = raw_line.removeprefix("\ufeff")
         if line_number - 1 in footnotes:
             states.append(MarkdownLineState(line_number, raw_line, True))
             active_fence = None
@@ -2352,6 +2356,7 @@ def lines_outside_markdown_fences(
     *,
     fence_context: str,
     markdown_document: bool = False,
+    consume_initial_bom: bool = False,
 ) -> tuple[tuple[int, str], ...]:
     """Return live rows, using markdown_document=True for a whole document."""
     return tuple(
@@ -2360,6 +2365,7 @@ def lines_outside_markdown_fences(
             markdown_lines(text),
             fence_context=fence_context,
             markdown_document=markdown_document,
+            consume_initial_bom=consume_initial_bom,
         )
         if not state.is_fenced
     )

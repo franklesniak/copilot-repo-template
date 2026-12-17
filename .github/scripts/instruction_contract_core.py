@@ -970,7 +970,7 @@ def protected_guide_obligation_applies(
     return set(obligation_target_modules).isdisjoint(included_modules)
 
 
-def strip_fenced_code_blocks(text: str) -> str:
+def strip_fenced_code_blocks(text: str, *, consume_initial_bom: bool = False) -> str:
     """Return ``text`` with CommonMark fenced code blocks removed.
 
     Required anchors must appear as live Markdown content; example anchors
@@ -982,6 +982,7 @@ def strip_fenced_code_blocks(text: str) -> str:
             text,
             fence_context=MARKDOWN_FENCE_CONTEXT,
             markdown_document=True,
+            consume_initial_bom=consume_initial_bom,
         )
     )
 
@@ -10363,7 +10364,10 @@ def _protected_guide_reference_findings_from_text(
                 matches.append((line_number, target))
     else:
         for line_number, line in lines_outside_markdown_fences(
-            text, fence_context=MARKDOWN_FENCE_CONTEXT, markdown_document=True
+            text,
+            fence_context=MARKDOWN_FENCE_CONTEXT,
+            markdown_document=True,
+            consume_initial_bom=True,
         ):
             matches.extend((line_number, token) for token in obligation.tokens if token in line)
     return tuple(
@@ -10652,7 +10656,7 @@ def validate_contracts(
                     missing_file_paths.add(obligation.path)
                 continue
 
-            scannable_text = strip_fenced_code_blocks(obligation_text)
+            scannable_text = strip_fenced_code_blocks(obligation_text, consume_initial_bom=True)
             stale_sections: list[StaleProtectedGuideSection] = []
             for heading in obligation.stale_headings:
                 if heading_is_present(scannable_text, heading):
