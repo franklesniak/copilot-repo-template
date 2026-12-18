@@ -3096,6 +3096,13 @@ def test_git_inventory_ignores_repository_config_and_pathspec_environment(
             0,
             False,
         ),
+        (b"\t \r\n ", "Git inventory emitted unexpected diagnostics.", 0, False),
+        (
+            b"  first allowed cause  \n\tlast allowed hint\n",
+            "Git inventory failed: first allowed cause | last allowed hint",
+            0,
+            False,
+        ),
     ],
     ids=[
         "ordered-lines",
@@ -3108,6 +3115,8 @@ def test_git_inventory_ignores_repository_config_and_pathspec_environment(
         "separatorcut",
         "translated-U2028",
         "unexpected-stderr",
+        "unexpected-stderr-whitespace",
+        "unexpected-stderr-multiline",
     ],
 )
 def test_git_inventory_failure_preserves_bounded_diagnostics(

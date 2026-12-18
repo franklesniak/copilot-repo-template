@@ -6689,12 +6689,13 @@ def run_bounded_git(
     without suppressing exit-status or strict-stderr failures. For example, a raw
     configuration preflight can omit diagnostic detail while retaining these checks.
 
-    When enabled, decode bounded raw stderr strictly as UTF-8, strip each line,
-    discard empty lines, and join retained lines in order with " | ".
-    The detail budget is 500 characters, including the " [...]" tail marker
-    when truncated. Truncation retains the head and can omit trailing hints;
-    the exception message prefix is outside this detail budget. This is bounded
-    raw text, not sanitized output.
+    When enabled, decode bounded stderr strictly as UTF-8 and split it with
+    str.splitlines(). Strip each resulting line, discard empty lines, and join
+    retained lines in order with " | ". The detail budget is 500 Unicode code
+    points, including the " [...]" marker when truncated. Truncation retains
+    leading detail and can omit later text, including cause and remedy lines.
+    The exception message prefix is outside this detail budget. Diagnostic
+    content is not sanitized; the whitespace normalization above still applies.
 
     Raise GitInventoryCommandError for disallowed statuses or unexpected stderr,
     retaining exit_code and unexpected_stderr. Raise InstructionContractValidationError
