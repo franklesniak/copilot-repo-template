@@ -508,7 +508,7 @@ For any PR/commit that changes externally observable behavior, at least one of t
 
 Before merging, verify:
 
-- No contradictions across documents or between requirements within a document. Resolve each operative contradiction by correcting the facts, clarifying the scope, stating precedence, or completing a closed list, as appropriate. Adding a cross-reference alone leaves the check incomplete if the conflicting requirements still apply.
+- No contradictions across documents or between requirements or statements within a document. Resolve each operative contradiction, for example, by correcting the facts, clarifying the scope, stating precedence, or completing a closed list, as appropriate. Adding a cross-reference alone leaves the check incomplete if the conflicting requirements still apply.
 - Examples still match actual behavior
 - Open questions are either resolved or explicitly tracked
 
