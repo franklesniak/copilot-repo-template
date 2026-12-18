@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
+import importlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -65,6 +68,85 @@ def profile(root: Path, modules: list[str] | None = None) -> dict[str, Any]:
     )
     write(root, "AGENTS.md", "Agents MUST validate.\nAgents MUST preserve authority.\n")
     return document
+
+
+def test_profile_listing_failure_stops_before_read_or_mode(
+    tmp_path: Path, monkeypatch: Any, capsys: Any
+) -> None:
+    """The real profile entry point preserves a safe listing failure before its early mode."""
+    profile(tmp_path)
+    monkeypatch.syspath_prepend(str(ROOT / ".github/scripts"))
+    validator = importlib.import_module("validate_instruction_profile")
+    options = ["--repo-root", str(tmp_path), "--print-required-phrase-mode"]
+    assert validator.main(options) == 0
+    assert capsys.readouterr().out == "structural\n"
+    selected = tmp_path / ".github/instruction-profile.yml"
+    marker = tmp_path / ".template-sync/marker.yml"
+    iterdir, open_file, exists = Path.iterdir, Path.open, Path.exists
+    fault = PermissionError(errno.EACCES, "denied", str(tmp_path / "private-canary"))
+
+    def fail_listing(path: Path) -> Any:
+        if path == tmp_path / ".github":
+            raise fault
+        return iterdir(path)
+
+    def no_input_use(method: Any) -> Any:
+        def checked(path: Path, *args: Any, **kwargs: Any) -> Any:
+            assert path not in {selected, marker}, "Failed lookup reached profile read or mode"
+            return method(path, *args, **kwargs)
+
+        return checked
+
+    monkeypatch.setattr(Path, "iterdir", fail_listing)
+    monkeypatch.setattr(Path, "open", no_input_use(open_file))
+    monkeypatch.setattr(Path, "exists", no_input_use(exists))
+    assert validator.main(options) == 1
+    output = capsys.readouterr()
+    assert not output.out
+    assert output.err == "ERROR: Cannot list input directory .github: PermissionError: denied.\n"
+    assert str(tmp_path) not in output.err and "private-canary" not in output.err
+
+
+def test_retained_support_listing_failure_stops_before_file_presence(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """The retained-support receiver wraps the original error before inspecting required files."""
+    monkeypatch.syspath_prepend(str(ROOT / ".template-sync/scripts"))
+    validator = importlib.import_module("validate_downstream_adoption")
+    core = importlib.import_module("instruction_contract_core")
+    required = (
+        *validator.REQUIRED_TEMPLATE_SYNC_SUPPORT_FILES,
+        *validator.REQUIRED_TEMPLATE_SYNC_SCHEMA_FILES,
+    )
+    for relative in required:
+        write(tmp_path, relative, "fixture\n")
+    modules = {"template-sync-support"}
+    assert validator.retained_support_file_failures(tmp_path, modules) == ()
+    selected = {tmp_path / relative for relative in required}
+    iterdir, is_file, open_file = Path.iterdir, Path.is_file, Path.open
+    fault = OSError(errno.EIO, None, str(tmp_path / "private-canary"))
+
+    def fail_listing(path: Path) -> Any:
+        if path == tmp_path:
+            raise fault
+        return iterdir(path)
+
+    def no_input_use(method: Any) -> Any:
+        def checked(path: Path, *args: Any, **kwargs: Any) -> Any:
+            assert path not in selected, "Failed lookup reached retained input presence or read"
+            return method(path, *args, **kwargs)
+
+        return checked
+
+    monkeypatch.setattr(Path, "iterdir", fail_listing)
+    monkeypatch.setattr(Path, "is_file", no_input_use(is_file))
+    monkeypatch.setattr(Path, "open", no_input_use(open_file))
+    with pytest.raises(validator.DownstreamAdoptionValidationError) as raised:
+        validator.retained_support_file_failures(tmp_path, modules)
+    assert str(raised.value) == "Cannot list input directory .: OSError: I/O error."
+    assert isinstance(raised.value.__cause__, core.InstructionContractValidationError)
+    assert raised.value.__cause__.__cause__ is fault
+    assert str(tmp_path) not in str(raised.value) and "private-canary" not in str(raised.value)
 
 
 def run(root: Path, *options: str) -> subprocess.CompletedProcess[str]:
@@ -578,6 +660,214 @@ def test_standalone_checks_required_content_after_alternate_metadata(
         assert (finding in result.stdout) is not outside_metadata
 
 
+@pytest.mark.parametrize(
+    ("spelling", "expected"),
+    [
+        (".github/Instruction-profile.yml", ".github/instruction-profile.yml"),
+        ("schemas/Instruction-profile.schema.json", "schemas/instruction-profile.schema.json"),
+        (".template-sync/Marker.yml", ".template-sync/marker.yml"),
+        (".github/Instruction-contracts.yml", ".github/instruction-contracts.yml"),
+        ("schemas/Instruction-contracts.schema.json", "schemas/instruction-contracts.schema.json"),
+    ],
+)
+def test_standalone_rejects_fixed_input_spelling(
+    tmp_path: Path, spelling: str, expected: str
+) -> None:
+    """Read the exact untracked files, but reject an alternate input before using it."""
+    profile(tmp_path)
+    control = run(tmp_path)
+    assert control.returncode == 0, control.stderr
+    path = tmp_path / expected
+    if path.exists():
+        staging = path.with_name("temporary-exact-spelling")
+        path.rename(staging).rename(tmp_path / spelling)
+    else:
+        write(tmp_path, spelling, "{}\n")
+    result = run(tmp_path)
+    assert result.returncode == 1 and not result.stdout
+    assert f"Incorrect spelling for {expected!r}: found {spelling!r}" in result.stderr
+    assert "git mv" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "expected",
+    [
+        ".github/instruction-profile.yml",
+        ".template-sync/instruction-contracts.yml",
+        "schemas/template-sync-instruction-contracts.schema.json",
+        ".template-sync/marker.yml",
+        "schemas/template-sync-marker.schema.json",
+        ".template-sync/manifest.yml",
+        "schemas/template-sync-manifest.schema.json",
+    ],
+)
+def test_marker_validators_reject_all_fixed_inputs_before_optional_skip(
+    tmp_path: Path, expected: str
+) -> None:
+    """A malformed alternate spelling fails before either entry point can skip or load it."""
+    relative = Path(expected)
+    spelling = relative.with_name(relative.name.upper()).as_posix()
+    write(tmp_path, spelling, "[\n")
+    for script, options in (
+        ("validate_instruction_contracts.py", ("--mode", "downstream")),
+        ("validate_downstream_adoption.py", ()),
+    ):
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / ".template-sync/scripts" / script),
+                "--repo-root",
+                str(tmp_path),
+                *options,
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 1 and not result.stdout
+        assert f"Incorrect spelling for {expected!r}: found {spelling!r}" in result.stderr
+
+
+def test_marker_dispatch_rejects_misspelled_adapter_before_launch(tmp_path: Path) -> None:
+    """Marker mode distinguishes a wrong spelling from a missing delegated command."""
+    profile(tmp_path)
+    write(
+        tmp_path,
+        ".github/instruction-profile.yml",
+        "version: 1\nmode: marker\ncontext: downstream\n",
+    )
+    write(
+        tmp_path,
+        ".template-sync/scripts/Validate_instruction_contracts.py",
+        "raise SystemExit(42)\n",
+    )
+    result = run(tmp_path)
+    assert result.returncode == 1 and not result.stdout
+    assert (
+        "Incorrect spelling for '.template-sync/scripts/validate_instruction_contracts.py'"
+        in result.stderr
+    )
+
+
+def test_retained_support_with_misspelled_profile_fails_before_skip(tmp_path: Path) -> None:
+    """Retained profile support must distinguish a typo from profile absence."""
+    write(tmp_path, ".github/scripts/validate_instruction_profile.py", "")
+    write(tmp_path, ".github/Instruction-profile.yml", "[\n")
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / ".template-sync/scripts/validate_instruction_contracts.py"),
+            "--repo-root",
+            str(tmp_path),
+            "--mode",
+            "downstream",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 1 and not result.stdout
+    assert "Incorrect spelling for '.github/instruction-profile.yml'" in result.stderr
+
+
+@pytest.mark.parametrize("state", ["absent", "helper-only", "wrong-helper", "profile-and-helper"])
+def test_retained_profile_tool_guard_is_independent(
+    tmp_path: Path, monkeypatch: Any, state: str
+) -> None:
+    """The helper spelling guard preserves both legacy absence and required profile errors."""
+    monkeypatch.syspath_prepend(str(ROOT / ".template-sync/scripts"))
+    adapter = importlib.import_module("validate_instruction_contracts")
+    helper = ".github/scripts/validate_instruction_profile.py"
+    if state == "profile-and-helper":
+        profile(tmp_path)
+        write(
+            tmp_path,
+            ".github/instruction-profile.yml",
+            "version: 1\nmode: marker\ncontext: downstream\n",
+        )
+    if state != "absent":
+        selected = (
+            helper.replace("validate_", "Validate_", 1) if state == "wrong-helper" else helper
+        )
+        write(tmp_path, selected, "")
+    if state == "wrong-helper":
+        original_is_file = Path.is_file
+
+        def no_helper_use(path: Path, *args: Any, **kwargs: Any) -> bool:
+            assert path != tmp_path / helper, "The helper was used before its spelling was checked."
+            return original_is_file(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "is_file", no_helper_use)
+        with pytest.raises(
+            adapter.InstructionContractValidationError,
+            match="Incorrect spelling.*validate_instruction_profile",
+        ):
+            adapter.load_marker_instruction_profile(tmp_path)
+    elif state == "helper-only":
+        with pytest.raises(
+            adapter.InstructionContractValidationError,
+            match="retained instruction profile is required",
+        ):
+            adapter.load_marker_instruction_profile(tmp_path)
+    else:
+        observed = adapter.load_marker_instruction_profile(tmp_path)
+        assert (observed is None) is (state == "absent")
+        if observed is not None:
+            assert observed["mode"] == "marker" and observed["context"] == "downstream"
+
+
+@pytest.mark.parametrize("marker", ["absent", "marker.yml", "Marker.yml"])
+def test_direct_upstream_profile_marker_guard(
+    tmp_path: Path, monkeypatch: Any, marker: str
+) -> None:
+    """The profile reader itself distinguishes absence, exact conflict and wrong spelling."""
+    profile(tmp_path)
+    write(
+        tmp_path,
+        ".github/instruction-profile.yml",
+        "version: 1\nmode: marker\ncontext: upstream-template\n",
+    )
+    if marker != "absent":
+        write(tmp_path, ".template-sync/" + marker, "[\n")
+    monkeypatch.syspath_prepend(str(ROOT / ".github/scripts"))
+    core = importlib.import_module("instruction_contract_core")
+    if marker == "absent":
+        assert core.load_instruction_profile(tmp_path)["context"] == "upstream-template"
+    else:
+        expected = (
+            "Conflicting modes: the upstream-template profile"
+            if marker == "marker.yml"
+            else "Incorrect spelling.*marker.yml"
+        )
+        with pytest.raises(core.InstructionContractValidationError, match=expected):
+            core.load_instruction_profile(tmp_path)
+
+
+def test_print_profile_mode_reports_actionable_missing_git(tmp_path: Path) -> None:
+    """A required own-index lookup names Git and its remedy before the early print route."""
+    profile(tmp_path)
+    (tmp_path / ".git").mkdir()
+    environment = dict(os.environ, PATH="")
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(tmp_path / RUNTIME[2]),
+            "--repo-root",
+            str(tmp_path),
+            "--print-required-phrase-mode",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=environment,
+    )
+    assert result.returncode == 1 and not result.stdout
+    assert result.stderr == (
+        "ERROR: Git is required to inspect the selected repository's index. "
+        "Install Git and ensure it is on PATH.\n"
+    )
+
+
 def test_standalone_combines_raw_and_loaded_claude_import_lines(tmp_path: Path) -> None:
     """Run the deployed core with a frontmatter fence and an original-source import."""
     profile(tmp_path)
@@ -764,6 +1054,12 @@ def test_invalid_applicability_is_native_failure(tmp_path: Path, bad: str) -> No
         path.write_text(yaml.safe_dump(document), encoding="utf-8")
     result = run(tmp_path)
     assert result.returncode == 1, result.stdout + result.stderr
+    if bad == "conflicting-marker":
+        assert (
+            "Conflicting modes: remove the reviewed marker during standalone migration."
+            in result.stderr
+        )
+        assert "Incorrect spelling" not in result.stderr
 
 
 @pytest.mark.parametrize(

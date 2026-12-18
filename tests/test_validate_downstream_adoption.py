@@ -475,6 +475,39 @@ def test_retained_template_sync_schema_contracts_are_required(tmp_path: Path) ->
     assert "schemas/template-sync-instruction-contracts.schema.json" in result.stdout
 
 
+@pytest.mark.parametrize(
+    ("relative_path", "schema_override"),
+    [
+        (".template-sync/scripts/validate_marker.py", False),
+        ("schemas/template-sync-instruction-contracts.schema.json", True),
+    ],
+)
+def test_retained_template_sync_requires_exact_spelling(
+    tmp_path: Path, relative_path: str, schema_override: bool
+) -> None:
+    """Reject a misspelled retained helper or canonical schema during the adoption check."""
+    _write_common_downstream_repo(tmp_path)
+    flags = ["--require-marker"]
+    supplied_path = tmp_path / relative_path
+    if schema_override:
+        alternate_schema = "schemas/alternate-contract.schema.json"
+        shutil.copyfile(supplied_path, tmp_path / alternate_schema)
+        flags.extend(("--contracts-schema", alternate_schema))
+    misspelled = supplied_path.with_name(supplied_path.name.capitalize())
+    intermediate = supplied_path.with_name("temporary-retained-support-name")
+    supplied_path.rename(intermediate).rename(misspelled)
+
+    result = _run_validator(tmp_path, *flags)
+
+    assert result.returncode == 1, result.stdout
+    diagnostic = (
+        f"Incorrect spelling for {relative_path!r}: found "
+        f"{misspelled.relative_to(tmp_path).as_posix()!r}."
+    )
+    assert diagnostic in result.stderr, result.stdout
+    assert "git mv" in result.stderr
+
+
 def test_template_sync_support_without_schema_keeps_runtime_schemas(tmp_path: Path) -> None:
     """Template sync support does not require the general schema module."""
     retained_modules = [module for module in PARTIAL_MODULES if module != "schema"]

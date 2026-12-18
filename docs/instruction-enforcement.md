@@ -5,7 +5,7 @@
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-09
+- **Last Updated:** 2026-12-17
 - **Scope:** Optional static instruction checks, applicability, local declarations, and migration.
 - **Related:** [Repository instructions](../.github/copilot-instructions.md)
 
@@ -41,7 +41,7 @@ Protected-guide section and reference obligations share one `(path, key)` identi
 - **Marker mode:** `.github/instruction-profile.yml` contains `version: 1`, `mode: marker` and an explicit `context`: `upstream-template` in the source template, or `downstream` after adoption. The downstream context requires its marker; absence never falls back to upstream applicability. The marker-aware adapter remains authoritative for retained modules, protected decisions, local ownership and waivers. The upstream template validates every catalog obligation; a downstream marker uses its explicit selection.
 - **Standalone mode:** the protected profile contains `version: 1`, `mode: standalone`, explicit `modules` and `exceptions` lists. It reads the protected `.github/instruction-contracts.yml` catalog and its standalone schema. Its validation engine and bounded helpers live under `.github/scripts/`; the standalone check runs after sync-support files have been physically removed.
 
-Do not activate both modes. Standalone performs only an existence check for a conflicting marker; it never reads or requires that marker, and removing all support files does not prevent validation. The marker adapter rejects a standalone profile, and a standalone profile cannot select sync support. When changing modes, use reviewed materialization and resolve protected-file decisions before applying the resulting candidate.
+Do not activate both modes. Standalone checks the marker path's spelling and refuses linked input components before checking for a conflicting marker. When the selected root has its own Git index, the spelling check queries that index first. Standalone never reads or requires the marker, and removing all support files does not prevent validation. The marker adapter rejects a standalone profile, and a standalone profile cannot select sync support. When changing modes, use reviewed materialization and resolve protected-file decisions before applying the resulting candidate.
 
 Relative-link checks recognize multiline labels and titles, including reference definitions whose destination starts on the next line. An escaped exclamation mark before a link does not turn it into an image: `\![Guide](target.md)` checks the link, while `![Image](target.md)` remains an image. They preserve the opening line number and do not combine fragments across fenced examples or blank lines. This is bounded target extraction for static checks, not a complete Markdown renderer.
 

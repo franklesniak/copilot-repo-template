@@ -9203,3 +9203,38 @@ def test_upstream_style_guide_language_removal_requires_explicit_cleanup(
         for path, content in snapshot_fixture_files(clean).items()
         if path not in ignored
     }
+
+
+@pytest.mark.upstream_template_only
+@pytest.mark.parametrize(
+    ("modules", "retained"),
+    [
+        (("baseline",), True),
+        (("template-sync-support",), True),
+        (("baseline", "template-sync-support"), True),
+        (("python",), False),
+    ],
+    ids=["baseline", "support", "both", "neither"],
+)
+def test_materialized_fixed_input_provider_follows_runtime_ownership(
+    tmp_path: Path, modules: tuple[str, ...], retained: bool
+) -> None:
+    """The provider follows both runtime owners and remains stdlib-only when copied."""
+    target = materialize_module_fixture(tmp_path, modules, authorize_protected_files=True)
+    helper = target / ".github/scripts/fixed_input_spelling.py"
+    script = target / ".github/scripts/replace-template-placeholders.py"
+    assert helper.is_file() is retained
+    assert script.is_file() is retained
+    if retained:
+        result = subprocess.run(
+            [sys.executable, "-S", "-B", str(script), "--help"],
+            cwd=target,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15,
+        )
+        assert result.returncode == 0, result.stderr
+        assert "Traceback" not in result.stderr
+        if "template-sync-support" not in modules:
+            assert not (target / ".github/scripts/instruction_contract_core.py").exists()

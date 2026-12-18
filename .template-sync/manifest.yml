@@ -576,6 +576,12 @@ template_manifest:
         - template-sync-support
       notes: >-
         Shared trusted replacement helper for baseline setup and materialization.
+    - pattern: '.github/scripts/fixed_input_spelling.py'
+      requires_any:
+        - baseline
+        - template-sync-support
+      notes: >-
+        Standard-library fixed-input spelling checks for retained validation tools.
     - pattern: '.github/scripts/validate-placeholder-schema-examples.py'
       requires_all:
         - baseline
@@ -722,6 +728,10 @@ template_manifest:
     - pattern: 'tests/test_replace_template_placeholders.py'
       requires_all:
         - baseline
+    - pattern: 'tests/test_fixed_input_spelling.py'
+      requires_any:
+        - baseline
+        - template-sync-support
     - pattern: 'tests/test_check_prohibited_placeholders.py'
       requires_all:
         - markdown

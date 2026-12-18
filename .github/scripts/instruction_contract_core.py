@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 import hashlib
 import json
 import logging
@@ -26,7 +27,7 @@ from itertools import groupby, pairwise, zip_longest
 from pathlib import Path
 from string import punctuation
 from typing import Any, Literal, NoReturn, cast, overload
-from unicodedata import category
+from unicodedata import category, normalize
 from urllib.parse import SplitResult, unquote, urlsplit
 
 import instruction_contract_support as support
@@ -324,6 +325,15 @@ RENDERED_REQUIRED_PHRASE_EXPLANATION = (
 )
 
 
+class GitInventoryCommandError(InstructionContractValidationError):
+    """Keep a Git command's failure kind separate from its local diagnostic."""
+
+    def __init__(self, message: str, exit_code: int, *, unexpected_stderr: bool) -> None:
+        super().__init__(message)
+        self.exit_code = exit_code
+        self.unexpected_stderr = unexpected_stderr
+
+
 def parse_required_phrase_mode(value: object) -> RequiredPhraseMode:
     """Accept only the exact authoritative repository phrase modes."""
     if isinstance(value, str) and value in {"structural", "rendered"}:
@@ -433,6 +443,7 @@ def load_schema_validated_yaml(
 
 def load_instruction_profile(repo_root: Path) -> dict[str, Any]:
     """Read the sole repository instruction profile from its canonical path."""
+    refuse_misspelled_inputs(repo_root, (INSTRUCTION_PROFILE_PATH, INSTRUCTION_PROFILE_SCHEMA))
     path = support.resolve_repo_path(repo_root, INSTRUCTION_PROFILE_PATH)
     document = support.load_yaml_mapping(
         path, repo_root, maximum_bytes=MAXIMUM_INPUT_BYTES, instruction_profile=True
@@ -444,14 +455,13 @@ def load_instruction_profile(repo_root: Path) -> dict[str, Any]:
     )
     support.validate_schema(document, schema, path, repo_root)
     parse_required_phrase_mode(document.get("required_phrase_mode", "structural"))
-    if (
-        document["mode"] == "marker"
-        and document["context"] == "upstream-template"
-        and (repo_root / ".template-sync/marker.yml").exists()
-    ):
-        raise InstructionContractValidationError(
-            "Conflicting modes: the upstream-template profile cannot coexist with a downstream marker."
-        )
+    if document["mode"] == "marker" and document["context"] == "upstream-template":
+        marker = ".template-sync/marker.yml"
+        refuse_misspelled_inputs(repo_root, (marker,))
+        if (repo_root / marker).exists():
+            raise InstructionContractValidationError(
+                "Conflicting modes: the upstream-template profile cannot coexist with a downstream marker."
+            )
     return document
 
 
@@ -6679,7 +6689,8 @@ def run_bounded_git(
         )
     except FileNotFoundError as error:
         raise InstructionContractValidationError(
-            "Git is required to inspect tracked Claude local memory for this worktree."
+            "Git is required to inspect the selected repository's index. "
+            "Install Git and ensure it is on PATH."
         ) from error
     except OSError as error:
         raise InstructionContractValidationError(
@@ -6788,13 +6799,15 @@ def run_bounded_git(
             ) from error
         if detail:
             detail = detail.splitlines()[-1][:500]
-            raise InstructionContractValidationError(f"Git inventory failed: {detail}")
-        if process.returncode in allowed_returncodes:
-            raise InstructionContractValidationError(
-                "Git inventory emitted unexpected diagnostics."
-            )
-        raise InstructionContractValidationError(
-            f"Git inventory failed with exit code {process.returncode}."
+            message = f"Git inventory failed: {detail}"
+        elif process.returncode in allowed_returncodes:
+            message = "Git inventory emitted unexpected diagnostics."
+        else:
+            message = f"Git inventory failed with exit code {process.returncode}."
+        raise GitInventoryCommandError(
+            message,
+            process.returncode,
+            unexpected_stderr=process.returncode in allowed_returncodes,
         )
     return bytes(stdout)
 
@@ -6830,15 +6843,13 @@ def git_inventory_safe_prefix(repo_root: Path) -> list[str]:
     return []
 
 
-def tracked_claude_local_memory(
-    repo_root: Path,
-) -> tuple[tuple[TrackedClaudeLocalMemory, ...], bool]:
-    """Return matching Git-index paths and whether this root has its own worktree."""
+def own_worktree_git_prefix(repo_root: Path) -> list[str] | None:
+    """Return safe Git options for this root, or None for an export without its own index."""
     git_marker = repo_root / ".git"
     try:
         marker_status = git_marker.lstat()
     except FileNotFoundError:
-        return (), False
+        return None
     except OSError as error:
         raise InstructionContractValidationError(
             f"Cannot inspect the repository Git marker: {os_error_diagnostic(error)}."
@@ -6871,7 +6882,16 @@ def tracked_claude_local_memory(
         raise InstructionContractValidationError(
             "The present root .git marker did not resolve to the validation root."
         )
+    return safe_prefix
 
+
+def tracked_claude_local_memory(
+    repo_root: Path,
+) -> tuple[tuple[TrackedClaudeLocalMemory, ...], bool]:
+    """Return matching Git-index paths and whether this root has its own worktree."""
+    safe_prefix = own_worktree_git_prefix(repo_root)
+    if safe_prefix is None:
+        return (), False
     index_output = run_bounded_git(
         repo_root,
         [
@@ -6897,6 +6917,412 @@ def tracked_claude_local_memory(
         if parts[-1].casefold() == "claude.local.md":
             matches.add(path)
     return tuple(TrackedClaudeLocalMemory(path=path) for path in sorted(matches)), True
+
+
+def instruction_spelling_key(name: str) -> str:
+    """Compare Git and directory names while preserving the original spelling."""
+    return normalize("NFD", normalize("NFD", name).casefold())
+
+
+def instruction_alias_entry(
+    repo_root: Path, directory: Path, part: str, entries: list[Path], *, intermediate: bool
+) -> list[Path]:
+    """Associate a nonconventional Windows spelling with one checked listed entry."""
+    candidate = directory / part
+    location = directory.relative_to(repo_root).as_posix()
+    try:
+        status = candidate.lstat()
+    except FileNotFoundError, NotADirectoryError:
+        return []
+    except OSError as error:
+        raise InstructionContractValidationError(
+            f"Cannot inspect input directory {location}: {os_error_diagnostic(error)}."
+        ) from error
+    try:
+        if stat.S_ISLNK(status.st_mode) or candidate.is_junction():
+            raise InstructionContractValidationError(
+                f"Symlinked validator input: {candidate.relative_to(repo_root).as_posix()}."
+            )
+        if intermediate and not stat.S_ISDIR(status.st_mode):
+            return []
+        matches = []
+        if status.st_ino:
+            for entry in entries:
+                observed = entry.lstat()
+                if (
+                    not stat.S_ISLNK(observed.st_mode)
+                    and not entry.is_junction()
+                    and stat.S_IFMT(observed.st_mode) == stat.S_IFMT(status.st_mode)
+                    and os.path.samestat(status, observed)
+                ):
+                    matches.append(entry)
+        if len(matches) == 1:
+            current = candidate.lstat()
+            observed = matches[0].lstat()
+            if (
+                current.st_ino
+                and os.path.samestat(status, current)
+                and os.path.samestat(current, observed)
+                and stat.S_IFMT(status.st_mode) == stat.S_IFMT(current.st_mode)
+                and stat.S_IFMT(current.st_mode) == stat.S_IFMT(observed.st_mode)
+                and not candidate.is_junction()
+                and not matches[0].is_junction()
+            ):
+                return matches
+    except OSError as error:
+        raise InstructionContractValidationError(
+            f"Cannot inspect input directory {location}: {os_error_diagnostic(error)}."
+        ) from error
+    raise InstructionContractValidationError(
+        f"Cannot determine input spelling in {location}: ambiguous or unavailable file identity."
+    )
+
+
+def directory_input_spellings(repo_root: Path, relative: str) -> set[str]:
+    """Find normalized component matches without descending through symlinks."""
+    directories = [repo_root]
+    parts = relative.split("/")
+    for index, part in enumerate(parts):
+        matches: list[Path] = []
+        key = instruction_spelling_key(part)
+        for directory in directories:
+            try:
+                entries = list(directory.iterdir())
+                directory_matches: list[Path] = []
+                for entry in entries:
+                    if instruction_spelling_key(entry.name) != key:
+                        continue
+                    status = entry.lstat()
+                    if stat.S_ISLNK(status.st_mode) or entry.is_junction():
+                        location = entry.relative_to(repo_root).as_posix()
+                        raise InstructionContractValidationError(
+                            f"Symlinked validator input: {location}."
+                        )
+                    if index == len(parts) - 1 or stat.S_ISDIR(status.st_mode):
+                        directory_matches.append(entry)
+                if os.name == "nt" and not directory_matches:
+                    directory_matches = instruction_alias_entry(
+                        repo_root, directory, part, entries, intermediate=index < len(parts) - 1
+                    )
+                matches.extend(directory_matches)
+            except FileNotFoundError, NotADirectoryError:
+                continue
+            except OSError as error:
+                location = directory.relative_to(repo_root).as_posix()
+                raise InstructionContractValidationError(
+                    f"Cannot list input directory {location}: {os_error_diagnostic(error)}."
+                ) from error
+        directories = matches
+    return {path.relative_to(repo_root).as_posix() for path in directories}
+
+
+def instruction_ordinary_link_target(target: Path) -> Path:
+    """Decode supported Windows link namespaces without resolving repository inputs."""
+    value = str(target)
+    if os.name == "nt" and value.startswith(("\\\\.\\", "\\??\\")):
+        raise InstructionContractValidationError("Unsupported input ancestor link namespace.")
+    if os.name == "nt" and value.startswith("\\\\?\\"):
+        tail = value[4:]
+        if tail[:4].casefold() == "unc\\":
+            return Path("\\\\" + tail[4:])
+        if len(tail) >= 3 and tail[0].isalpha() and tail[1:3] == ":\\":
+            return Path(tail)
+        raise InstructionContractValidationError("Unsupported input ancestor link namespace.")
+    return target
+
+
+def instruction_check_input_anchor(path: Path) -> None:
+    """Reject partially anchored Windows paths that depend on ambient drive state."""
+    if os.name == "nt" and ((path.drive and not path.root) or (path.root and not path.drive)):
+        raise InstructionContractValidationError(
+            "A validator input path must be relative or fully absolute."
+        )
+
+
+def instruction_external_input_prefix(path: Path) -> Path:
+    """Canonicalize only an inspected external Windows prefix, never a reached suffix."""
+    try:
+        return instruction_ordinary_link_target(path.resolve(strict=True))
+    except OSError as error:
+        raise InstructionContractValidationError(
+            f"Cannot inspect input ancestor: {os_error_diagnostic(error)}."
+        ) from error
+
+
+def instruction_input_raw_suffix(repo_root: Path, path: str) -> str:
+    """Expand external ancestors and preserve the checked repository suffix spelling."""
+    if "\0" in path:
+        raise InstructionContractValidationError(
+            "A validator input path contains a NUL character. "
+            "Remove the NUL character from the input path."
+        )
+    requested = Path(path)
+    instruction_check_input_anchor(requested)
+    requested = instruction_ordinary_link_target(requested)
+    candidate = repo_root / requested
+    if not requested.is_absolute():
+        try:
+            Path(os.path.abspath(candidate)).relative_to(repo_root)
+        except ValueError as error:
+            raise InstructionContractValidationError(
+                "A validator input path escapes the repository root. "
+                "Choose an input path inside the repository root."
+            ) from error
+    if not candidate.is_absolute():
+        raise InstructionContractValidationError(
+            "A validator input path escapes the repository root. "
+            "Choose an input path inside the repository root."
+        )
+    current = Path(candidate.anchor) if requested.is_absolute() else repo_root
+    if requested.is_absolute() and os.name == "nt":
+        current = instruction_external_input_prefix(current)
+    pending = list(candidate.parts[1:] if requested.is_absolute() else requested.parts)
+    seen: set[tuple[str, tuple[str, ...]]] = set()
+    links = 0
+    while True:
+        try:
+            prefix = current.relative_to(repo_root)
+        except ValueError:
+            pass
+        else:
+            suffix = (*prefix.parts, *pending)
+            if ".." in suffix:
+                raise InstructionContractValidationError(
+                    "A validator input path contains parent traversal inside the repository root."
+                )
+            return Path(*suffix).as_posix()
+        if not pending:
+            raise InstructionContractValidationError(
+                "A validator input path escapes the repository root. "
+                "Choose an input path inside the repository root."
+            )
+        component = pending.pop(0)
+        if component == "..":
+            current = current.parent
+            continue
+        selected = current / component
+        if selected == repo_root:
+            current = selected
+            continue
+        if not pending:
+            raise InstructionContractValidationError(
+                "A validator input path escapes the repository root. "
+                "Choose an input path inside the repository root."
+            )
+        try:
+            status = selected.lstat()
+            if stat.S_ISLNK(status.st_mode) or selected.is_junction():
+                if links == 40:
+                    raise InstructionContractValidationError(
+                        "Input ancestor aliases exceed the supported link limit."
+                    )
+                links += 1
+                target = instruction_ordinary_link_target(selected.readlink())
+                instruction_check_input_anchor(target)
+                if not target.is_absolute():
+                    target = selected.parent / target
+                pending = [*target.parts[1:], *pending]
+                current = Path(target.anchor)
+                if os.name == "nt":
+                    current = instruction_external_input_prefix(current)
+                identity = (str(current), tuple(pending))
+                if identity in seen:
+                    raise InstructionContractValidationError(
+                        "Input ancestor aliases contain a cycle."
+                    )
+                seen.add(identity)
+                continue
+        except OSError as error:
+            raise InstructionContractValidationError(
+                f"Cannot inspect input ancestor: {os_error_diagnostic(error)}."
+            ) from error
+        if not stat.S_ISDIR(status.st_mode):
+            raise InstructionContractValidationError(
+                "A validator input ancestor is not a directory."
+            )
+        current = instruction_external_input_prefix(selected) if os.name == "nt" else selected
+
+
+def instruction_normalized_suffix_path(repo_root: Path, suffix: str) -> str:
+    """Normalize each suffix component lexically without traversing above its prior path."""
+    current = repo_root
+    for part in Path(suffix).parts:
+        selected = Path(os.path.abspath(current / part))
+        try:
+            selected.relative_to(current)
+            selected.relative_to(repo_root)
+        except ValueError as error:
+            raise InstructionContractValidationError(
+                "A validator input path escapes the repository root. "
+                "Choose an input path inside the repository root."
+            ) from error
+        current = selected
+    return current.relative_to(repo_root).as_posix()
+
+
+def instruction_input_lookup_path(repo_root: Path, path: str) -> str:
+    """Return a normalized lookup key while preserving the checked no-follow boundary."""
+    return instruction_normalized_suffix_path(
+        repo_root, instruction_input_raw_suffix(repo_root, path)
+    )
+
+
+def instruction_file_spellings(repo_root: Path, paths: Iterable[str]) -> dict[str, set[str]]:
+    """Return spelling witnesses without exposing raw Git command diagnostics."""
+    try:
+        return _instruction_file_spellings(repo_root, paths)
+    except GitInventoryCommandError as error:
+        reason = "emitted unexpected diagnostics" if error.unexpected_stderr else "failed"
+        raise InstructionContractValidationError(
+            f"Git index spelling lookup {reason} (exit code {error.exit_code}). "
+            "Check repository ownership, access permissions, and Git configuration, then retry."
+        ) from error
+
+
+def _instruction_file_spellings(repo_root: Path, paths: Iterable[str]) -> dict[str, set[str]]:
+    """Return observed spelling witnesses from this root's index and directory entries.
+
+    The supplemental index stream keeps its two smallest distinct spellings per
+    key. Together with the bounded literal query, these preserve mismatch tests
+    and the first sorted mismatch for each expected spelling, not enumeration
+    of every indexed alias.
+    """
+    repo_root = repo_root.resolve()
+    relative_paths = [instruction_input_lookup_path(repo_root, path) for path in paths]
+    found: dict[str, set[str]] = {path: set() for path in relative_paths if path != "."}
+    if not found:
+        return {}
+    prefix = own_worktree_git_prefix(repo_root)
+    if prefix is not None:
+        pathspecs = [f":(icase,literal){path}" for path in found]
+        index = run_bounded_git(
+            repo_root, [*prefix, "ls-files", "-z", "--cached", "--", *pathspecs]
+        )
+        indexed_paths: dict[str, set[str]] = {}
+        requested_keys = {instruction_spelling_key(path) for path in found}
+
+        def add_index_spellings(output: bytes) -> None:
+            records = output.split(b"\0")
+            if records[-1] or any(not record for record in records[:-1]):
+                raise InstructionContractValidationError(
+                    "Git index spelling lookup returned malformed output."
+                )
+            for record in records[:-1]:
+                match = decode_git_output(record, "index spelling lookup")
+                key = instruction_spelling_key(match)
+                if key in requested_keys:
+                    indexed_paths.setdefault(key, set()).add(match)
+
+        add_index_spellings(index)
+        # Git's literal icase query can omit Unicode-equivalent index-only
+        # names, including non-ASCII names that fold to an ASCII request.
+        # NFD and default casefold never delete code points. A longer raw
+        # record therefore cannot match any requested normalized key.
+        maximum_characters = max(map(len, requested_keys))
+        # Git names may contain opaque bytes. Preserve them without confusing
+        # them with a real replacement character or rejecting unrelated names.
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="surrogateescape")
+        record_parts: list[str] = []
+        record_characters = 0
+        supplemental: dict[str, set[str]] = {}
+
+        def consume_index_spellings(chunk: bytes, *, final: bool = False) -> None:
+            nonlocal record_characters
+            decoded = decoder.decode(chunk, final=final)
+            fragments = decoded.split("\0")
+            for offset, fragment in enumerate(fragments):
+                if record_characters <= maximum_characters:
+                    record_characters = min(
+                        maximum_characters + 1, record_characters + len(fragment)
+                    )
+                    if record_characters <= maximum_characters and fragment:
+                        record_parts.append(fragment)
+                    elif record_characters > maximum_characters:
+                        record_parts.clear()
+                if offset == len(fragments) - 1:
+                    continue
+                if record_characters == 0:
+                    raise InstructionContractValidationError(
+                        "Git index spelling lookup returned malformed output."
+                    )
+                if record_characters <= maximum_characters:
+                    match = "".join(record_parts)
+                    key = instruction_spelling_key(match)
+                    if key in requested_keys:
+                        witnesses = supplemental.setdefault(key, set())
+                        witnesses.add(match)
+                        if len(witnesses) > 2:
+                            witnesses.remove(max(witnesses))
+                record_parts.clear()
+                record_characters = 0
+
+        run_bounded_git(
+            repo_root,
+            [*prefix, "ls-files", "-z", "--cached", "--"],
+            receive_stdout=consume_index_spellings,
+        )
+        consume_index_spellings(b"", final=True)
+        if record_characters:
+            raise InstructionContractValidationError(
+                "Git index spelling lookup returned malformed output."
+            )
+        for key, witnesses in supplemental.items():
+            indexed_paths.setdefault(key, set()).update(witnesses)
+        for path, spellings in found.items():
+            spellings.update(indexed_paths.get(instruction_spelling_key(path), ()))
+    for path, spellings in found.items():
+        if not spellings - {path}:
+            spellings.update(directory_input_spellings(repo_root, path))
+    return found
+
+
+def refuse_misspelled_inputs(
+    repo_root: Path, paths: Iterable[str], *, input_labels: Iterable[str] | None = None
+) -> None:
+    """Raise a contract-domain error before a misspelled fixed input can be used."""
+    repo_root = repo_root.resolve()
+    requested_paths = list(paths)
+    labels: list[str | None]
+    if input_labels is None:
+        labels = [None] * len(requested_paths)
+    else:
+        labels = list(input_labels)
+        if len(labels) != len(requested_paths) or any(
+            not isinstance(label, str)
+            or len(label) > 64
+            or re.fullmatch(r"instruction profile|--[a-z][a-z-]*", label) is None
+            for label in labels
+        ):
+            raise InstructionContractValidationError("Invalid validator input labels.")
+    expected_paths: list[str] = []
+    for path, label in zip(requested_paths, labels, strict=True):
+        try:
+            expected_paths.append(instruction_input_raw_suffix(repo_root, path))
+        except InstructionContractValidationError as error:
+            if label is None:
+                raise
+            raise InstructionContractValidationError(f"Invalid {label} input: {error}") from error
+    found = instruction_file_spellings(repo_root, expected_paths)
+    for expected in expected_paths:
+        lookup = instruction_normalized_suffix_path(repo_root, expected)
+        if lookup == ".":
+            continue
+        for observed in sorted(found[lookup] - {expected}):
+            remedy = (
+                "Correct the input option or declaration to use the observed spelling. "
+                "The host normalizes the requested spelling."
+                if lookup != expected
+                or instruction_spelling_key(observed) != instruction_spelling_key(expected)
+                else "Do not overwrite an existing entry. For an indexed path, restore its indexed "
+                "spelling on disk if needed and that destination is unused, then use git mv through "
+                "an unused temporary path. For an untracked path, use a filesystem rename through "
+                "an unused temporary path. Rename to the expected spelling only when that "
+                "destination is unused. If a distinct entry already has the expected spelling, "
+                "preserve it and move conflicting entries to distinct unused final names."
+            )
+            raise InstructionContractValidationError(
+                f"Incorrect spelling for {expected!r}: found {observed!r}. {remedy}"
+            )
 
 
 def index_policy_lines(lines: list[str]) -> PolicyLineIndex:

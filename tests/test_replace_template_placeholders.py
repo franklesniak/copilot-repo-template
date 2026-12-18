@@ -4506,6 +4506,7 @@ def _copy_standalone_placeholder_tool(root: Path) -> Path:
     """Copy only the baseline helper and its retained placeholder manifest."""
     for relative in (
         ".github/scripts/replace-template-placeholders.py",
+        ".github/scripts/fixed_input_spelling.py",
         ".github/template-placeholders.json",
         "schemas/template-placeholders.schema.json",
     ):
@@ -4974,3 +4975,477 @@ def test_standalone_yaml_reader_marks_unverified_merge_runtime(
     assert read(literal) == {"key": {"<<": "literal"}}
     with pytest.raises(placeholder_helper.PlaceholderError, match="unsupported PyYAML"):
         read(merged)
+
+
+def _rename_spelling_fixture(path: Path, new_name: str) -> Path:
+    """Change a fixture's stored spelling on both case-sensitive and aliasing hosts."""
+    temporary = path.with_name(path.name + ".unused-rename")
+    assert not temporary.exists()
+    path.rename(temporary)
+    destination = path.with_name(new_name)
+    assert not destination.exists()
+    temporary.rename(destination)
+    return destination
+
+
+@pytest.mark.parametrize(
+    "relative",
+    [".github/template-placeholders.json", "schemas/template-placeholders.schema.json"],
+    ids=["catalog", "catalog-schema"],
+)
+@pytest.mark.parametrize("mode", ["cli", "import"], ids=str)
+def test_standalone_startup_checks_installed_catalog_spelling(
+    tmp_path: Path, relative: str, mode: str
+) -> None:
+    """The installed JSON pair fails cleanly before parsing, including under -S."""
+    script = _copy_standalone_placeholder_tool(tmp_path / "installed")
+    path = script.parents[2] / relative
+    _rename_spelling_fixture(path, path.name.upper())
+    if mode == "cli":
+        command = [sys.executable, "-S", "-B", str(script), "scan"]
+    else:
+        checker = write_file(
+            tmp_path / "check-import.py",
+            (
+                "import importlib.util, sys\n"
+                "spec = importlib.util.spec_from_file_location('selected_placeholder', sys.argv[1])\n"
+                "module = importlib.util.module_from_spec(spec)\n"
+                "sys.modules[spec.name] = module\n"
+                "try:\n    spec.loader.exec_module(module)\n"
+                "except RuntimeError as error:\n"
+                "    assert type(error).__name__ == 'PlaceholderError'\n"
+                "    assert 'Incorrect spelling' in str(error)\n"
+                "    assert type(error.__cause__).__name__ == 'FixedInputSpellingError'\n"
+                "    print('Expected library-domain failure verified.')\n"
+                "else:\n    raise AssertionError('Missing startup spelling failure')\n"
+            ),
+        )
+        command = [sys.executable, "-S", "-B", str(checker), str(script)]
+    result = subprocess.run(command, capture_output=True, text=True, check=False, timeout=15)
+    if mode == "cli":
+        assert result.returncode == 1
+        assert "Incorrect spelling" in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
+        assert "Expected library-domain failure verified." in result.stdout
+    assert "Traceback" not in result.stderr
+
+
+def test_missing_standalone_provider_is_not_a_disabled_check(tmp_path: Path) -> None:
+    """An incomplete manual bundle reports its missing dependency cleanly."""
+    script = _copy_standalone_placeholder_tool(tmp_path / "installed")
+    provider = script.parent / "fixed_input_spelling.py"
+    assert provider.is_relative_to(tmp_path)
+    provider.unlink()
+    result = subprocess.run(
+        [sys.executable, "-S", "-B", str(script), "scan"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=15,
+    )
+    assert result.returncode == 1
+    assert "Installed fixed-input spelling helper is missing" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+@pytest.mark.parametrize("reader", ["manifest", "marker"], ids=str)
+def test_direct_classification_inputs_check_local_spelling_before_read(
+    tmp_path: Path, monkeypatch: Any, reader: str
+) -> None:
+    """Direct classification readers translate spelling failures before YAML access."""
+    path = f".template-sync/{reader}.yml"
+    actual = Path(path).with_name(Path(path).name.upper())
+    write_file(tmp_path / actual, "unparsed\n")
+
+    def forbidden(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("YAML read preceded fixed-input spelling validation.")
+
+    monkeypatch.setattr(placeholder_helper, "load_yaml_mapping", forbidden)
+    loader = (
+        placeholder_helper.load_template_sync_manifest_context
+        if reader == "manifest"
+        else placeholder_helper.load_marker_scan_state
+    )
+    with pytest.raises(placeholder_helper.PlaceholderError, match="Incorrect spelling") as caught:
+        loader(tmp_path, path)
+    assert type(caught.value.__cause__).__name__ == "FixedInputSpellingError"
+
+
+def test_implicit_marker_spelling_is_checked_only_when_consulted(tmp_path: Path) -> None:
+    """Implicit inference checks marker aliases; explicit modules leave them unused."""
+    target = tmp_path / "target"
+    write_file(target / ".template-sync/Marker.yml", "unused\n")
+    manifest = _classification_manifest_fixture(tmp_path)
+    arguments = [
+        "scan",
+        "--repo-root",
+        str(target),
+        "--scan-mode",
+        "retained-hard",
+        "--manifest",
+        str(manifest),
+    ]
+    implicit = placeholder_helper.parse_args(arguments)
+    with pytest.raises(placeholder_helper.PlaceholderError, match="Incorrect spelling"):
+        placeholder_helper.build_scan_classification_context(implicit, target)
+    explicit = placeholder_helper.parse_args([*arguments, "--retained-module", "baseline"])
+    context = placeholder_helper.build_scan_classification_context(explicit, target)
+    assert context.included_modules == frozenset({"baseline"})
+
+
+def test_classification_preserves_materializer_external_manifest_and_marker(tmp_path: Path) -> None:
+    """Explicit source-installation data stays distinct from the staging target root."""
+    target = tmp_path / "staging"
+    target.mkdir()
+    source_manifest = _classification_manifest_fixture(tmp_path / "source")
+    modules, mappings = placeholder_helper.load_template_sync_manifest_context(
+        target, str(source_manifest)
+    )
+    assert modules == frozenset({"baseline", "github-actions"})
+    assert mappings
+    marker = write_file(
+        tmp_path / "source/selected-marker.yml", "template_sync:\n  included_modules: [baseline]\n"
+    )
+    marker_modules, overrides, waivers = placeholder_helper.load_marker_scan_state(
+        target, str(marker)
+    )
+    assert marker_modules == frozenset({"baseline"})
+    assert overrides == waivers == ()
+
+
+def test_manifest_expands_user_before_selected_root_spelling_check(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """The preflight uses the manifest owner's existing user-directory interpretation."""
+    home = tmp_path / "home"
+    manifest = _classification_manifest_fixture(home)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    modules, mappings = placeholder_helper.load_template_sync_manifest_context(
+        home, "~/" + manifest.name
+    )
+    assert modules and mappings
+    _rename_spelling_fixture(manifest, manifest.name.upper())
+    with pytest.raises(placeholder_helper.PlaceholderError, match="Incorrect spelling"):
+        placeholder_helper.load_template_sync_manifest_context(home, "~/" + manifest.name)
+
+
+def test_fixed_scan_input_spelling_precedes_read(tmp_path: Path, monkeypatch: Any) -> None:
+    """The concrete scan roster checks actual names before reading a host alias."""
+    write_file(tmp_path / "contributing.md", "ordinary content\n")
+
+    def forbidden(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("Scan read preceded fixed-input spelling validation.")
+
+    monkeypatch.setattr(placeholder_helper, "read_text", forbidden)
+    with pytest.raises(placeholder_helper.PlaceholderError, match="Incorrect spelling"):
+        placeholder_helper.scan_unresolved_placeholders(tmp_path)
+
+
+def test_correct_untracked_scan_input_remains_readable(tmp_path: Path) -> None:
+    """The same actual scan receiver accepts the exact untracked declaration."""
+    write_file(tmp_path / "CONTRIBUTING.md", "ordinary content\n")
+    assert placeholder_helper.scan_unresolved_placeholders(tmp_path) == ()
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["write", "dry-run"])
+def test_replacement_input_spelling_precedes_resolution_and_read(
+    tmp_path: Path, monkeypatch: Any, dry_run: bool
+) -> None:
+    """Selected replacement aliases refuse before resolution and preserve every byte."""
+    target = write_file(tmp_path / "CONTRIBUTING.md", "https://github.com/OWNER/REPO\n")
+    target = _rename_spelling_fixture(target, "contributing.md")
+    original_bytes = target.read_bytes()
+    original_resolve = placeholder_helper.resolve_repo_path
+
+    def resolve(root: Path, relative: str) -> Path:
+        assert relative != "CONTRIBUTING.md", "Resolution preceded spelling validation."
+        return cast(Path, original_resolve(root, relative))
+
+    def forbidden(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("Replacement read or write preceded spelling validation.")
+
+    monkeypatch.setattr(placeholder_helper, "resolve_repo_path", resolve)
+    monkeypatch.setattr(placeholder_helper, "read_text", forbidden)
+    monkeypatch.setattr(placeholder_helper, "write_text", forbidden)
+    with pytest.raises(placeholder_helper.PlaceholderError, match="Incorrect spelling") as caught:
+        placeholder_helper.replace_placeholders(tmp_path, build_context(), dry_run=dry_run)
+    assert type(caught.value.__cause__).__name__ == "FixedInputSpellingError"
+    assert target.read_bytes() == original_bytes
+
+
+@pytest.mark.parametrize("scan_mode", ["default", "report", "retained-hard"], ids=str)
+def test_cli_future_scan_spelling_refusal_precedes_any_replacement_write(
+    tmp_path: Path, monkeypatch: Any, capsys: Any, scan_mode: str
+) -> None:
+    """An unselected Azure scan input cannot cause refusal after a GitHub write."""
+    target = write_file(tmp_path / "CONTRIBUTING.md", "https://github.com/OWNER/REPO\n")
+    azure_path = ".azuredevops/pull_request_template.md"
+    assert azure_path in placeholder_helper.AZURE_DEVOPS_URL_TOKEN_PATHS
+    azure = write_file(tmp_path / azure_path, "unchanged Azure content\n")
+    azure = _rename_spelling_fixture(azure, azure.name.upper())
+    originals = {path: path.read_bytes() for path in (target, azure)}
+    manifest = _classification_manifest_fixture(tmp_path / "source")
+
+    def forbidden(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("A known future scan spelling refusal followed a replacement write.")
+
+    monkeypatch.setattr(placeholder_helper, "write_text", forbidden)
+    result = placeholder_helper.main(
+        [
+            "replace",
+            "--repo-root",
+            str(tmp_path),
+            "--repository",
+            "octo/widget",
+            "--security-contact",
+            "security@example.com",
+            "--scan-mode",
+            scan_mode,
+            "--manifest",
+            str(manifest),
+            "--retained-module",
+            "baseline",
+        ]
+    )
+    assert result == 1
+    assert "Incorrect spelling" in capsys.readouterr().err
+    assert {path: path.read_bytes() for path in originals} == originals
+
+
+@pytest.mark.parametrize("mode", ["direct", "dry-run"], ids=str)
+def test_replacement_leaves_unused_scan_inputs_unconsulted(tmp_path: Path, mode: str) -> None:
+    """Direct and dry-run replacement preserve the boundary of their selected inputs."""
+    target = write_file(tmp_path / "CONTRIBUTING.md", "https://github.com/OWNER/REPO\n")
+    azure = write_file(tmp_path / ".azuredevops/PULL_REQUEST_TEMPLATE.MD", "unused\n")
+    azure_original = azure.read_bytes()
+    original = target.read_bytes()
+    if mode == "direct":
+        records = placeholder_helper.replace_placeholders(tmp_path, build_context())
+        assert records
+        assert target.read_text(encoding="utf-8") == "https://github.com/octo/widget\n"
+    else:
+        assert (
+            placeholder_helper.main(
+                [
+                    "replace",
+                    "--repo-root",
+                    str(tmp_path),
+                    "--repository",
+                    "octo/widget",
+                    "--security-contact",
+                    "security@example.com",
+                    "--dry-run",
+                ]
+            )
+            == 0
+        )
+        assert target.read_bytes() == original
+    assert azure.read_bytes() == azure_original
+
+
+@pytest.mark.parametrize("reader", ["manifest", "marker", "implicit-marker"], ids=str)
+def test_cli_classification_spelling_refusal_precedes_any_replacement_write(
+    tmp_path: Path, monkeypatch: Any, capsys: Any, reader: str
+) -> None:
+    """The actual future classification context must qualify before replacement writes."""
+    target = write_file(tmp_path / "CONTRIBUTING.md", "https://github.com/OWNER/REPO\n")
+    original = target.read_bytes()
+    manifest = _classification_manifest_fixture(tmp_path / "source")
+    arguments = [
+        "replace",
+        "--repo-root",
+        str(tmp_path),
+        "--repository",
+        "octo/widget",
+        "--security-contact",
+        "security@example.com",
+        "--scan-mode",
+        "report",
+        "--manifest",
+        str(manifest),
+    ]
+    if reader == "manifest":
+        _rename_spelling_fixture(manifest, manifest.name.upper())
+        arguments.extend(["--retained-module", "baseline"])
+    else:
+        marker = write_file(tmp_path / ".template-sync/marker.yml", "unused\n")
+        _rename_spelling_fixture(marker, "MARKER.yml")
+        if reader == "marker":
+            arguments.extend(["--marker", ".template-sync/marker.yml"])
+
+    def forbidden(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("Classification spelling refusal followed a replacement write.")
+
+    monkeypatch.setattr(placeholder_helper, "write_text", forbidden)
+    assert placeholder_helper.main(arguments) == 1
+    assert "Incorrect spelling" in capsys.readouterr().err
+    assert target.read_bytes() == original
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Controlled POSIX ordinary directory lookup")
+@pytest.mark.parametrize("reader", ["manifest", "marker"], ids=str)
+def test_ordinary_root_alias_refuses_classification_input_before_yaml_read(
+    tmp_path: Path, monkeypatch: Any, reader: str
+) -> None:
+    """Both explicit receivers keep repository spelling policy through a root alias."""
+    root = tmp_path / "repository"
+    root.mkdir()
+    alias = root.with_name("REPOSITORY")
+    write_file(root / f".template-sync/{reader.upper()}.yml", "unused\n")
+    ordinary_lstat = Path.lstat
+
+    def lookup(path: Path, *args: Any, **kwargs: Any) -> Any:
+        return ordinary_lstat(root if path == alias else path, *args, **kwargs)
+
+    def forbidden(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("YAML read preceded repository suffix validation.")
+
+    monkeypatch.setattr(Path, "lstat", lookup)
+    monkeypatch.setattr(placeholder_helper, "load_yaml_mapping", forbidden)
+    loader = (
+        placeholder_helper.load_template_sync_manifest_context
+        if reader == "manifest"
+        else placeholder_helper.load_marker_scan_state
+    )
+    with pytest.raises(placeholder_helper.PlaceholderError, match="Incorrect spelling"):
+        loader(root, str(alias / f".template-sync/{reader}.yml"))
+
+
+@pytest.mark.parametrize("reader", ["manifest", "marker"], ids=str)
+def test_replacement_classification_parses_custom_input_after_rendering(
+    tmp_path: Path, monkeypatch: Any, reader: str
+) -> None:
+    """Spelling preflight must preserve post-render contents of custom selected inputs."""
+    manifest = _classification_manifest_fixture(tmp_path / "source")
+    if reader == "manifest":
+        content = manifest.read_text(encoding="utf-8") + "\nrendered_repository: OWNER/REPO\n"
+    else:
+        content = (
+            "template_sync:\n  included_modules: [baseline]\n"
+            "  local_overrides:\n    - path: OWNER/REPO\n"
+        )
+    target = write_file(tmp_path / "CONTRIBUTING.md", content)
+    original_loader = placeholder_helper.load_yaml_mapping
+    seen = []
+
+    def load(path: Path, *args: Any, **kwargs: Any) -> Any:
+        if path == target:
+            rendered = path.read_text(encoding="utf-8")
+            assert "octo/widget" in rendered and "OWNER/REPO" not in rendered
+            seen.append(path)
+        return original_loader(path, *args, **kwargs)
+
+    def scan(*, repo_root: Path, repository: str, classification_context: Any) -> tuple[()]:
+        assert repo_root == tmp_path and repository == "octo/widget"
+        if reader == "marker":
+            assert classification_context.local_overrides[0].path == "octo/widget"
+        return ()
+
+    monkeypatch.setattr(placeholder_helper, "load_yaml_mapping", load)
+    monkeypatch.setattr(placeholder_helper, "scan_repository", scan)
+    arguments = [
+        "replace",
+        "--repo-root",
+        str(tmp_path),
+        "--repository",
+        "octo/widget",
+        "--security-contact",
+        "security@example.com",
+        "--scan-mode",
+        "report",
+        "--manifest",
+        str(target if reader == "manifest" else manifest),
+    ]
+    if reader == "manifest":
+        arguments.extend(["--retained-module", "baseline"])
+    else:
+        arguments.extend(["--marker", "CONTRIBUTING.md"])
+    assert placeholder_helper.main(arguments) == 0
+    assert seen == [target]
+
+
+def test_dry_replacement_leaves_classification_inputs_unused(tmp_path: Path) -> None:
+    """A dry run keeps future classification inputs outside its consulted boundary."""
+    target = write_file(tmp_path / "CONTRIBUTING.md", "https://github.com/OWNER/REPO\n")
+    write_file(tmp_path / ".template-sync/MANIFEST.yml", "unused\n")
+    write_file(tmp_path / ".template-sync/MARKER.yml", "unused\n")
+    original = target.read_bytes()
+    assert (
+        placeholder_helper.main(
+            [
+                "replace",
+                "--repo-root",
+                str(tmp_path),
+                "--repository",
+                "octo/widget",
+                "--security-contact",
+                "security@example.com",
+                "--dry-run",
+                "--scan-mode",
+                "report",
+                "--manifest",
+                ".template-sync/manifest.yml",
+                "--marker",
+                ".template-sync/marker.yml",
+            ]
+        )
+        == 0
+    )
+    assert target.read_bytes() == original
+
+
+@pytest.mark.parametrize("installed", [True, False], ids=["installed", "missing"])
+def test_standalone_provider_ignores_ambient_module_collisions(
+    tmp_path: Path, installed: bool
+) -> None:
+    """Neither ambient import paths nor module caches replace the installed runtime."""
+    script = _copy_standalone_placeholder_tool(tmp_path / "installed")
+    if not installed:
+        (script.parent / "fixed_input_spelling.py").unlink()
+    ambient = tmp_path / "ambient"
+    sentinel = tmp_path / "ambient-executed"
+    write_file(
+        ambient / "fixed_input_spelling.py", "raise AssertionError('Ambient module executed')\n"
+    )
+    checker = write_file(
+        tmp_path / "check-collision.py",
+        (
+            "import importlib.util, pathlib, sys, types\n"
+            "sys.path.insert(0, sys.argv[2])\n"
+            "ambient = types.ModuleType('fixed_input_spelling')\n"
+            "def fail(*args, **kwargs):\n    pathlib.Path(sys.argv[3]).write_text('executed')\n    raise AssertionError('Ambient cache used')\n"
+            "ambient.checked_input_value = fail\nambient.refuse_misspelled_input = fail\n"
+            "sys.modules['fixed_input_spelling'] = ambient\n"
+            "spec = importlib.util.spec_from_file_location('selected_placeholder', sys.argv[1])\n"
+            "module = importlib.util.module_from_spec(spec)\nsys.modules[spec.name] = module\n"
+            "try:\n    spec.loader.exec_module(module)\n"
+            "except RuntimeError as error:\n"
+            "    assert sys.argv[4] == 'missing'\n"
+            "    assert type(error).__name__ == 'PlaceholderError'\n"
+            "    assert 'Installed fixed-input spelling helper is missing' in str(error)\n"
+            "else:\n    assert sys.argv[4] == 'installed'\n"
+            "assert not pathlib.Path(sys.argv[3]).exists()\n"
+            "print('Installed provider boundary verified.')\n"
+        ),
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-S",
+            "-B",
+            str(checker),
+            str(script),
+            str(ambient),
+            str(sentinel),
+            "installed" if installed else "missing",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "Installed provider boundary verified." in result.stdout
+    assert not sentinel.exists()

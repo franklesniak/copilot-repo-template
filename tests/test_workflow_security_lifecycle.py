@@ -552,6 +552,7 @@ def test_installed_support_tools_can_add_actions_and_require_shared_helpers(tmp_
     shared = [
         ".github/scripts/validate_workflow_security.py",
         ".github/scripts/replace-template-placeholders.py",
+        ".github/scripts/fixed_input_spelling.py",
         ".github/template-placeholders.json",
         "schemas/template-placeholders.schema.json",
         policy.SCHEMA,

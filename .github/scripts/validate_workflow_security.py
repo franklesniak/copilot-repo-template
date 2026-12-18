@@ -6,12 +6,15 @@ import argparse
 import copy
 import hashlib
 import json
+import os
 import re
+import stat
 import sys
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from typing import Any
+from unicodedata import normalize
 
 import jsonschema
 import yaml  # type: ignore[import-untyped]
@@ -31,12 +34,14 @@ from instruction_contract_support import (  # noqa: E402
     line_is_outside_list_item,
     markdown_ordered_fence_guard,
     markdown_source_content,
+    os_error_summary,
     parse_fence_close_from_content,
     parse_markdown_fence_open,
 )
 
 CONTRACT = ".github/workflow-security-contract.yml"
 SCHEMA = "schemas/workflow-security-contract.schema.json"
+WORKFLOWS_DIRECTORY = ".github/workflows"
 PESTER_WATCH_WORKFLOW = ".github/workflows/pester-update.yml"
 WORKFLOW_SECURITY = ".github/workflows/workflow-security.yml"
 PESTER_WATCH_PROOF_STEP = "Verify Pester release watcher"
@@ -128,8 +133,134 @@ def parse_yaml(text: str) -> dict[str, Any]:
     return document
 
 
-def read_text(root: Path, relative: str) -> str:
-    """Read a bounded regular UTF-8 file without following repository symlinks."""
+def input_directory_entries(root: Path, directory: Path) -> list[Path]:
+    """List a checked input directory, preserving absence and reporting lookup failures."""
+    try:
+        return list(directory.iterdir())
+    except FileNotFoundError, NotADirectoryError:
+        return []
+    except OSError as error:
+        location = directory.relative_to(root).as_posix()
+        raise PolicyError(
+            f"Cannot list input directory {location}: {os_error_summary(error)}."
+        ) from error
+
+
+def input_spelling_key(name: str) -> str:
+    """Compare normalized directory names while keeping the original spelling for diagnostics."""
+    return normalize("NFD", normalize("NFD", name).casefold())
+
+
+def input_alias_entry(
+    root: Path, lookup: Path, entries: list[Path], *, intermediate: bool
+) -> list[Path]:
+    """Recover one ordinary Windows alias from the already listed parent."""
+    location = lookup.parent.relative_to(root).as_posix()
+    try:
+        status = lookup.lstat()
+    except FileNotFoundError, NotADirectoryError:
+        return []
+    except OSError as error:
+        raise PolicyError(
+            f"Cannot inspect input directory {location}: {os_error_summary(error)}."
+        ) from error
+    try:
+        if stat.S_ISLNK(status.st_mode) or lookup.is_junction():
+            raise PolicyError(f"Symlink input: {lookup.relative_to(root).as_posix()}")
+        if intermediate and not stat.S_ISDIR(status.st_mode):
+            return []
+        matches = []
+        if status.st_ino:
+            for entry in entries:
+                observed = entry.lstat()
+                if (
+                    not stat.S_ISLNK(observed.st_mode)
+                    and not entry.is_junction()
+                    and stat.S_IFMT(observed.st_mode) == stat.S_IFMT(status.st_mode)
+                    and os.path.samestat(status, observed)
+                ):
+                    matches.append(entry)
+        if len(matches) == 1:
+            current = lookup.lstat()
+            observed = matches[0].lstat()
+            if (
+                current.st_ino
+                and os.path.samestat(status, current)
+                and os.path.samestat(current, observed)
+                and stat.S_IFMT(status.st_mode) == stat.S_IFMT(current.st_mode)
+                and stat.S_IFMT(current.st_mode) == stat.S_IFMT(observed.st_mode)
+                and not lookup.is_junction()
+                and not matches[0].is_junction()
+            ):
+                return matches
+    except OSError as error:
+        raise PolicyError(
+            f"Cannot inspect input directory {location}: {os_error_summary(error)}."
+        ) from error
+    raise PolicyError(
+        f"Cannot determine input spelling in {location}: ambiguous or unavailable file identity."
+    )
+
+
+def refuse_misspelled_input(root: Path, relative: PurePosixPath, *, is_directory: bool) -> None:
+    """Check each component against the directory view without descending through symlinks."""
+    resolved_root = root.resolve()
+    lexical_root = Path(os.path.abspath(root))
+    candidates = [root]
+    host_changed = False
+    for position, part in enumerate(relative.parts):
+        matches: list[Path] = []
+        for directory in candidates:
+            if directory.is_symlink():
+                continue
+            if not directory.resolve().is_relative_to(resolved_root):
+                location = directory.relative_to(root).as_posix()
+                raise PolicyError(f"Input directory escapes the repository root: {location}")
+            lexical_directory = Path(os.path.abspath(directory))
+            lookup = Path(os.path.abspath(lexical_directory / part))
+            if lookup.parent != lexical_directory or not lookup.is_relative_to(lexical_root):
+                raise PolicyError(f"Unsafe input component: {relative.as_posix()}")
+            host_changed = host_changed or lookup.name != part
+            key = input_spelling_key(lookup.name)
+            entries = input_directory_entries(root, directory)
+            exact = [entry for entry in entries if entry.name == part]
+            selected = exact or [
+                entry for entry in entries if input_spelling_key(entry.name) == key
+            ]
+            if os.name == "nt" and not selected:
+                selected = input_alias_entry(
+                    root, lookup, entries, intermediate=position < len(relative.parts) - 1
+                )
+                host_changed = host_changed or bool(selected)
+            matches.extend(selected)
+        candidates = matches
+
+    expected = relative.as_posix()
+    for candidate in sorted(candidates, key=Path.as_posix):
+        observed = candidate.relative_to(root)
+        if observed.as_posix() == expected or (
+            is_directory and not candidate.is_dir(follow_symlinks=False)
+        ):
+            continue
+        if host_changed:
+            raise PolicyError(
+                f"Incorrect spelling for {expected!r}: found {observed.as_posix()!r}. "
+                f"Correct the input declaration to {observed.as_posix()!r}."
+            )
+        for index, (expected_part, observed_part) in enumerate(zip(relative.parts, observed.parts)):
+            if expected_part != observed_part:
+                original = PurePosixPath(*observed.parts[: index + 1]).as_posix()
+                corrected = PurePosixPath(*relative.parts[: index + 1]).as_posix()
+                raise PolicyError(
+                    f"Incorrect spelling for {expected!r}: found {observed.as_posix()!r}. "
+                    f"For a tracked path, use git mv to move {original!r} to an unused temporary "
+                    f"name in the same directory, then use git mv to move it to {corrected!r}. "
+                    "For an untracked path, use a filesystem rename for both moves."
+                )
+
+
+def input_path(root: Path, relative: str, *, is_directory: bool = False) -> Path:
+    """Check repository input spelling and return its symlink-safe lexical path."""
     path = PurePosixPath(relative)
     if (
         not relative
@@ -141,11 +272,20 @@ def read_text(root: Path, relative: str) -> str:
         raise PolicyError(f"Unsafe repository path: {relative}")
     if root.is_symlink():
         raise PolicyError("Symlink repository root")
+    refuse_misspelled_input(root, path, is_directory=is_directory)
     candidate = root
     for part in path.parts:
         candidate = candidate / part
         if candidate.is_symlink():
             raise PolicyError(f"Symlink input: {relative}")
+    if not candidate.resolve().is_relative_to(root.resolve()):
+        raise PolicyError(f"Input escapes the repository root: {relative}")
+    return candidate
+
+
+def read_text(root: Path, relative: str) -> str:
+    """Read an exactly spelled, bounded regular UTF-8 file under the selected root."""
+    candidate = input_path(root, relative)
     if not candidate.is_file():
         raise PolicyError(f"Missing regular input: {relative}")
     with candidate.open("rb") as stream:
@@ -791,7 +931,8 @@ def validate_repository(
     if source_maintenance:
         validate_source_pester_watcher(root, contract)
     if strict:
-        for path in (root / ".github/workflows").glob("*"):
+        workflows_directory = input_path(root, WORKFLOWS_DIRECTORY, is_directory=True)
+        for path in sorted(input_directory_entries(root, workflows_directory), key=Path.as_posix):
             if path.suffix not in {".yml", ".yaml"}:
                 continue
             relative = path.relative_to(root).as_posix()
@@ -825,8 +966,7 @@ def main(argv: list[str] | None = None) -> int:
             source_maintenance=args.source_maintenance,
         )
     except OSError as error:
-        summary = f"{type(error).__name__}: {error.strerror or 'I/O error'}"
-        print(f"Workflow security validation failed: {summary}", file=sys.stderr)
+        print(f"Workflow security validation failed: {os_error_summary(error)}", file=sys.stderr)
         return 1
     except (
         PolicyError,

@@ -2364,7 +2364,7 @@ Name and comment the workflow so it is clearly repository hygiene tooling, not P
 
 1. **If you copied templates with placeholders:** The workflow will catch any unreplaced placeholders and fail CI until you fix them
 
-2. **If you copy this workflow manually:** Also copy `.github/scripts/replace-template-placeholders.py`; the workflow calls that helper for its hard-fail audit.
+2. **If you copy this workflow manually:** Also copy `.github/scripts/replace-template-placeholders.py`, `.github/scripts/fixed_input_spelling.py`, `.github/template-placeholders.json`, and `schemas/template-placeholders.schema.json`. Keep both scripts under `.github/scripts/`; the workflow calls the placeholder helper and its retained runtime files for its hard-fail audit.
 
 3. **After all placeholders are replaced:** Treat the workflow as transitional and choose one valid end state:
    - **Keep the workflow** while `OWNER/REPO`, `@OWNER`, `[security contact email]`, or similar template placeholders are still being replaced, or when future template syncs may add placeholder-bearing files

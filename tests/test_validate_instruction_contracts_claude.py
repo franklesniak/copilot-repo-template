@@ -2739,7 +2739,9 @@ def test_present_git_marker_requires_working_git_and_valid_metadata(
     (corrupt / ".git").mkdir()
     broken = _run_validator(corrupt, "--mode", "upstream-template")
     assert broken.returncode == 1
-    assert "Git inventory failed" in broken.stderr
+    assert "Git index spelling lookup failed (exit code " in broken.stderr
+    assert "Traceback" not in broken.stderr
+    assert "fatal:" not in broken.stderr
     assert "N/A" not in broken.stdout
 
 
