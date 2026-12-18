@@ -2569,15 +2569,19 @@ def test_git_inventory_legacy_fsmonitor_gate(
     tmp_path: Path, monkeypatch: Any, scope: str, version: bytes, value: str
 ) -> None:
     """Use real scoped configuration and record the suppression on each inventory query."""
+    if shutil.which("git") is None:
+        pytest.skip("Git executable is required for scoped configuration fixtures")
     validator = _git_inventory_module(monkeypatch)
     environment = dict(validator.sanitized_git_environment())
-    if value == "false":
-        actual_version = validator.run_bounded_git(tmp_path, ["--version"]).strip()
-        actual_match = re.fullmatch(
-            rb"git version ([0-9]{1,9})\.([0-9]{1,9})(?:[. \t][^\r\n]*)?", actual_version
-        )
-        if actual_match is None or tuple(map(int, actual_match.groups())) < (2, 36):
-            pytest.skip("Simulated modern scope cells require actual Git >= 2.36")
+    actual_version = validator.run_bounded_git(tmp_path, ["--version"]).strip()
+    actual_match = re.fullmatch(
+        rb"git version ([0-9]{1,9})\.([0-9]{1,9})(?:[. \t][^\r\n]*)?", actual_version
+    )
+    actual_components = tuple(map(int, actual_match.groups())) if actual_match is not None else ()
+    if actual_components < (2, 32):
+        pytest.skip("Scoped configuration fixtures require actual Git >= 2.32")
+    if value == "false" and actual_components < (2, 36):
+        pytest.skip("Simulated modern scope cells require actual Git >= 2.36")
 
     def git(*args: str) -> bytes:
         return subprocess.run(
@@ -2653,6 +2657,7 @@ def test_git_inventory_scope_modern_cells_require_actual_modern_git(
     tmp_path: Path, monkeypatch: Any, actual_version: bytes, supported: bool
 ) -> None:
     """Check the full scope fixture's prerequisite without executing any Git command."""
+    monkeypatch.setattr(shutil, "which", lambda name: "recording-only-git")
     validator = _git_inventory_module(monkeypatch)
     queries: list[list[str]] = []
     fixture_calls: list[list[str]] = []
@@ -2675,13 +2680,84 @@ def test_git_inventory_scope_modern_cells_require_actual_modern_git(
             )
         assert fixture_calls == [["git", "-C", str(tmp_path), "init", "--quiet"]]
     else:
-        with pytest.raises(pytest.skip.Exception, match=r"actual Git >= 2\.36"):
+        with pytest.raises(pytest.skip.Exception, match=r"actual Git >= 2\.(?:32|36)"):
             test_git_inventory_legacy_fsmonitor_gate(
                 tmp_path, monkeypatch, "local", b"git version 2.36.0", "false"
             )
         assert fixture_calls == []
     assert queries == [["--version"]]
     assert not (tmp_path / ".git").exists()
+
+
+@pytest.mark.parametrize(
+    ("actual_version", "supported"),
+    [
+        (None, False),
+        (b"git version 2.25.1", False),
+        (b"git version 2.31.9", False),
+        (b"unrecognized", False),
+        (b"git version 2.32.0", True),
+        (b"git version 2.34.1", True),
+    ],
+)
+def test_git_inventory_scope_legacy_cells_require_isolated_config_support(
+    tmp_path: Path, monkeypatch: Any, actual_version: bytes | None, supported: bool
+) -> None:
+    """The actual fixture prerequisite precedes all native initialization/configuration."""
+    queries: list[list[str]] = []
+    fixture_calls: list[list[str]] = []
+
+    def version_query(root: Path, args: list[str], **kwargs: Any) -> bytes:
+        assert root == tmp_path and args == ["--version"] and kwargs == {}
+        queries.append(args)
+        assert actual_version is not None
+        return actual_version
+
+    def deny_git(command: list[str], **kwargs: Any) -> Any:
+        fixture_calls.append(command)
+        pytest.fail("fixture boundary reached")
+
+    validator = SimpleNamespace(sanitized_git_environment=dict, run_bounded_git=version_query)
+    monkeypatch.setattr(shutil, "which", lambda name: "recording-git" if actual_version else None)
+    monkeypatch.setitem(
+        test_git_inventory_legacy_fsmonitor_gate.__globals__,
+        "_git_inventory_module",
+        lambda patch: validator,
+    )
+    monkeypatch.setattr(subprocess, "run", deny_git)
+    if supported:
+        with pytest.raises(pytest.fail.Exception, match="fixture boundary reached"):
+            test_git_inventory_legacy_fsmonitor_gate(
+                tmp_path, monkeypatch, "local", b"git version 2.25.1", ""
+            )
+        assert fixture_calls == [["git", "-C", str(tmp_path), "init", "--quiet"]]
+    else:
+        with pytest.raises(pytest.skip.Exception, match="Git"):
+            test_git_inventory_legacy_fsmonitor_gate(
+                tmp_path, monkeypatch, "local", b"git version 2.25.1", ""
+            )
+        assert fixture_calls == []
+    assert queries == ([["--version"]] if actual_version is not None else [])
+    assert not (tmp_path / ".git").exists()
+
+
+def test_git_inventory_native_preflight_diagnostic_skips_without_git(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """The native-only diagnostic test reports an absent tool before acquiring a module."""
+
+    def forbidden(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("Git-absent prerequisite was bypassed")
+
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    monkeypatch.setitem(
+        test_git_inventory_preflight_error_can_omit_raw_stderr.__globals__,
+        "_git_inventory_module",
+        forbidden,
+    )
+    monkeypatch.setattr(subprocess, "Popen", forbidden)
+    with pytest.raises(pytest.skip.Exception, match="Git executable is required"):
+        test_git_inventory_preflight_error_can_omit_raw_stderr(tmp_path, monkeypatch)
 
 
 def test_git_inventory_fsmonitor_executable_positive_control(
@@ -2851,6 +2927,8 @@ def test_git_inventory_preflight_error_can_omit_raw_stderr(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
     """A failed Git configuration operation can expose its exit code without stderr."""
+    if shutil.which("git") is None:
+        pytest.skip("Git executable is required for the native preflight diagnostic test")
     validator = _git_inventory_module(monkeypatch)
     with pytest.raises(
         validator.InstructionContractValidationError,
