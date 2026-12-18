@@ -265,3 +265,173 @@ def test_windows_ordinary_alias_is_identified_in_actual_fixture(tmp_path: Path) 
     with pytest.raises(spelling.FixedInputSpellingError, match="Incorrect spelling") as caught:
         spelling.refuse_misspelled_input(tmp_path, "config/Rules.json.")
     assert "Correct the input option" in str(caught.value)
+
+
+def ordinary_root_alias(root: Path, monkeypatch: Any) -> Path:
+    """Model only POSIX lookup of an ordinary root alias, without link resolution."""
+    alias = root.with_name(root.name.upper())
+    assert alias != root
+    original = Path.lstat
+
+    def lookup(path: Path, *args: Any, **kwargs: Any) -> os.stat_result:
+        return original(root if path == alias else path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "lstat", lookup)
+    return alias
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Controlled POSIX ordinary directory lookup")
+@pytest.mark.parametrize("boundary", ["spelling", "link"], ids=str)
+def test_ordinary_root_alias_preserves_repository_suffix_policy(
+    tmp_path: Path, monkeypatch: Any, boundary: str
+) -> None:
+    """A reached ordinary root identity must activate spelling and no-follow checks."""
+    root = tmp_path / "repository"
+    root.mkdir()
+    if boundary == "spelling":
+        write_input(root)
+        suffix, diagnostic = "config/rules.json", "Incorrect spelling"
+    else:
+        outside = tmp_path / "external"
+        outside.mkdir()
+        directory_link(root / "linked", outside)
+        suffix, diagnostic = "linked/data.json", "Symlinked"
+    alias = ordinary_root_alias(root, monkeypatch)
+    with pytest.raises(spelling.FixedInputSpellingError, match=diagnostic):
+        spelling.refuse_misspelled_input(root, alias / suffix, allow_external=True)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Controlled POSIX ordinary directory lookup")
+def test_ordinary_root_alias_keeps_exact_absent_and_external_routes(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Identity matching preserves supported inputs without listing outside ancestors."""
+    root = tmp_path / "repository"
+    root.mkdir()
+    write_input(root)
+    external = write_input(tmp_path / "external")
+    assert root.stat().st_dev == external.parent.stat().st_dev
+    assert not root.samefile(external.parent)
+    alias = ordinary_root_alias(root, monkeypatch)
+    original = Path.iterdir
+
+    def checked_listing(path: Path) -> Any:
+        assert path.is_relative_to(root), "Outside ancestors need search permission only."
+        return original(path)
+
+    monkeypatch.setattr(Path, "iterdir", checked_listing)
+    for suffix in ("config/Rules.json", "config/absent.json", "missing/../config/Rules.json"):
+        spelling.refuse_misspelled_input(root, alias / suffix, allow_external=True)
+    spelling.refuse_misspelled_input(root, external, allow_external=True)
+    spelling.refuse_misspelled_input(root, "../external/config/Rules.json", allow_external=True)
+    spelling.refuse_misspelled_input(root, "../REPOSITORY/config/Rules.json", allow_external=True)
+
+
+@pytest.mark.parametrize("side", ["root", "selected"], ids=str)
+def test_ordinary_directory_identity_unavailable_is_not_external_success(
+    tmp_path: Path, monkeypatch: Any, side: str
+) -> None:
+    """An unavailable identity refuses classification instead of bypassing the root."""
+    root = tmp_path / "repository"
+    root.mkdir()
+    selected = tmp_path / "external"
+    selected.mkdir()
+    original = Path.lstat
+    unavailable = root if side == "root" else selected
+
+    def lookup(path: Path, *args: Any, **kwargs: Any) -> os.stat_result:
+        result = original(path, *args, **kwargs)
+        if path == unavailable:
+            fields = list(result)
+            fields[1] = 0
+            return os.stat_result(fields)
+        return result
+
+    monkeypatch.setattr(Path, "lstat", lookup)
+    with pytest.raises(spelling.FixedInputSpellingError, match="unavailable directory identity"):
+        spelling.refuse_misspelled_input(root, selected / "data.json", allow_external=True)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Controlled POSIX ordinary directory lookup")
+def test_ordinary_root_alias_rechecks_identity_before_transition(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """A changed selected directory cannot release a successful external route."""
+    root = tmp_path / "repository"
+    root.mkdir()
+    write_input(root)
+    alias = root.with_name("REPOSITORY")
+    original = Path.lstat
+    calls = 0
+
+    def lookup(path: Path, *args: Any, **kwargs: Any) -> os.stat_result:
+        nonlocal calls
+        result = original(root if path == alias else path, *args, **kwargs)
+        if path == alias:
+            calls += 1
+            if calls > 1:
+                fields = list(result)
+                fields[1] += 1
+                return os.stat_result(fields)
+        return result
+
+    monkeypatch.setattr(Path, "lstat", lookup)
+    with pytest.raises(spelling.FixedInputSpellingError, match="directory identity changed"):
+        spelling.refuse_misspelled_input(root, alias / "config/Rules.json", allow_external=True)
+    assert calls == 2
+
+
+def test_ordinary_root_identity_lookup_preserves_safe_cause(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """An identity lookup error retains its cause without exposing private details."""
+    root = tmp_path / "repository"
+    root.mkdir()
+    selected = tmp_path / "external"
+    selected.mkdir()
+    status = selected.lstat()
+    cause = PermissionError(errno.EACCES, "private detail", str(tmp_path / "private-name"))
+    original = Path.lstat
+
+    def lookup(path: Path, *args: Any, **kwargs: Any) -> os.stat_result:
+        if path == root:
+            raise cause
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "lstat", lookup)
+    with pytest.raises(
+        spelling.FixedInputSpellingError, match="Cannot inspect input ancestor"
+    ) as caught:
+        spelling.is_selected_root_directory(root, selected, status)
+    assert caught.value.__cause__ is cause
+    assert "PermissionError" in str(caught.value)
+    assert "private" not in str(caught.value)
+    assert str(tmp_path) not in str(caught.value)
+
+
+@pytest.mark.parametrize("relationship", ["same", "different-inode", "different-device"], ids=str)
+def test_ordinary_directory_identity_allows_zero_device_number(
+    tmp_path: Path, monkeypatch: Any, relationship: str
+) -> None:
+    """Device zero remains a valid identity field; it does not conflate distinct inodes."""
+    root = tmp_path / "repository"
+    root.mkdir()
+    selected = tmp_path / "external"
+    selected.mkdir()
+    original = Path.lstat
+
+    def lookup(path: Path, *args: Any, **kwargs: Any) -> os.stat_result:
+        actual = root if path == selected and relationship != "different-inode" else path
+        result = original(actual, *args, **kwargs)
+        if path in (root, selected):
+            fields = list(result)
+            fields[2] = 0
+            if path == selected and relationship == "different-device":
+                fields[2] = 1
+            return os.stat_result(fields)
+        return result
+
+    monkeypatch.setattr(Path, "lstat", lookup)
+    assert spelling.is_selected_root_directory(root, selected, selected.lstat()) is (
+        relationship == "same"
+    )

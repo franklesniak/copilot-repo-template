@@ -4666,21 +4666,27 @@ def replace_placeholders(
     records: list[ReplacementRecord] = []
     rules = build_replacement_rules(context)
     files_by_path: dict[str, tuple[Path, str]] = {}
+
+    def replacement_input(relative_path: str) -> Path:
+        """Check each selected fixed input before its first resolution or read."""
+        check_fixed_input_spelling(repo_root, relative_path)
+        return resolve_repo_path(repo_root, relative_path)
+
     for relative_path in GITHUB_URL_TOKEN_PATHS:
         files_by_path[relative_path] = (
-            resolve_repo_path(repo_root, relative_path),
+            replacement_input(relative_path),
             relative_path,
         )
     for _name, _placeholder, paths, _attribute_name in TOKEN_REPLACEMENT_SPECS:
         for relative_path in paths:
             files_by_path[relative_path] = (
-                resolve_repo_path(repo_root, relative_path),
+                replacement_input(relative_path),
                 relative_path,
             )
     if context.has_package_metadata:
         for relative_path in PACKAGE_METADATA_PATHS:
             files_by_path[relative_path] = (
-                resolve_repo_path(repo_root, relative_path),
+                replacement_input(relative_path),
                 relative_path,
             )
     if context.has_collaboration_policy:
@@ -4689,24 +4695,24 @@ def replace_placeholders(
             ".github/ISSUE_TEMPLATE/bug_report.yml",
         ):
             files_by_path[relative_path] = (
-                resolve_repo_path(repo_root, relative_path),
+                replacement_input(relative_path),
                 relative_path,
             )
     if context.azure_devops is not None:
         for relative_path in AZURE_DEVOPS_URL_TOKEN_PATHS:
             files_by_path[relative_path] = (
-                resolve_repo_path(repo_root, relative_path),
+                replacement_input(relative_path),
                 relative_path,
             )
     if context.host_provider == "azure-devops-services":
         files_by_path["CONTRIBUTING.md"] = (
-            resolve_repo_path(repo_root, "CONTRIBUTING.md"),
+            replacement_input("CONTRIBUTING.md"),
             "CONTRIBUTING.md",
         )
     for rule in rules:
         for relative_path in rule.paths:
             files_by_path[relative_path] = (
-                resolve_repo_path(repo_root, relative_path),
+                replacement_input(relative_path),
                 relative_path,
             )
 
@@ -5424,6 +5430,17 @@ def classification_requested(args: argparse.Namespace) -> bool:
     )
 
 
+def selected_classification_inputs(
+    args: argparse.Namespace,
+) -> tuple[str, frozenset[str] | None, str | None]:
+    """Select fixed classification inputs without reading their contents or presence."""
+    manifest_path = getattr(args, "manifest", None) or DEFAULT_TEMPLATE_SYNC_MANIFEST_PATH
+    explicit_modules = set(getattr(args, "retained_modules", None) or [])
+    explicit_modules.update(split_csv_values(getattr(args, "retained_modules_csv", None)))
+    included_modules = frozenset(explicit_modules) if explicit_modules else None
+    return manifest_path, included_modules, getattr(args, "marker", None)
+
+
 def build_scan_classification_context(
     args: argparse.Namespace,
     repo_root: Path,
@@ -5432,18 +5449,12 @@ def build_scan_classification_context(
     if not classification_requested(args):
         return ScanClassificationContext()
 
-    manifest_path = getattr(args, "manifest", None) or DEFAULT_TEMPLATE_SYNC_MANIFEST_PATH
+    manifest_path, included_modules, marker_path = selected_classification_inputs(args)
     manifest_modules, mappings = load_template_sync_manifest_context(repo_root, manifest_path)
 
-    explicit_modules = set(getattr(args, "retained_modules", None) or [])
-    explicit_modules.update(split_csv_values(getattr(args, "retained_modules_csv", None)))
-    included_modules: frozenset[str] | None = (
-        frozenset(explicit_modules) if explicit_modules else None
-    )
     local_overrides: tuple[LocalOverride, ...] = ()
     waivers: tuple[PlaceholderWaiver, ...] = ()
 
-    marker_path = getattr(args, "marker", None)
     marker_candidate = repo_root / DEFAULT_TEMPLATE_SYNC_MARKER_PATH
     if marker_path is None and included_modules is None:
         check_fixed_input_spelling(repo_root, DEFAULT_TEMPLATE_SYNC_MARKER_PATH)
@@ -6261,6 +6272,18 @@ def print_scan_findings(findings: Iterable[ScanFinding]) -> None:
         print(f"  - {finding.format_message()}")
 
 
+def preflight_classification_input_spellings(args: argparse.Namespace, repo_root: Path) -> None:
+    """Check applicable fixed names without parsing pre-render classification content."""
+    if not classification_requested(args):
+        return
+    manifest_path, included_modules, marker_path = selected_classification_inputs(args)
+    check_fixed_input_spelling(repo_root, manifest_path, allow_external=True, expand_user=True)
+    if marker_path is not None:
+        check_fixed_input_spelling(repo_root, marker_path, allow_external=True)
+    elif included_modules is None:
+        check_fixed_input_spelling(repo_root, DEFAULT_TEMPLATE_SYNC_MARKER_PATH)
+
+
 def run_replace(args: argparse.Namespace) -> int:
     """Run the replacement command."""
     repo_root = resolve_repo_root(args.repo_root)
@@ -6299,6 +6322,16 @@ def run_replace(args: argparse.Namespace) -> int:
         package_version=args.package_version,
         package_keywords=args.package_keywords,
     )
+    if not args.dry_run:
+        preflight_classification_input_spellings(args, repo_root)
+        future_inputs = {
+            relative_path
+            for _name, _kind, _placeholder, _pattern, paths in build_unresolved_scan_patterns()
+            for relative_path in paths
+            if not has_wildcard(relative_path)
+        }
+        for relative_path in sorted(future_inputs):
+            check_fixed_input_spelling(repo_root, relative_path)
     records = replace_placeholders(repo_root=repo_root, context=context, dry_run=args.dry_run)
     print_replacement_records(records)
 
@@ -6306,6 +6339,7 @@ def run_replace(args: argparse.Namespace) -> int:
         return 0
 
     classification_context = build_scan_classification_context(args, repo_root)
+
     findings = scan_repository(
         repo_root=repo_root,
         repository=context.repository,

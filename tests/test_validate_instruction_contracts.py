@@ -6,6 +6,7 @@ import copy
 import errno
 import hashlib
 import importlib
+import importlib.util
 import io
 import json
 import os
@@ -1761,6 +1762,73 @@ def test_native_apfs_case_and_unicode_aliases_preserve_fixed_input_spelling(
             core.refuse_misspelled_inputs(pair, (wrong,))
         observed_names[kind] = observed
 
+    provider_path = REPO_ROOT / ".github/scripts/fixed_input_spelling.py"
+    provider_spec = importlib.util.spec_from_file_location("apfs_directory_spelling", provider_path)
+    assert provider_spec is not None and provider_spec.loader is not None
+    provider = importlib.util.module_from_spec(provider_spec)
+    provider_spec.loader.exec_module(provider)
+    receiver_path = REPO_ROOT / ".github/scripts/replace-template-placeholders.py"
+    receiver_spec = importlib.util.spec_from_file_location(
+        "apfs_placeholder_receiver", receiver_path
+    )
+    assert receiver_spec is not None and receiver_spec.loader is not None
+    receiver = importlib.util.module_from_spec(receiver_spec)
+    sys.modules[receiver_spec.name] = receiver
+    receiver_spec.loader.exec_module(receiver)
+
+    provider_evidence = {}
+    for kind, first, alternate in (
+        ("case", "Repository", "repository"),
+        ("unicode", "Caf\u00e9", "Cafe\u0301"),
+    ):
+        parent = tmp_path / ("provider-" + kind)
+        parent.mkdir()
+        (parent / first).mkdir()
+        (root,) = tuple(parent.iterdir())
+        alias = parent / (alternate if root.name == first else first)
+        assert alias != root and alias.is_dir() and alias.samefile(root)
+        with pytest.raises(FileExistsError):
+            alias.mkdir()
+        before = root.lstat()
+        assert stat.S_ISDIR(before.st_mode) and before.st_ino
+        assert os.path.samestat(before, alias.lstat())
+        assert not root.is_symlink() and not root.is_junction()
+        assert not alias.is_symlink() and not alias.is_junction()
+        (root / "config").mkdir()
+        (root / "config/Rules.json").write_bytes(b"{}\n")
+        provider.refuse_misspelled_input(root, alias / "config/Rules.json", allow_external=True)
+        provider.refuse_misspelled_input(root, alias / "config/absent.json", allow_external=True)
+        with pytest.raises(provider.FixedInputSpellingError, match="Incorrect spelling"):
+            provider.refuse_misspelled_input(root, alias / "config/rules.json", allow_external=True)
+        outside = parent / "external"
+        outside.mkdir()
+        (outside / "data.json").write_bytes(b"{}\n")
+        (root / "linked").symlink_to(outside, target_is_directory=True)
+        with pytest.raises(provider.FixedInputSpellingError, match="Symlinked"):
+            provider.refuse_misspelled_input(root, alias / "linked/data.json", allow_external=True)
+        provider.refuse_misspelled_input(root, outside / "data.json", allow_external=True)
+        provider.refuse_misspelled_input(root, "../external/data.json", allow_external=True)
+        (root / ".template-sync").mkdir()
+        for reader, loader in (
+            ("manifest", receiver.load_template_sync_manifest_context),
+            ("marker", receiver.load_marker_scan_state),
+        ):
+            (root / ".template-sync" / (reader.upper() + ".yml")).write_bytes(b"unused\n")
+            with pytest.raises(receiver.PlaceholderError, match="Incorrect spelling"):
+                loader(root, str(alias / ".template-sync" / (reader + ".yml")))
+        after = root.lstat()
+        assert os.path.samestat(before, after) and stat.S_ISDIR(after.st_mode)
+        provider_evidence[kind] = {
+            "ordinary_root_alias": True,
+            "root_device": before.st_dev,
+            "root_inode": before.st_ino,
+            "root_identity_stable": True,
+            "suffix_spelling_refused": True,
+            "repository_link_refused": True,
+            "classification_receivers_checked": 2,
+            "exact_absent_external_routes_preserved": True,
+        }
+
     with capsys.disabled():
         print(
             "Fixed validator input APFS evidence "
@@ -1770,6 +1838,7 @@ def test_native_apfs_case_and_unicode_aliases_preserve_fixed_input_spelling(
                     "ascii_case_alias": True,
                     "canonical_unicode_alias": True,
                     "observed_entries": observed_names,
+                    "directory_provider": provider_evidence,
                 },
                 ensure_ascii=True,
             )

@@ -195,6 +195,39 @@ def directory_step(
     return matches, host_changed
 
 
+def is_selected_root_directory(root: Path, selected: Path, status: os.stat_result) -> bool:
+    """Recognize an ordinary root alias without resolving its requested suffix."""
+    try:
+        root_status = root.lstat()
+        reject_link(root, root, root_status)
+        for observed in (root_status, status):
+            if not stat.S_ISDIR(observed.st_mode) or not observed.st_ino:
+                raise FixedInputSpellingError(
+                    "Cannot determine input ancestor identity: unavailable directory identity."
+                )
+        if not os.path.samestat(root_status, status):
+            return False
+        current_root = root.lstat()
+        current_selected = selected.lstat()
+        reject_link(root, root, current_root)
+        if (
+            not stat.S_ISDIR(current_root.st_mode)
+            or not stat.S_ISDIR(current_selected.st_mode)
+            or selected.is_junction()
+            or not os.path.samestat(root_status, current_root)
+            or not os.path.samestat(status, current_selected)
+            or not os.path.samestat(current_root, current_selected)
+        ):
+            raise FixedInputSpellingError(
+                "Cannot determine input ancestor identity: directory identity changed."
+            )
+        return True
+    except OSError as error:
+        raise FixedInputSpellingError(
+            f"Cannot inspect input ancestor .: {safe_os_reason(error)}."
+        ) from error
+
+
 def observed_input_spellings(
     root: Path, requested: Path, *, allow_external: bool
 ) -> tuple[str, set[str], bool] | None:
@@ -287,6 +320,10 @@ def observed_input_spellings(
             raise FixedInputSpellingError(
                 f"Cannot inspect input ancestor .: {safe_os_reason(error)}."
             ) from error
+        if stat.S_ISDIR(status.st_mode) and is_selected_root_directory(root, selected, status):
+            # Keep pending untouched: the repository walk must inspect its raw suffix.
+            current = root
+            continue
         current = (
             external_prefix(selected)
             if os.name == "nt" and stat.S_ISDIR(status.st_mode)
