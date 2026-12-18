@@ -3103,6 +3103,19 @@ def test_git_inventory_ignores_repository_config_and_pathspec_environment(
             0,
             False,
         ),
+        (
+            ("é" * 500).encode("utf-8"),
+            "Git inventory failed: " + "é" * 500,
+            17,
+            False,
+        ),
+        (
+            ("é" * 501).encode("utf-8"),
+            "Git inventory failed: " + "é" * 494 + " [...]",
+            17,
+            False,
+        ),
+        (b"", "Git inventory failed with exit code 17.", 17, False),
     ],
     ids=[
         "ordered-lines",
@@ -3117,6 +3130,9 @@ def test_git_inventory_ignores_repository_config_and_pathspec_environment(
         "unexpected-stderr",
         "unexpected-stderr-whitespace",
         "unexpected-stderr-multiline",
+        "unicode-detail500",
+        "unicode-detail501",
+        "empty-stream",
     ],
 )
 def test_git_inventory_failure_preserves_bounded_diagnostics(
