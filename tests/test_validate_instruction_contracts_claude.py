@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -3055,6 +3056,225 @@ def test_git_inventory_ignores_repository_config_and_pathspec_environment(
     result = _run_validator_with_environment(tmp_path, environment)
     assert result.returncode == 1, result.stdout + result.stderr
     assert relative_path in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("diagnostic", "expected", "returncode", "decode_error"),
+    [
+        (
+            b"  initial cause  \r\n\t\n  remedy: first step\n\tlast step\n",
+            "Git inventory failed: initial cause | remedy: first step | last step",
+            17,
+            False,
+        ),
+        (
+            b"cause\n" + b"x" * 510 + b"\nfinal hint",
+            "Git inventory failed: cause | " + "x" * 486 + " [...]",
+            17,
+            False,
+        ),
+        (b"\t \r\n ", "Git inventory failed with exit code 17.", 17, False),
+        (b"\xff\n", "Git inventory failed and emitted non-UTF-8 diagnostics.", 17, True),
+        (b"x" * 499, "Git inventory failed: " + "x" * 499, 17, False),
+        (b"x" * 500, "Git inventory failed: " + "x" * 500, 17, False),
+        (b"x" * 501, "Git inventory failed: " + "x" * 494 + " [...]", 17, False),
+        (
+            b"a" * 492 + b"\n" + b"b" * 20,
+            "Git inventory failed: " + "a" * 492 + " | [...]",
+            17,
+            False,
+        ),
+        (
+            "  erreur : accès refusé\u2028  conseil : réessayez  \n".encode("utf-8"),
+            "Git inventory failed: erreur : accès refusé | conseil : réessayez",
+            17,
+            False,
+        ),
+        (
+            b"allowed status emitted stderr",
+            "Git inventory failed: allowed status emitted stderr",
+            0,
+            False,
+        ),
+        (b"\t \r\n ", "Git inventory emitted unexpected diagnostics.", 0, False),
+        (
+            b"  first allowed cause  \n\tlast allowed hint\n",
+            "Git inventory failed: first allowed cause | last allowed hint",
+            0,
+            False,
+        ),
+        (
+            ("é" * 500).encode("utf-8"),
+            "Git inventory failed: " + "é" * 500,
+            17,
+            False,
+        ),
+        (
+            ("é" * 501).encode("utf-8"),
+            "Git inventory failed: " + "é" * 494 + " [...]",
+            17,
+            False,
+        ),
+        (b"", "Git inventory failed with exit code 17.", 17, False),
+    ],
+    ids=[
+        "ordered-lines",
+        "bounded-with-marker",
+        "empty",
+        "invalid-utf8",
+        "detail499",
+        "detail500",
+        "detail501",
+        "separatorcut",
+        "translated-U2028",
+        "unexpected-stderr",
+        "unexpected-stderr-whitespace",
+        "unexpected-stderr-multiline",
+        "unicode-detail500",
+        "unicode-detail501",
+        "empty-stream",
+    ],
+)
+def test_git_inventory_failure_preserves_bounded_diagnostics(
+    diagnostic: bytes, expected: str, returncode: int, decode_error: bool
+) -> None:
+    """Render ordered, typed failures with bounded, strictly decoded UTF-8 detail."""
+    program = r"""
+import io
+import sys
+sys.path.insert(0, sys.argv[1])
+import validate_instruction_contracts as validator
+validator = sys.modules.get("instruction_contract_core", validator)
+
+class FakeProcess:
+    stdout = io.BytesIO()
+    stderr = io.BytesIO(bytes.fromhex(sys.argv[2]))
+    returncode = int(sys.argv[3])
+
+    def wait(self, timeout=None):
+        return self.returncode
+
+validator.subprocess.Popen = lambda *args, **kwargs: FakeProcess()
+try:
+    options = {"require_empty_stderr": True} if int(sys.argv[3]) == 0 else {}
+    validator.run_bounded_git(validator.Path.cwd(), ["ls-files", "-z"], **options)
+except validator.InstructionContractValidationError as error:
+    if sys.argv[4] == "1":
+        assert type(error) is validator.InstructionContractValidationError
+        assert isinstance(error.__cause__, UnicodeDecodeError)
+    else:
+        assert type(error) is validator.GitInventoryCommandError
+        assert error.exit_code == int(sys.argv[3])
+        assert error.unexpected_stderr is (int(sys.argv[3]) == 0)
+        assert error.__cause__ is None
+    print(error)
+else:
+    raise AssertionError("A failed Git inventory was accepted.")
+"""
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-E",
+            "-B",
+            "-X",
+            "utf8",
+            "-c",
+            program,
+            str(SCRIPT_PATH.parent),
+            diagnostic.hex(),
+            str(returncode),
+            "1" if decode_error else "0",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stderr == "", result.stderr
+    assert result.stdout.rstrip("\r\n") == expected
+
+
+def test_git_inventory_reports_real_dubious_ownership_cause_and_hint() -> None:
+    """Render native ownership details through the enabled bounded runner."""
+    environment = {
+        key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")
+    }
+    environment.update(
+        {
+            "LC_ALL": "C",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_SYSTEM": os.devnull,
+        }
+    )
+    # A valid Unicode path exercises the explicit UTF-8 child output contract.
+    with TemporaryDirectory(prefix="gé") as directory:
+        repo_root = Path(directory)
+        initialized = subprocess.run(
+            ["git", "-c", "core.fsmonitor=", "init", "--quiet", str(repo_root)],
+            env=environment,
+            check=False,
+            capture_output=True,
+        )
+        assert initialized.returncode == 0, initialized.stdout + initialized.stderr
+        environment["GIT_TEST_ASSUME_DIFFERENT_OWNER"] = "1"
+        arguments = ["-c", "core.fsmonitor=", "ls-files", "-z"]
+        native = subprocess.run(
+            ["git", "-C", str(repo_root), *arguments],
+            env=environment,
+            check=False,
+            capture_output=True,
+        )
+        if native.returncode == 0:
+            pytest.skip("Installed Git does not honor GIT_TEST_ASSUME_DIFFERENT_OWNER")
+        assert native.stdout == b"", native.stdout
+        assert b"fatal: detected dubious ownership" in native.stderr, native.stderr
+        assert b"safe.directory" in native.stderr, native.stderr
+        native_detail = " | ".join(
+            line.strip() for line in native.stderr.decode("utf-8").splitlines() if line.strip()
+        )
+        expected_detail = (
+            native_detail[:494] + " [...]" if len(native_detail) > 500 else native_detail
+        )
+        program = r"""
+import sys
+sys.path.insert(0, sys.argv[1])
+import instruction_contract_core as core
+
+try:
+    core.run_bounded_git(core.Path(sys.argv[2]), ["-c", "core.fsmonitor=", "ls-files", "-z"])
+except core.GitInventoryCommandError as error:
+    assert type(error) is core.GitInventoryCommandError
+    assert error.exit_code == int(sys.argv[3])
+    assert error.unexpected_stderr is False
+    assert error.__cause__ is None
+    print(error)
+else:
+    raise AssertionError("A native ownership failure was accepted.")
+"""
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-E",
+                "-B",
+                "-X",
+                "utf8",
+                "-c",
+                program,
+                str(CORE_PATH.parent),
+                str(repo_root),
+                str(native.returncode),
+            ],
+            env=environment,
+            check=False,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert result.stderr == "", result.stderr
+        assert result.stdout == f"Git inventory failed: {expected_detail}\n"
 
 
 def test_git_output_limit_is_enforced_during_capture(tmp_path: Path) -> None:

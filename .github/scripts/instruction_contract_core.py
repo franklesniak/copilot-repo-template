@@ -6689,6 +6689,14 @@ def run_bounded_git(
     without suppressing exit-status or strict-stderr failures. For example, a raw
     configuration preflight can omit diagnostic detail while retaining these checks.
 
+    When enabled, decode bounded stderr strictly as UTF-8 and split it with
+    str.splitlines(). Strip each resulting line, discard empty lines, and join
+    retained lines in order with " | ". The detail budget is 500 Unicode code
+    points, including the " [...]" marker when truncated. Truncation retains
+    leading detail and can omit later text, including cause and remedy lines.
+    The exception message prefix is outside this detail budget. Diagnostic
+    content is not sanitized; the whitespace normalization above still applies.
+
     Raise GitInventoryCommandError for disallowed statuses or unexpected stderr,
     retaining exit_code and unexpected_stderr. Raise InstructionContractValidationError
     for startup, timeout, stream, size, consumer or enabled-diagnostic decoding
@@ -6808,13 +6816,18 @@ def run_bounded_git(
         detail = ""
         if include_stderr_diagnostic:
             try:
-                detail = bytes(stderr).decode("utf-8", errors="strict").strip()
+                diagnostic = bytes(stderr).decode("utf-8", errors="strict")
             except UnicodeDecodeError as error:
                 raise InstructionContractValidationError(
                     "Git inventory failed and emitted non-UTF-8 diagnostics."
                 ) from error
+            detail = " | ".join(filter(None, (line.strip() for line in diagnostic.splitlines())))
+            if detail:
+                limit = 500
+                if len(detail) > limit:
+                    marker = " [...]"
+                    detail = detail[: limit - len(marker)] + marker
         if detail:
-            detail = detail.splitlines()[-1][:500]
             message = f"Git inventory failed: {detail}"
         elif process.returncode in allowed_returncodes:
             message = "Git inventory emitted unexpected diagnostics."
