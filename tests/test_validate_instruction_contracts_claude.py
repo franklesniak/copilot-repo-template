@@ -2795,6 +2795,14 @@ def test_git_inventory_failed_preflight_stops_before_index(
         (b"git version 2.56.1.windows.2", "false", b"false\0"),
         (b"git version 2.39.5 (Apple Git-154)", "false", b"false\0"),
         (b"git version 2.36rc0", "", b"\0"),
+        (b"git version 2.36\nnot a vendor", "", b"\0"),
+        (b"git version 2.36\rnot a vendor", "", b"\0"),
+        (b"git version 2.36.0.rc0", "false", b"false\0"),
+        (b"git version 1234567890.1", "", b"\0"),
+        (b"git version 2.1234567890", "", b"\0"),
+        (b"git version 2.100", "false", b"false\0"),
+        (b"git version 2.36.0\r\n", "false", b"false\0"),
+        (b"\tgit version 2.36.0 \r\n", "false", b"false\0"),
     ],
 )
 def test_git_inventory_version_selection_at_boundary(

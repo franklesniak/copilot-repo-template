@@ -6680,7 +6680,20 @@ def run_bounded_git(
     require_empty_stderr: bool = False,
     include_stderr_diagnostic: bool = True,
 ) -> bytes:
-    """Run a shell-free Git query with bounded capture or streamed stdout."""
+    """Run a shell-free, bounded Git query rooted at repo_root.
+
+    Return captured stdout bytes, or b"" when receive_stdout consumes each chunk.
+    allowed_returncodes selects successful statuses; require_empty_stderr also
+    rejects stderr on those statuses. On command failure, include_stderr_diagnostic
+    controls only stderr presentation: False skips decoding and omits raw detail
+    without suppressing exit-status or strict-stderr failures. For example, a raw
+    configuration preflight can omit diagnostic detail while retaining these checks.
+
+    Raise GitInventoryCommandError for disallowed statuses or unexpected stderr,
+    retaining exit_code and unexpected_stderr. Raise InstructionContractValidationError
+    for startup, timeout, stream, size, consumer or enabled-diagnostic decoding
+    failures; preserve underlying causes where available.
+    """
     try:
         process = subprocess.Popen(
             ["git", "-C", str(repo_root), *arguments],
@@ -6828,7 +6841,9 @@ def decode_git_output(output: bytes, purpose: str) -> str:
 def git_inventory_safe_prefix(repo_root: Path) -> list[str]:
     """Prevent repository-configured fsmonitor callbacks before reading the index."""
     version_output = run_bounded_git(repo_root, ["--version"]).strip()
-    match = re.match(rb"^git version ([0-9]{1,9})\.([0-9]{1,9})(?:[.\s]|$)", version_output)
+    match = re.fullmatch(
+        rb"git version ([0-9]{1,9})\.([0-9]{1,9})(?:[. \t][^\r\n]*)?", version_output
+    )
     modern = match is not None and tuple(map(int, match.groups())) >= (2, 36)
     # Older Git needs an explicitly empty override instead of a Boolean.
     value = "false" if modern else ""
