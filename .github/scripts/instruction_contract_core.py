@@ -6839,7 +6839,25 @@ def decode_git_output(output: bytes, purpose: str) -> str:
 
 
 def git_inventory_safe_prefix(repo_root: Path) -> list[str]:
-    """Prevent repository-configured fsmonitor callbacks before reading the index."""
+    """Return a verified command-scoped fsmonitor override for inventory at repo_root.
+
+    Strip outer whitespace and recognize bounded, single-line Git version output.
+    Use "false" for recognized versions >=2.36 and an empty value for older or
+    unrecognized output. Require the exact raw NUL-terminated value in a
+    configuration-only preflight using the same root and selected prefix. Return
+    the override argument prefix; callers must use it for every inventory query.
+
+    Propagate GitInventoryCommandError or InstructionContractValidationError
+    from the version query unchanged, with its default diagnostic policy and
+    available causes. Preflight command failures raise GitInventoryCommandError,
+    preserving typed status and chaining the original command error while omitting
+    raw stderr.
+    Other preflight execution failures raise InstructionContractValidationError
+    from the original error. A raw-value mismatch raises that type without a cause.
+
+    This verifies Git's reported effective string, not executable integrity or
+    the value's semantic handling during a later index read.
+    """
     version_output = run_bounded_git(repo_root, ["--version"]).strip()
     match = re.fullmatch(
         rb"git version ([0-9]{1,9})\.([0-9]{1,9})(?:[. \t][^\r\n]*)?", version_output

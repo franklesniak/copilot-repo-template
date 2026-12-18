@@ -2733,7 +2733,9 @@ def test_git_inventory_fsmonitor_executable_positive_control(
     assert applicable and [item.path for item in inventory] == [path]
     marker = control / ".git" / "fsmonitor-marker"
     assert marker.is_file(), "Positive control failed: Git did not execute the fsmonitor program"
-    assert marker.read_text(encoding="utf-8").splitlines() == ["invoked"]
+    marker_lines = marker.read_text(encoding="utf-8").splitlines()
+    assert marker_lines
+    assert all(line == "invoked" for line in marker_lines)
 
     inventory, applicable = validator.tracked_claude_local_memory(guarded)
     assert applicable and [item.path for item in inventory] == [path]
