@@ -25,3 +25,9 @@ jobs:
         run: python -m pip install PyYAML==6.0.3 jsonschema==4.26.0
       - name: Validate workflow security
         run: python .github/scripts/validate_workflow_security.py
+      - name: Verify Pester release watcher
+        id: verify-source-pester-watcher
+        if: ${{ github.repository == 'franklesniak/copilot-repo-template' }}
+        env:
+          PESTER_WATCH_WORKFLOW_SHA256: cbda4903db333e0155a22335ab838ecb4d115e847fa1c6f75afe445b1404046f
+        run: python .github/scripts/validate_workflow_security.py --strict --source-maintenance

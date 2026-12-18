@@ -6,12 +6,15 @@ import argparse
 import copy
 import hashlib
 import json
+import os
 import re
+import stat
 import sys
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 from typing import Any
+from unicodedata import normalize
 
 import jsonschema
 import yaml  # type: ignore[import-untyped]
@@ -26,13 +29,29 @@ from instruction_contract_support import (  # noqa: E402
     MarkdownFence,
     active_fence_content,
     consume_blockquote_prefix,
+    expand_markdown_tabs,
+    footnote_fence_rows,
     line_is_outside_list_item,
+    markdown_ordered_fence_guard,
+    markdown_source_content,
+    os_error_summary,
     parse_fence_close_from_content,
     parse_markdown_fence_open,
 )
 
 CONTRACT = ".github/workflow-security-contract.yml"
 SCHEMA = "schemas/workflow-security-contract.schema.json"
+WORKFLOWS_DIRECTORY = ".github/workflows"
+PESTER_WATCH_WORKFLOW = ".github/workflows/pester-update.yml"
+WORKFLOW_SECURITY = ".github/workflows/workflow-security.yml"
+PESTER_WATCH_PROOF_STEP = "Verify Pester release watcher"
+PESTER_WATCH_PROOF_ID = "verify-source-pester-watcher"
+PESTER_WATCH_SHA_KEY = "PESTER_WATCH_WORKFLOW_SHA256"
+SOURCE_REPO_CONDITION = "github.repository == 'franklesniak/copilot-repo-template'"
+PESTER_WATCH_PROOF_CONDITION = "${{ " + SOURCE_REPO_CONDITION + " }}"
+PESTER_WATCH_PROOF_COMMAND = (
+    "python .github/scripts/validate_workflow_security.py --strict --source-maintenance"
+)
 LIMIT = 1024 * 1024
 WORKFLOW = re.compile(r"\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml\Z")
 REFERENCE = re.compile(r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?:/[A-Za-z0-9_./-]+)?@([0-9a-f]{40})\Z")
@@ -114,8 +133,134 @@ def parse_yaml(text: str) -> dict[str, Any]:
     return document
 
 
-def read_text(root: Path, relative: str) -> str:
-    """Read a bounded regular UTF-8 file without following repository symlinks."""
+def input_directory_entries(root: Path, directory: Path) -> list[Path]:
+    """List a checked input directory, preserving absence and reporting lookup failures."""
+    try:
+        return list(directory.iterdir())
+    except FileNotFoundError, NotADirectoryError:
+        return []
+    except OSError as error:
+        location = directory.relative_to(root).as_posix()
+        raise PolicyError(
+            f"Cannot list input directory {location}: {os_error_summary(error)}."
+        ) from error
+
+
+def input_spelling_key(name: str) -> str:
+    """Compare normalized directory names while keeping the original spelling for diagnostics."""
+    return normalize("NFD", normalize("NFD", name).casefold())
+
+
+def input_alias_entry(
+    root: Path, lookup: Path, entries: list[Path], *, intermediate: bool
+) -> list[Path]:
+    """Recover one ordinary Windows alias from the already listed parent."""
+    location = lookup.parent.relative_to(root).as_posix()
+    try:
+        status = lookup.lstat()
+    except FileNotFoundError, NotADirectoryError:
+        return []
+    except OSError as error:
+        raise PolicyError(
+            f"Cannot inspect input directory {location}: {os_error_summary(error)}."
+        ) from error
+    try:
+        if stat.S_ISLNK(status.st_mode) or lookup.is_junction():
+            raise PolicyError(f"Symlink input: {lookup.relative_to(root).as_posix()}")
+        if intermediate and not stat.S_ISDIR(status.st_mode):
+            return []
+        matches = []
+        if status.st_ino:
+            for entry in entries:
+                observed = entry.lstat()
+                if (
+                    not stat.S_ISLNK(observed.st_mode)
+                    and not entry.is_junction()
+                    and stat.S_IFMT(observed.st_mode) == stat.S_IFMT(status.st_mode)
+                    and os.path.samestat(status, observed)
+                ):
+                    matches.append(entry)
+        if len(matches) == 1:
+            current = lookup.lstat()
+            observed = matches[0].lstat()
+            if (
+                current.st_ino
+                and os.path.samestat(status, current)
+                and os.path.samestat(current, observed)
+                and stat.S_IFMT(status.st_mode) == stat.S_IFMT(current.st_mode)
+                and stat.S_IFMT(current.st_mode) == stat.S_IFMT(observed.st_mode)
+                and not lookup.is_junction()
+                and not matches[0].is_junction()
+            ):
+                return matches
+    except OSError as error:
+        raise PolicyError(
+            f"Cannot inspect input directory {location}: {os_error_summary(error)}."
+        ) from error
+    raise PolicyError(
+        f"Cannot determine input spelling in {location}: ambiguous or unavailable file identity."
+    )
+
+
+def refuse_misspelled_input(root: Path, relative: PurePosixPath, *, is_directory: bool) -> None:
+    """Check each component against the directory view without descending through symlinks."""
+    resolved_root = root.resolve()
+    lexical_root = Path(os.path.abspath(root))
+    candidates = [root]
+    host_changed = False
+    for position, part in enumerate(relative.parts):
+        matches: list[Path] = []
+        for directory in candidates:
+            if directory.is_symlink():
+                continue
+            if not directory.resolve().is_relative_to(resolved_root):
+                location = directory.relative_to(root).as_posix()
+                raise PolicyError(f"Input directory escapes the repository root: {location}")
+            lexical_directory = Path(os.path.abspath(directory))
+            lookup = Path(os.path.abspath(lexical_directory / part))
+            if lookup.parent != lexical_directory or not lookup.is_relative_to(lexical_root):
+                raise PolicyError(f"Unsafe input component: {relative.as_posix()}")
+            host_changed = host_changed or lookup.name != part
+            key = input_spelling_key(lookup.name)
+            entries = input_directory_entries(root, directory)
+            exact = [entry for entry in entries if entry.name == part]
+            selected = exact or [
+                entry for entry in entries if input_spelling_key(entry.name) == key
+            ]
+            if os.name == "nt" and not selected:
+                selected = input_alias_entry(
+                    root, lookup, entries, intermediate=position < len(relative.parts) - 1
+                )
+                host_changed = host_changed or bool(selected)
+            matches.extend(selected)
+        candidates = matches
+
+    expected = relative.as_posix()
+    for candidate in sorted(candidates, key=Path.as_posix):
+        observed = candidate.relative_to(root)
+        if observed.as_posix() == expected or (
+            is_directory and not candidate.is_dir(follow_symlinks=False)
+        ):
+            continue
+        if host_changed:
+            raise PolicyError(
+                f"Incorrect spelling for {expected!r}: found {observed.as_posix()!r}. "
+                f"Correct the input declaration to {observed.as_posix()!r}."
+            )
+        for index, (expected_part, observed_part) in enumerate(zip(relative.parts, observed.parts)):
+            if expected_part != observed_part:
+                original = PurePosixPath(*observed.parts[: index + 1]).as_posix()
+                corrected = PurePosixPath(*relative.parts[: index + 1]).as_posix()
+                raise PolicyError(
+                    f"Incorrect spelling for {expected!r}: found {observed.as_posix()!r}. "
+                    f"For a tracked path, use git mv to move {original!r} to an unused temporary "
+                    f"name in the same directory, then use git mv to move it to {corrected!r}. "
+                    "For an untracked path, use a filesystem rename for both moves."
+                )
+
+
+def input_path(root: Path, relative: str, *, is_directory: bool = False) -> Path:
+    """Check repository input spelling and return its symlink-safe lexical path."""
     path = PurePosixPath(relative)
     if (
         not relative
@@ -127,11 +272,20 @@ def read_text(root: Path, relative: str) -> str:
         raise PolicyError(f"Unsafe repository path: {relative}")
     if root.is_symlink():
         raise PolicyError("Symlink repository root")
+    refuse_misspelled_input(root, path, is_directory=is_directory)
     candidate = root
     for part in path.parts:
         candidate = candidate / part
         if candidate.is_symlink():
             raise PolicyError(f"Symlink input: {relative}")
+    if not candidate.resolve().is_relative_to(root.resolve()):
+        raise PolicyError(f"Input escapes the repository root: {relative}")
+    return candidate
+
+
+def read_text(root: Path, relative: str) -> str:
+    """Read an exactly spelled, bounded regular UTF-8 file under the selected root."""
+    candidate = input_path(root, relative)
     if not candidate.is_file():
         raise PolicyError(f"Missing regular input: {relative}")
     with candidate.open("rb") as stream:
@@ -353,11 +507,14 @@ def markdown_example_content(line: str) -> str:
     return line[offset:]
 
 
-def example_fence_open(line: str) -> tuple[MarkdownFence, list[tuple[str, int]], int] | None:
+def example_fence_open(
+    line: str, *, row: int = 0, allow_ordered: Callable[[int], bool] | None = None
+) -> tuple[MarkdownFence, list[tuple[str, int]], int] | None:
     """Recognize a fence while retaining ordered quote/list continuation requirements."""
     containers: list[tuple[str, int]] = []
     last_quote = -1
     offset = 0
+    has_ordered_marker = False
     while offset < len(line):
         depth, consumed = consume_blockquote_prefix(line[offset : offset + 5], max_depth=1)
         if depth:
@@ -370,10 +527,17 @@ def example_fence_open(line: str) -> tuple[MarkdownFence, list[tuple[str, int]],
         match = LIST_MARKER_RE.match(line[offset : offset + 18])
         if match is None:
             opened = parse_markdown_fence_open(line[offset:], MARKDOWN_FENCE_CONTEXT)
-            return (opened, containers, last_quote) if opened is not None else None
-        indent = (
-            len(match.group("indent")) + len(match.group("marker")) + len(match.group("spaces"))
-        )
+            if opened is None or (
+                has_ordered_marker and allow_ordered is not None and not allow_ordered(row)
+            ):
+                return None
+            return opened, containers, last_quote
+        marker = match.group("marker")
+        has_ordered_marker |= marker[0].isdigit()
+        padding = len(match.group("spaces"))
+        indent = len(match.group("indent")) + len(marker) + padding
+        if padding == 4 and line.startswith(" ", offset + indent):
+            return None
         containers.append(("list", indent))
         offset += indent
     return None
@@ -407,9 +571,19 @@ def example_fence_content(
 def opaque_example_lines(lines: list[str]) -> set[int]:
     """Exclude non-YAML literals without granting invalid or ended fences opacity."""
     opaque: set[int] = set()
+    footnotes = footnote_fence_rows(lines, markdown_document=True)
     active: tuple[MarkdownFence, list[tuple[str, int]], int] | None = None
     is_opaque = False
-    for number, line in enumerate(lines):
+    allow_ordered_opener = markdown_ordered_fence_guard(lines, require_opening_evidence=True)
+
+    for number, raw_line in enumerate(lines):
+        if (footnote := footnotes.get(number)) is not None:
+            info = footnote.strip().lower().split(maxsplit=1)
+            if info and info[0] not in {"yaml", "yml"}:
+                opaque.add(number)
+            active = None
+            continue
+        line = expand_markdown_tabs(raw_line)
         if active is not None:
             fence, containers, last_quote = active
             content = example_fence_content(line, fence, containers, last_quote)
@@ -421,11 +595,12 @@ def opaque_example_lines(lines: list[str]) -> set[int]:
                     fence_character=fence.character,
                     minimum_length=fence.length,
                     allow_arbitrary_indent=False,
+                    source_line=raw_line,
                 ):
                     active = None
                 continue
             active = None
-        active = example_fence_open(line)
+        active = example_fence_open(line, row=number, allow_ordered=allow_ordered_opener)
         if active is not None:
             info = active[0].info.strip().lower().split(maxsplit=1)
             is_opaque = bool(info) and info[0] not in {"yaml", "yml"}
@@ -519,12 +694,13 @@ def check_examples(text: str, resolver: Callable[[str, str], str] | None = None)
     for number, raw_line in enumerate(raw_lines):
         if number in opaque_lines:
             continue
+        structural = expand_markdown_tabs(raw_line)
         if fence is not None:
             opened, containers, last_quote = fence
             content = (
                 lines[number]
                 if indented_compatibility
-                else example_fence_content(raw_line, opened, containers, last_quote)
+                else example_fence_content(structural, opened, containers, last_quote)
             )
             if content is not None:
                 if parse_fence_close_from_content(
@@ -532,19 +708,27 @@ def check_examples(text: str, resolver: Callable[[str, str], str] | None = None)
                     fence_character=opened.character,
                     minimum_length=opened.length,
                     allow_arbitrary_indent=indented_compatibility,
+                    source_line=None if indented_compatibility else raw_line,
                 ):
                     if governed:
                         collect_block(block_start, number)
                         fenced_lines.add(number)
                     fence = None
                 elif governed:
-                    # Removing containers must not change the physical line index.
-                    lines[number] = markdown_example_content(content)
+                    # The structural view supplies the margin, while the YAML
+                    # parser still receives source payload characters.
+                    payload = content
+                    if content and not indented_compatibility:
+                        margin = len(structural) - len(content)
+                        payload = markdown_source_content(
+                            raw_line, margin, expand_remaining_indent=False
+                        )
+                    lines[number] = markdown_example_content(payload)
                 continue
             if governed:
                 collect_block(block_start, number, unclosed=True)
             fence = None
-        opened_candidate = example_fence_open(raw_line)
+        opened_candidate = example_fence_open(structural)
         indented_compatibility = False
         if opened_candidate is None and EXAMPLE_FENCE.match(lines[number]):
             # Keep prior governed coverage for fences after indented list prose.
@@ -602,14 +786,126 @@ def check_commented_examples(
             group = []
 
 
+def validate_source_pester_watcher(root: Path, contract: dict[str, Any]) -> None:
+    """Verify the sole upstream-only workflow against its reviewed read-only proof."""
+    if PESTER_WATCH_WORKFLOW in contract["workflows"]:
+        raise PolicyError("The upstream Pester watcher must stay outside the retained contract")
+
+    workflow = contract["workflows"].get(WORKFLOW_SECURITY, {})
+    job = workflow.get("jobs", {}).get("validate", {})
+    steps = job.get("steps", [])
+    proofs = [index for index, step in enumerate(steps) if step.get("id") == PESTER_WATCH_PROOF_ID]
+    if len(proofs) != 1 or proofs[0] == 0 or "if" in job.get("controls", {}):
+        raise PolicyError("Missing or misplaced Pester watcher proof in the retained contract")
+    index = proofs[0]
+    proof = steps[index]
+    if steps[index - 1].get("name") != "Validate workflow security":
+        raise PolicyError("The Pester watcher proof must follow the existing validation step")
+    environment = proof.get("env")
+    digest = environment.get(PESTER_WATCH_SHA_KEY) if isinstance(environment, dict) else None
+    if (
+        not isinstance(digest, str)
+        or not re.fullmatch(r"[0-9a-f]{64}", digest)
+        or proof
+        != {
+            "name": PESTER_WATCH_PROOF_STEP,
+            "id": PESTER_WATCH_PROOF_ID,
+            "if": PESTER_WATCH_PROOF_CONDITION,
+            "env": {PESTER_WATCH_SHA_KEY: digest},
+            "run_sha256": hashlib.sha256(PESTER_WATCH_PROOF_COMMAND.encode("utf-8")).hexdigest(),
+        }
+    ):
+        raise PolicyError("Invalid protected Pester watcher proof record")
+
+    source = read_text(root, PESTER_WATCH_WORKFLOW)
+    if hashlib.sha256(source.encode("utf-8")).hexdigest() != digest:
+        raise PolicyError("The upstream Pester watcher differs from its reviewed SHA-256")
+    document = parse_yaml(source)
+    if (
+        set(document) != {"name", "on", "permissions", "jobs"}
+        or document["on"] != {"schedule": [{"cron": "37 14 * * 1"}], "workflow_dispatch": None}
+        or document["permissions"] != {}
+        or not isinstance(document["jobs"], dict)
+        or set(document["jobs"]) != {"compare", "open-issue"}
+    ):
+        raise PolicyError(
+            "The upstream Pester watcher has unexpected triggers, permissions or jobs"
+        )
+
+    compare_guard = SOURCE_REPO_CONDITION + " && github.ref == 'refs/heads/main'"
+    writer_guard = (
+        compare_guard
+        + " && github.event_name == 'schedule' && needs.compare.result == 'success'"
+        + " && needs.compare.outputs.candidate != ''"
+    )
+    compare = document["jobs"]["compare"]
+    writer = document["jobs"]["open-issue"]
+    if (
+        not isinstance(compare, dict)
+        or not isinstance(writer, dict)
+        or set(compare) != {"if", "runs-on", "timeout-minutes", "permissions", "outputs", "steps"}
+        or set(writer)
+        != {"if", "needs", "runs-on", "timeout-minutes", "permissions", "concurrency", "steps"}
+        or compare["permissions"] != {}
+        or writer["permissions"] != {"issues": "write"}
+        or compare["if"] != compare_guard
+        or writer["if"] != writer_guard
+        or writer["needs"] != "compare"
+        or writer["concurrency"] != {"group": "pester-release-watch", "cancel-in-progress": False}
+        or compare["runs-on"] != "ubuntu-24.04"
+        or writer["runs-on"] != "ubuntu-24.04"
+    ):
+        raise PolicyError("The upstream Pester watcher job controls exceed the reviewed scope")
+
+    for job, step_id, environment in (
+        (compare, "versions", {}),
+        (
+            writer,
+            "create-issue",
+            {
+                "GH_TOKEN": "${{ github.token }}",
+                "PESTER_BASELINE": "${{ needs.compare.outputs.current }}",
+                "PESTER_CANDIDATE": "${{ needs.compare.outputs.candidate }}",
+            },
+        ),
+    ):
+        steps = job["steps"]
+        if not isinstance(steps, list) or len(steps) != 1 or not isinstance(steps[0], dict):
+            raise PolicyError("Every upstream Pester watcher job must contain one inline step")
+        step = steps[0]
+        expected_fields = {"name", "id", "shell", "run"}
+        if environment:
+            expected_fields.add("env")
+        if (
+            set(step) != expected_fields
+            or step["id"] != step_id
+            or step["shell"] != "pwsh"
+            or not isinstance(step["run"], str)
+            or not step["run"].strip()
+            or step.get("env", {}) != environment
+            or type(job["timeout-minutes"]) is not int
+            or not 1 <= job["timeout-minutes"] <= 5
+        ):
+            raise PolicyError("The upstream Pester watcher steps exceed the reviewed scope")
+
+    if compare["outputs"] != {
+        "current": "${{ steps.versions.outputs.current }}",
+        "candidate": "${{ steps.versions.outputs.candidate }}",
+    }:
+        raise PolicyError("The upstream Pester watcher exposes unexpected comparison outputs")
+
+
 def validate_repository(
     root: Path,
     *,
     strict: bool = False,
     verify_releases: bool = False,
     schema_root: Path | None = None,
+    source_maintenance: bool = False,
 ) -> int:
     """Validate owned inputs, optionally including adopter workflows and upstream refs."""
+    if source_maintenance and (not strict or schema_root is not None):
+        raise PolicyError("Source maintenance requires explicit upstream strict validation")
     contract = load_contract(root, schema_root=schema_root)
     cache: dict[tuple[str, str], str] = {}
 
@@ -632,10 +928,25 @@ def validate_repository(
     for path in contract["examples"]:
         text = read_text(root, path)
         check_examples(text, resolver)
+    if source_maintenance:
+        validate_source_pester_watcher(root, contract)
     if strict:
-        for path in (root / ".github/workflows").glob("*"):
-            if path.suffix in {".yml", ".yaml"}:
-                validate_workflow(read_text(root, path.relative_to(root).as_posix()), resolver)
+        workflows_directory = input_path(root, WORKFLOWS_DIRECTORY, is_directory=True)
+        for path in sorted(input_directory_entries(root, workflows_directory), key=Path.as_posix):
+            if path.suffix not in {".yml", ".yaml"}:
+                continue
+            relative = path.relative_to(root).as_posix()
+            if source_maintenance and relative == PESTER_WATCH_WORKFLOW:
+                continue
+            try:
+                validate_workflow(read_text(root, relative), resolver)
+            except PolicyError as error:
+                if relative == PESTER_WATCH_WORKFLOW:
+                    raise PolicyError(
+                        f"{error}. For a downstream raw copy, remove {PESTER_WATCH_WORKFLOW} "
+                        f"and docs/pester-release-watch.md before retrying strict validation."
+                    ) from error
+                raise
     return len(contract["workflows"])
 
 
@@ -644,15 +955,18 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo-root", type=Path, default=Path.cwd())
     parser.add_argument("--strict", action="store_true")
+    parser.add_argument("--source-maintenance", action="store_true")
     parser.add_argument("--verify-releases", action="store_true")
     args = parser.parse_args(argv)
     try:
         count = validate_repository(
-            args.repo_root.resolve(), strict=args.strict, verify_releases=args.verify_releases
+            args.repo_root.resolve(),
+            strict=args.strict,
+            verify_releases=args.verify_releases,
+            source_maintenance=args.source_maintenance,
         )
     except OSError as error:
-        summary = f"{type(error).__name__}: {error.strerror or 'I/O error'}"
-        print(f"Workflow security validation failed: {summary}", file=sys.stderr)
+        print(f"Workflow security validation failed: {os_error_summary(error)}", file=sys.stderr)
         return 1
     except (
         PolicyError,
@@ -666,6 +980,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Workflow security validation failed: {error}", file=sys.stderr)
         return 1
     print(f"Workflow security: {count} owned workflows passed")
+    if args.source_maintenance:
+        print("Workflow security: upstream Pester release watcher proof passed")
     return 0
 
 

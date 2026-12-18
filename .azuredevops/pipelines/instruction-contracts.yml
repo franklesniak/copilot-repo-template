@@ -23,5 +23,12 @@ jobs:
         displayName: Set up Python
       - script: python -m pip install PyYAML==6.0.3 jsonschema==4.26.0
         displayName: Install validator dependencies
+      - bash: |
+          set -eu
+          phrase_mode=$(python .github/scripts/validate_instruction_profile.py --print-required-phrase-mode)
+          if [ "$phrase_mode" = rendered ]; then
+            python -m pip install cmarkgfm==2025.10.22 html5lib==1.1
+          fi
+        displayName: Install selected rendered phrase dependencies
       - script: python .github/scripts/validate_instruction_profile.py
         displayName: Validate instruction contracts

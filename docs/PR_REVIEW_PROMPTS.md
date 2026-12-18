@@ -4,7 +4,7 @@
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-09-29
+- **Last Updated:** 2026-12-08
 - **Scope:** Ready-to-use prompts for responding to PR comments, code review
   feedback, branch management, and common false positives during code review.
 - **Related:** [Copilot Chat Prompts for Template Adoption](../COPILOT_CHAT_PROMPTS.md)
@@ -25,7 +25,7 @@ Use this GitHub recipe with the local canonical Shared Review Governance and the
 1. When a supported interface exposes effort selection, choose **Balanced** before requesting review. GitHub's web UI places this selector under **Reviewers**, next to Copilot. If the available interface cannot select effort, send one supported request and accept Lite. Do not resend an accepted Lite request merely to change effort. See [GitHub's effort selection instructions](https://docs.github.com/en/copilot/how-tos/use-copilot-agents/request-a-code-review/use-code-review#choosing-a-review-effort-level).
 2. For an authenticated GitHub CLI fallback, use `gh pr edit PR-NUMBER --repo OWNER/REPO --add-reviewer '@copilot'`, replacing the PR number and repository. Quote `'@copilot'` in PowerShell so it remains a literal argument rather than a splatting expression. This is a reviewer request, not an assignee change. The [CLI manual](https://cli.github.com/manual/gh_pr_edit) documents this special reviewer value; it is not supported on GitHub Enterprise Server.
 3. For a supported REST fallback, send `POST /repos/{owner}/{repo}/pulls/{pull_number}/requested_reviewers` with the JSON `reviewers` array containing `copilot-pull-request-reviewer[bot]`. The CLI alias and REST bot login are different interfaces. See [GitHub's supported Copilot REST identity](https://docs.github.com/en/copilot/how-tos/use-copilot-agents/request-a-code-review/use-code-review) and [review-request API](https://docs.github.com/en/rest/pulls/review-requests#request-reviewers-for-a-pull-request). The documented CLI and REST request parameters do not expose an effort selector; do not invent one or claim they requested Balanced.
-4. Confirm delivery through fresh authenticated native request/review/run evidence before requesting the separate remote reviewer. A successful command or HTTP response alone does not establish a completed clean review. Reconcile uncertain delivery before retrying; apply the canonical per-service limits and complete finding inventory.
+4. Confirm delivery through fresh authenticated native request/review/run evidence before requesting the separate remote reviewer, except in the exception cases of [Review inputs and attribution](../.github/copilot-instructions.md#review-inputs-and-attribution). A successful command or HTTP response alone does not establish a completed clean review. Reconcile uncertain delivery before retrying; apply the canonical per-service limits and complete finding inventory.
 5. Read the effort shown in the returned review's overview comment and record it separately from requested effort, alongside the native review link, identity and reviewed head. If the result does not disclose effort, record **unknown**, not an inference from timing or request method. GitHub documents [where actual effort is displayed](https://docs.github.com/en/copilot/concepts/agents/code-review#review-effort-level). Verify the authenticated actor, request linkage, timing and stable input before accepting a result.
 
 If an interface, entitlement, or authenticated readback is unavailable, record the native failure and the required operator action; keep that gate incomplete. Do not store or replay browser cookies, CSRF tokens, nonces, credentials, or private internal form fields. This recipe supplies operating details, not new authority or altered retry/round limits. Recheck the linked primary documentation when interface behavior changes.
@@ -62,14 +62,19 @@ Use this when the selected fix should be implemented, but a secondary style-guid
 
 ```markdown
 Read and follow Shared Review Governance and Protected Instruction Files in
-.github/copilot-instructions.md. Validate this finding and complete the
-finding-specific options, fresh weighted rubric, displayed scores, pre-edit
-evaluation, authorized implementation, tests, guide-impact assessment and
+.github/copilot-instructions.md. Apply Owner decisions and authorization requests
+to any substantive question, fixed-solution permission item, or reply batch.
+Follow .github/decision-making-process.md and read
+.github/decision-making-stakeholders.md. Complete the applicable P01–P09
+steps for this finding, including the independent review before selection or
+closure, checked totals and stability tests when scoring applies, and the
+independent exhaustion check for zero or one eligible remedy. Record the
+evaluation before editing and complete authorized implementation and tests, guide-impact assessment and
 disposition required there.
 
 Keep the selected option fixed at the protected-content checkpoint. Use
-specific authority already granted for this task; ask one narrow question for
-an uncovered protected-content change and continue independent work. This
+verified authority already granted for this task. Use one bounded permission
+item for an uncovered protected-content change. Continue independent work. This
 prompt grants no protected-content, branch-placement or merge authority.
 
 For a secondary style-guide recommendation, return only a ready-to-file
@@ -84,17 +89,22 @@ Use this when specific guide changes have already been authorized in the task. N
 
 ```markdown
 Read and follow Shared Review Governance and Protected Instruction Files in
-.github/copilot-instructions.md. Validate this finding and complete the
-finding-specific options, fresh weighted rubric, displayed scores, pre-edit
-evaluation, authorized implementation, tests, guide-impact assessment and
+.github/copilot-instructions.md. Apply Owner decisions and authorization requests
+to any substantive question, fixed-solution permission item, or reply batch.
+Follow .github/decision-making-process.md and read
+.github/decision-making-stakeholders.md. Complete the applicable P01–P09
+steps for this finding, including the independent review before selection or
+closure, checked totals and stability tests when scoring applies, and the
+independent exhaustion check for zero or one eligible remedy. Record the
+evaluation before editing and complete authorized implementation and tests, guide-impact assessment and
 disposition required there.
 
 Implement a selected fix or secondary style-guide change only when specific
 current-task authority covers its content. Keep the selected option fixed.
-Do not ask again for unchanged authority already granted. For an uncovered
-protected-content change, provide the ready-to-file prompt and ask the narrow
-authorization question required by the canonical process. Continue independent
-authorized work while that change is pending.
+Do not ask again for unchanged authority already granted. Use one bounded
+permission item for an uncovered protected-content change. For a secondary
+guide change that lacks authority, provide the ready-to-file issue prompt.
+Continue independent authorized work while that change is pending.
 
 This prompt grants no protected-content, branch-placement or merge authority.
 ```
@@ -105,13 +115,18 @@ Use this when the guide itself is the selected fix, or when no separate guide pr
 
 ```markdown
 Read and follow Shared Review Governance and Protected Instruction Files in
-.github/copilot-instructions.md. Validate this finding and complete the
-finding-specific options, fresh weighted rubric, displayed scores, pre-edit
-evaluation, authorized implementation, tests and disposition required there.
+.github/copilot-instructions.md. Apply Owner decisions and authorization requests
+to any substantive question, fixed-solution permission item, or reply batch.
+Follow .github/decision-making-process.md and read
+.github/decision-making-stakeholders.md. Complete the applicable P01–P09
+steps for this finding, including the independent review before selection or
+closure, checked totals and stability tests when scoring applies, and the
+independent exhaustion check for zero or one eligible remedy. Record the
+evaluation before editing and complete authorized implementation and tests and disposition required there.
 
 Keep the selected option fixed at the protected-content checkpoint. Use
-specific authority already granted for this task; ask one narrow question for
-an uncovered protected-content change and continue independent work. This
+verified authority already granted for this task. Use one bounded permission
+item for an uncovered protected-content change. Continue independent work. This
 prompt grants no protected-content, branch-placement or merge authority.
 
 Assess guide impact, but do not prepare or implement a separate secondary
