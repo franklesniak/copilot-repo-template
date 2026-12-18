@@ -7,13 +7,13 @@ description: "Documentation standards:  contract-first, traceable, drift-resista
 
 # Documentation Writing Style
 
-**Version:** 1.11.20261216.0
+**Version:** 1.12.20261218.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-16
+- **Last Updated:** 2026-12-18
 - **Scope:** Defines documentation standards for Markdown (`**/*.md`) and Cursor Markdown rule (`**/*.mdc`) files in this repository, including specs, design docs, runbooks, ADRs, instruction files, and developer documentation. Does not cover code comments or inline documentation in source files.
 - **Related:** [Repository Copilot Instructions](../copilot-instructions.md)
 
@@ -508,7 +508,7 @@ For any PR/commit that changes externally observable behavior, at least one of t
 
 Before merging, verify:
 
-- No contradictions across docs
+- No contradictions across documents or between requirements within a document. Resolve each operative contradiction by correcting the facts, clarifying the scope, stating precedence, or completing a closed list, as appropriate. Adding a cross-reference alone leaves the check incomplete if the conflicting requirements still apply.
 - Examples still match actual behavior
 - Open questions are either resolved or explicitly tracked
 
