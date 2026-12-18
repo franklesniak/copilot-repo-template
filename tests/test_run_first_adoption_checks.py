@@ -929,6 +929,26 @@ def test_quality_reports_are_planned_before_fixers_when_helper_exists(
     assert plan.commands[3].command[-2:] == ("markdown", "--fix")
 
 
+@pytest.mark.parametrize("run_mode", ("check", "fix"))
+def test_npm_dependency_preview_remains_read_only_in_the_quality_plan(
+    tmp_path: Path, run_mode: str
+) -> None:
+    """A current installed report previews dependencies before any Markdown fixes."""
+
+    _write_text(tmp_path, ".template-sync/scripts/first_adoption_quality_reports.py")
+    _write_text(tmp_path, ".template-sync/scripts/first_adoption_npm_evidence.py")
+    partial_commands = first_adoption.quality_report_commands(tmp_path, (), run_mode=run_mode)
+    assert all("npm-dependencies" not in planned.command for planned in partial_commands)
+
+    _write_text(tmp_path, ".template-sync/scripts/first_adoption_checklist.py")
+    commands = first_adoption.quality_report_commands(tmp_path, (), run_mode=run_mode)
+
+    assert commands[-2].group_label == first_adoption.QUALITY_REPORT_GROUP
+    assert commands[-2].command[-2:] == ("npm-dependencies", "--checklist-preview")
+    expected_tail = ("markdown", "--fix") if run_mode == "fix" else ("markdown",)
+    assert commands[-1].command[-len(expected_tail) :] == expected_tail
+
+
 def test_powershell_quality_report_is_skipped_when_marker_excludes_powershell(
     tmp_path: Path,
     monkeypatch: Any,
@@ -2335,3 +2355,73 @@ def test_unregistered_pytest_marker_fails_collection(tmp_path: Path) -> None:
 
     assert result.returncode != 0
     assert "not_registered_here" in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    ("reader", "relative"),
+    [
+        ("marker_included_modules", ".template-sync/marker.yml"),
+        ("marker_includes_markdown_module", ".template-sync/marker.yml"),
+        ("load_manifest_path_mappings", ".template-sync/manifest.yml"),
+        ("load_package_scripts", "package.json"),
+        ("pre_commit_managed_hook_ids", ".pre-commit-config.yaml"),
+    ],
+    ids=["module-marker", "markdown-marker", "manifest", "package", "doctor-config"],
+)
+def test_direct_fixed_readers_check_spelling_before_read(
+    tmp_path: Path, monkeypatch: Any, reader: str, relative: str
+) -> None:
+    """Direct first-adoption readers fail in their own domain before reading aliases."""
+    path = Path(relative)
+    _write_text(tmp_path, path.with_name(path.name.upper()).as_posix(), "unparsed\n")
+    original = Path.read_text
+
+    def forbid_target_read(path: Path, *args: Any, **kwargs: Any) -> str:
+        if path.is_relative_to(tmp_path):
+            pytest.fail("Target read preceded fixed-input spelling check.")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", forbid_target_read)
+    with pytest.raises(
+        first_adoption.FirstAdoptionCheckError, match="Incorrect spelling"
+    ) as caught:
+        getattr(first_adoption, reader)(tmp_path)
+    assert type(caught.value.__cause__).__name__ == "FixedInputSpellingError"
+
+
+@pytest.mark.parametrize("required", [False, True], ids=["optional", "required"])
+def test_fixed_script_selection_checks_spelling(tmp_path: Path, required: bool) -> None:
+    """A helper alias cannot select skipped work or reach a planned command."""
+    _write_text(tmp_path, ".github/scripts/Selected.py")
+    checker = (
+        first_adoption.require_regular_script
+        if required
+        else first_adoption.optional_regular_file_exists
+    )
+    with pytest.raises(first_adoption.FirstAdoptionCheckError, match="Incorrect spelling"):
+        checker(tmp_path, ".github/scripts/selected.py")
+
+
+def test_pre_commit_configuration_is_checked_before_plan(tmp_path: Path, monkeypatch: Any) -> None:
+    """A known pre-commit config alias is refused before child command planning."""
+    _write_text(tmp_path, ".PRE-COMMIT-CONFIG.YAML", "unused\n")
+    monkeypatch.setattr(first_adoption, "quality_report_commands", lambda *args, **kwargs: ())
+
+    def forbidden(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("Pre-commit command planning preceded configuration spelling check.")
+
+    monkeypatch.setattr(first_adoption, "pre_commit_commands", forbidden)
+    with pytest.raises(first_adoption.FirstAdoptionCheckError, match="Incorrect spelling"):
+        first_adoption.build_check_plan(tmp_path, ("README.md",))
+
+
+def test_exact_and_absent_fixed_runner_inputs_keep_existing_results(tmp_path: Path) -> None:
+    """Correct untracked and genuinely pruned inputs preserve their public results."""
+    assert first_adoption.marker_included_modules(tmp_path) is None
+    assert first_adoption.marker_includes_markdown_module(tmp_path) is False
+    assert first_adoption.load_manifest_path_mappings(tmp_path) == ()
+    assert first_adoption.load_package_scripts(tmp_path) == {}
+    assert first_adoption.pre_commit_managed_hook_ids(tmp_path) == ()
+    assert first_adoption.optional_regular_file_exists(tmp_path, "pyproject.toml") is False
+    _write_text(tmp_path, "package.json", '{"scripts":{"lint:md":"tool"}}\n')
+    assert first_adoption.load_package_scripts(tmp_path) == {"lint:md": "tool"}

@@ -6,9 +6,13 @@
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-09-29
+- **Last Updated:** 2026-12-16
 - **Scope:** Durable design-decision record for this repository template, including rationale for GitHub configuration, instruction files, validation policy, template structure, maintenance conventions, and the documentation-tier inventory below.
-- **Related:** [Repository Copilot Instructions](copilot-instructions.md), [upstream Documentation Writing Style](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/instructions/docs.instructions.md)
+- **Related:**
+  <!-- template-sync: begin agent-instructions-reference-only -->
+  - [Repository Copilot Instructions](copilot-instructions.md)
+  <!-- template-sync: end agent-instructions-reference-only -->
+  - [upstream Documentation Writing Style](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/instructions/docs.instructions.md)
 
 This document records design decisions made during the creation and maintenance of `franklesniak/copilot-repo-template`. It serves as institutional memory to prevent re-litigation of settled decisions during code review.
 
@@ -28,9 +32,11 @@ This document records design decisions made during the creation and maintenance 
   - [Instruction Files Scope (Code Authoring, Not CI/CD)](#design-decision-instruction-files-scope-code-authoring-not-cicd)
   - [Terraform Registry Reference URLs Use /latest/](#design-decision-terraform-registry-reference-urls-use-latest)
 - [Agent Instruction Files](#agent-instruction-files)
+  - [Shared Decision Process and Local Stakeholder Needs](#design-decision-shared-decision-process-and-local-stakeholder-needs)
   - [Multi-Agent Instruction Files at Repository Root](#design-decision-multi-agent-instruction-files-at-repository-root)
   - [Agent Files as Minimal Entry-Point Summaries (Not Canonical)](#design-decision-agent-files-as-minimal-entry-point-summaries-not-canonical)
   - [Reference-Only Template-Sync Blocks for Retained Shared Documents](#design-decision-reference-only-template-sync-blocks-for-retained-shared-documents)
+  - [One Owner Request Contract](#design-decision-one-owner-request-contract)
 - [Data File Standards (JSON/YAML)](#data-file-standards-jsonyaml)
   - [Parity Status](#parity-status)
   - [Dedicated JSON and YAML Instruction Files](#design-decision-dedicated-json-and-yaml-instruction-files)
@@ -403,7 +409,7 @@ For Terraform-file comments, the full normative rule (with compliant and non-com
 
 1. **Registry URLs in comments are navigation aids, not version pins.** The provider and module versions that actually drive `terraform init`, `terraform plan`, and `terraform apply` are governed by `required_providers` blocks in `terraform.tf` / `versions.tf` and by `.terraform.lock.hcl` for *providers*, and by module `source` and `version` arguments for *modules* (`.terraform.lock.hcl` does not record module versions). Those files are the authoritative version sources. Comment URLs only help a reader (or an AI assistant) jump to relevant Registry documentation while reading the code.
 
-2. **Version updates do not rewrite arbitrary comment text.** When provider versions advance, maintainers (or, when configured, dependency automation such as Dependabot or Renovate) update `required_providers` constraints and `.terraform.lock.hcl`; when module versions advance, maintainers update the module `version` argument. None of these update paths parses Markdown prose or arbitrary `.tf` comments to find embedded Registry URLs, so a pinned URL such as `/providers/<namespace>/<name>/<pinned-version>/docs/...` stays at `<pinned-version>` in the comment even after the underlying constraint, lockfile entry, or `version` argument has moved on. (At the time this ADR was recorded, this template's [`.github/dependabot.yml`](dependabot.yml) does not configure Terraform-ecosystem updates, so the entire update path here is currently manual; the rationale still applies if Terraform automation is added later.)
+2. **Version updates do not rewrite arbitrary comment text.** When provider versions advance, maintainers (or, when configured, dependency automation such as Dependabot or Renovate) update `required_providers` constraints and `.terraform.lock.hcl`; when module versions advance, maintainers update the module `version` argument. None of these update paths parses Markdown prose or arbitrary `.tf` comments to find embedded Registry URLs, so a pinned URL such as `/providers/<namespace>/<name>/<pinned-version>/docs/...` stays at `<pinned-version>` in the comment even after the underlying constraint, lockfile entry, or `version` argument has moved on. (At the time this ADR was recorded, this template's [`.github/dependabot.yml`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/dependabot.yml) does not configure Terraform-ecosystem updates, so the entire update path here is currently manual; the rationale still applies if Terraform automation is added later.)
 
 3. **Pinned URLs in comments drift silently.** Once the executable configuration moves past the version embedded in a comment URL, the comment points at outdated documentation. Readers can be sent to deprecated argument descriptions, removed resources, or release-note pages that no longer reflect the configuration's actual behavior. Because nothing in CI mechanically reconciles comment URLs against the underlying version sources (`.terraform.lock.hcl` for providers, module `version` arguments for modules), the drift is invisible until a human notices it.
 
@@ -432,6 +438,22 @@ This template intentionally does not ship a pre-commit hook or custom lint rule 
 ---
 
 ## Agent Instruction Files
+
+### Design Decision: Shared Decision Process and Local Stakeholder Needs
+
+**Context:** Review decisions can drift when each agent entry point repeats evaluation rules. Downstream repositories also need to maintain their own stakeholder lists.
+
+**Decision:** The `agent-instructions` module keeps one shared decision process in `.github/decision-making-process.md` and a separately configurable roster in `.github/decision-making-stakeholders.md`. The canonical repository instructions govern authority. The retained agent entry points keep their native placement, reply and review protocols.
+
+**Consequences:** A common process makes independent challenges comparable across platforms. It requires a bounded option search against affected needs, a checked weighted evaluation, and sensitivity cases. Reporting the actual eligible remedy count exposes genuine low-option cases. A separate independent exhaustion finding checks the search when zero or one eligible remedy remains.
+
+A local roster lets maintainers name stakeholders and needs for their environment. Marker and standalone validation check the roster's live table structure and recognize valid local rows. A deliberate protected SKIP can retain a locally maintained roster while the adopter takes an updated shared process. This separation preserves local ownership and gives adopters an explicit maintenance responsibility.
+
+**Alternatives considered:** A fixed roster would make template maintenance simpler and impose upstream choices on local work. A numerical option target would reward splitting equivalent remedies and could conceal a missed option. Separate platform algorithms would increase the opportunity for drift.
+
+**Date:** 2026-11-29
+
+See [issue #909](https://github.com/franklesniak/copilot-repo-template/issues/909) for the accepted process requirements and [issue #908](https://github.com/franklesniak/copilot-repo-template/issues/908) for the coordinated owner-decision policy.
 
 ### Design Decision: Multi-Agent Instruction Files at Repository Root
 
@@ -506,6 +528,16 @@ Retained shared documents may contain `*-reference-only` template-sync blocks ar
 1. **Reuse `*-only` for prose references:** Rejected because it hides the difference between owned module configuration and incidental textual references, making downstream review less precise.
 
 2. **Do not mark protected-file or baseline-doc references:** Rejected because downstream repositories that exclude optional stacks would need broad protected-file and contributor-doc rewrites, increasing the risk of deleting retained platform protocol or baseline contributor guidance.
+
+---
+
+### Design Decision: One Owner Request Contract
+
+The owner request contract in `.github/copilot-instructions.md` keeps decision ownership, missing permission, question content, and outstanding responses consistent across retained agent platforms. Native posting, placement, and wake-up rules stay in each platform's entry point.
+
+Close scores deserve scrutiny when the practical choice is material. A testable difference in an affected outcome and verified decision authority guide that scrutiny. A fixed margin would vary with the rubric's weights. Independent review challenges the options, criteria, scores, and claimed ownership. An evidence-supported delegated choice goes in the existing decision record. An owner-only value or decisive unresolved fact needs a reproducible explanation before referral.
+
+A fixed-solution permission request gives the owner the exact edit and context, with the full analysis available in the linked record. One shared batch includes up to three required answers across decisions, permissions, and research handoffs. A partial response releases its dependent work. These choices preserve the permission checkpoint while keeping routine technical work moving. [Issue #908](https://github.com/franklesniak/copilot-repo-template/issues/908)
 
 ---
 
@@ -699,7 +731,7 @@ This template wires `check-jsonschema --builtin-schema ...` validation for selec
 
 **Context:**
 
-- The repository already ships a worked-example schema under `schemas/` ([`example-config.schema.json`](../schemas/example-config.schema.json)) whose primary purpose is to prove the schema-validation pipeline end to end.
+- The repository already ships a worked-example schema under `schemas/` ([`example-config.schema.json`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/schemas/example-config.schema.json)) whose primary purpose is to prove the schema-validation pipeline end to end.
 - Real repository configuration files such as Dependabot, pre-commit, package metadata, markdownlint, and yamllint can also be load-bearing: they drive automation, dependency updates, formatting, or hook execution, and a malformed value can silently break those tools.
 - The [Schema Validation Tiers](#design-decision-schema-validation-tiers) ADR requires (MUST) or recommends (SHOULD) schema validation for automation-driving files when validation is practical and low-noise.
 - `check-jsonschema` ships a curated set of built-in vendor schemas (`--builtin-schema vendor.<name>`) that do not require network access at hook runtime and that track upstream schema changes through pinned `check-jsonschema` releases (kept current via the Dependabot `pre-commit` ecosystem).
@@ -715,9 +747,9 @@ This template wires `check-jsonschema --builtin-schema ...` validation for selec
 
 | File | Built-in schema identifier | Hook in `.pre-commit-config.yaml` | Regression coverage |
 | --- | --- | --- | --- |
-| `.github/dependabot.yml` | `vendor.dependabot` | `validate-dependabot-config` alias on the `check-jsonschema` hook | The `validate-dependabot-config-valid-examples` alias validates the documented auto-assignment fixture under `tests/fixtures/dependabot/` at the same pinned `rev`; [`tests/test_dependabot_schema.py`](../tests/test_dependabot_schema.py) re-validates it under pytest |
+| `.github/dependabot.yml` | `vendor.dependabot` | `validate-dependabot-config` alias on the `check-jsonschema` hook | The `validate-dependabot-config-valid-examples` alias validates the documented auto-assignment fixture under `tests/fixtures/dependabot/` at the same pinned `rev`; [`tests/test_dependabot_schema.py`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/tests/test_dependabot_schema.py) re-validates it under pytest |
 
-The pinned `vendor.dependabot` schema has been verified against the documented Dependabot auto-assignment snippet in [`OPTIONAL_CONFIGURATIONS.md`](../OPTIONAL_CONFIGURATIONS.md): it accepts `assignees` and rejects `reviewers` as an additional property. The template therefore keeps `validate-dependabot-config` default-wired, limits the documented auto-assignment guidance to the accepted `assignees` field, validates the matching fixture with the `validate-dependabot-config-valid-examples` hook at the same pinned `rev`, and re-validates it under pytest in [`tests/test_dependabot_schema.py`](../tests/test_dependabot_schema.py).
+The pinned `vendor.dependabot` schema has been verified against the documented Dependabot auto-assignment snippet in [`OPTIONAL_CONFIGURATIONS.md`](../OPTIONAL_CONFIGURATIONS.md): it accepts `assignees` and rejects `reviewers` as an additional property. The template therefore keeps `validate-dependabot-config` default-wired, limits the documented auto-assignment guidance to the accepted `assignees` field, validates the matching fixture with the `validate-dependabot-config-valid-examples` hook at the same pinned `rev`, and re-validates it under pytest in [`tests/test_dependabot_schema.py`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/tests/test_dependabot_schema.py).
 
 The pytest `check-jsonschema` dev dependency in [upstream `pyproject.toml`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/pyproject.toml) and the pre-commit hook `rev` are updated by separate Dependabot ecosystems (`pip` and `pre-commit`) and are intentionally **not** required to match. An equality guard between the two pins cannot be satisfied by either ecosystem's pull request on its own, so each `check-jsonschema` release produced two failing pull requests that could only be merged together. Validating the fixture inside the hook keeps the vendored-schema contract enforced at the hook's pinned `rev` without coupling the pip pin to it.
 
@@ -746,7 +778,7 @@ If a future `check-jsonschema` release adds a mature built-in schema for any of 
 - Built-in schema names and the schemas they reference track `check-jsonschema` releases. Schema updates arrive through the normal `check-jsonschema` release cycle rather than through hand-vendored snapshots.
 - Dependabot `pre-commit` ecosystem updates help keep schema support current; reviewers SHOULD treat `check-jsonschema` bumps as schema-content changes, not just dependency hygiene.
 - Documentation that recommends optional keys for a default-validated vendor configuration MUST stay within the surface accepted by the pinned built-in schema, or the hook must move to an opt-in path with clear downstream wiring instructions.
-- Downstream adopters who delete a validated file family **MUST** also remove the corresponding `check-jsonschema` hook (and any matching `data-ci.yml` step), per the removal guidance below.
+- Downstream adopters who delete a validated file family **MUST** also remove the corresponding `check-jsonschema` hook (and any matching `data-ci.yml` step), per the removal guidance below. When `.github/workflow-security-contract.yml` lists `.github/workflows/data-ci.yml`, adding, removing, renaming, or moving a step or changing its command requires updating that workflow's contract entries in the same change and in workflow order. Obtain the explicit authorization required by [Protected Instruction Files](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/copilot-instructions.md#protected-instruction-files) before editing the contract. For each added or changed run command, review it and compute its `run_sha256` with `describe_workflow` as described in the [workflow security guide](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/docs/workflow-security.md#updates-and-removal). Never regenerate the contract merely to make validation pass. The contract covers only workflows under `.github/workflows/`, so changes to `.azuredevops/pipelines/data-ci.yml` require no contract update.
 - External schemas can be stricter, looser, or differently timed than the consuming tool's actual behavior. Hooks that produce noisy or misleading failures **SHOULD** be evaluated carefully and either narrowed in scope or removed.
 
 **Downstream removal guidance:**
@@ -756,7 +788,10 @@ To remove built-in schema validation for a single file family in a downstream re
 1. Delete or stop using the validated file (for example, remove `.github/dependabot.yml`).
 2. When baseline is retained, remove the corresponding `check-jsonschema` hook entry (or its `alias:`) from the local `.pre-commit-config.yaml`.
 3. If the granular `data-ci.yml` step list explicitly invokes the hook by ID or alias, remove the corresponding step from [`.github/workflows/data-ci.yml`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/workflows/data-ci.yml). Steps that invoke a hook by ID continue to work for any remaining files; only remove the step if the entire hook is being retired.
-4. Update documentation that lists the active schema-validated files, including the table in this ADR, [`schemas/README.md`](../schemas/README.md), and [`OPTIONAL_CONFIGURATIONS.md`](../OPTIONAL_CONFIGURATIONS.md).
+
+   When `.github/workflow-security-contract.yml` lists `.github/workflows/data-ci.yml`, adding, removing, renaming, or moving a step or changing its command requires updating that workflow's contract entries in the same change and in workflow order. Obtain the explicit authorization required by [Protected Instruction Files](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/copilot-instructions.md#protected-instruction-files) before editing the contract. For each added or changed run command, review it and compute its `run_sha256` with `describe_workflow` as described in the [workflow security guide](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/docs/workflow-security.md#updates-and-removal). Never regenerate the contract merely to make validation pass. The contract covers only workflows under `.github/workflows/`, so changes to `.azuredevops/pipelines/data-ci.yml` require no contract update.
+
+4. Update documentation that lists the active schema-validated files, including the table in this ADR, [`schemas/README.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/schemas/README.md), and [`OPTIONAL_CONFIGURATIONS.md`](../OPTIONAL_CONFIGURATIONS.md).
 
 **Trade-offs:**
 
@@ -928,7 +963,7 @@ The repository ships a dedicated `.github/workflows/data-ci.yml` workflow that r
 
 **Trade-off accepted:** The duplication between `precommit-ci.yml` and `data-ci.yml` is intentional. The previous decision to keep aggregate pre-commit enforcement in `python-ci.yml` was reversed because excluding the `python` module deleted the aggregate gate for downstream repositories with no Python project source. The accepted topology keeps data-file visibility while moving shared hook enforcement to a baseline workflow.
 
-**Distinction from `auto-fix-precommit.yml`:** `data-ci.yml` is a contract enforcement gate that runs on all PRs and pushes. `.github/workflows/auto-fix-precommit.yml` is an optional read-only fix-preview workflow scoped to Copilot-agent pushes on `copilot/**` branches. Candidate hooks receive no repository write credential, and checkout credentials do not persist. The workflow wrapper publishes an explicitly untrusted patch/status artifact, preserves hook failures, and does not commit or push. The capture code checks 8 MiB patch and 1 MiB status limits plus event-head identity, but hooks and capture share a runner. These candidate-produced checks do not independently guarantee uploaded size, integrity, or provenance against hostile hooks. The agent or owner must review and apply or reproduce fixes locally. This retains useful fix generation while avoiding privileged execution of proposed hooks. A new trusted privileged publisher would require a separate artifact and write trust boundary. The aggregate pre-commit workflow remains the required final-head enforcement.
+**Distinction from `auto-fix-precommit.yml`:** `data-ci.yml` is a contract enforcement gate that runs on all PRs and pushes. `.github/workflows/auto-fix-precommit.yml` is an optional read-only fix-preview workflow scoped to pushes to `copilot/**` branches, regardless of actor. Candidate hooks receive no repository write credential, and checkout credentials do not persist. The workflow wrapper publishes an explicitly untrusted patch/status artifact, preserves hook failures, and does not commit or push. The capture code checks 8 MiB patch and 1 MiB status limits plus event-head identity, but hooks and capture share a runner. These candidate-produced checks do not independently guarantee uploaded size, integrity, or provenance against hostile hooks. The agent or owner must review and apply or reproduce fixes locally. This retains useful fix generation while avoiding privileged execution of proposed hooks. A new trusted privileged publisher would require a separate artifact and write trust boundary. The aggregate pre-commit workflow remains the required final-head enforcement.
 
 **Schema validation steps:** `data-ci.yml` invokes schema-backed validation by alias rather than by the aggregate `check-jsonschema` or `check-metaschema` hook IDs. Schema-owned aliases validate the worked-example schema fixtures, template-sync marker fixtures, and project-owned schemas against their declared Draft 2020-12 metaschemas inside `schema-only` inline blocks. Joint schema plus template-sync-support aliases validate `.template-sync/manifest.yml` and `.template-sync/marker.yml` inside `schema-template-sync-support-only` inline blocks. The GitHub-platform-owned `validate-dependabot-config` alias validates `.github/dependabot.yml` against `vendor.dependabot` in its own standalone step. This alias-based model preserves current validation when modules are retained while allowing downstream repositories to strip `schema` or `template-sync-support` blocks without leaving CI steps that invoke missing hooks or unrelated module-owned validation.
 
@@ -1142,7 +1177,7 @@ Most open source projects can keep MIT. Consider Apache 2.0 for projects involvi
 
 ### Design Decision: Workflow Version Pinning and Dependabot Coherence
 
-The repository-wide rule for how third-party action versions and tool versions are referenced inside `.github/workflows/*.yml` lives in the **Workflow Version Pinning** section of [`.github/copilot-instructions.md`](copilot-instructions.md#workflow-version-pinning). This ADR records the rationale and the alternatives that were considered.
+The repository-wide rule for how third-party action versions and tool versions are referenced inside `.github/workflows/*.yml` lives in the **Workflow Version Pinning** section of the upstream [`.github/copilot-instructions.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/copilot-instructions.md#workflow-version-pinning). This ADR records the rationale and the alternatives that were considered.
 
 **Context:**
 
@@ -1181,7 +1216,7 @@ This asymmetry is the entire point of the rule: the choice of where a version li
 - Pro: Eliminates a class of silent partial-update bugs where a `uses:` line moves but a mirrored literal stays on the old version.
 - Pro: Documents the wrapper-action vs. installed-tool distinction so future authors do not collapse them into a single "version" concept.
 - Pro: Makes the `dependabot.yml` `ignore:` escape hatch a documented, narrow tool rather than a folk remedy.
-- Con: Authors who reach for "DRY" instinctively when they see a repeated `uses:` value must learn the rule before refactoring. The asymmetry table in [`.github/copilot-instructions.md`](copilot-instructions.md#workflow-version-pinning) is the primary mitigation.
+- Con: Authors who reach for "DRY" instinctively when they see a repeated `uses:` value must learn the rule before refactoring. The asymmetry table in [`.github/copilot-instructions.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/copilot-instructions.md#workflow-version-pinning) is the primary mitigation.
 - Con: Existing duplicated tool-version literals (`terraform_version: "1.14.4"` in three places) remain; the rule documents the preferred pattern but does not by itself eliminate them. A follow-up refactor is the appropriate vehicle for that cleanup.
 
 **Consequences:**
@@ -1486,10 +1521,7 @@ The template provides these CI jobs that can be configured as required status ch
 > recent successful run, including applicable matrix variants, and verify the
 > resulting ruleset. See GitHub's [required-check troubleshooting](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/troubleshooting-rules#troubleshooting-required-status-checks).
 >
-> The `auto-fix-precommit.yml` workflow is intentionally **not listed** above
-> because it only triggers on pushes to `copilot/**` branches by the Copilot
-> bot. Making it a required status check would block PRs from all other
-> branches where the check never runs.
+> The `auto-fix-precommit.yml` workflow is intentionally **not listed** above because it only triggers on pushes to `copilot/**` branches, regardless of actor. Making it a required status check would block PRs from other branches where the check never runs.
 
 ### How to Configure a Branch Ruleset
 

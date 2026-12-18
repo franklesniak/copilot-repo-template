@@ -213,6 +213,14 @@ template_manifest:
     - pattern: 'tests/test_instruction_yaml_duplicates.py'
       requires_all:
         - template-sync-support
+    - pattern: 'tests/test_markdown_component_readings.py'
+      requires_all:
+        - python
+        - template-sync-support
+    - pattern: 'tests/markdown_destination_oracle.py'
+      requires_all:
+        - python
+        - template-sync-support
     - pattern: '.github/workflows/instruction-contracts.yml'
       requires_all:
         - agent-instructions
@@ -251,9 +259,17 @@ template_manifest:
         validator prose, and workflow tool-version examples. Baseline config
         references use baseline-reference-only; the data-CI link uses
         github-data-ci-reference-only and requires baseline plus github-actions.
+        The template-sync-support-reference-only block guards details of the
+        Template Sync Marker Records policy.
         Remove each
         delimited reference-only block when its module is excluded while
         preserving required shared protocol text.
+    - pattern: '.github/decision-making-process.md'
+      requires_all:
+        - agent-instructions
+    - pattern: '.github/decision-making-stakeholders.md'
+      requires_all:
+        - agent-instructions
     - pattern: '.github/instructions/docs.instructions.md'
       requires_all:
         - markdown
@@ -451,6 +467,12 @@ template_manifest:
         reference-only block when its module is excluded. Omit the whole file
         unless agent-instructions and at least one imported language guide are
         retained.
+    - pattern: '.github/scripts/verify_vendored_style_guide.py'
+      requires_all:
+        - agent-instructions
+      requires_any:
+        - powershell
+        - terraform
     - pattern: '.github/workflow-security-contract.yml'
       requires_all:
         - github-actions
@@ -554,6 +576,12 @@ template_manifest:
         - template-sync-support
       notes: >-
         Shared trusted replacement helper for baseline setup and materialization.
+    - pattern: '.github/scripts/fixed_input_spelling.py'
+      requires_any:
+        - baseline
+        - template-sync-support
+      notes: >-
+        Standard-library fixed-input spelling checks for retained validation tools.
     - pattern: '.github/scripts/validate-placeholder-schema-examples.py'
       requires_all:
         - baseline
@@ -596,6 +624,10 @@ template_manifest:
         - python
         - azure-pipelines
     - pattern: '.azuredevops/pipelines/terraform-ci.yml'
+      requires_all:
+        - terraform
+        - azure-pipelines
+    - pattern: '.azuredevops/pipelines/templates/install-terraform.yml'
       requires_all:
         - terraform
         - azure-pipelines
@@ -696,6 +728,10 @@ template_manifest:
     - pattern: 'tests/test_replace_template_placeholders.py'
       requires_all:
         - baseline
+    - pattern: 'tests/test_fixed_input_spelling.py'
+      requires_any:
+        - baseline
+        - template-sync-support
     - pattern: 'tests/test_check_prohibited_placeholders.py'
       requires_all:
         - markdown
@@ -764,6 +800,8 @@ template_manifest:
         azure-devops-guide-reference-only blocks for the optional Azure DevOps
         Services guide link. Baseline blocks guard local hook execution and
         placeholder assets; JSON and YAML blocks guard companion guide links.
+        An agent-instructions-reference-only block guards the Related link to
+        the repository Copilot instructions.
         Remove each delimited reference-only block when
         its module is excluded while preserving retained schema guidance.
     - pattern: 'tests/test_schema_examples.py'
@@ -797,6 +835,13 @@ template_manifest:
     - pattern: 'tests/test_template_manifest.py'
       requires_all:
         - template-sync-support
+    - pattern: 'tests/test_vendored_style_guide_provenance.py'
+      requires_all:
+        - template-sync-support
+        - agent-instructions
+      requires_any:
+        - powershell
+        - terraform
     - pattern: 'tests/test_template_sync_materialization_helpers.py'
       requires_all:
         - template-sync-support
@@ -806,7 +851,19 @@ template_manifest:
     - pattern: 'tests/test_validate_downstream_adoption.py'
       requires_all:
         - template-sync-support
+    - pattern: 'tests/*instruction_rendered_reference*.py'
+      requires_all:
+        - template-sync-support
     - pattern: 'tests/test_validate_instruction_contracts.py'
+      requires_all:
+        - template-sync-support
+    - pattern: 'tests/test_validate_instruction_contracts_claude.py'
+      requires_all:
+        - template-sync-support
+    - pattern: 'tests/test_validate_instruction_contracts_rendered.py'
+      requires_all:
+        - template-sync-support
+    - pattern: 'tests/instruction_contract_test_support.py'
       requires_all:
         - template-sync-support
     - pattern: 'tests/test_instruction_input_limits.py'
@@ -848,8 +905,10 @@ template_manifest:
       notes: >-
         Contains Markdown-safe *-reference-only inline blocks for baseline
         pre-commit integration and its table of contents in the linting guide.
+        Agent-instructions-reference-only blocks guard Related links to the
+        repository Copilot instructions and Terraform instructions.
         Remove each delimited reference-only block when its module is excluded
-        while preserving direct Terraform linting guidance.
+        while preserving retained Terraform guidance.
     - pattern: 'modules/**'
       requires_all:
         - terraform
@@ -892,6 +951,10 @@ template_manifest:
     - pattern: 'TEMPLATE_UPDATE_PROCEDURE.md'
       requires_all:
         - template-sync-support
+      notes: >-
+        Contains Markdown-safe *-reference-only inline blocks.
+        Remove the agent-instructions-reference-only block around the
+        Related link to the repository Copilot instructions when its module is excluded.
     - pattern: 'GETTING_STARTED_NEW_REPO.md'
       requires_all:
         - template-onboarding
@@ -922,12 +985,26 @@ template_manifest:
         reference-only block when its module is excluded while preserving
         retained onboarding guidance and Azure DevOps security/dependency
         automation choices.
+    - pattern: 'docs/new-repo/agent-init-prompt.md'
+      requires_all:
+        - template-onboarding
+    - pattern: 'docs/new-repo/pre-run-setup.md'
+      requires_all:
+        - template-onboarding
     - pattern: 'TEMPLATE_MAINTENANCE.md'
       requires_all:
         - template-onboarding
+      notes: >-
+        Contains Markdown-safe *-reference-only inline blocks.
+        Remove the agent-instructions-reference-only block around the
+        Related link to the repository Copilot instructions when its module is excluded.
     - pattern: '.github/TEMPLATE_DESIGN_DECISIONS.md'
       requires_all:
         - template-onboarding
+      notes: >-
+        Contains Markdown-safe *-reference-only inline blocks.
+        Remove the agent-instructions-reference-only block around the
+        Related link to the repository Copilot instructions when its module is excluded.
     - pattern: 'CONTRIBUTING.md'
       requires_all:
         - baseline

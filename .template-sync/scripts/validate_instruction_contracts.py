@@ -19,6 +19,7 @@ if str(_SHARED_SCRIPTS) not in sys.path:
 from instruction_contract_core import (
     CLAUDE_IMPORT_PATTERN,
     GIT_TIMEOUT_SECONDS,
+    INSTRUCTION_PROFILE_PATH,
     MAXIMUM_CLAUDE_CONTAINER_STEPS,
     MAXIMUM_GIT_OUTPUT_BYTES,
     MAXIMUM_INPUT_BYTES,
@@ -48,6 +49,7 @@ from instruction_contract_core import (
     PolicyLineIndex,
     ProtectedGuideReferenceObligation,
     ProtectedGuideSectionObligation,
+    RequiredPhraseMode,
     RequiredSection,
     RequiredTable,
     SkippedContract,
@@ -71,8 +73,11 @@ from instruction_contract_core import (
     git_inventory_safe_prefix,
     heading_is_present,
     index_policy_lines,
+    instruction_file_spellings,
+    instruction_input_lookup_path,
     is_policy_heading,
     is_policy_thematic_break,
+    load_instruction_profile,
     load_schema_validated_yaml,
     mask_matched_claude_code_spans,
     normalize_policy_paragraph,
@@ -82,6 +87,7 @@ from instruction_contract_core import (
     parse_policy_body,
     parse_protected_guide_reference_obligations,
     parse_protected_guide_section_obligations,
+    parse_required_phrase_mode,
     parse_required_sections,
     policy_code_span_ends,
     policy_html_block_end,
@@ -91,6 +97,7 @@ from instruction_contract_core import (
     protected_guide_obligation_applies,
     quoted_policy_paragraph,
     read_instruction_file,
+    refuse_misspelled_inputs,
     run_bounded_git,
     sanitized_git_environment,
     section_applies,
@@ -215,8 +222,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
             "  --mode upstream-template validates every contract against the template's "
             "own files, ignores marker-derived gating, and never fails merely because "
             ".template-sync/marker.yml is absent.\n"
-            "  --mode downstream validates only contracts whose requires_modules are all "
-            "listed in template_sync.included_modules from .template-sync/marker.yml.\n\n"
+            "  --mode downstream verifies protected-file decision integrity when the selected marker is "
+            "present, then validates only contracts whose requires_modules are all listed in that marker's "
+            "template_sync.included_modules.\n\n"
             "Warnings:\n"
             "  --mode upstream-template emits a non-blocking warning when the marker "
             "path exists, because that usually means the command is running against a "
@@ -410,9 +418,11 @@ def load_marker_for_downstream(
     tuple[InstructionContractWaiver, ...],
     tuple[validate_marker.ProtectedGuideContractWaiver, ...],
 ]:
-    """Load downstream marker state needed by instruction-contract validation."""
+    """Load downstream marker state and verify its protected-file decisions."""
     marker = load_schema_validated_yaml(marker_path, marker_schema_path, repo_root)
-    marker_data = validate_marker.parse_marker_decision_data(marker)
+    marker_data = validate_marker.parse_marker_decision_data(
+        marker, validate_protected_decision_integrity=True
+    )
     included_modules = set(marker_data.included_modules)
     protected_decisions = marker_data.protected_decisions
     unknown_included_modules = included_modules - manifest_modules
@@ -429,22 +439,69 @@ def load_marker_for_downstream(
     )
 
 
+def load_marker_instruction_profile(repo_root: Path) -> dict[str, Any] | None:
+    """Read retained profile authority while allowing legacy sync-only validation."""
+    profile_tool = ".github/scripts/validate_instruction_profile.py"
+    refuse_misspelled_inputs(repo_root, (INSTRUCTION_PROFILE_PATH, profile_tool))
+    declared_path = repo_root / INSTRUCTION_PROFILE_PATH
+    path = validate_marker.resolve_repo_path(repo_root, INSTRUCTION_PROFILE_PATH)
+    if not path.exists() and not declared_path.is_symlink():
+        if (repo_root / profile_tool).is_file():
+            raise InstructionContractValidationError(
+                f"The retained instruction profile is required at {INSTRUCTION_PROFILE_PATH}."
+            )
+        return None
+    profile = load_instruction_profile(repo_root)
+    if profile["mode"] != "marker":
+        raise InstructionContractValidationError(
+            "Conflicting modes: the marker adapter cannot run an active standalone profile."
+        )
+    return profile
+
+
+def marker_required_phrase_mode(profile: dict[str, Any] | None, context: str) -> RequiredPhraseMode:
+    """Reject a competing adapter context before selecting phrase evaluation."""
+    if profile is None:
+        return "structural"
+    if profile["context"] != context:
+        raise InstructionContractValidationError(
+            "Conflicting modes: the marker adapter context disagrees with the instruction profile."
+        )
+    return parse_required_phrase_mode(profile.get("required_phrase_mode", "structural"))
+
+
+def refuse_misspelled_marker_inputs(repo_root: Path, args: argparse.Namespace) -> None:
+    """Guard the fixed inputs shared by marker and adoption validation before mode selection."""
+    refuse_misspelled_inputs(
+        repo_root,
+        (
+            INSTRUCTION_PROFILE_PATH,
+            args.contracts,
+            args.contracts_schema,
+            args.marker,
+            args.marker_schema,
+            args.manifest,
+            args.manifest_schema,
+        ),
+        input_labels=(
+            "instruction profile",
+            "--contracts",
+            "--contracts-schema",
+            "--marker",
+            "--marker-schema",
+            "--manifest",
+            "--manifest-schema",
+        ),
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run instruction-contract validation."""
     args = parse_args(sys.argv[1:] if argv is None else argv)
     try:
         repo_root = validate_marker.resolve_repo_root(args.repo_root)
-        profile_path = validate_marker.resolve_repo_path(
-            repo_root, ".github/instruction-profile.yml"
-        )
-        if profile_path.exists():
-            profile = validate_marker.load_yaml_mapping(
-                profile_path, repo_root, maximum_bytes=MAXIMUM_INPUT_BYTES
-            )
-            if profile.get("mode") != "marker":
-                raise InstructionContractValidationError(
-                    "Conflicting modes: the marker adapter cannot run an active standalone profile."
-                )
+        refuse_misspelled_marker_inputs(repo_root, args)
+        profile = load_marker_instruction_profile(repo_root)
         contracts_path = validate_marker.resolve_repo_path(repo_root, args.contracts)
         contracts_schema_path = validate_marker.resolve_repo_path(repo_root, args.contracts_schema)
         marker_path = validate_marker.resolve_repo_path(repo_root, args.marker)
@@ -452,9 +509,18 @@ def main(argv: list[str] | None = None) -> int:
         manifest_path = validate_marker.resolve_repo_path(repo_root, args.manifest)
         manifest_schema_path = validate_marker.resolve_repo_path(repo_root, args.manifest_schema)
 
+        if (
+            profile is not None
+            and profile["context"] == "upstream-template"
+            and marker_path.exists()
+        ):
+            raise InstructionContractValidationError(
+                "Conflicting modes: the upstream-template profile cannot coexist with a downstream marker."
+            )
+
         if args.mode == "downstream" and not marker_path.exists():
             marker_relative_path = validate_marker.repository_relative_path(marker_path, repo_root)
-            if args.require_marker:
+            if args.require_marker or (profile is not None and profile["context"] == "downstream"):
                 raise InstructionContractValidationError(
                     f"Marker is required but was not found at {marker_relative_path}."
                 )
@@ -463,6 +529,16 @@ def main(argv: list[str] | None = None) -> int:
                 "instruction-contract validation skipped."
             )
             return 0
+
+        if not (
+            args.mode == "upstream-template"
+            and args.skip_if_marker_present
+            and marker_path.exists()
+        ):
+            phrase_mode = marker_required_phrase_mode(profile, args.mode)
+        else:
+            # This inactive hook keeps its existing skip after validating inputs.
+            phrase_mode = "structural"
 
         manifest_modules = load_manifest_modules(manifest_path, manifest_schema_path, repo_root)
         contracts_document = load_schema_validated_yaml(
@@ -499,6 +575,7 @@ def main(argv: list[str] | None = None) -> int:
                 contracts=contracts,
                 protected_guide_section_obligations=protected_guide_section_obligations,
                 warnings=warnings,
+                required_phrase_mode=phrase_mode,
             )
         else:
             (
@@ -523,12 +600,21 @@ def main(argv: list[str] | None = None) -> int:
                 and agent_modules
                 and not included_modules.intersection(agent_modules)
             ):
-                retained_agent_paths = [
+                candidate_agent_paths = [
                     contract.path
                     for contract in contracts
                     if set(contract.requires_modules).intersection(agent_modules)
-                    and (repo_root / contract.path).exists()
                 ]
+                spellings = instruction_file_spellings(repo_root, candidate_agent_paths)
+                retained_agent_paths: list[str] = []
+                for path in candidate_agent_paths:
+                    if (repo_root / path).exists():
+                        retained_agent_paths.append(path)
+                        continue
+                    lookup_path = instruction_input_lookup_path(repo_root, path)
+                    # Root keys have no spelling entry; preserve raw absence.
+                    if lookup_path != "." and spellings[lookup_path] - {path}:
+                        retained_agent_paths.append(path)
                 if retained_agent_paths:
                     raise InstructionContractValidationError(
                         "Legacy agent selection requires explicit agent modules before validation: "
@@ -543,6 +629,7 @@ def main(argv: list[str] | None = None) -> int:
                 protected_decisions=protected_decisions,
                 waivers=waivers,
                 protected_guide_waivers=protected_guide_waivers,
+                required_phrase_mode=phrase_mode,
             )
     except (
         InstructionContractValidationError,

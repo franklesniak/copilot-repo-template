@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import copy
+import errno
 import hashlib
 import importlib.util
+import json
+import os
 import re
 import shlex
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import yaml  # type: ignore[import-untyped]
@@ -19,13 +23,36 @@ from tests._pytest_compat import pytest
 
 pytestmark = pytest.mark.upstream_template_only
 ROOT = Path(__file__).resolve().parents[1]
-OWNED_WORKFLOW_COUNT = len(list((ROOT / ".github/workflows").glob("*.yml")))
+SOURCE_PESTER_WORKFLOW = ".github/workflows/pester-update.yml"
+PORTABLE_WORKFLOWS = {
+    path.relative_to(ROOT).as_posix()
+    for path in (ROOT / ".github/workflows").glob("*.yml")
+    if path.relative_to(ROOT).as_posix() != SOURCE_PESTER_WORKFLOW
+}
+OWNED_WORKFLOW_COUNT = len(PORTABLE_WORKFLOWS)
 SPEC = importlib.util.spec_from_file_location(
     "workflow_security_tests", ROOT / ".github/scripts/validate_workflow_security.py"
 )
 assert SPEC is not None and SPEC.loader is not None
 policy = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(policy)
+
+
+def test_footnote_example_ignores_complete_document_frontmatter() -> None:
+    """Workflow example scanning uses body fence state and physical row numbers."""
+    lines = [
+        "---",
+        "description: |",
+        "  <pre>",
+        "---",
+        "Example [^a].",
+        "",
+        "[^a]: ~~~text",
+        "    Violet",
+        "    ~~~",
+        "Tail.",
+    ]
+    assert policy.opaque_example_lines(lines) == {6, 7, 8}
 
 
 def copy_policy(root: Path) -> dict[str, Any]:
@@ -684,18 +711,977 @@ def test_owned_scope_and_strict_opt_in(tmp_path: Path) -> None:
     assert local.read_bytes() == before
 
 
+def rename_input(path: Path, name: str) -> Path:
+    """Change spelling through an intermediate name on any filesystem."""
+    return path.rename(path.with_name("temporary-spelling")).rename(path.with_name(name))
+
+
+def native_short_path(path: Path) -> Path:
+    """Get a real distinct short spelling of one owned ordinary Windows fixture."""
+    if sys.platform != "win32":
+        raise AssertionError("Native short paths require Windows.")
+    import ctypes
+    from ctypes import wintypes
+
+    function = ctypes.WinDLL("kernel32", use_last_error=True).GetShortPathNameW
+    function.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD]
+    function.restype = wintypes.DWORD
+    buffer = ctypes.create_unicode_buffer(32768)
+    length = function(str(path), buffer, len(buffer))
+    if not length or length >= len(buffer):
+        pytest.skip("Fixture filesystem does not provide a bounded Windows short path")
+    result = Path(buffer.value)
+    if result.name == path.name:
+        pytest.skip("Fixture filesystem does not provide a distinct Windows short name")
+    assert result.samefile(path)
+    return result
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Native Windows short-name capability")
+@pytest.mark.parametrize("location", ["directory", "leaf"])
+def test_native_short_example_refuses_before_presence_and_read(
+    tmp_path: Path, monkeypatch: Any, location: str
+) -> None:
+    """Native short aliases stop at the reader and example loop's post-schema boundary."""
+    contract = copy_policy(tmp_path)
+    example = tmp_path / "ordinary-example-directory/ordinary-example-filename.md"
+    example.parent.mkdir()
+    example.write_text("Private fixture.\n", encoding="utf-8")
+    observed = example.relative_to(tmp_path).as_posix()
+    short = native_short_path(example.parent if location == "directory" else example)
+    requested = (
+        f"{short.name}/{example.name}"
+        if location == "directory"
+        else f"{example.parent.name}/{short.stem}.md"
+    )
+    assert (tmp_path / requested).samefile(example)
+    contract_path = tmp_path / policy.CONTRACT
+
+    def set_example(relative: str) -> None:
+        contract["examples"] = [relative]
+        contract_path.write_text(yaml.safe_dump(contract, sort_keys=False), encoding="utf-8")
+
+    set_example(observed)
+    assert policy.read_text(tmp_path, observed) == "Private fixture.\n"
+    assert policy.validate_repository(tmp_path) == OWNED_WORKFLOW_COUNT
+    schema = policy.parse_yaml(policy.read_text(ROOT, policy.SCHEMA))
+    contract["examples"] = [requested]
+    with pytest.raises(policy.jsonschema.ValidationError):
+        policy.jsonschema.validate(contract, schema)
+    # The schema excludes '~'; inject only after the real loader to test the
+    # example loop independently of that earlier, separately verified refusal.
+    contract["examples"] = [observed]
+    declaration = observed
+    load_contract = policy.load_contract
+
+    def selected_contract(root: Path, *args: Any, **kwargs: Any) -> Any:
+        loaded = load_contract(root, *args, **kwargs)
+        loaded["examples"] = [declaration]
+        return loaded
+
+    monkeypatch.setattr(policy, "load_contract", selected_contract)
+    with pytest.raises(policy.PolicyError, match="Incorrect spelling"):
+        policy.read_text(
+            tmp_path, observed.replace("ordinary-example-directory", "Ordinary-example-directory")
+        )
+    example.unlink()
+    for absent in (observed, requested):
+        declaration = absent
+        with pytest.raises(policy.PolicyError, match="Missing regular input"):
+            policy.validate_repository(tmp_path)
+    example.write_text("Private fixture.\n", encoding="utf-8")
+    assert (tmp_path / requested).samefile(example)
+    declaration = requested
+    is_file, open_file = Path.is_file, Path.open
+
+    def no_use(method: Any) -> Any:
+        def checked(path: Path, *args: Any, **kwargs: Any) -> Any:
+            assert path.name.casefold() not in {
+                example.name.casefold(),
+                Path(requested).name.casefold(),
+            }, "Short example reached presence or reading"
+            return method(path, *args, **kwargs)
+
+        return checked
+
+    monkeypatch.setattr(Path, "is_file", no_use(is_file))
+    monkeypatch.setattr(Path, "open", no_use(open_file))
+    for reader in (
+        lambda: policy.read_text(tmp_path, requested),
+        lambda: policy.validate_repository(tmp_path),
+    ):
+        with pytest.raises(policy.PolicyError) as raised:
+            reader()
+        assert str(raised.value) == (
+            f"Incorrect spelling for {requested!r}: found {observed!r}. "
+            f"Correct the input declaration to {observed!r}."
+        )
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Native Windows short-name capability")
+@pytest.mark.parametrize(
+    "fault", ["zero-identity", "changed-identity", "lookup-failure", "hardlink-ambiguity"]
+)
+def test_native_short_reader_identity_failure_is_safe(
+    tmp_path: Path, monkeypatch: Any, fault: str
+) -> None:
+    """Unavailable or ambiguous identity refuses reading while exact hard links retain priority."""
+    selected = tmp_path / "ordinary-long-example-filename.md"
+    selected.write_text("Private fixture.\n", encoding="utf-8")
+    short = tmp_path / native_short_path(selected).name
+    assert policy.read_text(tmp_path, selected.name) == "Private fixture.\n"
+    with pytest.raises(policy.PolicyError, match="Missing regular input"):
+        policy.read_text(tmp_path, "absent.md")
+    if fault == "hardlink-ambiguity":
+        second = tmp_path / "another-ordinary-long-example.md"
+        try:
+            second.hardlink_to(selected)
+        except OSError as error:
+            pytest.skip(f"Fixture hard links unavailable: {type(error).__name__}")
+        assert selected.samefile(second)
+        assert {selected.name, second.name} == {entry.name for entry in tmp_path.iterdir()}
+        assert policy.read_text(tmp_path, selected.name) == "Private fixture.\n"
+        assert policy.read_text(tmp_path, second.name) == "Private fixture.\n"
+    lstat = Path.lstat
+    calls = 0
+
+    def injected(path: Path, *args: Any, **kwargs: Any) -> Any:
+        nonlocal calls
+        status = lstat(path, *args, **kwargs)
+        if path == short:
+            calls += 1
+            if fault == "lookup-failure":
+                raise PermissionError(errno.EACCES, "denied", str(tmp_path / "private-canary"))
+            if fault == "zero-identity" or (fault == "changed-identity" and calls > 1):
+                return SimpleNamespace(st_mode=status.st_mode, st_dev=status.st_dev, st_ino=0)
+        return status
+
+    open_file, is_file = Path.open, Path.is_file
+
+    def no_use(method: Any) -> Any:
+        def checked(path: Path, *args: Any, **kwargs: Any) -> Any:
+            assert path not in {selected, short}, "Inconclusive input reached presence or opening"
+            return method(path, *args, **kwargs)
+
+        return checked
+
+    monkeypatch.setattr(Path, "lstat", injected)
+    monkeypatch.setattr(Path, "open", no_use(open_file))
+    monkeypatch.setattr(Path, "is_file", no_use(is_file))
+    with pytest.raises(policy.PolicyError) as raised:
+        policy.read_text(tmp_path, short.name)
+    assert calls >= (2 if fault == "changed-identity" else 1)
+    message = str(raised.value)
+    if fault == "lookup-failure":
+        assert message == "Cannot inspect input directory .: PermissionError: denied."
+    else:
+        assert (
+            message
+            == "Cannot determine input spelling in .: ambiguous or unavailable file identity."
+        )
+    assert str(tmp_path) not in message
+    assert "private-canary" not in message
+
+
+@pytest.mark.parametrize(
+    ("relative", "rename_path", "name", "external_schema"),
+    [
+        (policy.CONTRACT, policy.CONTRACT, "WORKFLOW-SECURITY-CONTRACT.yml", False),
+        (policy.SCHEMA, policy.SCHEMA, "WORKFLOW-SECURITY-CONTRACT.schema.json", False),
+        (policy.SCHEMA, "schemas", "Schemas", True),
+        (
+            ".github/workflows/copilot-setup-steps.yml",
+            ".github/workflows/copilot-setup-steps.yml",
+            "Copilot-setup-steps.yml",
+            False,
+        ),
+        (".github/workflows/copilot-setup-steps.yml", ".github/workflows", "Workflows", False),
+        ("docs/terraform/TERRAFORM_COPILOT_INSTRUCTIONS_GUIDE.md", "docs", "Docs", False),
+    ],
+)
+def test_owned_input_exact_spelling(
+    tmp_path: Path,
+    monkeypatch: Any,
+    relative: str,
+    rename_path: str,
+    name: str,
+    external_schema: bool,
+) -> None:
+    """Reach each selected input, reject its observed spelling before presence or opening."""
+    root = tmp_path / "repository"
+    copy_policy(root)
+    schema_root = tmp_path / "schema-source" if external_schema else None
+    selected_root = root if schema_root is None else schema_root
+    if schema_root is not None:
+        (schema_root / policy.SCHEMA).parent.mkdir(parents=True)
+        shutil.copyfile(root / policy.SCHEMA, schema_root / policy.SCHEMA)
+    assert policy.validate_repository(root, schema_root=schema_root) == OWNED_WORKFLOW_COUNT
+    expected = selected_root / relative
+    old_entry = selected_root / rename_path
+    new_entry = rename_input(old_entry, name)
+    observed = new_entry / expected.relative_to(old_entry)
+
+    def refuse_input_use(method: Any) -> Any:
+        """Fail if validation checks or opens the mismatched input."""
+
+        def checked(path: Path, *args: Any, **kwargs: Any) -> Any:
+            assert path not in {expected, observed}
+            return method(path, *args, **kwargs)
+
+        return checked
+
+    monkeypatch.setattr(Path, "is_file", refuse_input_use(Path.is_file))
+    monkeypatch.setattr(Path, "open", refuse_input_use(Path.open))
+    with pytest.raises(policy.PolicyError) as raised:
+        policy.validate_repository(root, schema_root=schema_root)
+    message = str(raised.value)
+    observed_relative = observed.relative_to(selected_root).as_posix()
+    assert f"Incorrect spelling for {relative!r}: found {observed_relative!r}." in message
+    assert f"use git mv to move {new_entry.relative_to(selected_root).as_posix()!r}" in message
+    assert f"then use git mv to move it to {rename_path!r}" in message
+
+
+@pytest.mark.parametrize("rename_directory", [False, True])
+def test_strict_discovery_and_additional_read_spelling(
+    tmp_path: Path, monkeypatch: Any, rename_directory: bool
+) -> None:
+    """Check the strict discovery directory and then check every additional workflow at read time."""
+    contract = copy_policy(tmp_path)
+    workflows = tmp_path / ".github/workflows"
+    adopter = workflows / "adopter.yml"
+    adopter.write_text("name: Adopter\n", encoding="utf-8")
+    read_text = policy.read_text
+    iterdir = Path.iterdir
+    discovery_pending = False
+
+    def read_owned_input(root: Path, relative: str) -> str:
+        """Change the directory spelling after all owned inputs have been read."""
+        nonlocal discovery_pending
+        text = cast(str, read_text(root, relative))
+        if relative == contract["examples"][-1]:
+            if rename_directory:
+                rename_input(workflows, "Workflows")
+            else:
+                discovery_pending = True
+        return text
+
+    def list_entries(directory: Path) -> list[Path]:
+        """Change the additional file's spelling after discovery and before its read."""
+        nonlocal discovery_pending
+        entries = list(iterdir(directory))
+        if directory == workflows and discovery_pending:
+            discovery_pending = False
+            rename_input(adopter, "Adopter.yml")
+        return entries
+
+    monkeypatch.setattr(policy, "read_text", read_owned_input)
+    monkeypatch.setattr(Path, "iterdir", list_entries)
+    expected = ".github/workflows" if rename_directory else ".github/workflows/adopter.yml"
+    observed = ".github/Workflows" if rename_directory else ".github/workflows/Adopter.yml"
+    with pytest.raises(
+        policy.PolicyError,
+        match=re.escape(f"Incorrect spelling for {expected!r}: found {observed!r}."),
+    ):
+        policy.validate_repository(tmp_path, strict=True)
+
+
+@pytest.mark.parametrize("parent_is_file", [False, True])
+def test_input_absence_with_missing_or_non_directory_parent(
+    tmp_path: Path, parent_is_file: bool
+) -> None:
+    """Absent directory components preserve the ordinary missing-input diagnostic."""
+    if parent_is_file:
+        (tmp_path / "Docs").write_text("Not a directory", encoding="utf-8")
+    with pytest.raises(policy.PolicyError, match="Missing regular input: docs/example.md"):
+        policy.read_text(tmp_path, "docs/example.md")
+
+
+@pytest.mark.parametrize(
+    ("directory", "failure", "reason"),
+    [
+        (".", PermissionError(13, "Permission denied", "/private-canary"), "Permission denied"),
+        ("docs", OSError(5, "Input/output error", "/private-canary"), "Input/output error"),
+        ("docs", OSError("/private-canary"), "I/O error"),
+    ],
+)
+def test_input_listing_error_stops_before_opening(
+    tmp_path: Path, monkeypatch: Any, directory: str, failure: OSError, reason: str
+) -> None:
+    """A listing failure names its relative directory and leaks no exception filename."""
+    path = tmp_path / "docs/example.md"
+    path.parent.mkdir()
+    path.write_text("Example\n", encoding="utf-8")
+    iterdir = Path.iterdir
+    open_file = Path.open
+
+    def fail_listing(path: Path) -> Any:
+        if path == tmp_path / directory:
+            raise failure
+        return iterdir(path)
+
+    def refuse_open(candidate: Path, *args: Any, **kwargs: Any) -> Any:
+        assert candidate != path
+        return open_file(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "iterdir", fail_listing)
+    monkeypatch.setattr(Path, "open", refuse_open)
+    with pytest.raises(policy.PolicyError) as raised:
+        policy.read_text(tmp_path, "docs/example.md")
+    assert str(raised.value) == (
+        f"Cannot list input directory {directory}: {type(failure).__name__}: {reason}."
+    )
+    assert raised.value.__cause__ is failure
+
+
+def test_input_spelling_normalizes_for_comparison(tmp_path: Path) -> None:
+    """Canonical equivalence and Unicode case folding locate the exact observed entry."""
+    (tmp_path / "CAFE\u0301.md").write_text("Example\n", encoding="utf-8")
+    observed = next(tmp_path.iterdir()).name
+    expected = "caf\u00e9.md"
+    with pytest.raises(
+        policy.PolicyError,
+        match=re.escape(f"Incorrect spelling for {expected!r}: found {observed!r}."),
+    ):
+        policy.read_text(tmp_path, expected)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Native Windows trailing-dot alias")
+@pytest.mark.parametrize("requested", ["docs./example.md", "Docs./example.md"])
+def test_example_directory_alias_refused_before_presence_and_open(
+    tmp_path: Path, monkeypatch: Any, requested: str
+) -> None:
+    """A schema-valid example alias is refused in the real repository example loop."""
+    contract = copy_policy(tmp_path)
+    example = tmp_path / "docs/example.md"
+    example.parent.mkdir(exist_ok=True)
+    example.write_text("Private example fixture.\n", encoding="utf-8")
+    contract_path = tmp_path / policy.CONTRACT
+
+    def set_example(relative: str) -> None:
+        contract["examples"] = [relative]
+        contract_path.write_text(yaml.safe_dump(contract, sort_keys=False), encoding="utf-8")
+
+    def no_release(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("Unexpected release lookup")
+
+    monkeypatch.setattr(policy, "release_commit", no_release)
+    set_example("docs/example.md")
+    assert policy.validate_repository(tmp_path, verify_releases=False) == OWNED_WORKFLOW_COUNT
+    example.unlink()
+    for absent in ("docs/example.md", requested):
+        set_example(absent)
+        with pytest.raises(policy.PolicyError, match="Missing regular input"):
+            policy.validate_repository(tmp_path, verify_releases=False)
+    example.write_text("Private example fixture.\n", encoding="utf-8")
+    set_example(requested)
+    is_file, open_file = Path.is_file, Path.open
+
+    def no_presence(path: Path, *args: Any, **kwargs: Any) -> bool:
+        assert path.name != "example.md", "Example presence was checked before spelling refusal."
+        return is_file(path, *args, **kwargs)
+
+    def no_open(path: Path, *args: Any, **kwargs: Any) -> Any:
+        assert path.name != "example.md", "Example was opened before spelling refusal."
+        return open_file(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "is_file", no_presence)
+    monkeypatch.setattr(Path, "open", no_open)
+    with pytest.raises(policy.PolicyError) as raised:
+        policy.validate_repository(tmp_path, verify_releases=False)
+    assert str(raised.value) == (
+        f"Incorrect spelling for {requested!r}: found 'docs/example.md'. "
+        "Correct the input declaration to 'docs/example.md'."
+    )
+
+
+@pytest.mark.parametrize("normalized", ["outside", "root", "nested"])
+def test_host_component_boundary_stops_before_directory_lookup(
+    tmp_path: Path, monkeypatch: Any, normalized: str
+) -> None:
+    """An invalid lexical lookup cannot reach directory enumeration or input use."""
+    root = tmp_path.resolve()
+    example = root / "docs/example.md"
+    example.parent.mkdir()
+    example.write_text("Example\n", encoding="utf-8")
+    assert policy.read_text(root, "docs/example.md") == "Example\n"
+    original = os.path.abspath
+    invalid = {
+        "outside": root.parent / "outside",
+        "root": root,
+        "nested": root / "extra/docs",
+    }[normalized]
+
+    def invalid_lookup(path: Any) -> str:
+        return str(invalid) if Path(path) == root / "docs" else original(path)
+
+    def no_lookup(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("Invalid host component reached directory lookup")
+
+    monkeypatch.setattr(policy.os.path, "abspath", invalid_lookup)
+    monkeypatch.setattr(policy, "input_directory_entries", no_lookup)
+    with pytest.raises(policy.PolicyError, match="Unsafe input component: docs/example.md"):
+        policy.read_text(root, "docs/example.md")
+
+
+def test_example_exact_literal_trailing_dot_directory_is_preserved(tmp_path: Path) -> None:
+    """A genuinely distinct trailing-dot directory remains valid on capable filesystems."""
+    contract = copy_policy(tmp_path)
+    ordinary = tmp_path / "docs"
+    dotted = tmp_path / "docs."
+    ordinary.mkdir(exist_ok=True)
+    if dotted.exists():
+        pytest.skip("Fixture filesystem aliases trailing-dot directory names")
+    dotted.mkdir()
+    (dotted / "example.md").write_text("Private example fixture.\n", encoding="utf-8")
+    contract["examples"] = ["docs./example.md"]
+    (tmp_path / policy.CONTRACT).write_text(
+        yaml.safe_dump(contract, sort_keys=False), encoding="utf-8"
+    )
+    assert policy.validate_repository(tmp_path, verify_releases=False) == OWNED_WORKFLOW_COUNT
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Native Windows trailing-dot alias")
+def test_later_host_alias_uses_declaration_remedy(tmp_path: Path) -> None:
+    """A later host alias takes priority over an earlier ordinary case mismatch."""
+    example = tmp_path / "docs/sub/example.md"
+    example.parent.mkdir(parents=True)
+    example.write_text("Example\n", encoding="utf-8")
+    with pytest.raises(policy.PolicyError) as raised:
+        policy.read_text(tmp_path, "Docs/sub./example.md")
+    assert str(raised.value) == (
+        "Incorrect spelling for 'Docs/sub./example.md': found 'docs/sub/example.md'. "
+        "Correct the input declaration to 'docs/sub/example.md'."
+    )
+
+
+def test_directory_containment_refuses_before_enumeration(tmp_path: Path, monkeypatch: Any) -> None:
+    """An escaping directory is not enumerated even if a later leaf check could refuse it."""
+    directory = tmp_path / "inputs"
+    directory.mkdir()
+    (directory / "example.md").write_text("Inside\n", encoding="utf-8")
+    assert policy.read_text(tmp_path, "inputs/example.md") == "Inside\n"
+    resolve = Path.resolve
+    entries = policy.input_directory_entries
+
+    def escaped(path: Path, *args: Any, **kwargs: Any) -> Path:
+        return tmp_path.parent / "outside" if path == directory else resolve(path, *args, **kwargs)
+
+    def no_outside_listing(root: Path, selected: Path) -> list[Path]:
+        assert selected != directory, "An escaping directory was enumerated."
+        return cast(list[Path], entries(root, selected))
+
+    monkeypatch.setattr(Path, "resolve", escaped)
+    monkeypatch.setattr(policy, "input_directory_entries", no_outside_listing)
+    with pytest.raises(
+        policy.PolicyError, match="^Input directory escapes the repository root: inputs$"
+    ):
+        policy.read_text(tmp_path, "inputs/example.md")
+
+
+def test_final_input_containment_refuses_before_opening(tmp_path: Path, monkeypatch: Any) -> None:
+    """An escaping final candidate is refused independently of directory enumeration."""
+    selected = tmp_path / "example.md"
+    selected.write_text("Inside\n", encoding="utf-8")
+    assert policy.read_text(tmp_path, "example.md") == "Inside\n"
+    resolve = Path.resolve
+    open_file = Path.open
+
+    def escaped(path: Path, *args: Any, **kwargs: Any) -> Path:
+        return (
+            tmp_path.parent / "outside.md" if path == selected else resolve(path, *args, **kwargs)
+        )
+
+    def no_open(path: Path, *args: Any, **kwargs: Any) -> Any:
+        assert path != selected, "An escaping final candidate was opened."
+        return open_file(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", escaped)
+    monkeypatch.setattr(Path, "open", no_open)
+    with pytest.raises(policy.PolicyError, match="^Input escapes the repository root: example.md$"):
+        policy.read_text(tmp_path, "example.md")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Native Windows junction containment")
+@pytest.mark.parametrize("stage", ["directory", "final"])
+def test_native_junction_containment_is_distinct(tmp_path: Path, stage: str) -> None:
+    """Real junctions exercise enumeration and final containment, not Unix symlink refusal."""
+    root = tmp_path / "repository"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "example.md").write_text("Outside\n", encoding="utf-8")
+    link = root / "inputs"
+    created = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(link), str(outside)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert created.returncode == 0, created.stderr
+    assert link.is_junction() and not link.is_symlink()
+    relative = "inputs/example.md" if stage == "directory" else "inputs"
+    expected = "Input directory escapes" if stage == "directory" else "Input escapes"
+    with pytest.raises(policy.PolicyError, match=expected):
+        policy.input_path(root, relative)
+
+
+@pytest.mark.parametrize("directories", [False, True])
+def test_exact_case_colliding_inputs_remain_distinct(tmp_path: Path, directories: bool) -> None:
+    """Exact entries coexist on a verified case-sensitive fixture; wrong-only aliases still fail."""
+    first = tmp_path / ("Docs" if directories else "CI.yml")
+    second = tmp_path / ("docs" if directories else "ci.yml")
+    if directories:
+        first.mkdir()
+    else:
+        first.write_text("Upper\n", encoding="utf-8")
+    if second.exists():
+        pytest.skip("Fixture filesystem aliases ASCII case; distinct sibling control unavailable")
+    if directories:
+        second.mkdir()
+        (first / "example.md").write_text("Upper\n", encoding="utf-8")
+        (second / "example.md").write_text("Lower\n", encoding="utf-8")
+    else:
+        second.write_text("Lower\n", encoding="utf-8")
+    assert sorted(path.name for path in tmp_path.iterdir()) == sorted([first.name, second.name])
+    first_relative = "Docs/example.md" if directories else "CI.yml"
+    second_relative = "docs/example.md" if directories else "ci.yml"
+    assert policy.read_text(tmp_path, first_relative) == "Upper\n"
+    assert policy.read_text(tmp_path, second_relative) == "Lower\n"
+    wrong = "DOCS/example.md" if directories else "Ci.yml"
+    with pytest.raises(policy.PolicyError, match="Incorrect spelling"):
+        policy.read_text(tmp_path, wrong)
+    with pytest.raises(policy.PolicyError, match="Missing regular input"):
+        policy.read_text(tmp_path, "absent/optional.md")
+
+
+def test_strict_real_contract_accepts_distinct_case_workflows(tmp_path: Path) -> None:
+    """The real contract permits each correctly discovered additional workflow."""
+    contract = copy_policy(tmp_path)
+    first = tmp_path / ".github/workflows/CI.yml"
+    second = first.with_name("ci.yml")
+    first.write_bytes((ROOT / next(iter(contract["workflows"]))).read_bytes())
+    if second.exists():
+        pytest.skip("Fixture filesystem aliases ASCII case; distinct workflow control unavailable")
+    second.write_bytes(first.read_bytes())
+    assert first.read_bytes() == second.read_bytes()
+    assert {first.name, second.name}.issubset(path.name for path in first.parent.iterdir())
+    assert policy.validate_repository(tmp_path, strict=True) == OWNED_WORKFLOW_COUNT
+
+
+def test_workflow_input_spelling_uses_directory_view_only(tmp_path: Path) -> None:
+    """A filesystem rename can fix the local spelling while retaining old spelling in Git."""
+    environment = {name: os.environ[name] for name in ("PATH", "SYSTEMROOT") if name in os.environ}
+    environment.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+
+    def git(*arguments: str) -> str:
+        """Run Git only against this disposable repository and configuration."""
+        result = subprocess.run(
+            ["git", "-C", str(tmp_path), *arguments],
+            env=environment,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        return result.stdout.strip()
+
+    git("init", "--template=")
+    path = tmp_path / "Guides/example.md"
+    path.parent.mkdir()
+    path.write_text("Example\n", encoding="utf-8")
+    git("add", "--", "Guides/example.md")
+    with pytest.raises(policy.PolicyError, match="use git mv to move 'Guides'"):
+        policy.read_text(tmp_path, "guides/example.md")
+
+    rename_input(path.parent, "guides")
+    assert git("ls-files") == "Guides/example.md"
+    assert policy.read_text(tmp_path, "guides/example.md") == "Example\n"
+
+    rename_input(tmp_path / "guides", "Guides")
+    git("mv", "--", "Guides", "temporary-spelling")
+    git("mv", "--", "temporary-spelling", "guides")
+    assert git("ls-files") == "guides/example.md"
+    assert policy.read_text(tmp_path, "guides/example.md") == "Example\n"
+
+
 def test_contract_schema_and_inventory(tmp_path: Path) -> None:
     """Schema bounds policy paths and an independent inventory detects dropped owners."""
     contract = copy_policy(tmp_path)
-    assert set(contract["workflows"]) == {
-        path.relative_to(ROOT).as_posix() for path in (ROOT / ".github/workflows").glob("*.yml")
-    }
+    assert set(contract["workflows"]) == PORTABLE_WORKFLOWS
+    assert (ROOT / SOURCE_PESTER_WORKFLOW).is_file()
     malformed = copy.deepcopy(contract)
     malformed["workflows"]["../escape.yml"] = malformed["workflows"].pop(
         next(iter(malformed["workflows"]))
     )
     (tmp_path / policy.CONTRACT).write_text(yaml.safe_dump(malformed), encoding="utf-8")
     assert policy.main(["--repo-root", str(tmp_path)]) == 1
+
+
+def test_source_pester_watcher_proof_and_strict_adopter_denial() -> None:
+    """The real watcher needs explicit source validation; the portable guard still denies it."""
+    assert (
+        policy.validate_repository(ROOT, strict=True, source_maintenance=True)
+        == OWNED_WORKFLOW_COUNT
+    )
+    with pytest.raises(
+        policy.PolicyError,
+        match=(
+            r"read-only.*For a downstream raw copy, remove \.github/workflows/pester-update\.yml "
+            r"and docs/pester-release-watch\.md before retrying strict validation\."
+        ),
+    ):
+        policy.validate_repository(ROOT, strict=True)
+    with pytest.raises(policy.PolicyError, match="explicit upstream strict"):
+        policy.validate_repository(ROOT, source_maintenance=True)
+    with pytest.raises(policy.PolicyError, match="explicit upstream strict"):
+        policy.validate_repository(ROOT, strict=True, schema_root=ROOT, source_maintenance=True)
+
+
+@pytest.mark.parametrize(
+    ("change", "diagnostic"),
+    [
+        ("digest", "reviewed SHA-256"),
+        ("path", "Missing regular input"),
+        ("job-guard", "job controls"),
+        ("write-contents", "job controls"),
+        ("foreign-event", "unexpected triggers"),
+        ("writer-action", "steps exceed"),
+        ("unrelated-writer", "permissions must be explicit and read-only"),
+        ("missing-proof", "Missing or misplaced"),
+        ("job-level-proof", "Missing or misplaced"),
+        ("environment-override", "Invalid protected"),
+    ],
+)
+def test_source_pester_watcher_rejects_drift(tmp_path: Path, change: str, diagnostic: str) -> None:
+    """Reviewable permission, origin and shape constraints apply even to an updated digest."""
+    contract = copy_policy(tmp_path)
+    watcher = tmp_path / SOURCE_PESTER_WORKFLOW
+    data = policy.read_text(ROOT, SOURCE_PESTER_WORKFLOW)
+    watcher.write_text(data, encoding="utf-8", newline="\n")
+    source_proof = tmp_path / ".github/workflows/workflow-security.yml"
+    proof_source = source_proof.read_text(encoding="utf-8")
+    proof_document = policy.parse_yaml(proof_source)
+    steps = proof_document["jobs"]["validate"]["steps"]
+    proof = next(step for step in steps if step.get("id") == "verify-source-pester-watcher")
+
+    if change == "path":
+        watcher.unlink()
+    elif change == "unrelated-writer":
+        (watcher.parent / "other.yml").write_text(data, encoding="utf-8")
+    elif change == "missing-proof":
+        steps.remove(proof)
+    elif change == "job-level-proof":
+        proof_document["jobs"]["validate"]["if"] = proof.pop("if")
+    elif change == "environment-override":
+        proof["env"]["UNREVIEWED_OVERRIDE"] = "forbidden"
+    else:
+        if change != "digest":
+            watcher_document = policy.parse_yaml(data)
+            writer = watcher_document["jobs"]["open-issue"]
+            if change == "job-guard":
+                writer["if"] = "true"
+            elif change == "write-contents":
+                writer["permissions"]["contents"] = "write"
+            elif change == "foreign-event":
+                watcher_document["on"]["push"] = None
+            else:
+                writer["steps"][0]["uses"] = "actions/checkout@v7"
+            data = yaml.safe_dump(watcher_document, sort_keys=False)
+            proof["env"]["PESTER_WATCH_WORKFLOW_SHA256"] = hashlib.sha256(
+                data.encode("utf-8")
+            ).hexdigest()
+        else:
+            data += "# changed after review\n"
+        watcher.write_text(data, encoding="utf-8", newline="\n")
+
+    annotations = dict(re.findall(r"uses: (\S+) +(# v[^\n]+)", proof_source))
+    rendered = yaml.safe_dump(proof_document, sort_keys=False)
+    for action, annotation in annotations.items():
+        rendered = rendered.replace(f"uses: {action}\n", f"uses: {action} {annotation}\n")
+    source_proof.write_text(rendered, encoding="utf-8", newline="\n")
+    contract["workflows"][".github/workflows/workflow-security.yml"] = policy.describe_workflow(
+        proof_document
+    )
+    (tmp_path / policy.CONTRACT).write_text(yaml.safe_dump(contract), encoding="utf-8")
+    with pytest.raises(policy.PolicyError, match=diagnostic):
+        policy.validate_repository(tmp_path, strict=True, source_maintenance=True)
+
+
+def test_pester_watch_pin_owns_ordinary_ci_and_testing_tools() -> None:
+    """Bind the runtime line matcher to the owned YAML job and keep the other pins aligned."""
+    github = ".github/workflows/powershell-ci.yml"
+    github_text = policy.read_text(ROOT, github)
+    job = policy.parse_yaml(github_text)["jobs"]["test"]
+    version = job["env"]["PESTER_VERSION"]
+    assert isinstance(version, str) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
+    assert github_text.splitlines().count(f"      PESTER_VERSION: '{version}'") == 1
+    contract_env = policy.load_contract(ROOT)["workflows"][github]["jobs"]["test"]["controls"][
+        "env"
+    ]
+    assert contract_env["PESTER_VERSION"] == version
+
+    azure = policy.parse_yaml(policy.read_text(ROOT, ".azuredevops/pipelines/powershell-ci.yml"))
+    azure_job = next(job for job in azure["jobs"] if job["job"] == "pester")
+    azure_test = next(
+        step for step in azure_job["steps"] if step.get("displayName") == "Run Pester tests"
+    )
+    assert re.findall(
+        r"(?m)^[ \t]*\$versionPester = \[version\]'([0-9]+\.[0-9]+\.[0-9]+)'$",
+        azure_test["inputs"]["script"],
+    ) == [version]
+
+    instructions = policy.read_text(ROOT, ".github/copilot-instructions.md")
+    assert re.findall(
+        r"(?m)^- PowerShell: Each retained ordinary PowerShell CI test job pins Pester ([0-9.]+) in$",
+        instructions,
+    ) == [version]
+
+
+def run_pester_watch_step(
+    tmp_path: Path,
+    job: str,
+    replacements: dict[str, str],
+    fixture: dict[str, Any],
+    **overrides: str,
+) -> subprocess.CompletedProcess[str]:
+    """Run the actual workflow body with only the named external I/O calls replaced."""
+    executable = shutil.which("pwsh")
+    if executable is None:
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            pytest.fail("Canonical CI needs pwsh for the Pester watcher tests")
+        pytest.skip("pwsh is not available to run the Pester watcher locally")
+    assert executable is not None
+    document = policy.parse_yaml(policy.read_text(ROOT, SOURCE_PESTER_WORKFLOW))
+    source = document["jobs"][job]["steps"][0]["run"]
+    for function, replacement in replacements.items():
+        pattern = rf"(?ms)^function {re.escape(function)} \{{\n.*?^}}\n"
+
+        def replace_literal(_: re.Match[str], text: str = replacement) -> str:
+            return text
+
+        source, count = re.subn(pattern, replace_literal, source)
+        assert count == 1, f"Expected one replaceable I/O function {function}"
+    script = tmp_path / "watch-test.ps1"
+    script.write_text(source, encoding="utf-8", newline="\n")
+    data = tmp_path / "fixture.json"
+    data.write_text(json.dumps(fixture), encoding="utf-8")
+    env = {
+        **os.environ,
+        "GITHUB_REPOSITORY": "franklesniak/copilot-repo-template",
+        "GITHUB_REF": "refs/heads/main",
+        "GITHUB_EVENT_NAME": "schedule",
+        "GITHUB_SHA": "a" * 40,
+        "GITHUB_OUTPUT": str(tmp_path / "output.txt"),
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary.md"),
+        "PESTER_BASELINE": "6.2.0",
+        "PESTER_CANDIDATE": "6.3.0",
+        "GH_TOKEN": "local-test-token-that-must-not-be-logged",
+        "PESTER_FIXTURE": str(data),
+        **overrides,
+    }
+    result = subprocess.run(
+        [executable, "-NoLogo", "-NoProfile", "-NonInteractive", "-File", str(script)],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+        check=False,
+    )
+    assert "local-test-token-that-must-not-be-logged" not in result.stdout + result.stderr
+    assert (tmp_path / "summary.md").is_file()
+    return result
+
+
+PESTER_COMPARE_DOUBLE = """\
+$fixture = Get-Content -LiteralPath $env:PESTER_FIXTURE -Raw | ConvertFrom-Json
+function Get-PowerShellCiContent {
+    param([string]$Revision)
+    if ($Revision -cne ('a' * 40)) { throw 'wrong fixture revision' }
+    return $fixture.contents
+}
+function Get-PSResourceRepository {
+    [CmdletBinding()]
+    param([string]$Name)
+    if ($Name -cne 'PSGallery') { throw 'wrong repository selector' }
+    [pscustomobject]@{ Name = $Name; Uri = [uri]$fixture.endpoint }
+}
+function Find-PSResource {
+    [CmdletBinding()]
+    param([string]$Name, [string]$Repository)
+    if ($Name -cne 'Pester' -or $Repository -cne 'PSGallery') { throw 'wrong package selector' }
+    [pscustomobject]@{
+        Name = $fixture.package
+        Repository = $Repository
+        Version = $fixture.latest
+        Prerelease = $fixture.prerelease
+    }
+}
+"""
+
+
+@pytest.mark.parametrize(
+    ("scenario", "latest", "expected"),
+    [
+        ("same", "6.9.0", "unchanged"),
+        ("behind", "6.8.9", "unchanged"),
+        ("two-digit-minor", "6.10.0", "newer"),
+        ("prerelease", "6.10.0", "failed"),
+        ("wrong-feed", "6.10.0", "failed"),
+        ("wrong-package", "6.10.0", "failed"),
+        ("missing-pin", "6.10.0", "failed"),
+        ("duplicate-pin", "6.10.0", "failed"),
+        ("bad-version", "6.10.0-beta", "failed"),
+        ("manual", "6.10.0", "newer"),
+        ("wrong-branch", "6.10.0", "failed"),
+    ],
+)
+def test_pester_watch_comparison(tmp_path: Path, scenario: str, latest: str, expected: str) -> None:
+    """Exercise metadata and pin parsing without connecting to the Gallery or GitHub."""
+    pin = "      PESTER_VERSION: '6.9.0'\n"
+    fixture = {
+        "contents": (
+            "" if scenario == "missing-pin" else pin * (2 if scenario == "duplicate-pin" else 1)
+        ),
+        "latest": latest,
+        "prerelease": "beta" if scenario == "prerelease" else "",
+        "package": "DifferentPackage" if scenario == "wrong-package" else "Pester",
+        "endpoint": (
+            "https://example.invalid/api/v2"
+            if scenario == "wrong-feed"
+            else "https://www.powershellgallery.com/api/v2"
+        ),
+    }
+    overrides: dict[str, str] = {}
+    if scenario == "manual":
+        overrides["GITHUB_EVENT_NAME"] = "workflow_dispatch"
+    if scenario == "wrong-branch":
+        overrides["GITHUB_REF"] = "refs/heads/Main"
+    result = run_pester_watch_step(
+        tmp_path,
+        "compare",
+        {"Get-PowerShellCiContent": PESTER_COMPARE_DOUBLE},
+        fixture,
+        **overrides,
+    )
+    output = tmp_path / "output.txt"
+    if expected == "newer":
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert output.read_text(encoding="utf-8").splitlines() == [
+            "current=6.9.0",
+            f"candidate={latest}",
+        ]
+    else:
+        assert (result.returncode != 0) == (expected == "failed"), result.stdout + result.stderr
+        assert not output.exists()
+
+
+PESTER_ISSUES_DOUBLE = """\
+function Invoke-GitHubIssuesRequest {
+    param([string]$Method, [int]$Page, [string]$Body)
+    $fixture = Get-Content -LiteralPath $env:PESTER_FIXTURE -Raw | ConvertFrom-Json -AsHashtable
+    Add-Content -LiteralPath './issue-requests.txt' -Value "$Method/$Page"
+    if ($Method -ceq 'GET') {
+        $data = $fixture.pages[$Page - 1]
+        return @{
+            StatusCode = $data.status
+            Content = ConvertTo-Json -InputObject $data.entries -Depth 8 -Compress
+            Link = $data.link
+        }
+    }
+    if ($Method -cne 'POST') { throw 'Unexpected mock method' }
+    Set-Content -LiteralPath './issue-payload.json' -Value $Body
+    $answer = ConvertFrom-Json -InputObject $Body -AsHashtable
+    $answer.number = 957
+    if ($fixture.ambiguous) { $answer.body = 'unexpected response' }
+    return @{
+        StatusCode = 201
+        Content = ConvertTo-Json -InputObject $answer -Depth 8 -Compress
+        Link = ''
+    }
+}
+"""
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "create",
+        "closed-on-page-two",
+        "broken-page-two",
+        "ambiguous-post",
+        "manual",
+        "fork",
+        "bad-version",
+    ],
+)
+def test_pester_watch_writer(tmp_path: Path, scenario: str) -> None:
+    """Exercise issue creation, complete pagination, deduplication and schedule-only gating."""
+    marker = "<!-- pester-update:6.3.0 -->"
+    open_human = {"number": 5, "user": {"id": 123, "login": "someone"}, "body": marker}
+    closed_bot = {
+        "number": 6,
+        "user": {"id": 41898282, "login": "github-actions[bot]"},
+        "body": f"previous notice\r\n{marker}\r\nother text",
+        "state": "closed",
+    }
+    bot_pr = {**closed_bot, "number": 7, "pull_request": {}}
+    pages: list[dict[str, Any]] = [{"status": 200, "entries": [open_human, bot_pr], "link": ""}]
+    if scenario in {"closed-on-page-two", "broken-page-two"}:
+        pages[0][
+            "link"
+        ] = '<https://api.github.com/repositories/1132324336/issues?state=all&per_page=100&page=2>; rel="next"'
+        pages.append(
+            {
+                "status": 200 if scenario == "closed-on-page-two" else 503,
+                "entries": [closed_bot],
+                "link": "",
+            }
+        )
+    overrides: dict[str, str] = {}
+    if scenario == "manual":
+        overrides["GITHUB_EVENT_NAME"] = "workflow_dispatch"
+    if scenario == "fork":
+        overrides["GITHUB_REPOSITORY"] = "someone/copilot-repo-template"
+    if scenario == "bad-version":
+        overrides["PESTER_CANDIDATE"] = "6.3.0-beta"
+    result = run_pester_watch_step(
+        tmp_path,
+        "open-issue",
+        {"Invoke-GitHubIssuesRequest": PESTER_ISSUES_DOUBLE},
+        {"pages": pages, "ambiguous": scenario == "ambiguous-post"},
+        **overrides,
+    )
+    log = tmp_path / "issue-requests.txt"
+    expected = {
+        "create": ["GET/1", "POST/0"],
+        "closed-on-page-two": ["GET/1", "GET/2"],
+        "broken-page-two": ["GET/1", "GET/2"],
+        "ambiguous-post": ["GET/1", "POST/0"],
+    }.get(scenario, [])
+    actual = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+    assert actual == expected, result.stdout + result.stderr
+    assert (result.returncode == 0) == (scenario in {"create", "closed-on-page-two"})
+    if scenario == "create":
+        payload = json.loads((tmp_path / "issue-payload.json").read_text(encoding="utf-8"))
+        assert "6.3.0" in payload["title"]
+        assert "local-test-token-that-must-not-be-logged" not in payload["body"]
+        for needle in (
+            marker,
+            "@franklesniak",
+            ".github/copilot-instructions.md",
+            ".github/workflow-security-contract.yml",
+            "franklesniak/PSStyleGuide",
+            ".github/instructions/powershell.instructions.md",
+            ".azuredevops/pipelines/powershell-ci.yml",
+            "docs/upstream-style-guides.md",
+            "git grep -n -F",
+        ):
+            assert needle in payload["body"]
+        assert "#952" not in payload["body"] and "#920" not in payload["body"]
 
 
 def test_schema_cannot_trigger_external_resolution(tmp_path: Path) -> None:
@@ -1231,6 +2217,130 @@ def test_literal_fences_do_not_hide_live_following_examples(prefix: str) -> None
     """Invalid openers, ended containers and closed literals grant no exemption."""
     with pytest.raises(policy.PolicyError, match="full SHA"):
         policy.check_examples(prefix + "uses: owner/action@v1\n")
+
+
+@pytest.mark.parametrize(
+    ("prefix", "label", "inner", "opens"),
+    [
+        ("> ", "a", "- \t", True),
+        ("> ", "漢", "- \t", False),
+        ("> ", "\0", ">\t   ", True),
+        ("- ", "漢", ">\t   ", True),
+        ("1. ", "é", "- \t", False),
+        (">\t", "😀", "- \t", True),
+    ],
+)
+def test_footnote_example_fence_preserves_outer_column(
+    prefix: str, label: str, inner: str, opens: bool
+) -> None:
+    """Match the pinned GFM opener and keep a later dedented row eligible."""
+    lines = [f"Ref [^{label}].", "", f"{prefix}[^{label}]: {inner}```trace", "TAIL"]
+    assert policy.opaque_example_lines(lines) == ({2} if opens else set())
+
+
+@pytest.mark.parametrize("language", ["text", "yaml", "yml", ""])
+def test_supplemental_example_fence_keeps_existing_info_rule(language: str) -> None:
+    """Only non-YAML literal examples are opaque to the workflow example scan."""
+    lines = ["Note [^orchard].", "", f"[^orchard]: ~~~{language}", "    Orchard.", "    ~~~"]
+    assert policy.opaque_example_lines(lines) == ({2, 3, 4} if language == "text" else set())
+
+
+def test_footnote_example_fence_starts_in_existing_list() -> None:
+    """A later opener and body use the same list and footnote prefix widths."""
+    lines = [
+        "Ref [^漢].",
+        "",
+        "- item",
+        "",
+        "  [^漢]:",
+        "      ```trace",
+        "      opaque",
+        "      ```",
+        "  outside",
+    ]
+    assert policy.opaque_example_lines(lines) == {5, 6, 7}
+
+
+@pytest.mark.parametrize(
+    ("padding", "margin", "expected"),
+    [
+        (" " * 4, 5, {0, 1, 2}),
+        (" " * 5, 6, set()),
+        ("\t", 4, {0, 1, 2}),
+        ("\t ", 5, {0, 1, 2}),
+        ("\t  ", 6, set()),
+    ],
+)
+def test_ordinary_example_fence_respects_list_padding(
+    padding: str, margin: int, expected: set[int]
+) -> None:
+    """More than four visual padding columns start an indented item."""
+    lines = [f"-{padding}~~~text", " " * margin + "A tree in spring.", " " * margin + "~~~"]
+
+    assert policy.opaque_example_lines(lines) == expected
+
+
+@pytest.mark.parametrize("padding", [" ", "\t"])
+@pytest.mark.parametrize(
+    ("prefix", "literal"),
+    [
+        ("Paragraph.\n", False),
+        ("Paragraph.\n\n", True),
+        ("| Header |\n| --- |\n| Row |\n", True),
+        ("| Header |\n| --- | --- |\n| Row |\n", False),
+        ("| Header |\n| --- | --- |\n| Row |\n| --- |\n", False),
+        ("| Header |\n| --- |\n|\n", False),
+        ("Header\n:---:\nRow\n", True),
+        ("||\n|-|\nRow\n", True),
+        ("|\n|-|\nRow\n", False),
+        ("---\n", True),
+    ],
+)
+def test_ordered_example_fence_requires_paragraph_boundary(
+    padding: str, prefix: str, literal: bool
+) -> None:
+    """Only an actual ordered-list fence exempts its literal body."""
+    content = "    uses: example/sample-action@v1"
+    body = f"{prefix}2.{padding}~~~text\n{content}\n    ~~~\n"
+    if prefix == "---\n":
+        body += "---\n"
+    lines = body.splitlines()
+    assert (lines.index(content) in policy.opaque_example_lines(lines)) == literal
+    if literal:
+        assert policy.check_examples(body) == 0
+    else:
+        with pytest.raises(policy.PolicyError, match="full SHA"):
+            policy.check_examples(body)
+
+
+@pytest.mark.parametrize("separator", ["", "\n"])
+def test_first_ordered_example_fence_requires_closed_html(separator: str) -> None:
+    """A list that starts at one still cannot interrupt a continuing HTML block."""
+    body = f"<div>\n</div>\n{separator}1.\t~~~text\n    uses: example/sample-action@v1\n    ~~~\n"
+    if separator:
+        assert policy.check_examples(body) == 0
+    else:
+        with pytest.raises(policy.PolicyError, match="full SHA"):
+            policy.check_examples(body)
+
+
+@pytest.mark.parametrize("language", ["text", "yaml", "yml", ""])
+def test_tabbed_ordinary_workflow_fence_preserves_payload(monkeypatch: Any, language: str) -> None:
+    """Apply structural tab stops without flattening the YAML scalar's literal tab."""
+    payload = 'name: "orchard\tjournal"'
+    lines = [f">>\t~~~{language}", f">>\t{payload}", ">>\t~~~"]
+    governed = language != "text"
+    assert policy.opaque_example_lines(lines) == (set() if governed else {0, 1, 2})
+    original = policy.example_references
+    parsed: list[str] = []
+
+    def record(text: str) -> list[tuple[int, str]]:
+        parsed.append(text)
+        return cast("list[tuple[int, str]]", original(text))
+
+    monkeypatch.setattr(policy, "example_references", record)
+    assert policy.check_examples("\n".join(lines) + "\n") == 0
+    assert (" " + payload in parsed) == governed
 
 
 @pytest.mark.parametrize("language", ["yaml title=example", "YML extra", "yaml", "yml", ""])
