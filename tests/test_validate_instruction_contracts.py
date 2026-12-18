@@ -12065,7 +12065,7 @@ def test_git_command_failure_preserves_status_and_diagnostic_policy(
     assert process.stdout.closed and process.stderr.closed
 
 
-@pytest.mark.parametrize("failed_query", [0, 1, 2, 3])
+@pytest.mark.parametrize("failed_query", [0, 1, 2, 3, 4])
 def test_spelling_lookup_omits_raw_git_diagnostic_at_each_query(
     tmp_path: Path, rendered_source_core: Any, monkeypatch: Any, failed_query: int
 ) -> None:
@@ -12081,7 +12081,13 @@ def test_spelling_lookup_omits_raw_git_diagnostic_at_each_query(
         query = command[3:]
         index = len(queries)
         queries.append(query)
-        replies = [b"git version 2.56.1\n", (str(tmp_path.resolve()) + "\n").encode(), b"", b""]
+        replies = [
+            b"git version 2.56.1\n",
+            b"false\0",
+            (str(tmp_path.resolve()) + "\n").encode(),
+            b"",
+            b"",
+        ]
         status = 128 if index == failed_query else 0
         process = SimpleNamespace(
             stdout=io.BytesIO(replies[index]),
@@ -12105,12 +12111,24 @@ def test_spelling_lookup_omits_raw_git_diagnostic_at_each_query(
         "Check repository ownership, access permissions, and Git configuration, then retry."
     )
     assert private_detail not in str(caught.value)
-    assert isinstance(caught.value.__cause__, core.GitInventoryCommandError)
-    assert private_detail in str(caught.value.__cause__)
+    cause: Any = caught.value.__cause__
+    assert isinstance(cause, core.GitInventoryCommandError)
+    assert cause.exit_code == 128
+    assert cause.unexpected_stderr is False
+    if failed_query == 1:
+        assert private_detail not in str(cause)
+        original: Any = cause.__cause__
+        assert isinstance(original, core.GitInventoryCommandError)
+        assert original.exit_code == 128
+        assert original.unexpected_stderr is False
+        assert private_detail not in str(original)
+    else:
+        assert private_detail in str(cause)
     assert len(queries) == failed_query + 1
     prefix = ["-c", "core.fsmonitor=false"]
     expected = [
         ["--version"],
+        [*prefix, "config", "-z", "--get", "core.fsmonitor"],
         [*prefix, "rev-parse", "--show-toplevel"],
         [*prefix, "ls-files", "-z", "--cached", "--", ":(icase,literal)missing-agent.md"],
         [*prefix, "ls-files", "-z", "--cached", "--"],
@@ -12208,8 +12226,13 @@ def test_nonspelling_inventory_preserves_git_diagnostic(
         query = command[3:]
         index = len(queries)
         queries.append(query)
-        replies = [b"git version 2.56.1\n", (str(tmp_path.resolve()) + "\n").encode(), b""]
-        status = 128 if index == 2 else 0
+        replies = [
+            b"git version 2.56.1\n",
+            b"false\0",
+            (str(tmp_path.resolve()) + "\n").encode(),
+            b"",
+        ]
+        status = 128 if index == 3 else 0
         process = SimpleNamespace(
             stdout=io.BytesIO(replies[index]),
             stderr=io.BytesIO(b"local inventory cause" if status else b""),
@@ -12225,6 +12248,7 @@ def test_nonspelling_inventory_preserves_git_diagnostic(
     assert str(caught.value) == "Git inventory failed: local inventory cause"
     assert queries == [
         ["--version"],
+        ["-c", "core.fsmonitor=false", "config", "-z", "--get", "core.fsmonitor"],
         ["-c", "core.fsmonitor=false", "rev-parse", "--show-toplevel"],
         [
             "-c",

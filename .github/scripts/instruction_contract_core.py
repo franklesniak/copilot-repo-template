@@ -6678,8 +6678,22 @@ def run_bounded_git(
     allowed_returncodes: tuple[int, ...] = (0,),
     receive_stdout: Callable[[bytes], None] | None = None,
     require_empty_stderr: bool = False,
+    include_stderr_diagnostic: bool = True,
 ) -> bytes:
-    """Run a shell-free Git query with bounded capture or streamed stdout."""
+    """Run a shell-free, bounded Git query rooted at repo_root.
+
+    Return captured stdout bytes, or b"" when receive_stdout consumes each chunk.
+    allowed_returncodes selects successful statuses; require_empty_stderr also
+    rejects stderr on those statuses. On command failure, include_stderr_diagnostic
+    controls only stderr presentation: False skips decoding and omits raw detail
+    without suppressing exit-status or strict-stderr failures. For example, a raw
+    configuration preflight can omit diagnostic detail while retaining these checks.
+
+    Raise GitInventoryCommandError for disallowed statuses or unexpected stderr,
+    retaining exit_code and unexpected_stderr. Raise InstructionContractValidationError
+    for startup, timeout, stream, size, consumer or enabled-diagnostic decoding
+    failures; preserve underlying causes where available.
+    """
     try:
         process = subprocess.Popen(
             ["git", "-C", str(repo_root), *arguments],
@@ -6791,12 +6805,14 @@ def run_bounded_git(
             "Git inventory output exceeded the one-mebibyte per-stream limit."
         )
     if process.returncode not in allowed_returncodes or (require_empty_stderr and stderr):
-        try:
-            detail = bytes(stderr).decode("utf-8", errors="strict").strip()
-        except UnicodeDecodeError as error:
-            raise InstructionContractValidationError(
-                "Git inventory failed and emitted non-UTF-8 diagnostics."
-            ) from error
+        detail = ""
+        if include_stderr_diagnostic:
+            try:
+                detail = bytes(stderr).decode("utf-8", errors="strict").strip()
+            except UnicodeDecodeError as error:
+                raise InstructionContractValidationError(
+                    "Git inventory failed and emitted non-UTF-8 diagnostics."
+                ) from error
         if detail:
             detail = detail.splitlines()[-1][:500]
             message = f"Git inventory failed: {detail}"
@@ -6823,24 +6839,56 @@ def decode_git_output(output: bytes, purpose: str) -> str:
 
 
 def git_inventory_safe_prefix(repo_root: Path) -> list[str]:
-    """Prevent repository-configured fsmonitor callbacks before reading the index."""
-    version_text = decode_git_output(run_bounded_git(repo_root, ["--version"]), "version")
-    match = re.match(r"^git version ([0-9]+)\.([0-9]+)", version_text.strip())
-    if match is not None and tuple(map(int, match.groups())) >= (2, 36):
-        return ["-c", "core.fsmonitor=false"]
-    # Git <=2.35.1 treats even 'false' as a hook pathname, not a Boolean.
-    # NUL termination distinguishes a configured empty value from an absent key.
-    configured = run_bounded_git(
-        repo_root,
-        ["config", "-z", "--get-all", "core.fsmonitor"],
-        allowed_returncodes=(0, 1),
+    """Return a verified command-scoped fsmonitor override for inventory at repo_root.
+
+    Strip outer whitespace and recognize bounded, single-line Git version output.
+    Use "false" for recognized versions >=2.36 and an empty value for older or
+    unrecognized output. Require the exact raw NUL-terminated value in a
+    configuration-only preflight using the same root and selected prefix. Return
+    the override argument prefix; callers must use it for every inventory query.
+
+    Propagate GitInventoryCommandError or InstructionContractValidationError
+    from the version query unchanged, with its default diagnostic policy and
+    available causes. Preflight command failures raise GitInventoryCommandError,
+    preserving typed status and chaining the original command error while omitting
+    raw stderr.
+    Other preflight execution failures raise InstructionContractValidationError
+    from the original error. A raw-value mismatch raises that type without a cause.
+
+    This verifies Git's reported effective string, not executable integrity or
+    the value's semantic handling during a later index read.
+    """
+    version_output = run_bounded_git(repo_root, ["--version"]).strip()
+    match = re.fullmatch(
+        rb"git version ([0-9]{1,9})\.([0-9]{1,9})(?:[. \t][^\r\n]*)?", version_output
     )
-    if configured:
-        raise InstructionContractValidationError(
-            "Safe Git inventory requires Git detected as >=2.36 or an unconfigured "
-            "core.fsmonitor setting for the validation root."
+    modern = match is not None and tuple(map(int, match.groups())) >= (2, 36)
+    # Older Git needs an explicitly empty override instead of a Boolean.
+    value = "false" if modern else ""
+    prefix = ["-c", f"core.fsmonitor={value}"]
+    preflight_error = (
+        "Git inventory could not verify the command-scoped core.fsmonitor override. "
+        "Check the Git executable and repository configuration, or use a current Git release."
+    )
+    try:
+        configured = run_bounded_git(
+            repo_root,
+            [*prefix, "config", "-z", "--get", "core.fsmonitor"],
+            include_stderr_diagnostic=False,
         )
-    return []
+    except GitInventoryCommandError as error:
+        raise GitInventoryCommandError(
+            f"{preflight_error} {error}",
+            error.exit_code,
+            unexpected_stderr=error.unexpected_stderr,
+        ) from error
+    except InstructionContractValidationError as error:
+        raise InstructionContractValidationError(f"{preflight_error} {error}") from error
+
+    # Preserve the distinction between a present empty value and no value.
+    if configured != value.encode("ascii") + b"\0":
+        raise InstructionContractValidationError(preflight_error)
+    return prefix
 
 
 def own_worktree_git_prefix(repo_root: Path) -> list[str] | None:
