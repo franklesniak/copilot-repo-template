@@ -918,6 +918,67 @@ function ConvertTo-PSScriptAnalyzerCandidateRecord {
     return [pscustomobject]$hashtableRecord
 }
 
+function Test-PSScriptAnalyzerLookupItemNotFound {
+    # .SYNOPSIS
+    # Identifies a native not-found error for the literal item lookup.
+    #
+    # .DESCRIPTION
+    # Verifies the Get-Item error identifier, category, exception type, and
+    # both recorded item identities against the normalized lookup path.
+    #
+    # .PARAMETER ErrorRecord
+    # The error caught from Get-Item.
+    #
+    # .PARAMETER LookupFullName
+    # The exact normalized path passed to Get-Item.
+    #
+    # .EXAMPLE
+    # Test-PSScriptAnalyzerLookupItemNotFound -ErrorRecord $_ -LookupFullName $strCandidateFullName
+    #
+    # # Returns true when the error establishes that the candidate is missing.
+    #
+    # .INPUTS
+    # None. This function does not accept pipeline input.
+    #
+    # .OUTPUTS
+    # [bool] True for a verified not-found error for the lookup path.
+    #
+    # .NOTES
+    # PRIVATE/INTERNAL HELPER - This function is not part of the public
+    # API surface. Parameters, return shape, and positional contract may
+    # change without notice.
+    #
+    # Version: 1.0.20261203.0
+    # Positional parameters are not supported.
+    #
+    [CmdletBinding(PositionalBinding = $false)]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory = $true)]
+        [ValidateNotNull()]
+        [System.Management.Automation.ErrorRecord]$ErrorRecord,
+
+        [Parameter(Mandatory = $true)]
+        [ValidateNotNullOrEmpty()]
+        [string]$LookupFullName
+    )
+
+    Set-StrictMode -Version Latest
+
+    return (
+        $ErrorRecord.Exception -is [System.Management.Automation.ItemNotFoundException] -and
+        $ErrorRecord.CategoryInfo.Category -eq [System.Management.Automation.ErrorCategory]::ObjectNotFound -and
+        [string]::Equals(
+            $ErrorRecord.FullyQualifiedErrorId,
+            'PathNotFound,Microsoft.PowerShell.Commands.GetItemCommand',
+            [System.StringComparison]::Ordinal
+        ) -and
+        $ErrorRecord.TargetObject -is [string] -and
+        [string]::Equals($ErrorRecord.TargetObject, $LookupFullName, [System.StringComparison]::Ordinal) -and
+        [string]::Equals($ErrorRecord.Exception.ItemName, $LookupFullName, [System.StringComparison]::Ordinal)
+    )
+}
+
 function Resolve-PSScriptAnalyzerCandidate {
     # .SYNOPSIS
     # Classifies one PSScriptAnalyzer candidate path.
@@ -927,7 +988,8 @@ function Resolve-PSScriptAnalyzerCandidate {
     # node_modules and .git segment exclusions, analyzer settings-file
     # exclusion, allowed-extension validation, repository containment checks,
     # fail-closed leaf reparse-point handling, and wildcard escaping for
-    # selected Invoke-ScriptAnalyzer input.
+    # selected Invoke-ScriptAnalyzer input. Literal item lookup errors return
+    # unsafe records with a verified absence or a generic lookup failure reason.
     #
     # .PARAMETER RepositoryRoot
     # The repository root used for containment and relative path rendering.
@@ -949,14 +1011,15 @@ function Resolve-PSScriptAnalyzerCandidate {
     # None. This function does not accept pipeline input.
     #
     # .OUTPUTS
-    # [pscustomobject] A candidate outcome record.
+    # [pscustomobject] A candidate outcome record. Literal lookup failures are
+    # returned as unsafe records.
     #
     # .NOTES
     # PRIVATE/INTERNAL HELPER - This function is not part of the public
     # API surface. Parameters, return shape, and positional contract may
     # change without notice.
     #
-    # Version: 1.0.20260701.0
+    # Version: 1.0.20261203.0
     # Positional parameters are not supported.
     #
     [CmdletBinding(PositionalBinding = $false)]
@@ -1018,11 +1081,16 @@ function Resolve-PSScriptAnalyzerCandidate {
     try {
         $objCandidateItem = Get-Item -LiteralPath $strCandidateFullName -Force -ErrorAction Stop
     } catch {
+        $strReasonCode = 'CandidateLookupFailed'
+        if (Test-PSScriptAnalyzerLookupItemNotFound -ErrorRecord $_ -LookupFullName $strCandidateFullName) {
+            $strReasonCode = 'MissingCandidate'
+        }
+
         return ConvertTo-PSScriptAnalyzerCandidateRecord `
             -CandidateFullName $strCandidateFullName `
             -RepositoryRelativePath $strRepositoryRelativePath `
             -OutcomeCategory 'unsafe' `
-            -ReasonCode 'MissingCandidate'
+            -ReasonCode $strReasonCode
     }
 
     if ($objCandidateItem.PSIsContainer) {
@@ -1083,11 +1151,16 @@ function Resolve-PSScriptAnalyzerCandidate {
     try {
         $objResolvedTargetItem = Get-Item -LiteralPath $strResolvedTargetFullName -Force -ErrorAction Stop
     } catch {
+        $strReasonCode = 'TargetLookupFailed'
+        if (Test-PSScriptAnalyzerLookupItemNotFound -ErrorRecord $_ -LookupFullName $strResolvedTargetFullName) {
+            $strReasonCode = 'MissingTarget'
+        }
+
         return ConvertTo-PSScriptAnalyzerCandidateRecord `
             -CandidateFullName $strCandidateFullName `
             -RepositoryRelativePath $strRepositoryRelativePath `
             -OutcomeCategory 'unsafe' `
-            -ReasonCode 'MissingTarget' `
+            -ReasonCode $strReasonCode `
             -ResolvedTargetFullName $strResolvedTargetFullName
     }
 
