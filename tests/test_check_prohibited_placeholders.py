@@ -154,13 +154,77 @@ def test_ordered_allowlist_label_rejects_overlong_digit_marker(tmp_path: Path) -
     assert violations[0].matched_text == "TBD"
 
 
-def test_changelog_markdown_files_are_not_flagged(tmp_path: Path) -> None:
-    """CHANGELOG*.md files are exempt from the docs placeholder check."""
-    path = write_file(tmp_path / "docs" / "CHANGELOG-2026.md", "The value is TBD.\n")
+@pytest.mark.parametrize(
+    ("filename", "is_flagged"),
+    [
+        ("CHANGELOG.md", False),
+        ("CHANGELOG-Recent.md", False),
+        ("changelog.md", True),
+        ("ChangeLog-Recent.md", True),
+        ("CHANGELOG.MD", True),
+        ("CHANGELOG.markdown", False),
+    ],
+)
+@pytest.mark.parametrize("is_absolute", [False, True], ids=["relative", "absolute"])
+def test_main_changelog_basename_case(
+    tmp_path: Path,
+    capsys: Any,
+    filename: str,
+    is_flagged: bool,
+    is_absolute: bool,
+) -> None:
+    """Apply the exact changelog exemption independently of Markdown selection."""
+    relative_path = f"docs/notes/{filename}"
+    stored_path = write_file(tmp_path / relative_path, "# Release notes\nThe date is TBD.\n")
+    path_argument = str(stored_path) if is_absolute else relative_path
 
-    violations = scan_single_file(path, tmp_path)
+    result = placeholder_hook.main([path_argument], root=tmp_path)
 
-    assert violations == []
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    if is_flagged:
+        assert result == 1
+        assert captured.out.startswith(f'{relative_path}:2: prohibited placeholder "TBD";')
+    else:
+        assert result == 0
+        assert captured.out == ""
+
+
+@pytest.mark.parametrize("is_absolute", [False, True], ids=["relative", "absolute"])
+def test_main_case_alias_uses_checked_name_and_resolved_read_path(
+    tmp_path: Path,
+    capsys: Any,
+    monkeypatch: Any,
+    is_absolute: bool,
+) -> None:
+    """Report the checked spelling when the filesystem recognizes a case alias."""
+    write_file(tmp_path / "docs/notes/CHANGELOG-Recent.md", "# Release notes\nThe date is TBD.\n")
+    checked_name = "docs/notes/Changelog-Recent.md"
+    checked_path = tmp_path / checked_name
+    is_case_alias_present = checked_path.is_file()
+    expected_read_path = checked_path.resolve().as_posix()
+    path_argument = str(checked_path) if is_absolute else checked_name
+    read_paths: list[str] = []
+    read_text = Path.read_text
+
+    def record_read(path: Path, *, encoding: str) -> str:
+        read_paths.append(path.as_posix())
+        return read_text(path, encoding=encoding)
+
+    monkeypatch.setattr(Path, "read_text", record_read)
+
+    result = placeholder_hook.main([path_argument], root=tmp_path)
+
+    captured = capsys.readouterr()
+    assert result == 1
+    if is_case_alias_present:
+        assert read_paths == [expected_read_path]
+        assert captured.out.startswith(f'{checked_name}:2: prohibited placeholder "TBD";')
+        assert captured.err == ""
+    else:
+        assert read_paths == []
+        assert captured.out == ""
+        assert captured.err.startswith(f"{path_argument}: nothing is at this path, so")
 
 
 def test_multiline_fenced_code_block_is_not_flagged(tmp_path: Path) -> None:
@@ -622,3 +686,46 @@ def test_main_skips_a_dangling_symlink(tmp_path: Path, capsys: Any) -> None:
     assert result == 0
     assert captured.out == ""
     assert captured.err == ""
+
+
+def test_main_reads_only_contained_document(tmp_path: Path, capsys: Any) -> None:
+    """A regular file outside the supplied repository root is outside the scan."""
+    root = tmp_path / "sample-repo"
+    write_file(root / "docs/notes/report.md", "# Report\nThe date is TBD.\n")
+    outside_doc = write_file(
+        tmp_path / "related-repo/docs/notes/report.md", "# Report\nThe date is TBD.\n"
+    )
+
+    result = placeholder_hook.main([str(outside_doc), "docs/notes/report.md"], root=root)
+
+    captured = capsys.readouterr()
+    assert result == 1
+    assert captured.err == ""
+    assert len(captured.out.splitlines()) == 1
+    assert captured.out.startswith('docs/notes/report.md:2: prohibited placeholder "TBD";')
+
+
+def test_main_reports_read_error_for_checked_document(
+    tmp_path: Path,
+    capsys: Any,
+    monkeypatch: Any,
+) -> None:
+    """An unreadable document still reports a failure with its repository-relative name."""
+    path = write_file(tmp_path / "docs/notes/Report.md", "# Report\nThe date is TBD.\n")
+
+    def fail_read(document: Path, *, encoding: str) -> str:
+        assert document == path.resolve()
+        assert encoding == "utf-8"
+        raise PermissionError(13, "Permission denied", str(document))
+
+    monkeypatch.setattr(Path, "read_text", fail_read)
+
+    result = placeholder_hook.main([str(path)], root=tmp_path)
+
+    captured = capsys.readouterr()
+    assert result == 1
+    assert captured.out == ""
+    assert (
+        captured.err
+        == "docs/notes/Report.md: unable to read file (PermissionError: Permission denied)\n"
+    )
