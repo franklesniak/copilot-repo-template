@@ -1,7 +1,7 @@
 <!-- markdownlint-disable MD013 -->
 # Downstream Template Update Procedure
 
-**Version:** 1.3.20261220.0
+**Version:** 1.3.20261220.1
 
 ## Metadata
 
@@ -907,7 +907,7 @@ Manifest version 2 and version 3 rows MAY also use `requires_any`: the path is i
 | `templates/terraform/**`, `docs/terraform/**`, `modules/**`, `tests/**/*.tftest.hcl`, `.tflint.hcl`, `*.tf`, `*.tfvars`, `*.tftpl`, `*.tfbackend` | `terraform` |
 | `README.md` | `baseline` |
 | `TEMPLATE_UPDATE_PROCEDURE.md` | `template-sync-support` |
-| `docs/finished-adoption-file-review.md` | One of `template-onboarding`, `template-sync-support` |
+| `docs/finished-adoption-file-review.md` | one of `template-onboarding`, `template-sync-support` |
 | `GETTING_STARTED_NEW_REPO.md`, `GETTING_STARTED_EXISTING_REPO.md`, `OPTIONAL_CONFIGURATIONS.md`, `docs/new-repo/agent-init-prompt.md`, `docs/new-repo/pre-run-setup.md`, `TEMPLATE_MAINTENANCE.md`, `.github/TEMPLATE_DESIGN_DECISIONS.md` | `template-onboarding` |
 | `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `LICENSE`, `.gitignore`, `.gitattributes`, `.vscode/**` | `baseline` |
 

@@ -9,9 +9,9 @@
 
 ## Select and identify the result
 
-Use the independently identified immutable revision of the finished downstream repository, or the exact authorized fixture used to represent it. Record its identity and complete supported module selection, including prerequisites. Identify the downstream result separately from the upstream template source revision and the marker's reviewed upstream commit. Use the specific fixture or result for every observation in one case.
+Use the independently identified immutable revision of the finished downstream repository, or the exact authorized fixture used to represent it. Record its identity and complete supported module selection, including prerequisites. Identify the downstream result separately from the upstream template source revision and, when a marker is retained, its reviewed upstream commit. Use the specific fixture or result for every observation in one case.
 
-Review retained template text that tells readers or tools to use a repository file. This includes operative prose, configuration, comments, forms, setup scripts, and hooks, including retained module blocks. For each active instruction, record its source path and span, the exact required file, the instruction's applicability condition, the matching manifest mapping or other guaranteed provider, and the known owner of the instruction or remediation. Record the target owner separately when it differs or when the owner is unknown.
+Review retained template text that tells readers or tools to use a repository file. This includes operative prose, configuration, comments, forms, setup scripts, and hooks, including retained module blocks. For each active instruction, record its source path and span, the exact required file, the instruction's applicability condition, the matching mapping in the retained manifest or the manifest at the identified upstream source revision, or another guaranteed provider, and the known owner of the instruction or remediation. Record the target owner separately when it differs or when the owner is unknown.
 
 ## Verify availability and applicability
 
