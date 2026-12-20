@@ -484,6 +484,9 @@ def compare_instruction_catalogs(
 
     Content choices, including SKIP and MERGE, do not change applicability.
     Missing or unsafe retained inputs are failures, never equality successes.
+    For example, a schema-valid paragraph edit in either retained catalog
+    produces an applicable result with a byte-mismatch failure. An excluded
+    catalog instead produces an inapplicable result with no failures.
     """
     if any(
         retained_relation(path, mappings, included_modules) is None

@@ -132,26 +132,161 @@ def test_retained_instruction_catalog_bytes_match(monkeypatch: MonkeyPatch) -> N
     """Check the deployed pair in the retained downstream pytest gate."""
     monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
     validator = import_module("validate_downstream_adoption")
+    fixed_inputs = (
+        validator.validate_marker.DEFAULT_MARKER_PATH,
+        validator.validate_marker.DEFAULT_MANIFEST_PATH,
+        validator.validate_marker.DEFAULT_MARKER_SCHEMA_PATH,
+        validator.validate_marker.DEFAULT_MANIFEST_SCHEMA_PATH,
+    )
+    validator.instruction_contract_core.refuse_misspelled_inputs(REPO_ROOT, fixed_inputs)
+    marker_path, manifest_path, marker_schema_path, manifest_schema_path = (
+        validator.validate_marker.resolve_repo_path(REPO_ROOT, relative_path)
+        for relative_path in fixed_inputs
+    )
     profile = validator.validate_instruction_contracts.load_marker_instruction_profile(REPO_ROOT)
     if profile is not None and profile["context"] == "upstream-template":
         pytest.skip("Live catalog comparison is inactive in the upstream profile.")
-    marker_path = REPO_ROOT / validator.validate_marker.DEFAULT_MARKER_PATH
-    if not marker_path.is_file():
+    if not marker_path.exists():
         assert (
             profile is None or profile["context"] != "downstream"
         ), "The downstream profile requires its marker before live catalog comparison."
         pytest.skip("No configured downstream marker; live catalog comparison is inactive.")
-    manifest_path = REPO_ROOT / ".template-sync/manifest.yml"
+    assert marker_path.is_file(), (
+        "Live catalog comparison requires a regular marker: "
+        f"{validator.validate_marker.DEFAULT_MARKER_PATH}."
+    )
     modules, mappings = validator.load_validated_manifest_context(
-        REPO_ROOT, manifest_path, MANIFEST_SCHEMA_PATH
+        REPO_ROOT, manifest_path, manifest_schema_path
     )
     included_modules, _, _, _, _ = validator.load_validated_marker_context(
-        REPO_ROOT, marker_path, MARKER_SCHEMA_PATH, modules
+        REPO_ROOT, marker_path, marker_schema_path, modules
     )
     comparison = validator.compare_instruction_catalogs(REPO_ROOT, mappings, included_modules)
     if not comparison.applicable:
         pytest.skip("The configured downstream selection excludes one or both catalogs.")
     assert not comparison.failures, "\n".join(comparison.failures)
+
+
+def _prepare_live_catalog_input_guard(repo_root: Path, monkeypatch: MonkeyPatch) -> Any:
+    """Create indexed fixed inputs and fail if the consumer reaches profile reads."""
+    for name in tuple(os.environ):
+        if name.upper().startswith("GIT_"):
+            monkeypatch.delenv(name)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    for relative_path in (
+        ".template-sync/marker.yml",
+        ".template-sync/manifest.yml",
+        "schemas/template-sync-marker.schema.json",
+        "schemas/template-sync-manifest.schema.json",
+    ):
+        _write_text(repo_root, relative_path)
+    _run_git(repo_root, "init", "--quiet")
+    _run_git(repo_root, "add", "--", ".template-sync", "schemas")
+    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
+    validator = import_module("validate_downstream_adoption")
+
+    def refuse_profile_read(_repo_root: Path) -> None:
+        raise AssertionError("Unsafe fixed input reached profile reading or mode selection.")
+
+    monkeypatch.setattr(
+        validator.validate_instruction_contracts,
+        "load_marker_instruction_profile",
+        refuse_profile_read,
+    )
+    monkeypatch.setattr(sys.modules[__name__], "REPO_ROOT", repo_root)
+    return validator
+
+
+@pytest.mark.parametrize("hazard", ["symlink", "filesystem", "index"])
+@pytest.mark.parametrize(
+    "relative_path",
+    [
+        ".template-sync/marker.yml",
+        ".template-sync/manifest.yml",
+        "schemas/template-sync-marker.schema.json",
+        "schemas/template-sync-manifest.schema.json",
+    ],
+)
+def test_live_catalog_comparison_preflights_fixed_inputs(
+    tmp_path: Path, monkeypatch: MonkeyPatch, relative_path: str, hazard: str
+) -> None:
+    """Reject each unsafe input before profile reads or marker-based inactivity."""
+    validator = _prepare_live_catalog_input_guard(tmp_path, monkeypatch)
+    source = tmp_path / relative_path
+    variant = source.with_name(source.name.title())
+    if hazard == "symlink":
+        external = tmp_path.parent / f"{tmp_path.name}-external-input"
+        external.write_bytes(b"unread fixture sentinel\n")
+        source.unlink()
+        try:
+            source.symlink_to(external)
+        except (OSError, NotImplementedError) as link_error:
+            pytest.skip(f"Native symlink creation is unavailable: {type(link_error).__name__}")
+    elif hazard == "filesystem":
+        temporary = source.with_name("unused-spelling.tmp")
+        source.rename(temporary)
+        temporary.rename(variant)
+    else:
+        blob = subprocess.run(
+            ["git", "hash-object", "--", relative_path],
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        _run_git(tmp_path, "update-index", "--force-remove", "--", relative_path)
+        _run_git(
+            tmp_path,
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            f"100644,{blob},{variant.relative_to(tmp_path).as_posix()}",
+        )
+    with pytest.raises(
+        validator.instruction_contract_core.InstructionContractValidationError
+    ) as error:
+        test_retained_instruction_catalog_bytes_match(monkeypatch)
+    assert relative_path in str(error.value)
+    assert str(tmp_path) not in str(error.value)
+
+
+@pytest.mark.parametrize("directory", [".template-sync", "schemas"])
+def test_live_catalog_comparison_preflights_ancestor_links(
+    tmp_path: Path, monkeypatch: MonkeyPatch, directory: str
+) -> None:
+    """Refuse linked configuration ancestors before any profile/content read."""
+    validator = _prepare_live_catalog_input_guard(tmp_path, monkeypatch)
+    source = tmp_path / directory
+    external = tmp_path.parent / f"{tmp_path.name}-external-directory"
+    source.rename(external)
+    try:
+        source.symlink_to(external, target_is_directory=True)
+    except (OSError, NotImplementedError) as link_error:
+        pytest.skip(f"Native symlink creation is unavailable: {type(link_error).__name__}")
+    with pytest.raises(
+        validator.instruction_contract_core.InstructionContractValidationError
+    ) as error:
+        test_retained_instruction_catalog_bytes_match(monkeypatch)
+    assert directory in str(error.value)
+    assert str(external) not in str(error.value)
+
+
+def test_live_catalog_comparison_refuses_directory_marker(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    """A present non-file marker must fail instead of selecting legacy inactivity."""
+    validator = _prepare_live_catalog_input_guard(tmp_path, monkeypatch)
+    marker = tmp_path / ".template-sync/marker.yml"
+    marker.unlink()
+    marker.mkdir()
+    monkeypatch.setattr(
+        validator.validate_instruction_contracts,
+        "load_marker_instruction_profile",
+        lambda _repo_root: None,
+    )
+    with pytest.raises(AssertionError, match="requires a regular marker"):
+        test_retained_instruction_catalog_bytes_match(monkeypatch)
 
 
 def _manifest() -> dict[str, Any]:
@@ -321,7 +456,7 @@ def _write_common_downstream_repo(
 
 
 def _write_retained_catalog_pair(repo_root: Path) -> None:
-    """Install equal catalogs with one real, schema-valid placeholder paragraph."""
+    """Install equal catalogs with one static, schema-valid placeholder paragraph."""
     _write_common_downstream_repo(
         repo_root, marker=_marker([*PARTIAL_MODULES, "instruction-enforcement"])
     )
