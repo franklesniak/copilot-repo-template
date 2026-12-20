@@ -4876,7 +4876,7 @@ def test_placeholder_schema_adapter_compatibility(tmp_path: Path, adapter: str, 
     assert result.returncode == expected, result.stdout + result.stderr
     assert "REFERENCE_RETRIEVALS=[]" in result.stdout
     if case == "missing-dependency" and adapter == "examples":
-        assert "jsonschema is unavailable" in result.stderr
+        assert "jsonschema>=4.18.0" in result.stderr
     assert "Traceback" not in result.stderr
 
 

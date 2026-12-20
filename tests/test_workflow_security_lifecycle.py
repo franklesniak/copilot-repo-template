@@ -829,7 +829,7 @@ def test_installed_support_schema_dependency_is_lazy(tmp_path: Path, mode: str) 
     else:
         assert result.returncode == 1
         expected = (
-            "jsonschema is unavailable"
+            "Schema validation requires jsonschema>=4.18.0"
             if mode == "materialize"
             else "Workflow contract rendering requires jsonschema"
         )

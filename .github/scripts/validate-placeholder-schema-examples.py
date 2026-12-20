@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import importlib
 import json
+import shlex
 import sys
 from collections.abc import Iterable, Sequence
 from pathlib import Path
@@ -14,10 +15,21 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_SCHEMA_PATH = "schemas/template-placeholders.schema.json"
 DEFAULT_INVALID_EXAMPLES_DIR = "schemas/examples/template-placeholders/invalid"
 DIAGNOSTIC_LIMIT = 10
+HOOK_CONFIG_LIMIT = 128 * 1024
+INVALID_EXAMPLES_HOOK = "validate-template-placeholders-invalid-examples"
 
 
 class PlaceholderExampleValidationError(RuntimeError):
     """Raised when placeholder example validation cannot complete."""
+
+
+def _dependency_install_command(requirement: str) -> str:
+    """Render an invoking-Python upgrade command for the named shell; do not run it."""
+    command = [sys.executable, "-m", "pip", "install", "--upgrade", requirement]
+    if sys.platform == "win32":
+        escaped = [part.replace("'", "''") for part in command]
+        return "PowerShell: & " + " ".join(f"'{part}'" for part in escaped)
+    return "POSIX shell: " + shlex.join(command)
 
 
 def load_json_object(path: Path, display_path: str) -> dict[str, Any]:
@@ -69,14 +81,81 @@ def iter_invalid_examples(examples_dir: Path, repo_root: Path) -> tuple[Path, ..
     return tuple(examples)
 
 
-def import_jsonschema_validator() -> Any:
-    """Import the optional JSON Schema validator used by the hook environment."""
+def retains_invalid_examples_hook(repo_root: Path) -> bool:
+    """Confirm the default local hook; unreadable or unavailable configuration gives no advice."""
+    path = repo_root / ".pre-commit-config.yaml"
+    try:
+        if path.is_symlink() or not path.is_file():
+            return False
+    except OSError:
+        return False
+
+    try:
+        from yaml import YAMLError, safe_load  # type: ignore[import-untyped]
+    except ImportError:
+        return False
+
+    try:
+        with path.open("rb") as stream:
+            content = stream.read(HOOK_CONFIG_LIMIT + 1)
+    except OSError:
+        return False
+    if len(content) > HOOK_CONFIG_LIMIT:
+        return False
+    try:
+        config = safe_load(content.decode("utf-8-sig"))
+    except AttributeError, LookupError, OverflowError, RecursionError, ValueError, YAMLError:
+        # These errors can arise in the safe parser's scalar constructors.
+        return False
+
+    repositories = config.get("repos") if isinstance(config, dict) else None
+    if not isinstance(repositories, list):
+        return False
+    for repository in repositories:
+        if not isinstance(repository, dict) or repository.get("repo") != "local":
+            continue
+        hooks = repository.get("hooks")
+        if not isinstance(hooks, list):
+            continue
+        for hook in hooks:
+            if not isinstance(hook, dict) or hook.get("id") != INVALID_EXAMPLES_HOOK:
+                continue
+            dependencies = hook.get("additional_dependencies")
+            stages = hook.get("stages", [])
+            if stages == []:
+                stages = config.get("default_stages", ["pre-commit"])
+            return (
+                hook.get("entry")
+                == "python .github/scripts/validate-placeholder-schema-examples.py"
+                and hook.get("language") == "python"
+                and isinstance(dependencies, list)
+                and "jsonschema>=4.18.0" in dependencies
+                and hook.get("args", []) == []
+                and hook.get("pass_filenames") is False
+                and hook.get("always_run") is True
+                and isinstance(stages, list)
+                and ("pre-commit" in stages or "commit" in stages)
+            )
+    return False
+
+
+def import_jsonschema_validator(repo_root: Path | None = None) -> Any:
+    """Import the required validator; offer the source hook only for its own target root."""
     try:
         jsonschema_module = cast(Any, importlib.import_module("jsonschema"))
     except ImportError as error:
+        hook_remedy = ""
+        if repo_root == REPO_ROOT and retains_invalid_examples_hook(REPO_ROOT):
+            hook_remedy = (
+                " Alternatively, from this repository's root, run pre-commit hook "
+                "validate-template-placeholders-invalid-examples, which declares this dependency."
+            )
         raise PlaceholderExampleValidationError(
-            "jsonschema is unavailable. Install jsonschema, or run this through "
-            "the pre-commit hook, which declares the validator dependency."
+            "Invalid placeholder example validation requires jsonschema>=4.18.0 "
+            "(import jsonschema). "
+            f"Install or upgrade with {_dependency_install_command('jsonschema>=4.18.0')}. "
+            "If this interpreter is externally managed, create a virtual environment and use "
+            f"that environment's Python for both installation and this command.{hook_remedy}"
         ) from error
     return jsonschema_module.Draft202012Validator
 
@@ -103,7 +182,11 @@ def validate_invalid_examples(
     examples_dir: Path,
 ) -> tuple[str, ...]:
     """Return failures for invalid examples that unexpectedly validate."""
-    validator_class = import_jsonschema_validator()
+    uses_default_inputs = (
+        schema_path == repo_root / DEFAULT_SCHEMA_PATH
+        and examples_dir == repo_root / DEFAULT_INVALID_EXAMPLES_DIR
+    )
+    validator_class = import_jsonschema_validator(repo_root if uses_default_inputs else None)
     schema = load_json_object(schema_path, schema_path.relative_to(repo_root).as_posix())
     referencing_module = cast(Any, importlib.import_module("referencing"))
     validator = validator_class(schema, registry=referencing_module.Registry())

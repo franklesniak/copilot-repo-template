@@ -17,6 +17,30 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, cast
 
+
+def _dependency_install_command(requirement: str) -> str:
+    """Render an invoking-Python upgrade command for the named shell; do not run it."""
+    command = [sys.executable, "-m", "pip", "install", "--upgrade", requirement]
+    if sys.platform == "win32":
+        escaped = [part.replace("'", "''") for part in command]
+        return "PowerShell: & " + " ".join(f"'{part}'" for part in escaped)
+    return "POSIX shell: " + shlex.join(command)
+
+
+try:
+    import yaml  # type: ignore[import-untyped]  # noqa: F401
+except ImportError as error:
+    if __name__ != "__main__":
+        raise
+    print(
+        "ERROR: materialize_downstream_adoption.py requires PyYAML (import yaml). "
+        f"Install or upgrade with {_dependency_install_command('PyYAML==6.0.4')}. "
+        "If this interpreter is externally managed, create a virtual environment and use "
+        "that environment's Python for both installation and this command.",
+        file=sys.stderr,
+    )
+    raise SystemExit(1) from error
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 TRUSTED_TOOL_ROOT = SCRIPT_DIR.parent.parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -2564,8 +2588,10 @@ def render_workflow_contract(
         import jsonschema
     except ImportError as error:
         raise MaterializationError(
-            "Workflow contract rendering requires jsonschema. Install it in the "
-            "Python environment running the materializer."
+            "Workflow contract rendering requires jsonschema>=4.18.0 (import jsonschema). "
+            f"Install or upgrade with {_dependency_install_command('jsonschema>=4.18.0')}. "
+            "If this interpreter is externally managed, create a virtual environment and use "
+            "that environment's Python for both installation and this command."
         ) from error
     validator_path = trusted_tool_path(".github/scripts/validate_workflow_security.py")
     spec = importlib.util.spec_from_file_location("workflow_policy_renderer", validator_path)

@@ -5,9 +5,34 @@
 from __future__ import annotations
 
 import argparse
+import shlex
 import sys
 from pathlib import Path
 from typing import Any, cast
+
+
+def _dependency_install_command(requirement: str) -> str:
+    """Render an invoking-Python upgrade command for the named shell; do not run it."""
+    command = [sys.executable, "-m", "pip", "install", "--upgrade", requirement]
+    if sys.platform == "win32":
+        escaped = [part.replace("'", "''") for part in command]
+        return "PowerShell: & " + " ".join(f"'{part}'" for part in escaped)
+    return "POSIX shell: " + shlex.join(command)
+
+
+try:
+    import yaml  # type: ignore[import-untyped]  # noqa: F401
+except ImportError as error:
+    if __name__ != "__main__":
+        raise
+    print(
+        "ERROR: validate_instruction_contracts.py requires PyYAML (import yaml). "
+        f"Install or upgrade with {_dependency_install_command('PyYAML==6.0.4')}. "
+        "If this interpreter is externally managed, create a virtual environment and use "
+        "that environment's Python for both installation and this command.",
+        file=sys.stderr,
+    )
+    raise SystemExit(1) from error
 
 import validate_marker
 from template_sync_materialization_helpers import normalize_repository_path

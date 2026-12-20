@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 import json
 import re
+import shlex
 import sys
 from bisect import bisect_left
 from collections.abc import Callable, Hashable, Iterable, Iterator, Sequence
@@ -22,6 +23,15 @@ if TYPE_CHECKING:
     from xml.etree.ElementTree import Element
 
 REMOVAL_DECISION = "REMOVE-LOCAL"
+
+
+def _dependency_install_command(requirement: str) -> str:
+    """Render an invoking-Python upgrade command for the named shell; do not run it."""
+    command = [sys.executable, "-m", "pip", "install", "--upgrade", requirement]
+    if sys.platform == "win32":
+        escaped = [part.replace("'", "''") for part in command]
+        return "PowerShell: & " + " ".join(f"'{part}'" for part in escaped)
+    return "POSIX shell: " + shlex.join(command)
 
 
 MARKDOWN_FENCE_CONTEXT = "markdown"
@@ -1560,8 +1570,10 @@ def validate_schema(
         jsonschema_module = cast(Any, importlib.import_module("jsonschema"))
     except ImportError as error:
         raise TemplateSyncMaterializationError(
-            "jsonschema is unavailable. Install jsonschema, or run this through "
-            "the pre-commit hook, which declares the validator dependency."
+            "Schema validation requires jsonschema>=4.18.0 (import jsonschema). "
+            f"Install or upgrade with {_dependency_install_command('jsonschema>=4.18.0')}. "
+            "If this interpreter is externally managed, create a virtual environment and use "
+            "that environment's Python for both installation and this command."
         ) from error
     try:
         jsonschema_module.Draft202012Validator.check_schema(schema)
