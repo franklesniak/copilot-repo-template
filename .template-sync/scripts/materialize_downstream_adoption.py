@@ -40,9 +40,9 @@ except ImportError as error:
         raise
     print(
         "ERROR: materialize_downstream_adoption.py requires PyYAML (import yaml). "
-        f"Install or upgrade with {_dependency_install_command('PyYAML==6.0.4')}. "
         "If this interpreter is externally managed, create a virtual environment and use "
-        "that environment's Python for both installation and this command.",
+        "that environment's Python for both installation and this command. "
+        f"Install or upgrade with {_dependency_install_command('PyYAML==6.0.4')}",
         file=sys.stderr,
     )
     raise SystemExit(1) from error
@@ -2595,9 +2595,9 @@ def render_workflow_contract(
     except ImportError as error:
         raise MaterializationError(
             "Workflow contract rendering requires jsonschema>=4.18.0 (import jsonschema). "
-            f"Install or upgrade with {_dependency_install_command('jsonschema>=4.18.0')}. "
             "If this interpreter is externally managed, create a virtual environment and use "
-            "that environment's Python for both installation and this command."
+            "that environment's Python for both installation and this command. "
+            f"Install or upgrade with {_dependency_install_command('jsonschema>=4.18.0')}"
         ) from error
     validator_path = trusted_tool_path(".github/scripts/validate_workflow_security.py")
     spec = importlib.util.spec_from_file_location("workflow_policy_renderer", validator_path)

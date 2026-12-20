@@ -203,6 +203,21 @@ def _declared_requirement(relative: str, distribution: str) -> str:
     return _requirement(project["project"]["optional-dependencies"]["dev"], distribution)
 
 
+def _write_default_invalid_hook(root: Path) -> None:
+    """Build a known default from its declaration, independent of the recovery predicate."""
+    _require_path(".pre-commit-config.yaml")
+    hook = {
+        "id": "validate-template-placeholders-invalid-examples",
+        "entry": "python .github/scripts/validate-placeholder-schema-examples.py",
+        "language": "python",
+        "additional_dependencies": [_declared_requirement(INVALID_PATH, "jsonschema")],
+        "pass_filenames": False,
+        "always_run": True,
+    }
+    config = {"repos": [{"repo": "local", "hooks": [hook]}]}
+    (root / ".pre-commit-config.yaml").write_text(json.dumps(config), encoding="utf-8")
+
+
 def _run_driver(driver: str, script: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
     """Run a bounded fresh interpreter with no inherited Python startup configuration."""
     environment = dict(os.environ)
@@ -230,6 +245,8 @@ def _assert_remedy(message: str, requirement: str) -> None:
     assert "externally managed" in message
     assert "virtual environment" in message
     assert "that environment's Python for both installation and this command" in message
+    final_argument = f"'{requirement}'" if sys.platform == "win32" else shlex.quote(requirement)
+    assert message.rstrip("\r\n").endswith(final_argument)
 
 
 @pytest.mark.parametrize("relative", STARTUP_PATHS)
@@ -306,6 +323,12 @@ def test_deferred_failure_preserves_domain_and_cause(
     """Only import failures get a contextual remedy; arbitrary failures propagate."""
     script = _script(script_tree, relative)
     requirement = _declared_requirement(relative, "jsonschema") if failure == "missing" else None
+    if (
+        route == "invalid"
+        and failure == "missing"
+        and (script_tree / ".pre-commit-config.yaml").is_file()
+    ):
+        _write_default_invalid_hook(script_tree)
     result = _run_driver(DEFERRED_DRIVER, script, route, failure, "own")
     assert result.returncode == 0, result.stderr
     assert result.stderr == ""
@@ -358,6 +381,9 @@ def test_invalid_help_needs_no_third_party_packages(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     assert result.stderr == ""
     assert "usage:" in result.stdout.lower()
+    help_text = " ".join(result.stdout.split())
+    assert "literal jsonschema>=4.18.0 dependency" in help_text
+    assert "Customized hooks can remain valid" in help_text
 
 
 def test_invalid_external_target_cli_keeps_one_line(tmp_path: Path) -> None:
@@ -377,11 +403,11 @@ def test_invalid_external_target_cli_keeps_one_line(tmp_path: Path) -> None:
 
 @pytest.fixture
 def invalid_hook_tree(tmp_path: Path) -> tuple[Path, dict[str, Any]]:
-    """Load an isolated stdlib script with its actual default hook configuration."""
+    """Load an isolated stdlib script with a known independent default hook configuration."""
     script = tmp_path / INVALID_PATH
     script.parent.mkdir(parents=True)
     shutil.copyfile(_require_path(INVALID_PATH), script)
-    shutil.copyfile(_require_path(".pre-commit-config.yaml"), tmp_path / ".pre-commit-config.yaml")
+    _write_default_invalid_hook(tmp_path)
     return tmp_path, runpy.run_path(str(script), run_name="invalid_hook_control")
 
 
@@ -391,6 +417,10 @@ def invalid_hook_tree(tmp_path: Path) -> tuple[Path, dict[str, Any]]:
         "entry",
         "language",
         "dependency",
+        "pinned-dependency",
+        "spaced-dependency",
+        "case-dependency",
+        "marked-dependency",
         "arguments",
         "filenames",
         "not-always",
@@ -403,7 +433,7 @@ def invalid_hook_tree(tmp_path: Path) -> tuple[Path, dict[str, Any]]:
 def test_customized_hook_does_not_get_default_remedy(
     invalid_hook_tree: tuple[Path, dict[str, Any]], change: str
 ) -> None:
-    """Presence of a matching label cannot substitute for an applicable runnable hook."""
+    """Custom definitions omit automatic advice without declaring the hook unusable."""
     import yaml  # type: ignore[import-untyped]
 
     root, namespace = invalid_hook_tree
@@ -419,10 +449,21 @@ def test_customized_hook_does_not_get_default_remedy(
         )
     )
     hook = repository["hooks"][0]
+    requirement = _declared_requirement(INVALID_PATH, "jsonschema")
     changes: dict[str, tuple[str, object]] = {
         "entry": ("entry", "python different.py"),
         "language": ("language", "system"),
         "dependency": ("additional_dependencies", []),
+        "pinned-dependency": ("additional_dependencies", [requirement.replace(">=", "==", 1)]),
+        "spaced-dependency": ("additional_dependencies", [requirement.replace(">=", " >=", 1)]),
+        "case-dependency": (
+            "additional_dependencies",
+            [requirement.replace("jsonschema", "JSONSchema", 1)],
+        ),
+        "marked-dependency": (
+            "additional_dependencies",
+            [requirement + '; python_version < "3.0"'],
+        ),
         "arguments": ("args", ["--schema", "other.json"]),
         "filenames": ("pass_filenames", True),
         "not-always": ("always_run", False),
@@ -438,6 +479,11 @@ def test_customized_hook_does_not_get_default_remedy(
         repository["repo"] = "https://example.invalid/foreign"
     path.write_text(yaml.safe_dump(config), encoding="utf-8")
     assert namespace["retains_invalid_examples_hook"](root) is False
+    result = _run_driver(DEFERRED_DRIVER, root / INVALID_PATH, "invalid", "missing", "own")
+    assert result.returncode == 0, result.stderr
+    message = json.loads(result.stdout)["message"]
+    _assert_remedy(message, requirement)
+    assert "pre-commit" not in message
 
 
 @pytest.mark.parametrize("stages", (None, ["pre-commit"], ["commit"]))
@@ -700,3 +746,19 @@ ConvertTo-Json -InputObject $results -Compress
     assert result.returncode == 0, result.stderr
     assert result.stderr == ""
     assert json.loads(result.stdout) == expected
+    for suffix, rejection in (
+        ("; 'extra'", "Unexpected additional statement"),
+        (" | Out-Null", "Unexpected pipeline"),
+        (" > never-written.txt", "Unexpected command or redirection"),
+    ):
+        rejected = subprocess.run(
+            [engine, "-NoProfile", "-NonInteractive", "-Command", parser],
+            input=json.dumps([commands[0] + suffix]),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+            timeout=30,
+        )
+        assert rejected.returncode == 1, rejected.stdout
+        assert rejection in rejected.stderr

@@ -88,7 +88,7 @@ def iter_invalid_examples(examples_dir: Path, repo_root: Path) -> tuple[Path, ..
 
 
 def retains_invalid_examples_hook(repo_root: Path) -> bool:
-    """Confirm the default local hook; unreadable or unavailable configuration gives no advice."""
+    """Recognize the exact default hook; valid custom dependencies can omit optional advice."""
     path = repo_root / ".pre-commit-config.yaml"
     try:
         if path.is_symlink() or not path.is_file():
@@ -153,16 +153,17 @@ def import_jsonschema_validator(repo_root: Path | None = None) -> Any:
         hook_remedy = ""
         if repo_root == REPO_ROOT and retains_invalid_examples_hook(REPO_ROOT):
             hook_remedy = (
-                " Alternatively, from this repository's root, run the pre-commit hook with "
+                "From this repository's root, you can also run the pre-commit hook with "
                 "`pre-commit run validate-template-placeholders-invalid-examples`; "
-                "that hook declares this dependency."
+                "that hook declares this dependency. "
             )
         raise PlaceholderExampleValidationError(
             "Invalid placeholder example validation requires jsonschema>=4.18.0 "
             "(import jsonschema). "
-            f"Install or upgrade with {_dependency_install_command('jsonschema>=4.18.0')}. "
             "If this interpreter is externally managed, create a virtual environment and use "
-            f"that environment's Python for both installation and this command.{hook_remedy}"
+            "that environment's Python for both installation and this command. "
+            f"{hook_remedy}Install or upgrade with "
+            f"{_dependency_install_command('jsonschema>=4.18.0')}"
         ) from error
     return jsonschema_module.Draft202012Validator
 
@@ -210,7 +211,12 @@ def validate_invalid_examples(
 def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     """Parse command-line arguments."""
     parser = argparse.ArgumentParser(
-        description="Assert invalid template-placeholder schema examples are rejected."
+        description="Assert invalid template-placeholder schema examples are rejected.",
+        epilog=(
+            "Hook advice is limited to the template's default hook definition, including the "
+            "literal jsonschema>=4.18.0 dependency. Customized hooks can remain valid; use the "
+            "direct installation command when automatic advice is unavailable."
+        ),
     )
     parser.add_argument("--repo-root", default=None, help="Repository root.")
     parser.add_argument(

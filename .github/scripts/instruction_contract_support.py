@@ -1577,9 +1577,9 @@ def validate_schema(
     except ImportError as error:
         raise TemplateSyncMaterializationError(
             "Schema validation requires jsonschema>=4.18.0 (import jsonschema). "
-            f"Install or upgrade with {_dependency_install_command('jsonschema>=4.18.0')}. "
             "If this interpreter is externally managed, create a virtual environment and use "
-            "that environment's Python for both installation and this command."
+            "that environment's Python for both installation and this command. "
+            f"Install or upgrade with {_dependency_install_command('jsonschema>=4.18.0')}"
         ) from error
     try:
         jsonschema_module.Draft202012Validator.check_schema(schema)

@@ -37,9 +37,9 @@ except ImportError as error:
         raise
     print(
         "ERROR: validate_instruction_profile.py requires PyYAML (import yaml). "
-        f"Install or upgrade with {_dependency_install_command('PyYAML==6.0.3')}. "
         "If this interpreter is externally managed, create a virtual environment and use "
-        "that environment's Python for both installation and this command.",
+        "that environment's Python for both installation and this command. "
+        f"Install or upgrade with {_dependency_install_command('PyYAML==6.0.3')}",
         file=sys.stderr,
     )
     raise SystemExit(1) from error
