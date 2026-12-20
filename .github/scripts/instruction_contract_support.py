@@ -1679,24 +1679,24 @@ def validate_schema(
             )
             detail = (
                 f"Schema dependency loading failed while importing {dependency}. "
-                "Schema validation requires jsonschema>=4.18.0. "
-                "If the requirement is already installed, inspect the active environment "
-                "for a broken or shadowed dependency. "
+                f"Schema validation requires jsonschema>=4.18.0. "
+                f"If the requirement is already installed, inspect the active environment "
+                f"for a broken or shadowed dependency. "
             )
         raise TemplateSyncMaterializationError(
             detail
             + (
-                "If this interpreter is externally managed, create a virtual environment and use "
-                "that environment's Python for both installation and this command. "
+                f"If this interpreter is externally managed, create a virtual environment and use "
+                f"that environment's Python for both installation and this command. "
                 f"Install or upgrade with {_dependency_install_command('jsonschema>=4.18.0')}"
             )
         ) from error
     if not jsonschema_accepts_registry(jsonschema_module):
         raise TemplateSyncMaterializationError(
-            "jsonschema Draft202012Validator does not support the registry keyword. "
-            "Schema validation requires jsonschema>=4.18.0. "
-            "If this interpreter is externally managed, create a virtual environment and use "
-            "that environment's Python for both installation and this command. "
+            f"jsonschema Draft202012Validator does not support the registry keyword. "
+            f"Schema validation requires jsonschema>=4.18.0. "
+            f"If this interpreter is externally managed, create a virtual environment and use "
+            f"that environment's Python for both installation and this command. "
             f"Install or upgrade with {_dependency_install_command('jsonschema>=4.18.0')}"
         )
     try:

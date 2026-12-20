@@ -234,9 +234,9 @@ def _jsonschema_install_steps(repo_root: Path | None) -> str:
             "that hook declares this dependency. "
         )
     return (
-        "Invalid placeholder example validation requires jsonschema>=4.18.0. "
-        "If this interpreter is externally managed, create a virtual environment and use "
-        "that environment's Python for both installation and this command. "
+        f"Invalid placeholder example validation requires jsonschema>=4.18.0. "
+        f"If this interpreter is externally managed, create a virtual environment and use "
+        f"that environment's Python for both installation and this command. "
         f"{hook_remedy}Install or upgrade with "
         f"{_dependency_install_command('jsonschema>=4.18.0')}"
     )
@@ -269,8 +269,8 @@ def _import_jsonschema_dependencies(repo_root: Path | None = None) -> tuple[Any,
             )
             detail = (
                 f"Required dependency loading failed while importing {dependency}. "
-                "If the requirement is already installed, inspect the active environment "
-                "for a broken or shadowed dependency. "
+                f"If the requirement is already installed, inspect the active environment "
+                f"for a broken or shadowed dependency. "
             )
         raise PlaceholderExampleValidationError(
             detail + _jsonschema_install_steps(repo_root)

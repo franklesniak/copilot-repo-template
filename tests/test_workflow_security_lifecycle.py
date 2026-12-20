@@ -1471,18 +1471,18 @@ def test_support_schema_dependency_diagnostic_without_baseline_hook(
     runner = (
         "import importlib, runpy, sys\n" + import_setup + f"if {transitive!r}:\n"
         f"    sys.modules[{missing_import!r}] = None\n"
-        "original_import = importlib.import_module\n"
-        "def patched_import(name, *args, **kwargs):\n"
+        f"original_import = importlib.import_module\n"
+        f"def patched_import(name, *args, **kwargs):\n"
         f"    if not {transitive!r} and name == {missing_import!r}:\n"
         f"        if {broken!r}:\n"
-        "            raise ImportError('fixture broken dependency', name=name)\n"
-        "        raise ModuleNotFoundError('fixture dependency unavailable', name=name)\n"
-        "    if name == 'jsonschema' and fake is not None:\n"
-        "        return fake\n"
-        "    return original_import(name, *args, **kwargs)\n"
-        "importlib.import_module = patched_import\n"
-        "sys.argv.pop(0)\n"
-        "runpy.run_path(sys.argv[0], run_name='__main__')\n"
+        f"            raise ImportError('fixture broken dependency', name=name)\n"
+        f"        raise ModuleNotFoundError('fixture dependency unavailable', name=name)\n"
+        f"    if name == 'jsonschema' and fake is not None:\n"
+        f"        return fake\n"
+        f"    return original_import(name, *args, **kwargs)\n"
+        f"importlib.import_module = patched_import\n"
+        f"sys.argv.pop(0)\n"
+        f"runpy.run_path(sys.argv[0], run_name='__main__')\n"
     )
     result = subprocess.run(
         [
