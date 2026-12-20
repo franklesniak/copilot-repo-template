@@ -1,13 +1,13 @@
 <!-- markdownlint-disable MD013 -->
 # Downstream Template Update Procedure
 
-**Version:** 1.3.20261217.0
+**Version:** 1.3.20261220.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-17
+- **Last Updated:** 2026-12-20
 - **Scope:** Defines the selective review procedure for downstream repositories that were created from, or adopted files from, this template repository. Covers manual and agent-assisted syncs from later upstream template changes, first-adoption preflight state, the first-adoption bootstrap command, the read-only first-adoption preflight/questionnaire mode, raw first-adoption state reporting, first-adoption quality-debt reports and suppressions, the adoption difficulties journal, one-shot first-adoption materialization, shell-safe first-adoption args files, package identity and collaboration-policy materialization, first-adoption structural convention assessment, first-adoption working-tree validation and doctor diagnostics, downstream local path ownership records, the human-readable view of the template sync manifest, required/recommended/deferred structural-change classification, protected-file decision records, the marker-aware retained-state validation helper command, the excluded-module cleanup report, the sync candidate table generator, post-adoption issue drafting, the generated adoption ledger review artifact, and the concise adoption summary for PR descriptions. Does not define an automated ongoing upstream sync tool.
 - **Related:**
   - [Optional Configurations](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/OPTIONAL_CONFIGURATIONS.md), [Getting Started for New Repositories](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/GETTING_STARTED_NEW_REPO.md), [Getting Started for Existing Repositories](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/GETTING_STARTED_EXISTING_REPO.md)
@@ -1670,6 +1670,8 @@ Run the downstream adoption validation command after file removals, retained fil
 ```bash
 python .template-sync/scripts/validate_downstream_adoption.py --require-marker
 ```
+
+The adoption validator and retained downstream pytest check compare `.github/instruction-contracts.yml` and `.template-sync/instruction-contracts.yml` byte for byte when the selected manifest modules retain both catalogs. `SKIP` and `MERGE` records select content and keep this comparison active. A mismatch identifies both paths and fails the check. The comparison is inactive when either catalog is excluded, including a standalone installation with only its reviewed local catalog. Required-file, schema, profile and live-content checks still apply independently. Review the differences and obtain the required protected-file authorization before reconciling catalog content.
 
 The aggregate command composes marker schema validation, retained-file presence checks, excluded-module leftover checks, protected-file decision checks, downstream instruction-contract validation, inline-block consistency checks, retained Markdown relative-link checks, and local path ownership warnings. Omit `--require-marker` only during initial adoption or exploratory sync work where the marker may intentionally be absent; in that mode, the helper exits zero with a clear no-marker message.
 
