@@ -289,9 +289,12 @@ def import_jsonschema_validator(repo_root: Path | None = None) -> Any:
     Load jsonschema and used referencing companions, then check registry keyword
     support without constructing a validator. Raise PlaceholderExampleValidationError
     for guarded ImportErrors or unavailable capability. Preserve original import
-    failures as causes, adding context notes for broken loading. Other failures
-    propagate. repo_root enables hook advice only for this script's root with the
-    supported default hook; None disables it. Successful imports do not inspect hooks.
+    failures as causes when constructing their domain errors. ModuleNotFoundError for
+    a known bundle name keeps absence wording; other guarded ImportErrors receive a
+    context note. Unexpected hook-inspection errors propagate before domain error
+    construction. Other failures propagate. repo_root enables hook advice
+    only for this script's root with the supported default hook; None disables it.
+    Successful imports do not inspect hooks.
     """
     return _import_jsonschema_dependencies(repo_root)[0]
 
@@ -329,8 +332,10 @@ def validate_invalid_examples(
     when the dependency resolver verifies this script's root and supported hook.
     Raise PlaceholderExampleValidationError for required-import/capability failures,
     handled file-read, JSON/object-shape, missing/empty example-directory, or unresolved
-    example-reference failures. Preserve original import failures as causes. Other
-    decoding and later schema-library or unexpected failures propagate.
+    example-reference failures. Domain errors for failed imports retain the original
+    ImportError as cause. Unexpected hook-inspection errors propagate before domain
+    error construction. Other decoding, later schema-library and unexpected failures
+    propagate.
     """
     uses_default_inputs = (
         schema_path == repo_root / DEFAULT_SCHEMA_PATH
@@ -354,9 +359,10 @@ def validate_invalid_examples(
 def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     """Parse the explicit argv sequence into repository, schema and example options.
 
-    Return an argparse Namespace with unresolved path strings and a possibly absent
-    repo_root. Help explains the default-hook advice limit; parsing loads no schema
-    validation dependency. argparse raises SystemExit for help or invalid arguments.
+    Return an argparse Namespace with unresolved path strings and repo_root set to
+    None when --repo-root is omitted. Help explains the default-hook advice limit;
+    parsing loads no schema validation dependency. argparse raises SystemExit for
+    help or invalid arguments.
     """
     parser = argparse.ArgumentParser(
         description="Assert invalid template-placeholder schema examples are rejected.",

@@ -1649,8 +1649,8 @@ def validate_schema(
     Load jsonschema and used referencing companions, then check registry keyword
     support before checking the schema. Raise TemplateSyncMaterializationError for
     required-import or capability failures, invalid schemas, rejected documents or
-    unresolved local references. Keep original ImportErrors as causes, with context
-    notes for broken loading. Unrelated later validation failures propagate.
+    unsupported or unresolved schema references. Keep original ImportErrors as causes,
+    with context notes for broken loading. Unrelated later validation failures propagate.
     """
     dependency = "jsonschema"
     try:

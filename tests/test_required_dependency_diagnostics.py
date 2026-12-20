@@ -531,7 +531,7 @@ def test_unusable_hook_configuration_omits_optional_advice(
 def test_hook_read_failure_preserves_its_meaning(
     invalid_hook_tree: tuple[Path, dict[str, Any]], monkeypatch: Any, failure: str
 ) -> None:
-    """An optional hook read failure preserves the direct-install route."""
+    """Hook inspection returns False for OSError and propagates unexpected read failures."""
     root, namespace = invalid_hook_tree
     original_open = Path.open
 
