@@ -11,6 +11,7 @@ import argparse
 import fnmatch
 import importlib
 import importlib.util
+import inspect
 import json
 import logging
 import os
@@ -359,19 +360,61 @@ def normalized_manifest_tokens(manifest: dict[str, Any]) -> tuple[PlaceholderTok
     return tuple(tokens)
 
 
+def jsonschema_accepts_registry(jsonschema_module: Any) -> bool:
+    """Return whether jsonschema_module accepts registry as a validator keyword.
+
+    Inspect Draft202012Validator without constructing it. Accept a keyword-capable
+    registry parameter or arbitrary keyword arguments; reject a missing constructor
+    or a positional-only registry without keyword support. Return False when
+    inspect.signature raises TypeError or ValueError; other failures propagate.
+    """
+    validator = getattr(jsonschema_module, "Draft202012Validator", None)
+    if validator is None:
+        return False
+    try:
+        parameters = inspect.signature(validator).parameters
+    except TypeError, ValueError:
+        return False
+    return any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD
+        or (
+            parameter.name == "registry"
+            and parameter.kind
+            in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+        )
+        for parameter in parameters.values()
+    )
+
+
 def validate_placeholder_manifest_schema(
     manifest: dict[str, Any],
     schema: dict[str, Any],
     *,
     jsonschema_loader: Callable[[str], Any] = importlib.import_module,
 ) -> None:
-    """Run optional full JSON Schema validation when jsonschema is importable."""
+    """Validate manifest against schema when the optional dependency bundle is usable.
+
+    Return None on success or when a bundle ImportError or unavailable registry
+    keyword prevents optional full validation. jsonschema_loader loads the primary
+    module; used referencing companions load normally. The caller retains its
+    standard-library checks. An empty registry prevents external reference retrieval.
+    Raise PlaceholderError for a rejected manifest or unresolved reference; other
+    constructor and iteration failures propagate.
+    """
     try:
         jsonschema_module = jsonschema_loader("jsonschema")
+        referencing_module = cast(Any, importlib.import_module("referencing"))
+        referencing_errors = cast(Any, importlib.import_module("referencing.exceptions"))
     except ImportError:
+        LOGGER.debug(
+            "Skipping optional placeholder schema validation because a required schema import is unavailable; continuing standard-library checks."
+        )
         return
-    referencing_module = cast(Any, importlib.import_module("referencing"))
-    referencing_errors = cast(Any, importlib.import_module("referencing.exceptions"))
+    if not jsonschema_accepts_registry(jsonschema_module):
+        LOGGER.debug(
+            "Skipping optional placeholder schema validation because the validator lacks registry support; continuing standard-library checks."
+        )
+        return
     validator = jsonschema_module.Draft202012Validator(
         schema, registry=referencing_module.Registry()
     )

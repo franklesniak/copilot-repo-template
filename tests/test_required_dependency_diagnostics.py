@@ -769,9 +769,16 @@ else:
 """
 
 
-def _import_note(relative: str, distribution: str, context: str) -> str:
-    """Use the owning declaration and caller identity as the external note contract."""
+def _import_note(
+    relative: str, distribution: str, context: str, dependency: str = "jsonschema"
+) -> str:
+    """Use the owning declaration and controlled import as the external note contract."""
     requirement = _declared_requirement(relative, distribution)
+    if distribution == "jsonschema" and relative in {SUPPORT_PATH, INVALID_PATH}:
+        return (
+            f"{context} could not load the required {requirement} "
+            f"dependency bundle while importing {dependency}."
+        )
     module = "yaml" if distribution == "PyYAML" else "jsonschema"
     return f"{context} could not load required {requirement} (import {module})."
 
@@ -832,19 +839,395 @@ def test_direct_broken_import_keeps_traceback_and_context(script_tree: Path, rel
 def test_deferred_import_failures_keep_original_objects_and_context(
     script_tree: Path, route: str, relative: str, context: str, failure: str
 ) -> None:
-    """Every deferred route retains the original cause, traceback and named failure."""
+    """Keep each caller's required boundary and the original cause, traceback and notes."""
     note = _import_note(relative, "jsonschema", context)
     result = _run_driver(
-        IMPORT_PRESERVATION_DRIVER,
+        REQUIRED_BUNDLE_DRIVER if route in {"shared", "invalid"} else IMPORT_PRESERVATION_DRIVER,
         _script(script_tree, relative),
         route,
-        "function",
+        "jsonschema" if route in {"shared", "invalid"} else "function",
         failure,
         note,
     )
     assert result.returncode == 0, result.stderr
     assert not result.stderr
     assert json.loads(result.stdout)["notes"] == ["original controlled note", note]
+
+
+REQUIRED_BUNDLE_DRIVER = r"""
+import importlib
+import json
+import runpy
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+path = Path(sys.argv[1])
+route, target, failure, note = sys.argv[2:6]
+sys.path.insert(0, str(path.parent))
+namespace = runpy.run_path(str(path), run_name="required_bundle_control")
+if len(sys.argv) > 6:
+    sys.executable = json.loads(sys.argv[6])
+if failure == "internal":
+    injected = ModuleNotFoundError("controlled internal import failure", name=target + ".internal")
+elif failure == "named":
+    injected = ImportError("controlled named import failure", name=target)
+elif failure == "cross-named":
+    injected = ImportError(
+        "controlled cross-named import failure",
+        name="referencing.exceptions" if target == "jsonschema" else "jsonschema",
+    )
+elif failure == "unknown":
+    injected = ImportError("controlled unnamed import failure")
+elif failure == "companion":
+    injected = ModuleNotFoundError("controlled companion failure", name="owned_missing_companion")
+elif failure == "transitive":
+    injected = ModuleNotFoundError("controlled transitive failure", name="referencing.jsonschema")
+elif failure == "primary":
+    injected = ModuleNotFoundError("controlled primary failure", name="jsonschema")
+else:
+    injected = ModuleNotFoundError("controlled absent import", name=target)
+cause = ValueError("controlled original cause")
+injected.__cause__ = cause
+injected.add_note("original controlled note")
+original_name, original_args = injected.name, injected.args
+state = {"validation_calls": 0, "tail": None, "attempts": []}
+class UnexpectedSchemaError(Exception):
+    pass
+class TripwireValidator:
+    def __init__(self, schema, *, registry):
+        state["validation_calls"] += 1
+        raise AssertionError("Validator construction reached before dependency resolution")
+    @classmethod
+    def check_schema(cls, schema):
+        state["validation_calls"] += 1
+        raise AssertionError("Schema check reached before dependency resolution")
+fake = SimpleNamespace(
+    Draft202012Validator=TripwireValidator,
+    exceptions=SimpleNamespace(SchemaError=UnexpectedSchemaError),
+)
+known = {"jsonschema", "referencing", "referencing.jsonschema", "referencing.exceptions"}
+original_import = importlib.import_module
+def controlled_import(name, *args, **kwargs):
+    if name in known:
+        state["attempts"].append(name)
+    if name == target:
+        try:
+            raise injected
+        except ImportError as error:
+            state["tail"] = error.__traceback__
+            raise
+    if name == "jsonschema":
+        return fake
+    return original_import(name, *args, **kwargs)
+importlib.import_module = controlled_import
+domain = namespace["TemplateSyncMaterializationError" if route == "shared" else "PlaceholderExampleValidationError"]
+try:
+    root = path.parents[2]
+    if route == "shared":
+        namespace["validate_schema"]({}, {}, root / "document.json", root)
+    else:
+        namespace["import_jsonschema_validator"](None)
+except domain as error:
+    importlib.import_module = original_import
+    assert error is not injected and error.__cause__ is injected
+    assert injected.__cause__ is cause
+    assert injected.name == original_name and injected.args == original_args
+    absent = failure in {"absent", "transitive", "primary"}
+    expected_notes = ["original controlled note"] + ([] if absent else [note])
+    assert injected.__notes__ == expected_notes, injected.__notes__
+    frames = []
+    tail_retained = False
+    traceback = injected.__traceback__
+    while traceback is not None:
+        frames.append(traceback.tb_frame.f_code.co_name)
+        tail_retained |= traceback is state["tail"]
+        traceback = traceback.tb_next
+    assert tail_retained and "controlled_import" in frames
+    assert state["validation_calls"] == 0
+    print(json.dumps({
+        "domain": type(error).__name__, "notes": injected.__notes__, "name": injected.name,
+        "message": str(error), "attempts": state["attempts"], "before_validation": True,
+    }))
+else:
+    raise AssertionError("Required import failure disappeared")
+"""
+
+
+@pytest.mark.parametrize(
+    ("route", "relative", "target", "context"),
+    [
+        ("shared", SUPPORT_PATH, target, "Instruction schema validation")
+        for target in (
+            "jsonschema",
+            "referencing",
+            "referencing.jsonschema",
+            "referencing.exceptions",
+        )
+    ]
+    + [
+        ("invalid", INVALID_PATH, target, "Invalid placeholder example validation")
+        for target in ("jsonschema", "referencing", "referencing.exceptions")
+    ],
+)
+@pytest.mark.parametrize("failure", ("absent", "named", "internal", "unknown", "companion"))
+def test_required_schema_bundle_imports_preserve_domain_and_original_failure(
+    script_tree: Path, route: str, relative: str, target: str, context: str, failure: str
+) -> None:
+    """Each used import fails before validation with its exact original object as cause."""
+    note = _import_note(relative, "jsonschema", context, target)
+    result = _run_driver(
+        REQUIRED_BUNDLE_DRIVER, _script(script_tree, relative), route, target, failure, note
+    )
+    assert result.returncode == 0, result.stderr
+    assert not result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["domain"] == (
+        "TemplateSyncMaterializationError"
+        if route == "shared"
+        else "PlaceholderExampleValidationError"
+    )
+    assert payload["before_validation"]
+    imports = ["jsonschema", "referencing"]
+    if route == "shared":
+        imports.append("referencing.jsonschema")
+    imports.append("referencing.exceptions")
+    assert payload["attempts"] == imports[: imports.index(target) + 1]
+    message = payload["message"]
+    assert len(message.splitlines()) == 1
+    assert "does not support the registry" not in message
+    assert "pre-commit" not in message
+    if failure == "absent":
+        assert (
+            ("(import jsonschema)." if target == "jsonschema" else f"Unable to import {target}.")
+            in message
+            if route == "shared"
+            else f"Unable to import {target}." in message
+        )
+        assert "loading failed" not in message
+    else:
+        assert f"loading failed while importing {target}." in message
+        assert "already installed" in message and "broken or shadowed dependency" in message
+    _assert_remedy(message, _declared_requirement(relative, "jsonschema"))
+
+
+@pytest.mark.parametrize(
+    ("route", "relative", "context"),
+    (
+        ("shared", SUPPORT_PATH, "Instruction schema validation"),
+        ("invalid", INVALID_PATH, "Invalid placeholder example validation"),
+    ),
+)
+@pytest.mark.parametrize(
+    ("target", "failure", "named"),
+    (
+        ("jsonschema", "transitive", "referencing.jsonschema"),
+        ("referencing", "primary", "jsonschema"),
+    ),
+)
+def test_required_schema_bundle_names_known_transitive_imports(
+    script_tree: Path,
+    route: str,
+    relative: str,
+    context: str,
+    target: str,
+    failure: str,
+    named: str,
+) -> None:
+    """A known unavailable module keeps its identity even when another import encounters it."""
+    result = _run_driver(
+        REQUIRED_BUNDLE_DRIVER,
+        _script(script_tree, relative),
+        route,
+        target,
+        failure,
+        _import_note(relative, "jsonschema", context),
+    )
+    assert result.returncode == 0, result.stderr
+    assert not result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["name"] == named
+    expected = (
+        "Schema validation requires jsonschema>=4.18.0 (import jsonschema)."
+        if route == "shared" and named == "jsonschema"
+        else f"Unable to import {named}."
+    )
+    assert expected in payload["message"]
+    assert payload["notes"] == ["original controlled note"]
+
+
+@pytest.mark.parametrize(
+    ("route", "relative", "context"),
+    (
+        ("shared", SUPPORT_PATH, "Instruction schema validation"),
+        ("invalid", INVALID_PATH, "Invalid placeholder example validation"),
+    ),
+)
+@pytest.mark.parametrize(
+    ("target", "named", "attempts"),
+    (
+        ("jsonschema", "referencing.exceptions", ["jsonschema"]),
+        ("referencing", "jsonschema", ["jsonschema", "referencing"]),
+    ),
+)
+def test_required_schema_bundle_names_known_failed_imports(
+    script_tree: Path,
+    route: str,
+    relative: str,
+    context: str,
+    target: str,
+    named: str,
+    attempts: list[str],
+) -> None:
+    """A named loading failure identifies the known module, not only the attempted import."""
+    note = _import_note(relative, "jsonschema", context, named)
+    result = _run_driver(
+        REQUIRED_BUNDLE_DRIVER,
+        _script(script_tree, relative),
+        route,
+        target,
+        "cross-named",
+        note,
+    )
+    assert result.returncode == 0, result.stderr
+    assert not result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["name"] == named and payload["attempts"] == attempts
+    assert payload["notes"] == ["original controlled note", note]
+    assert payload["before_validation"]
+    assert f"loading failed while importing {named}." in payload["message"]
+    assert "Unable to import" not in payload["message"]
+    assert len(payload["message"].splitlines()) == 1
+
+
+LATER_VALIDATION_DRIVER = r"""
+import importlib
+import json
+import runpy
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+path = Path(sys.argv[1])
+route, stage, kind = sys.argv[2:5]
+sys.path.insert(0, str(path.parent))
+namespace = runpy.run_path(str(path), run_name="later_validation_control")
+injected = (ImportError("controlled later import failure", name="later.validation")
+            if kind == "import" else RuntimeError("controlled later runtime failure"))
+cause = ValueError("original later cause")
+injected.__cause__ = cause
+injected.add_note("original later note")
+calls = []
+class SchemaError(Exception):
+    pass
+class Validator:
+    @classmethod
+    def check_schema(cls, schema):
+        calls.append("check")
+        if stage == "check":
+            raise injected
+    def __init__(self, schema, *, registry):
+        calls.append("construct")
+        if stage == "construct":
+            raise injected
+    def iter_errors(self, document):
+        calls.append("iterate")
+        raise injected
+fake = SimpleNamespace(Draft202012Validator=Validator, exceptions=SimpleNamespace(SchemaError=SchemaError))
+original_import = importlib.import_module
+def controlled_import(name, *args, **kwargs):
+    return fake if name == "jsonschema" else original_import(name, *args, **kwargs)
+importlib.import_module = controlled_import
+root = path.parents[2]
+try:
+    if route == "shared":
+        namespace["validate_schema"]({}, {}, root / "document.json", root)
+    else:
+        validate = namespace["validate_invalid_examples"]
+        validate.__globals__["load_json_object"] = lambda *args: {}
+        validate.__globals__["iter_invalid_examples"] = lambda *args: (root / "example.json",)
+        validate(repo_root=root, schema_path=root / "schema.json", examples_dir=root / "invalid")
+except Exception as error:
+    importlib.import_module = original_import
+    assert error is injected
+    assert error.__cause__ is cause
+    assert error.__notes__ == ["original later note"]
+    assert error.args == ("controlled later import failure" if kind == "import" else "controlled later runtime failure",)
+    assert getattr(error, "name", None) == ("later.validation" if kind == "import" else None)
+    assert calls[-1] == stage
+    print(json.dumps({"preserved": type(error).__name__, "calls": calls}))
+else:
+    raise AssertionError("Later validation failure disappeared")
+"""
+
+
+@pytest.mark.parametrize(
+    ("route", "relative", "stage"),
+    (
+        ("shared", SUPPORT_PATH, "check"),
+        ("shared", SUPPORT_PATH, "construct"),
+        ("shared", SUPPORT_PATH, "iterate"),
+        ("invalid", INVALID_PATH, "construct"),
+        ("invalid", INVALID_PATH, "iterate"),
+    ),
+)
+@pytest.mark.parametrize("kind", ("import", "runtime"))
+def test_later_validation_failures_stay_outside_required_import_guard(
+    script_tree: Path, route: str, relative: str, stage: str, kind: str
+) -> None:
+    """Schema checks, construction and iteration retain unrelated original errors."""
+    result = _run_driver(
+        LATER_VALIDATION_DRIVER, _script(script_tree, relative), route, stage, kind
+    )
+    assert result.returncode == 0, result.stderr
+    assert not result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["preserved"] == ("ImportError" if kind == "import" else "RuntimeError")
+    assert payload["calls"][-1] == stage
+
+
+@pytest.mark.parametrize(
+    ("route", "relative", "context"),
+    (
+        ("shared", SUPPORT_PATH, "Instruction schema validation"),
+        ("invalid", INVALID_PATH, "Invalid placeholder example validation"),
+    ),
+)
+@pytest.mark.parametrize("failure", ("absent", "named"))
+@pytest.mark.parametrize("executable", (None, "", "/owned/Greek-α/control\n/python"))
+def test_required_bundle_messages_preserve_encoded_or_unknown_interpreter(
+    script_tree: Path,
+    route: str,
+    relative: str,
+    context: str,
+    failure: str,
+    executable: str | None,
+) -> None:
+    """Both domain message families retain truthful ASCII-safe interpreter recovery."""
+    result = _run_driver(
+        REQUIRED_BUNDLE_DRIVER,
+        _script(script_tree, relative),
+        route,
+        "jsonschema",
+        failure,
+        _import_note(relative, "jsonschema", context),
+        json.dumps(executable),
+    )
+    assert result.returncode == 0, result.stderr
+    assert not result.stderr
+    message = json.loads(result.stdout)["message"]
+    assert message.isascii() and message.isprintable()
+    requirement = _declared_requirement(relative, "jsonschema")
+    if executable:
+        expected = json.loads(
+            _run_driver(
+                RENDER_DRIVER, _script(script_tree, relative), sys.platform, executable, requirement
+            ).stdout
+        )
+        assert expected in message
+    else:
+        _assert_unknown_executable_guidance(message, sys.platform, requirement)
+    assert ("loading failed" in message) == (failure == "named")
 
 
 @pytest.mark.parametrize("relative", ALL_PATHS)
@@ -1691,3 +2074,12 @@ def test_windows_separator_commands_preserve_literal_arguments(
     ):
         assert old in commands[0]
         _assert_powershell_rejection(engine, commands[0].replace(old, new, 1), rejection)
+
+
+def test_invalid_example_importer_preserves_validator_class_contract() -> None:
+    """The existing no-argument importer still returns the installed validator class."""
+    script = _require_path(INVALID_PATH)
+    import jsonschema
+
+    namespace = runpy.run_path(str(script), run_name="validator_class_contract_control")
+    assert namespace["import_jsonschema_validator"]() is jsonschema.Draft202012Validator

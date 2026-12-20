@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import inspect
 import json
 import os
 import shlex
@@ -199,48 +200,119 @@ def retains_invalid_examples_hook(repo_root: Path) -> bool:
     return False
 
 
-def import_jsonschema_validator(repo_root: Path | None = None) -> Any:
-    """Return the imported jsonschema Draft202012Validator class.
+def jsonschema_accepts_registry(jsonschema_module: Any) -> bool:
+    """Return whether jsonschema_module accepts registry as a validator keyword.
 
-    Raise PlaceholderExampleValidationError only for missing top-level jsonschema.
-    Other ImportErrors from loading jsonschema retain their identity with a context
-    note; unrelated failures, including a missing class attribute, propagate.
-    repo_root enables optional hook advice only when it equals this script's root
-    and that root retains the supported default hook. None disables that advice.
-    Successful imports do not inspect hook configuration.
+    Inspect Draft202012Validator without constructing it. Accept a keyword-capable
+    registry parameter or arbitrary keyword arguments; reject a missing constructor
+    or a positional-only registry without keyword support. Return False when
+    inspect.signature raises TypeError or ValueError; other failures propagate.
     """
+    validator = getattr(jsonschema_module, "Draft202012Validator", None)
+    if validator is None:
+        return False
     try:
-        jsonschema_module = cast(Any, importlib.import_module("jsonschema"))
+        parameters = inspect.signature(validator).parameters
+    except TypeError, ValueError:
+        return False
+    return any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD
+        or (
+            parameter.name == "registry"
+            and parameter.kind
+            in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+        )
+        for parameter in parameters.values()
+    )
+
+
+def _jsonschema_install_steps(repo_root: Path | None) -> str:
+    """Describe recovery using the invoking interpreter and only an applicable local hook."""
+    hook_remedy = ""
+    if repo_root == REPO_ROOT and retains_invalid_examples_hook(REPO_ROOT):
+        hook_remedy = (
+            "From this repository's root, you can also run the pre-commit hook with "
+            "`pre-commit run validate-template-placeholders-invalid-examples`; "
+            "that hook declares this dependency. "
+        )
+    return (
+        f"Invalid placeholder example validation requires jsonschema>=4.18.0. "
+        f"If this interpreter is externally managed, create a virtual environment and use "
+        f"that environment's Python for both installation and this command. "
+        f"{hook_remedy}Install or upgrade with "
+        f"{_dependency_install_command('jsonschema>=4.18.0')}"
+    )
+
+
+def _import_jsonschema_dependencies(repo_root: Path | None = None) -> tuple[Any, Any, Any]:
+    """Resolve the required validator and all companions before validation."""
+    dependency = "jsonschema"
+    try:
+        jsonschema_module = cast(Any, importlib.import_module(dependency))
+        dependency = "referencing"
+        referencing_module = cast(Any, importlib.import_module(dependency))
+        dependency = "referencing.exceptions"
+        referencing_errors = cast(Any, importlib.import_module(dependency))
     except ImportError as error:
-        if not isinstance(error, ModuleNotFoundError) or error.name != "jsonschema":
+        known_imports = {
+            "jsonschema",
+            "referencing",
+            "referencing.jsonschema",
+            "referencing.exceptions",
+        }
+        missing_name = error.name
+        if missing_name is not None and missing_name in known_imports:
+            dependency = missing_name
+        if isinstance(error, ModuleNotFoundError) and missing_name in known_imports:
+            detail = f"Unable to import {dependency}. "
+        else:
             error.add_note(
-                "Invalid placeholder example validation could not load required jsonschema>=4.18.0 (import jsonschema)."
+                f"Invalid placeholder example validation could not load the required jsonschema>=4.18.0 "
+                f"dependency bundle while importing {dependency}."
             )
-            raise
-        hook_remedy = ""
-        if repo_root == REPO_ROOT and retains_invalid_examples_hook(REPO_ROOT):
-            hook_remedy = (
-                "From this repository's root, you can also run the pre-commit hook with "
-                "`pre-commit run validate-template-placeholders-invalid-examples`; "
-                "that hook declares this dependency. "
+            detail = (
+                f"Required dependency loading failed while importing {dependency}. "
+                f"If the requirement is already installed, inspect the active environment "
+                f"for a broken or shadowed dependency. "
             )
         raise PlaceholderExampleValidationError(
-            f"Invalid placeholder example validation requires jsonschema>=4.18.0 "
-            f"(import jsonschema). "
-            f"If this interpreter is externally managed, create a virtual environment and use "
-            f"that environment's Python for both installation and this command. "
-            f"{hook_remedy}Install or upgrade with "
-            f"{_dependency_install_command('jsonschema>=4.18.0')}"
+            detail + _jsonschema_install_steps(repo_root)
         ) from error
-    return jsonschema_module.Draft202012Validator
+    if not jsonschema_accepts_registry(jsonschema_module):
+        raise PlaceholderExampleValidationError(
+            "jsonschema Draft202012Validator is unavailable or does not support the registry keyword. "
+            + _jsonschema_install_steps(repo_root)
+        )
+    return jsonschema_module.Draft202012Validator, referencing_module, referencing_errors
+
+
+def import_jsonschema_validator(repo_root: Path | None = None) -> Any:
+    """Resolve the required dependency bundle and return Draft202012Validator.
+
+    Load jsonschema and used referencing companions, then check registry keyword
+    support without constructing a validator. Raise PlaceholderExampleValidationError
+    for guarded ImportErrors or unavailable capability. Preserve original import
+    failures as causes when constructing their domain errors. ModuleNotFoundError for
+    a known bundle name keeps absence wording; other guarded ImportErrors receive a
+    context note. Unexpected hook-inspection errors propagate before domain error
+    construction. Other failures propagate. repo_root enables hook advice
+    only for this script's root with the supported default hook; None disables it.
+    Successful imports do not inspect hooks.
+    """
+    return _import_jsonschema_dependencies(repo_root)[0]
 
 
 def validation_errors_for(
     validator: Any,
     example: dict[str, Any],
+    referencing_errors: Any,
 ) -> tuple[str, ...]:
-    """Return bounded validation errors for one invalid example."""
-    referencing_errors = cast(Any, importlib.import_module("referencing.exceptions"))
+    """Return bounded error messages from validator for the supplied example mapping.
+
+    Use the already loaded referencing_errors module to translate Unresolvable into
+    PlaceholderExampleValidationError. Return an empty tuple for an accepted example;
+    other iteration failures propagate.
+    """
     try:
         errors = sorted(validator.iter_errors(example), key=lambda error: error.json_path)
     except referencing_errors.Unresolvable as error:
@@ -259,28 +331,29 @@ def validate_invalid_examples(
     """Return failure messages for examples that unexpectedly pass schema validation.
 
     Expect caller-provided schema_path and examples_dir beneath repo_root; return an
-    empty tuple when all examples are rejected. Offer default-hook advice for missing
-    jsonschema only for repository-default paths when the importer verifies its root.
-    Raise PlaceholderExampleValidationError for missing top-level jsonschema, handled
-    file-read, JSON/object-shape, missing/empty example-directory, or unresolved
-    example-reference failures. Other ImportErrors from loading jsonschema retain
-    their identity with a context note. Unexpected hook-inspection errors propagate
-    before the missing-dependency diagnostic is constructed. Other decoding,
-    companion-import, schema-library and unexpected failures propagate.
+    empty tuple when all examples are rejected. Default paths permit hook advice only
+    when the dependency resolver verifies this script's root and supported hook.
+    Raise PlaceholderExampleValidationError for required-import/capability failures,
+    handled file-read, JSON/object-shape, missing/empty example-directory, or unresolved
+    example-reference failures. Domain errors for failed imports retain the original
+    ImportError as cause. Unexpected hook-inspection errors propagate before domain
+    error construction. Other decoding, later schema-library and unexpected failures
+    propagate.
     """
     uses_default_inputs = (
         schema_path == repo_root / DEFAULT_SCHEMA_PATH
         and examples_dir == repo_root / DEFAULT_INVALID_EXAMPLES_DIR
     )
-    validator_class = import_jsonschema_validator(repo_root if uses_default_inputs else None)
+    validator_class, referencing_module, referencing_errors = _import_jsonschema_dependencies(
+        repo_root if uses_default_inputs else None
+    )
     schema = load_json_object(schema_path, schema_path.relative_to(repo_root).as_posix())
-    referencing_module = cast(Any, importlib.import_module("referencing"))
     validator = validator_class(schema, registry=referencing_module.Registry())
     failures: list[str] = []
     for example_path in iter_invalid_examples(examples_dir, repo_root):
         relative_example_path = example_path.relative_to(repo_root).as_posix()
         example = load_json_object(example_path, relative_example_path)
-        errors = validation_errors_for(validator, example)
+        errors = validation_errors_for(validator, example, referencing_errors)
         if not errors:
             failures.append(f"{relative_example_path}: expected rejection but validation passed.")
     return tuple(failures)
