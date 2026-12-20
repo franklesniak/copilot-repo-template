@@ -1,7 +1,7 @@
 <!-- markdownlint-disable MD013 -->
 # Downstream Template Update Procedure
 
-**Version:** 1.3.20261220.1
+**Version:** 1.3.20261220.0
 
 ## Metadata
 
