@@ -5,7 +5,7 @@
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-17
+- **Last Updated:** 2026-12-20
 - **Scope:** Optional static instruction checks, applicability, local declarations, and migration.
 - **Related:** [Repository instructions](../.github/copilot-instructions.md)
 
@@ -29,6 +29,8 @@ For GitHub branch protection or rulesets, select the **Instruction Contracts** j
 ## Explicit modes
 
 Run `python .github/scripts/validate_instruction_profile.py` after installing its declared PyYAML and jsonschema dependencies. Missing, malformed or contradictory applicability data fails with a nonzero exit. Filesystem errors while resolving the default or explicitly supplied repository root also fail with a concise diagnostic that omits the exception's filename fields.
+
+If the direct profile command cannot import PyYAML or jsonschema, it prints a one-line error. The error includes an installation command for the Python interpreter that runs validation. Use the shell named in the diagnostic. For an externally managed interpreter, create a virtual environment. Use that environment's Python for installation and validation. Pre-commit hook environments are separate.
 
 The shared loaders reject repeated explicit YAML mapping keys and JSON object names before schema validation, including nested mappings and objects. For example, two `modules` keys fail instead of silently retaining the second selection. Supported safe YAML aliases and merge overrides remain valid: an explicit key may override a value inherited from a merge. The same parsers check YAML and JSON argument files supplied to the materializer before adoption.
 

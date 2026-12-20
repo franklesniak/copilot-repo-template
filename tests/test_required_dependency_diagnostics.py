@@ -1,9 +1,10 @@
-"""Exercise full-template dependency diagnostics and intentional module omission."""
+"""Exercise dependency diagnostics for each independently retained production caller."""
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import runpy
 import shlex
 import shutil
@@ -24,10 +25,7 @@ STARTUP_PATHS = (
 SUPPORT_PATH = ".github/scripts/instruction_contract_support.py"
 INVALID_PATH = ".github/scripts/validate-placeholder-schema-examples.py"
 ALL_PATHS = (*STARTUP_PATHS, SUPPORT_PATH, INVALID_PATH)
-pytestmark = pytest.mark.skipif(
-    any(not (REPO_ROOT / path).is_file() for path in ALL_PATHS),
-    reason="Full-template diagnostic suite: production callers are excluded by this module selection",
-)
+HOOK_COMMAND = "pre-commit run validate-template-placeholders-invalid-examples"
 
 STARTUP_DRIVER = r"""
 import builtins
@@ -49,6 +47,8 @@ def controlled_import(name, *args, **kwargs):
         raise RuntimeError("controlled unrelated startup failure")
     if name in {"yaml", "jsonschema"} and failure == "both":
         raise ModuleNotFoundError("controlled missing dependency", name=name)
+    if name == "jsonschema" and failure == "jsonschema":
+        raise ModuleNotFoundError("controlled missing jsonschema", name=name)
     if name in {"validate_marker", "instruction_contract_core", "instruction_profile_migration"} and failure == "later":
         raise ModuleNotFoundError("controlled missing local module", name=name)
     return original_import(name, *args, **kwargs)
@@ -56,6 +56,7 @@ def controlled_import(name, *args, **kwargs):
 builtins.__import__ = controlled_import
 if failure == "both":
     sys.modules["yaml"] = None
+if failure in {"both", "jsonschema"}:
     sys.modules["jsonschema"] = None
 sys.argv = [str(path), *arguments]
 if mode == "library":
@@ -128,16 +129,78 @@ else:
 
 @pytest.fixture(scope="module")
 def script_tree(tmp_path_factory: Any) -> Path:
-    """Copy the real script closures into one disposable complete source fixture."""
+    """Copy present script closures without requiring deliberately omitted modules."""
     root: Path = tmp_path_factory.mktemp("required-dependency-scripts")
     for relative in (".github/scripts", ".template-sync/scripts"):
-        shutil.copytree(
-            REPO_ROOT / relative,
-            root / relative,
-            ignore=shutil.ignore_patterns("__pycache__"),
-        )
-    shutil.copyfile(REPO_ROOT / ".pre-commit-config.yaml", root / ".pre-commit-config.yaml")
+        if (REPO_ROOT / relative).is_dir():
+            shutil.copytree(
+                REPO_ROOT / relative,
+                root / relative,
+                ignore=shutil.ignore_patterns("__pycache__"),
+            )
+    if (REPO_ROOT / ".pre-commit-config.yaml").is_file():
+        shutil.copyfile(REPO_ROOT / ".pre-commit-config.yaml", root / ".pre-commit-config.yaml")
     return root
+
+
+def _require_path(relative: str) -> Path:
+    """Skip only a test whose own module-controlled input is deliberately absent."""
+    path = REPO_ROOT / relative
+    if not path.exists():
+        pytest.skip(f"Module selection omits {relative}")
+    assert path.is_file(), f"Expected a regular input file: {relative}"
+    return path
+
+
+def _script(root: Path, relative: str) -> Path:
+    """A retained caller must also have been copied into its test fixture."""
+    _require_path(relative)
+    path = root / relative
+    assert path.is_file(), f"Retained caller missing from fixture: {relative}"
+    return path
+
+
+def _requirement(declarations: object, distribution: str) -> str:
+    """Select one owned declaration; malformed present declarations are failures."""
+    assert isinstance(declarations, list)
+    assert all(isinstance(item, str) for item in declarations)
+    matches: list[str] = []
+    for declaration in declarations:
+        match = re.fullmatch(r"([A-Za-z0-9][A-Za-z0-9._-]*)(.*)", declaration)
+        assert match is not None, f"Malformed dependency declaration: {declaration!r}"
+        name = re.sub(r"[-_.]+", "-", match[1]).casefold()
+        if name == distribution.casefold():
+            assert match[2].startswith(("==", ">=")), declaration
+            assert re.fullmatch(r"(?:==|>=)\d+(?:\.\d+)*", match[2]), declaration
+            matches.append(declaration)
+    if not matches:
+        pytest.skip(f"Module selection omits the {distribution} declaration")
+    assert len(matches) == 1, f"Ambiguous {distribution} declarations: {matches}"
+    return matches[0]
+
+
+def _declared_requirement(relative: str, distribution: str) -> str:
+    """Read the profile hook's own pin or the common development requirement."""
+    if relative == STARTUP_PATHS[1] and distribution == "PyYAML":
+        import yaml  # type: ignore[import-untyped]
+
+        config = yaml.safe_load(
+            _require_path(".pre-commit-config.yaml").read_text(encoding="utf-8")
+        )
+        assert isinstance(config, dict) and isinstance(config["repos"], list)
+        hooks = []
+        for repository in config["repos"]:
+            assert isinstance(repository, dict) and isinstance(repository["hooks"], list)
+            for hook in repository["hooks"]:
+                assert isinstance(hook, dict) and isinstance(hook["id"], str)
+                if hook["id"] == "validate-instruction-profile":
+                    hooks.append(hook)
+        if not hooks:
+            pytest.skip("Module selection omits the profile hook declaration")
+        assert len(hooks) == 1, "Ambiguous profile hook declarations"
+        return _requirement(hooks[0]["additional_dependencies"], distribution)
+    project = tomllib.loads(_require_path("pyproject.toml").read_text(encoding="utf-8"))
+    return _requirement(project["project"]["optional-dependencies"]["dev"], distribution)
 
 
 def _run_driver(driver: str, script: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
@@ -172,21 +235,22 @@ def _assert_remedy(message: str, requirement: str) -> None:
 @pytest.mark.parametrize("relative", STARTUP_PATHS)
 def test_startup_missing_yaml_is_one_domain_line(script_tree: Path, relative: str) -> None:
     """Each direct entrypoint diagnoses its first unavailable import without a traceback."""
-    result = _run_driver(STARTUP_DRIVER, script_tree / relative, "main", "missing", "--help")
+    script = _script(script_tree, relative)
+    requirement = _declared_requirement(relative, "PyYAML")
+    result = _run_driver(STARTUP_DRIVER, script, "main", "missing", "--help")
     assert result.returncode == 1, result.stderr
     assert result.stdout == ""
     assert len(result.stderr.splitlines()) == 1
     assert result.stderr.startswith(f"ERROR: {Path(relative).name} requires PyYAML (import yaml).")
     assert "Traceback" not in result.stderr
-    version = "6.0.3" if "validate_instruction_profile" in relative else "6.0.4"
-    _assert_remedy(result.stderr, f"PyYAML=={version}")
+    _assert_remedy(result.stderr, requirement)
     assert "pre-commit" not in result.stderr
 
 
 @pytest.mark.parametrize("relative", STARTUP_PATHS)
 def test_startup_library_import_preserves_missing_yaml(script_tree: Path, relative: str) -> None:
     """Library imports propagate the original missing-module exception without output."""
-    result = _run_driver(STARTUP_DRIVER, script_tree / relative, "library", "missing")
+    result = _run_driver(STARTUP_DRIVER, _script(script_tree, relative), "library", "missing")
     assert result.returncode == 0, result.stderr
     assert result.stderr == ""
     assert json.loads(result.stdout) == {"preserved": "ModuleNotFoundError"}
@@ -197,7 +261,9 @@ def test_startup_unrelated_error_is_not_dependency_diagnostic(
     script_tree: Path, relative: str
 ) -> None:
     """Unexpected initialization failures retain their normal exception behavior."""
-    result = _run_driver(STARTUP_DRIVER, script_tree / relative, "main", "unrelated", "--help")
+    result = _run_driver(
+        STARTUP_DRIVER, _script(script_tree, relative), "main", "unrelated", "--help"
+    )
     assert result.returncode == 1
     assert "RuntimeError: controlled unrelated startup failure" in result.stderr
     assert "Traceback" in result.stderr
@@ -207,7 +273,7 @@ def test_startup_unrelated_error_is_not_dependency_diagnostic(
 @pytest.mark.parametrize("relative", STARTUP_PATHS)
 def test_later_import_error_is_not_attributed_to_yaml(script_tree: Path, relative: str) -> None:
     """A broken local module after the guard retains its actual import failure."""
-    result = _run_driver(STARTUP_DRIVER, script_tree / relative, "main", "later", "--help")
+    result = _run_driver(STARTUP_DRIVER, _script(script_tree, relative), "main", "later", "--help")
     assert result.returncode == 1
     assert "ModuleNotFoundError: controlled missing local module" in result.stderr
     assert "Traceback" in result.stderr
@@ -217,7 +283,9 @@ def test_later_import_error_is_not_attributed_to_yaml(script_tree: Path, relativ
 @pytest.mark.parametrize("relative", STARTUP_PATHS)
 def test_startup_positive_control_reaches_help(script_tree: Path, relative: str) -> None:
     """Installed dependencies still allow every original help path."""
-    result = _run_driver(STARTUP_DRIVER, script_tree / relative, "main", "present", "--help")
+    result = _run_driver(
+        STARTUP_DRIVER, _script(script_tree, relative), "main", "present", "--help"
+    )
     assert result.returncode == 0, result.stderr
     assert result.stderr == ""
     assert "usage:" in result.stdout.lower()
@@ -236,7 +304,9 @@ def test_deferred_failure_preserves_domain_and_cause(
     script_tree: Path, route: str, relative: str, domain: str, failure: str
 ) -> None:
     """Only import failures get a contextual remedy; arbitrary failures propagate."""
-    result = _run_driver(DEFERRED_DRIVER, script_tree / relative, route, failure, "own")
+    script = _script(script_tree, relative)
+    requirement = _declared_requirement(relative, "jsonschema") if failure == "missing" else None
+    result = _run_driver(DEFERRED_DRIVER, script, route, failure, "own")
     assert result.returncode == 0, result.stderr
     assert result.stderr == ""
     payload = json.loads(result.stdout)
@@ -247,8 +317,12 @@ def test_deferred_failure_preserves_domain_and_cause(
         }
     else:
         assert payload["type"] == domain
-        _assert_remedy(payload["message"], "jsonschema>=4.18.0")
-        assert ("pre-commit hook" in payload["message"]) == (route == "invalid")
+        assert requirement is not None
+        _assert_remedy(payload["message"], requirement)
+        if route != "invalid":
+            assert "pre-commit" not in payload["message"]
+        elif (script_tree / ".pre-commit-config.yaml").is_file():
+            assert HOOK_COMMAND in payload["message"]
 
 
 @pytest.mark.parametrize("target", ("external", "unknown"))
@@ -256,10 +330,12 @@ def test_invalid_external_or_unknown_target_has_no_hook_advice(
     script_tree: Path, target: str
 ) -> None:
     """A tool bundle's hook does not establish one in a different validation target."""
-    result = _run_driver(DEFERRED_DRIVER, script_tree / INVALID_PATH, "invalid", "missing", target)
+    script = _script(script_tree, INVALID_PATH)
+    requirement = _declared_requirement(INVALID_PATH, "jsonschema")
+    result = _run_driver(DEFERRED_DRIVER, script, "invalid", "missing", target)
     assert result.returncode == 0, result.stderr
     payload = json.loads(result.stdout)
-    _assert_remedy(payload["message"], "jsonschema>=4.18.0")
+    _assert_remedy(payload["message"], requirement)
     assert "pre-commit" not in payload["message"]
 
 
@@ -267,7 +343,7 @@ def test_invalid_without_hook_configuration_has_no_hook_advice(tmp_path: Path) -
     """The independently usable stdlib script does not invent a missing hook file."""
     script = tmp_path / INVALID_PATH
     script.parent.mkdir(parents=True)
-    shutil.copyfile(REPO_ROOT / INVALID_PATH, script)
+    shutil.copyfile(_require_path(INVALID_PATH), script)
     result = _run_driver(DEFERRED_DRIVER, script, "invalid", "missing", "own")
     assert result.returncode == 0, result.stderr
     assert "pre-commit" not in json.loads(result.stdout)["message"]
@@ -277,7 +353,7 @@ def test_invalid_help_needs_no_third_party_packages(tmp_path: Path) -> None:
     """An isolated invalid-example copy reaches help with both dependencies unavailable."""
     script = tmp_path / INVALID_PATH
     script.parent.mkdir(parents=True)
-    shutil.copyfile(REPO_ROOT / INVALID_PATH, script)
+    shutil.copyfile(_require_path(INVALID_PATH), script)
     result = _run_driver(STARTUP_DRIVER, script, "main", "both", "--help")
     assert result.returncode == 0, result.stderr
     assert result.stderr == ""
@@ -288,14 +364,14 @@ def test_invalid_external_target_cli_keeps_one_line(tmp_path: Path) -> None:
     """The supported external-root CLI fails at its deferred import without hook advice."""
     script = tmp_path / INVALID_PATH
     script.parent.mkdir(parents=True)
-    shutil.copyfile(REPO_ROOT / INVALID_PATH, script)
+    shutil.copyfile(_require_path(INVALID_PATH), script)
     external = tmp_path / "external"
     external.mkdir()
     result = _run_driver(STARTUP_DRIVER, script, "main", "both", "--repo-root", str(external))
     assert result.returncode == 1, result.stderr
     assert result.stdout == ""
     assert len(result.stderr.splitlines()) == 1
-    _assert_remedy(result.stderr, "jsonschema>=4.18.0")
+    _assert_remedy(result.stderr, _declared_requirement(INVALID_PATH, "jsonschema"))
     assert "pre-commit" not in result.stderr
 
 
@@ -304,8 +380,8 @@ def invalid_hook_tree(tmp_path: Path) -> tuple[Path, dict[str, Any]]:
     """Load an isolated stdlib script with its actual default hook configuration."""
     script = tmp_path / INVALID_PATH
     script.parent.mkdir(parents=True)
-    shutil.copyfile(REPO_ROOT / INVALID_PATH, script)
-    shutil.copyfile(REPO_ROOT / ".pre-commit-config.yaml", tmp_path / ".pre-commit-config.yaml")
+    shutil.copyfile(_require_path(INVALID_PATH), script)
+    shutil.copyfile(_require_path(".pre-commit-config.yaml"), tmp_path / ".pre-commit-config.yaml")
     return tmp_path, runpy.run_path(str(script), run_name="invalid_hook_control")
 
 
@@ -448,10 +524,24 @@ def test_optional_hook_inspection_needs_no_yaml(
     assert result.returncode == 1, result.stderr
     assert result.stdout == ""
     assert len(result.stderr.splitlines()) == 1
-    _assert_remedy(result.stderr, "jsonschema>=4.18.0")
+    _assert_remedy(result.stderr, _declared_requirement(INVALID_PATH, "jsonschema"))
     assert "Traceback" not in result.stderr
     assert "pre-commit" not in result.stderr
     assert "PyYAML" not in result.stderr
+
+
+def test_default_invalid_example_cli_offers_retained_hook(
+    invalid_hook_tree: tuple[Path, dict[str, Any]],
+) -> None:
+    """The real no-argument command preserves eligible advice with only jsonschema absent."""
+    root, _namespace = invalid_hook_tree
+    result = _run_driver(STARTUP_DRIVER, root / INVALID_PATH, "main", "jsonschema")
+    assert result.returncode == 1, result.stderr
+    assert result.stdout == ""
+    assert len(result.stderr.splitlines()) == 1
+    assert "Traceback" not in result.stderr
+    _assert_remedy(result.stderr, _declared_requirement(INVALID_PATH, "jsonschema"))
+    assert f"`{HOOK_COMMAND}`" in result.stderr
 
 
 @pytest.mark.parametrize("custom", ("schema", "examples"))
@@ -478,7 +568,7 @@ def test_custom_invalid_example_inputs_do_not_offer_default_hook(
             repo_root=root, schema_path=schema, examples_dir=examples
         )
     assert caught.value.__cause__ is injected
-    _assert_remedy(str(caught.value), "jsonschema>=4.18.0")
+    _assert_remedy(str(caught.value), _declared_requirement(INVALID_PATH, "jsonschema"))
     assert "pre-commit" not in str(caught.value)
 
 
@@ -487,6 +577,10 @@ def test_successful_validation_never_inspects_hook_configuration(
 ) -> None:
     """The recovery helper has no effect on an installed validator's successful path."""
     _root, namespace = invalid_hook_tree
+    _require_path(namespace["DEFAULT_SCHEMA_PATH"])
+    if not (REPO_ROOT / namespace["DEFAULT_INVALID_EXAMPLES_DIR"]).exists():
+        pytest.skip("Module selection omits the default invalid examples")
+    assert (REPO_ROOT / namespace["DEFAULT_INVALID_EXAMPLES_DIR"]).is_dir()
 
     def forbidden(_path: Path) -> bool:
         raise AssertionError("Successful validation consulted optional recovery configuration")
@@ -504,27 +598,6 @@ def test_successful_validation_never_inspects_hook_configuration(
         )
         == ()
     )
-
-
-def test_install_versions_match_declarations() -> None:
-    """Versioned remedies follow actual caller pins and the invalid-example hook dependency."""
-    import yaml  # type: ignore[import-untyped]
-
-    project = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    development = project["project"]["optional-dependencies"]["dev"]
-    assert "PyYAML==6.0.4" in development
-    assert "jsonschema>=4.18.0" in development
-    config = yaml.safe_load((REPO_ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8"))
-    hooks = {hook["id"]: hook for repository in config["repos"] for hook in repository["hooks"]}
-    assert "PyYAML==6.0.3" in hooks["validate-instruction-profile"]["additional_dependencies"]
-    for name in (
-        "validate-instruction-contracts-upstream",
-        "validate-instruction-contracts-downstream",
-    ):
-        assert "PyYAML==6.0.4" in hooks[name]["additional_dependencies"]
-    invalid_hook = hooks["validate-template-placeholders-invalid-examples"]
-    assert invalid_hook["entry"] == f"python {INVALID_PATH}"
-    assert "jsonschema>=4.18.0" in invalid_hook["additional_dependencies"]
 
 
 RENDER_DRIVER = r"""
@@ -550,7 +623,9 @@ def test_posix_command_preserves_invoking_interpreter_and_requirement(
     """Shell parsing preserves spaces, apostrophes and metacharacters as literal arguments."""
     executable = "/tmp/Python O'Brien $shell;control/python"
     requirement = "jsonschema>=4.18.0"
-    result = _run_driver(RENDER_DRIVER, script_tree / relative, "linux", executable, requirement)
+    result = _run_driver(
+        RENDER_DRIVER, _script(script_tree, relative), "linux", executable, requirement
+    )
     assert result.returncode == 0, result.stderr
     rendered = json.loads(result.stdout)
     label, command = rendered.split(": ", 1)
@@ -559,19 +634,33 @@ def test_posix_command_preserves_invoking_interpreter_and_requirement(
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Native Windows PowerShell parser control")
-def test_windows_commands_preserve_literal_arguments(script_tree: Path) -> None:
+@pytest.mark.parametrize("engine", ("powershell.exe", "pwsh.exe"))
+def test_windows_commands_preserve_literal_arguments(script_tree: Path, engine: str) -> None:
     """The native PowerShell parser independently confirms every rendered command's argv."""
-    executable = "C:\\Python O'Brien $shell;control\\python.exe"
+    if shutil.which(engine) is None:
+        pytest.skip(f"Native PowerShell parser unavailable: {engine}")
+    executables = [
+        f"C:\\Python O{quote}Brien $shell;control\\python.exe"
+        for quote in ("'", "\u2018", "\u2019", "\u201a", "\u201b")
+    ]
+    executables.append("C:\\Mixed '\u2018\u2019\u201a\u201b`$($shell);control\\python.exe")
     requirement = "jsonschema>=4.18.0"
     commands = []
+    expected = []
     for relative in ALL_PATHS:
-        result = _run_driver(
-            RENDER_DRIVER, script_tree / relative, "win32", executable, requirement
-        )
-        assert result.returncode == 0, result.stderr
-        label, command = json.loads(result.stdout).split(": ", 1)
-        assert label == "PowerShell"
-        commands.append(command)
+        if not (REPO_ROOT / relative).exists():
+            continue
+        for executable in executables:
+            result = _run_driver(
+                RENDER_DRIVER, _script(script_tree, relative), "win32", executable, requirement
+            )
+            assert result.returncode == 0, result.stderr
+            label, command = json.loads(result.stdout).split(": ", 1)
+            assert label == "PowerShell"
+            commands.append(command)
+            expected.append([executable, "-m", "pip", "install", "--upgrade", requirement])
+    if not commands:
+        pytest.skip("Module selection omits all command renderers")
     parser = r"""
 $commands = [Console]::In.ReadToEnd() | ConvertFrom-Json
 $results = @()
@@ -581,7 +670,13 @@ foreach ($command in $commands) {
     $ast = [System.Management.Automation.Language.Parser]::ParseInput(
         $command, [ref]$tokens, [ref]$errors)
     if ($errors.Count -ne 0) { throw 'Rendered command failed PowerShell parsing' }
-    $pipeline = $ast.EndBlock.Statements[0].PipelineElements[0]
+    if ($ast.EndBlock.Statements.Count -ne 1) { throw 'Unexpected additional statement' }
+    $statement = $ast.EndBlock.Statements[0]
+    if ($statement -isnot [System.Management.Automation.Language.PipelineAst] -or
+        $statement.PipelineElements.Count -ne 1) { throw 'Unexpected pipeline' }
+    $pipeline = $statement.PipelineElements[0]
+    if ($pipeline -isnot [System.Management.Automation.Language.CommandAst] -or
+        $pipeline.Redirections.Count -ne 0) { throw 'Unexpected command or redirection' }
     if ($pipeline.InvocationOperator.ToString() -ne 'Ampersand') { throw 'Missing call operator' }
     $values = @($pipeline.CommandElements | ForEach-Object {
         if ($_ -isnot [System.Management.Automation.Language.StringConstantExpressionAst]) {
@@ -594,7 +689,7 @@ foreach ($command in $commands) {
 ConvertTo-Json -InputObject $results -Compress
 """
     result = subprocess.run(
-        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", parser],
+        [engine, "-NoProfile", "-NonInteractive", "-Command", parser],
         input=json.dumps(commands),
         capture_output=True,
         text=True,
@@ -604,5 +699,4 @@ ConvertTo-Json -InputObject $results -Compress
     )
     assert result.returncode == 0, result.stderr
     assert result.stderr == ""
-    expected = [executable, "-m", "pip", "install", "--upgrade", requirement]
-    assert json.loads(result.stdout) == [expected] * len(ALL_PATHS)
+    assert json.loads(result.stdout) == expected

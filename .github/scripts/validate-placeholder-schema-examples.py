@@ -27,7 +27,13 @@ def _dependency_install_command(requirement: str) -> str:
     """Render an invoking-Python upgrade command for the named shell; do not run it."""
     command = [sys.executable, "-m", "pip", "install", "--upgrade", requirement]
     if sys.platform == "win32":
-        escaped = [part.replace("'", "''") for part in command]
+        single_quotes = "'\u2018\u2019\u201a\u201b"
+        escaped = [
+            "".join(
+                character * 2 if character in single_quotes else character for character in part
+            )
+            for part in command
+        ]
         return "PowerShell: & " + " ".join(f"'{part}'" for part in escaped)
     return "POSIX shell: " + shlex.join(command)
 
@@ -147,8 +153,9 @@ def import_jsonschema_validator(repo_root: Path | None = None) -> Any:
         hook_remedy = ""
         if repo_root == REPO_ROOT and retains_invalid_examples_hook(REPO_ROOT):
             hook_remedy = (
-                " Alternatively, from this repository's root, run pre-commit hook "
-                "validate-template-placeholders-invalid-examples, which declares this dependency."
+                " Alternatively, from this repository's root, run the pre-commit hook with "
+                "`pre-commit run validate-template-placeholders-invalid-examples`; "
+                "that hook declares this dependency."
             )
         raise PlaceholderExampleValidationError(
             "Invalid placeholder example validation requires jsonschema>=4.18.0 "

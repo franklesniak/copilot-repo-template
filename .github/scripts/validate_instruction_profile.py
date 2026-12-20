@@ -19,7 +19,13 @@ def _dependency_install_command(requirement: str) -> str:
     """Render an invoking-Python upgrade command for the named shell; do not run it."""
     command = [sys.executable, "-m", "pip", "install", "--upgrade", requirement]
     if sys.platform == "win32":
-        escaped = [part.replace("'", "''") for part in command]
+        single_quotes = "'\u2018\u2019\u201a\u201b"
+        escaped = [
+            "".join(
+                character * 2 if character in single_quotes else character for character in part
+            )
+            for part in command
+        ]
         return "PowerShell: & " + " ".join(f"'{part}'" for part in escaped)
     return "POSIX shell: " + shlex.join(command)
 
