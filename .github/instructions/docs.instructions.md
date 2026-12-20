@@ -7,13 +7,13 @@ description: "Documentation standards:  contract-first, traceable, drift-resista
 
 # Documentation Writing Style
 
-**Version:** 1.12.20261219.0
+**Version:** 1.13.20261220.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-19
+- **Last Updated:** 2026-12-20
 - **Scope:** Defines documentation standards for Markdown (`**/*.md`) and Cursor Markdown rule (`**/*.mdc`) files in this repository, including specs, design docs, runbooks, ADRs, instruction files, and developer documentation. Does not cover code comments or inline documentation in source files.
 - **Related:** [Repository Copilot Instructions](../copilot-instructions.md)
 
@@ -447,9 +447,11 @@ Avoid "implementation leakage" in requirements unless the constraint is truly re
 
 ### Specification Completeness
 
-These rules apply to specifications and to the documents that support them, such as data models, samples, and ADRs. A supporting document meets these rules for a behavior that a requirement defines when it cites that requirement. Each rule names a class of gap that lets two conforming implementations behave differently or leaves a reader without a defined result. When a repository tracks formal requirements, these rules apply at their stated requirement levels. A link serves as a citation only when the document identifies the linked requirement as the source of the stated behavior.
+These rules apply to specifications and to the documents that support them, such as data models, samples, and ADRs. A supporting document meets these rules for a behavior that a requirement defines when it cites that requirement. Citing a requirement does not change its scope, conditions or strength. The Derived statements rule still applies to any additional result, guarantee or reason that the supporting document derives. Each rule names a class of gap that lets two conforming implementations behave differently or leaves a reader without a defined result. When a repository tracks formal requirements, these rules apply at their stated requirement levels. A link serves as a citation only when the document identifies the linked requirement as the source of the stated behavior.
 
 - **Configuration keys for configurable behavior.** When a specification defines configuration keys, each requirement that lets an operator set a value or change a behavior MUST name the key, or MUST carry an **Open Question:** entry instead. The key MUST accept every value that the requirement allows and every input of the rule that it changes, or the requirement MUST name the exceptions. When one evaluation uses two or more values of one setting, such as one value per source, the requirement MUST state which value applies, also when a value is missing or empty, and MUST name any processing order that this choice depends on. For example: "Operators MAY set the retry limit with `max_retries`."
+
+- **Derived statements.** If text, including an example or rationale, derives a result, guarantee or reason from rules, the claim **MUST** hold for every allowed step order, step failure, later step or run, and state-entry path within its stated scope. If it holds only under narrower conditions, the text **MUST** say when it holds or explicitly name the excluded cases. A limit on the claim does not change which operations are allowed. Where a reason for losing state depends on a property of that state, the property **MUST** hold on every allowed entry path to which the loss applies. If it does not, limit the loss to the cases that support the reason, guard against the adverse case, or establish that the adverse case cannot occur. Separately applicable rules for justifying or guarding state loss still apply. An independently accepted loss does not make an inaccurate reason true.
 
 ### Traceability to Implementation
 
