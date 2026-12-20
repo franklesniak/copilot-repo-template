@@ -491,6 +491,11 @@ def compare_instruction_catalogs(
     ):
         return InstructionCatalogComparison(False, ())
 
+    try:
+        instruction_contract_core.refuse_misspelled_inputs(repo_root, INSTRUCTION_CATALOG_PATHS)
+    except instruction_contract_core.InstructionContractValidationError as error:
+        return InstructionCatalogComparison(True, (str(error),))
+
     paths: list[tuple[str, Path]] = []
     for relative_path in INSTRUCTION_CATALOG_PATHS:
         candidate = repo_root / relative_path

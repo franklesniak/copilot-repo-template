@@ -584,8 +584,74 @@ def test_catalog_parity_refuses_symlinks_before_reading(
     monkeypatch.setattr(Path, "read_bytes", refuse_read)
     result = validator.compare_instruction_catalogs(repo_root, mappings, modules)
     assert result.applicable is True and result.failures
-    assert ".github/instruction-contracts.yml" in result.failures[0]
+    assert link.relative_to(repo_root).as_posix() in result.failures[0]
     assert str(target_root) not in result.failures[0]
+
+
+@pytest.mark.parametrize("index_only", [False, True], ids=["filesystem", "index"])
+@pytest.mark.parametrize(
+    "relative_path",
+    [".github/instruction-contracts.yml", ".template-sync/instruction-contracts.yml"],
+)
+def test_catalog_parity_refuses_misspelled_inputs_before_reading(
+    tmp_path: Path, monkeypatch: MonkeyPatch, relative_path: str, index_only: bool
+) -> None:
+    """Refuse physical and own-index variants before opening either catalog."""
+    for name in tuple(os.environ):
+        if name.upper().startswith("GIT_"):
+            monkeypatch.delenv(name)
+    _write_retained_catalog_pair(tmp_path)
+    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
+    validator = import_module("validate_downstream_adoption")
+    _, mappings = validator.load_validated_manifest_context(
+        tmp_path, tmp_path / ".template-sync/manifest.yml", MANIFEST_SCHEMA_PATH
+    )
+    source = tmp_path / relative_path
+    variant = source.with_name("Instruction-Contracts.yml")
+    _run_git(tmp_path, "add", "--", relative_path)
+    if index_only:
+        blob = subprocess.run(
+            ["git", "hash-object", "--", relative_path],
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        _run_git(tmp_path, "update-index", "--force-remove", "--", relative_path)
+        _run_git(
+            tmp_path,
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            f"100644,{blob},{variant.relative_to(tmp_path).as_posix()}",
+        )
+    else:
+        temporary = source.with_name("catalog-spelling-temporary.yml")
+        assert temporary.parent.resolve().is_relative_to(tmp_path.resolve())
+        assert not temporary.exists()
+        source.rename(temporary)
+        temporary.rename(variant)
+
+    original_read = Path.read_bytes
+    reads: list[str] = []
+
+    def refuse_catalog_read(path: Path) -> bytes:
+        if path.name.casefold() == "instruction-contracts.yml":
+            reads.append(path.name)
+            raise AssertionError("A misspelled catalog comparison attempted a read")
+        return original_read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", refuse_catalog_read)
+    result = validator.compare_instruction_catalogs(
+        tmp_path, mappings, {*PARTIAL_MODULES, "instruction-enforcement"}
+    )
+    assert result.applicable is True and len(result.failures) == 1
+    assert "Incorrect spelling for" in result.failures[0]
+    assert variant.relative_to(tmp_path).as_posix() in result.failures[0]
+    assert str(tmp_path) not in result.failures[0] and not reads
+    aggregate = _run_validator(tmp_path, "--require-marker")
+    assert aggregate.returncode == 1
+    assert "Incorrect spelling for" in aggregate.stdout + aggregate.stderr
 
 
 def test_catalog_parity_read_failure_is_safe_and_active(
