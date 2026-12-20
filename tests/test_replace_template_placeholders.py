@@ -4731,7 +4731,16 @@ def test_native_placeholder_unique_module_selection_and_cli_precedence(
 
 
 def run_placeholder_schema_control(
-    root: Path, adapter: str, *, missing_dependency: bool = False, unsafe_default: bool = False
+    root: Path,
+    adapter: str,
+    *,
+    broken_dependency: bool = False,
+    missing_import: str | None = None,
+    validator_case: str | None = None,
+    unsafe_default: bool = False,
+    missing_transitive: str | None = None,
+    broken_import: str | None = None,
+    capture_fallback_debug: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     """Execute either standalone adapter with a safe public network seam."""
     filename = (
@@ -4745,38 +4754,55 @@ def run_placeholder_schema_control(
         else ["--repo-root", str(root)]
     )
     program = (
-        "import importlib, io, json, runpy, sys, urllib.request\n"
-        "calls = []\n"
-        "def retrieve(request, *args, **kwargs):\n"
-        "    calls.append(request.full_url)\n"
-        "    return io.BytesIO(b'{}')\n"
-        "urllib.request.urlopen = retrieve\n"
-        "sys.dont_write_bytecode = True\n"
-        f"if {(unsafe_default and not missing_dependency)!r}:\n"
-        "    import jsonschema\n"
-        "    from referencing import Registry, Resource\n"
-        "    from referencing.jsonschema import DRAFT202012\n"
-        "    original_validator = jsonschema.Draft202012Validator\n"
-        "    def retrieve_schema(uri):\n"
-        "        with urllib.request.urlopen(urllib.request.Request(uri)) as response:\n"
-        "            return Resource(contents=json.load(response), specification=DRAFT202012)\n"
-        "    def dependency_default(schema, *args, **kwargs):\n"
-        "        if 'registry' not in kwargs:\n"
-        "            kwargs['registry'] = Registry(retrieve=retrieve_schema)\n"
-        "        return original_validator(schema, *args, **kwargs)\n"
-        "    dependency_default.check_schema = original_validator.check_schema\n"
-        "    jsonschema.Draft202012Validator = dependency_default\n"
-        "original_import = importlib.import_module\n"
-        "def optional_import(name, *args, **kwargs):\n"
-        f"    if {missing_dependency!r} and name == 'jsonschema':\n"
-        "        raise ImportError('private missing optional dependency')\n"
-        "    return original_import(name, *args, **kwargs)\n"
-        "importlib.import_module = optional_import\n"
+        f"import importlib, io, json, logging, runpy, sys, types, urllib.request\n"
+        f"if {capture_fallback_debug!r}:\n"
+        f"    logger = logging.getLogger('__main__')\n"
+        f"    logger.setLevel(logging.DEBUG)\n"
+        f"    logger.addHandler(logging.StreamHandler(sys.stdout))\n"
+        f"missing_transitive = {missing_transitive!r}\n"
+        f"if missing_transitive is not None:\n"
+        f"    sys.modules[missing_transitive] = None\n"
+        f"calls = []\n"
+        f"def retrieve(request, *args, **kwargs):\n"
+        f"    calls.append(request.full_url)\n"
+        f"    return io.BytesIO(b'{{}}')\n"
+        f"urllib.request.urlopen = retrieve\n"
+        f"sys.dont_write_bytecode = True\n"
+        f"if {unsafe_default!r}:\n"
+        f"    import jsonschema\n"
+        f"    from referencing import Registry, Resource\n"
+        f"    from referencing.jsonschema import DRAFT202012\n"
+        f"    original_validator = jsonschema.Draft202012Validator\n"
+        f"    def retrieve_schema(uri):\n"
+        f"        with urllib.request.urlopen(urllib.request.Request(uri)) as response:\n"
+        f"            return Resource(contents=json.load(response), specification=DRAFT202012)\n"
+        f"    def dependency_default(schema, *args, **kwargs):\n"
+        f"        if 'registry' not in kwargs:\n"
+        f"            kwargs['registry'] = Registry(retrieve=retrieve_schema)\n"
+        f"        return original_validator(schema, *args, **kwargs)\n"
+        f"    dependency_default.check_schema = original_validator.check_schema\n"
+        f"    jsonschema.Draft202012Validator = dependency_default\n"
+        f"original_import = importlib.import_module\n"
+        f"def optional_import(name, *args, **kwargs):\n"
+        f"    if ({broken_dependency!r} and name == 'jsonschema') or name == {broken_import!r}:\n"
+        f"        raise ImportError('private broken optional dependency')\n"
+        f"    if name == {missing_import!r}:\n"
+        f"        raise ModuleNotFoundError('private missing optional dependency', name=name)\n"
+        f"    case = {validator_case!r}\n"
+        f"    if name == 'jsonschema' and case is not None:\n"
+        f"        def old_validator(schema):\n"
+        f"            raise AssertionError('Old validator reached')\n"
+        f"        def broken_validator(schema, *, registry):\n"
+        f"            raise RuntimeError('unrelated validator failure')\n"
+        f"        choices = {{'old': old_validator, 'absent': None, 'unrelated': broken_validator}}\n"
+        f"        return types.SimpleNamespace(Draft202012Validator=choices[case])\n"
+        f"    return original_import(name, *args, **kwargs)\n"
+        f"importlib.import_module = optional_import\n"
         f"sys.argv = {[str(root / '.github/scripts' / filename), *command]!r}\n"
-        "try:\n"
-        "    runpy.run_path(sys.argv[0], run_name='__main__')\n"
-        "finally:\n"
-        "    print('REFERENCE_RETRIEVALS=' + json.dumps(calls))\n"
+        f"try:\n"
+        f"    runpy.run_path(sys.argv[0], run_name='__main__')\n"
+        f"finally:\n"
+        f"    print('REFERENCE_RETRIEVALS=' + json.dumps(calls))\n"
     )
     return subprocess.run(
         [sys.executable, "-c", program],
@@ -4850,7 +4876,8 @@ def test_placeholder_schema_registry_removal_has_native_failure_oracle(
 
 @pytest.mark.parametrize("adapter", ["manifest", "examples"])
 @pytest.mark.parametrize(
-    "case", ["fragment", "annotations", "missing-fragment", "missing-dependency"]
+    "case",
+    ["fragment", "annotations", "missing-fragment", "missing-dependency", "broken-dependency"],
 )
 def test_placeholder_schema_adapter_compatibility(tmp_path: Path, adapter: str, case: str) -> None:
     """Local references and optional import behavior survive independent deployment."""
@@ -4866,18 +4893,50 @@ def test_placeholder_schema_adapter_compatibility(tmp_path: Path, adapter: str, 
         schema["allOf"] = [{"$ref": "#/$defs/missing"}]
     write_json(path, schema)
     result = run_placeholder_schema_control(
-        tmp_path, adapter, missing_dependency=case == "missing-dependency"
+        tmp_path,
+        adapter,
+        missing_import="jsonschema" if case == "missing-dependency" else None,
+        broken_dependency=case == "broken-dependency",
     )
     expected = (
         1
-        if case == "missing-fragment" or (case == "missing-dependency" and adapter == "examples")
+        if case == "missing-fragment"
+        or (case in {"missing-dependency", "broken-dependency"} and adapter == "examples")
         else 0
     )
     assert result.returncode == expected, result.stdout + result.stderr
     assert "REFERENCE_RETRIEVALS=[]" in result.stdout
     if case == "missing-dependency" and adapter == "examples":
-        assert "jsonschema is unavailable" in result.stderr
+        assert "jsonschema>=4.18.0" in result.stderr
+    if case == "broken-dependency" and adapter == "examples":
+        assert result.stderr.startswith(
+            "ERROR: Required dependency loading failed while importing jsonschema."
+        )
+        assert "already installed" in result.stderr
+        assert "broken or shadowed dependency" in result.stderr
+        assert "Install or upgrade" in result.stderr
+        assert len(result.stderr.splitlines()) == 1
     assert "Traceback" not in result.stderr
+
+
+@pytest.mark.parametrize("adapter", ["manifest", "examples"])
+@pytest.mark.parametrize("dependency", ["jsonschema", "referencing", "referencing.exceptions"])
+def test_placeholder_schema_broken_bundle_imports_keep_caller_policy(
+    tmp_path: Path, adapter: str, dependency: str
+) -> None:
+    """Broken companions keep optional fallback or the required CLI domain diagnostic."""
+    copy_placeholder_schema_adapter(tmp_path, adapter)
+    result = run_placeholder_schema_control(tmp_path, adapter, broken_import=dependency)
+    assert result.returncode == (0 if adapter == "manifest" else 1), result.stdout + result.stderr
+    assert "REFERENCE_RETRIEVALS=[]" in result.stdout
+    assert "Traceback" not in result.stderr
+    if adapter == "examples":
+        assert result.stderr.startswith(
+            f"ERROR: Required dependency loading failed while importing {dependency}."
+        )
+        assert "broken or shadowed dependency" in result.stderr
+        assert "jsonschema>=4.18.0" in result.stderr
+        assert len(result.stderr.splitlines()) == 1
 
 
 def test_placeholder_invalid_example_adapter_still_rejects_valid_examples(tmp_path: Path) -> None:
@@ -5449,3 +5508,187 @@ def test_standalone_provider_ignores_ambient_module_collisions(
     assert result.returncode == 0, result.stderr
     assert "Installed provider boundary verified." in result.stdout
     assert not sentinel.exists()
+
+
+@pytest.mark.parametrize("adapter", ["manifest", "examples"])
+@pytest.mark.parametrize(
+    ("missing_import", "validator_case", "diagnostic"),
+    [
+        ("jsonschema", None, "Unable to import jsonschema."),
+        ("referencing", "old", "Unable to import referencing."),
+        ("referencing.exceptions", None, "Unable to import referencing.exceptions."),
+        (None, "old", "is unavailable or does not support the registry keyword."),
+        (None, "absent", "is unavailable or does not support the registry keyword."),
+    ],
+)
+def test_placeholder_schema_adapters_check_dependencies_before_validation(
+    tmp_path: Path,
+    adapter: str,
+    missing_import: str | None,
+    validator_case: str | None,
+    diagnostic: str,
+) -> None:
+    """An unavailable schema dependency never runs the optional or required validator."""
+    copy_placeholder_schema_adapter(tmp_path, adapter)
+    result = run_placeholder_schema_control(
+        tmp_path, adapter, missing_import=missing_import, validator_case=validator_case
+    )
+    if adapter == "examples":
+        assert result.returncode == 1
+        assert diagnostic in result.stderr
+        assert len(result.stderr.splitlines()) == 1
+        assert sys.executable in result.stderr
+        assert "--upgrade" in result.stderr
+        assert "jsonschema>=4.18.0" in result.stderr
+        assert "that environment's Python" in result.stderr
+        assert "pre-commit run" not in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
+        assert not result.stderr
+        path = tmp_path / ".github/template-placeholders.json"
+        original = read_file(path)
+        manifest = json.loads(original)
+        missing_source = next(
+            f"no-such-source-{index}"
+            for index in range(len(manifest["replacementSources"]) + 1)
+            if f"no-such-source-{index}" not in manifest["replacementSources"]
+        )
+        missing_group = next(
+            f"no-such-group-{index}"
+            for index in range(len(manifest["pathGroups"]) + 1)
+            if f"no-such-group-{index}" not in manifest["pathGroups"]
+        )
+        for kind, expected in (
+            ("version", "Placeholder manifest version must be 1"),
+            ("token", f"unknown replacementSource {missing_source}"),
+            ("path", "must not contain empty or traversal segments"),
+            ("renderer", f"rendererPathGroups.probe: unknown {missing_group}"),
+        ):
+            manifest = json.loads(original)
+            if kind == "version":
+                manifest["version"] = 2
+            elif kind == "token":
+                manifest["tokens"][0]["replacementSource"] = missing_source
+            elif kind == "path":
+                manifest["pathGroups"]["githubRepositoryUrls"] = ["../outside.md"]
+            else:
+                manifest["rendererPathGroups"]["probe"] = [missing_group]
+            write_json(path, manifest)
+            rejected = run_placeholder_schema_control(
+                tmp_path, adapter, missing_import=missing_import, validator_case=validator_case
+            )
+            assert rejected.returncode == 1, rejected.stdout + rejected.stderr
+            assert expected in rejected.stderr
+            assert "Traceback" not in rejected.stderr
+            assert "REFERENCE_RETRIEVALS=[]" in rejected.stdout
+    assert "Traceback" not in result.stderr
+    assert "REFERENCE_RETRIEVALS=[]" in result.stdout
+
+
+@pytest.mark.parametrize("missing", ["referencing.jsonschema", "referencing.exceptions"])
+def test_placeholder_schema_adapter_names_missing_transitive_companion(
+    tmp_path: Path, missing: str
+) -> None:
+    """The diagnostic names a companion even when jsonschema encounters it first."""
+    copy_placeholder_schema_adapter(tmp_path, "examples")
+    result = run_placeholder_schema_control(tmp_path, "examples", missing_transitive=missing)
+    assert result.returncode == 1
+    assert result.stderr.startswith(f"ERROR: Unable to import {missing}.")
+    assert len(result.stderr.splitlines()) == 1
+    assert sys.executable in result.stderr
+    assert "--upgrade" in result.stderr
+    assert "jsonschema>=4.18.0" in result.stderr
+
+
+@pytest.mark.parametrize("adapter", ["manifest", "examples"])
+def test_placeholder_schema_adapters_preserve_unrelated_errors(
+    tmp_path: Path, adapter: str
+) -> None:
+    """A supported validator's execution error remains visible."""
+    copy_placeholder_schema_adapter(tmp_path, adapter)
+    result = run_placeholder_schema_control(tmp_path, adapter, validator_case="unrelated")
+    assert result.returncode == 1
+    assert "RuntimeError: unrelated validator failure" in result.stderr
+
+
+@pytest.mark.upstream_template_only
+@pytest.mark.parametrize(
+    ("missing_import", "validator_case", "diagnostic"),
+    [
+        ("jsonschema", None, "Unable to import jsonschema."),
+        ("referencing", None, "Unable to import referencing."),
+        ("referencing.exceptions", None, "Unable to import referencing.exceptions."),
+        (None, "old", "is unavailable or does not support the registry keyword."),
+    ],
+)
+def test_placeholder_schema_adapter_offers_actual_retained_hook(
+    tmp_path: Path,
+    missing_import: str | None,
+    validator_case: str | None,
+    diagnostic: str,
+) -> None:
+    """Each unavailable bundle state offers advice from the current real hook declaration."""
+    config = REPO_ROOT / ".pre-commit-config.yaml"
+    assert config.is_file(), "Upstream hook integration requires .pre-commit-config.yaml"
+    copy_placeholder_schema_adapter(tmp_path, "examples")
+    shutil.copyfile(config, tmp_path / config.name)
+    result = run_placeholder_schema_control(
+        tmp_path, "examples", missing_import=missing_import, validator_case=validator_case
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert len(result.stderr.splitlines()) == 1 and "Traceback" not in result.stderr
+    assert diagnostic in result.stderr
+    assert "pre-commit run validate-template-placeholders-invalid-examples" in result.stderr
+    assert sys.executable in result.stderr
+    assert "jsonschema>=4.18.0" in result.stderr and "--upgrade" in result.stderr
+    assert "that environment's Python" in result.stderr
+    assert "externally managed" in result.stderr and "virtual environment" in result.stderr
+    assert result.stdout.strip() == "REFERENCE_RETRIEVALS=[]"
+
+
+@pytest.mark.parametrize(
+    ("missing_import", "validator_case", "broken_import", "reason"),
+    [
+        ("jsonschema", None, None, "a required schema import is unavailable"),
+        ("referencing", None, None, "a required schema import is unavailable"),
+        ("referencing.exceptions", None, None, "a required schema import is unavailable"),
+        (None, None, "referencing", "a required schema import is unavailable"),
+        (None, "old", None, "the validator lacks registry support"),
+        (None, "absent", None, "the validator lacks registry support"),
+        (None, None, None, None),
+    ],
+)
+def test_placeholder_schema_adapter_explains_optional_fallback_at_debug(
+    tmp_path: Path,
+    missing_import: str | None,
+    validator_case: str | None,
+    broken_import: str | None,
+    reason: str | None,
+) -> None:
+    """Explicit DEBUG capture explains fallback without exposing raw import failures."""
+    copy_placeholder_schema_adapter(tmp_path, "manifest")
+    result = run_placeholder_schema_control(
+        tmp_path,
+        "manifest",
+        missing_import=missing_import,
+        validator_case=validator_case,
+        broken_import=broken_import,
+        capture_fallback_debug=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not result.stderr
+    assert "REFERENCE_RETRIEVALS=[]" in result.stdout
+    expected = (
+        []
+        if reason is None
+        else [
+            f"Skipping optional placeholder schema validation because {reason}; continuing standard-library checks."
+        ]
+    )
+    observed = [
+        line
+        for line in result.stdout.splitlines()
+        if line.startswith("Skipping optional placeholder schema validation")
+    ]
+    assert observed == expected
+    assert "private" not in result.stdout

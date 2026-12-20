@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import importlib
+import inspect
 import json
+import os
 import re
+import shlex
+import subprocess
 import sys
 from bisect import bisect_left
 from collections.abc import Callable, Hashable, Iterable, Iterator, Sequence
@@ -22,6 +26,66 @@ if TYPE_CHECKING:
     from xml.etree.ElementTree import Element
 
 REMOVAL_DECISION = "REMOVE-LOCAL"
+
+
+def _dependency_install_command(requirement: str) -> str:
+    """Render recovery text for the invoking Python and named shell; do not run it."""
+    arguments = ["-m", "pip", "install", "--upgrade", requirement]
+
+    def quote_powershell(part: str) -> str:
+        """Preserve printable ASCII or construct exact UTF-16 units in one line."""
+        pieces: list[str] = []
+        needs_expression = False
+        for character in part:
+            if not character.isascii() or not character.isprintable():
+                needs_expression = True
+                units = character.encode("utf-16-le", errors="surrogatepass")
+                for offset in range(0, len(units), 2):
+                    value = int.from_bytes(units[offset : offset + 2], "little")
+                    pieces.append(f"' + [char]{value} + '")
+            else:
+                pieces.append("''" if character == "'" else character)
+        token = "'" + "".join(pieces) + "'"
+        return f"({token})" if needs_expression else token
+
+    if not sys.executable:
+        if sys.platform == "win32":
+            shell = "PowerShell"
+            suffix = " ".join(quote_powershell(part) for part in arguments)
+        else:
+            shell = "POSIX shell"
+            suffix = shlex.join(arguments)
+        return (
+            f"this environment's Python. Python did not report its executable path "
+            f"(sys.executable is unavailable). Select its verified absolute Python path. "
+            f"Use that path to relaunch validation and obtain a complete shell command. "
+            f"Alternatively, pass these {shell} arguments to it: {suffix}"
+        )
+    if sys.platform == "win32":
+        executable = quote_powershell(sys.executable)
+        if any(character in "*?[]`" for character in sys.executable):
+            native_arguments = quote_powershell(subprocess.list2cmdline(arguments))
+            return (
+                (
+                    "PowerShell (FullLanguage): & { param($process) try { "
+                    "$process.WaitForExit(); $global:LASTEXITCODE = $process.ExitCode; "
+                    "if ($process.ExitCode -ne 0) { throw 'Python dependency installation failed.' } "
+                    "} finally { $process.Dispose() } } "
+                    "([System.Diagnostics.Process]::Start([System.Diagnostics.ProcessStartInfo]@{"
+                )
+                + f"FileName={executable}; Arguments={native_arguments}; UseShellExecute=$false}}))"
+            )
+        return "PowerShell: & " + " ".join(
+            [executable, *(quote_powershell(part) for part in arguments)]
+        )
+    if any(not character.isascii() or not character.isprintable() for character in sys.executable):
+        encoded = "".join(f"\\0{byte:03o}" for byte in os.fsencode(sys.executable))
+        # The sentinel preserves trailing newlines; subshell positionals do not alter the caller.
+        return (
+            f"POSIX shell: ( set -- \"$(printf '%b_' '{encoded}')\"; "
+            f'"${{1%_}}" {shlex.join(arguments)} )'
+        )
+    return "POSIX shell: " + shlex.join([sys.executable, *arguments])
 
 
 MARKDOWN_FENCE_CONTEXT = "markdown"
@@ -1552,24 +1616,100 @@ def validate_local_schema_references(schema: dict[str, Any], specification: Any)
         pending.extend(resource.subresources())
 
 
+def jsonschema_accepts_registry(jsonschema_module: Any) -> bool:
+    """Return whether jsonschema_module accepts registry as a validator keyword.
+
+    Inspect Draft202012Validator without constructing it. Accept a keyword-capable
+    registry parameter or arbitrary keyword arguments; reject a missing constructor
+    or a positional-only registry without keyword support. Return False when
+    inspect.signature raises TypeError or ValueError; other failures propagate.
+    """
+    validator = getattr(jsonschema_module, "Draft202012Validator", None)
+    if validator is None:
+        return False
+    try:
+        parameters = inspect.signature(validator).parameters
+    except TypeError, ValueError:
+        return False
+    return any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD
+        or (
+            parameter.name == "registry"
+            and parameter.kind
+            in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+        )
+        for parameter in parameters.values()
+    )
+
+
 def validate_schema(
     document: dict[str, Any], schema: dict[str, Any], document_path: Path, repo_root: Path
 ) -> None:
-    """Validate a loaded document against a Draft 2020-12 JSON Schema."""
+    """Validate loaded document/schema mappings using Draft 2020-12; return None on success.
+
+    Use document_path relative to repo_root in document-validation diagnostics.
+    Load jsonschema and used referencing companions, then check registry keyword
+    support before checking the schema. Raise TemplateSyncMaterializationError for
+    required-import or capability failures, invalid schemas, rejected documents or
+    unsupported or unresolved schema references. Keep original ImportErrors as causes,
+    with context notes for broken loading. Unrelated later validation failures propagate.
+    """
+    dependency = "jsonschema"
     try:
-        jsonschema_module = cast(Any, importlib.import_module("jsonschema"))
+        jsonschema_module = cast(Any, importlib.import_module(dependency))
+        dependency = "referencing"
+        referencing_module = cast(Any, importlib.import_module(dependency))
+        dependency = "referencing.jsonschema"
+        referencing_schema = cast(Any, importlib.import_module(dependency))
+        dependency = "referencing.exceptions"
+        referencing_errors = cast(Any, importlib.import_module(dependency))
     except ImportError as error:
+        known_imports = {
+            "jsonschema",
+            "referencing",
+            "referencing.jsonschema",
+            "referencing.exceptions",
+        }
+        missing_name = error.name
+        if missing_name is not None and missing_name in known_imports:
+            dependency = missing_name
+        if isinstance(error, ModuleNotFoundError) and missing_name in known_imports:
+            detail = (
+                "Schema validation requires jsonschema>=4.18.0 (import jsonschema). "
+                if dependency == "jsonschema"
+                else f"Unable to import {dependency}. Schema validation requires jsonschema>=4.18.0. "
+            )
+        else:
+            error.add_note(
+                f"Instruction schema validation could not load the required jsonschema>=4.18.0 "
+                f"dependency bundle while importing {dependency}."
+            )
+            detail = (
+                f"Schema dependency loading failed while importing {dependency}. "
+                f"Schema validation requires jsonschema>=4.18.0. "
+                f"If the requirement is already installed, inspect the active environment "
+                f"for a broken or shadowed dependency. "
+            )
         raise TemplateSyncMaterializationError(
-            "jsonschema is unavailable. Install jsonschema, or run this through "
-            "the pre-commit hook, which declares the validator dependency."
+            detail
+            + (
+                f"If this interpreter is externally managed, create a virtual environment and use "
+                f"that environment's Python for both installation and this command. "
+                f"Install or upgrade with {_dependency_install_command('jsonschema>=4.18.0')}"
+            )
         ) from error
+    if not jsonschema_accepts_registry(jsonschema_module):
+        raise TemplateSyncMaterializationError(
+            f"jsonschema Draft202012Validator is unavailable or does not support the registry keyword. "
+            f"Schema validation requires jsonschema>=4.18.0. "
+            f"If this interpreter is externally managed, create a virtual environment and use "
+            f"that environment's Python for both installation and this command. "
+            f"Install or upgrade with {_dependency_install_command('jsonschema>=4.18.0')}"
+        )
     try:
         jsonschema_module.Draft202012Validator.check_schema(schema)
     except jsonschema_module.exceptions.SchemaError as error:
         raise TemplateSyncMaterializationError("Invalid instruction validation schema.") from error
-    referencing_module = cast(Any, importlib.import_module("referencing"))
-    referencing_schema = cast(Any, importlib.import_module("referencing.jsonschema"))
-    referencing_errors = cast(Any, importlib.import_module("referencing.exceptions"))
     try:
         validate_local_schema_references(schema, referencing_schema.DRAFT202012)
         validator = jsonschema_module.Draft202012Validator(

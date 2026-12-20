@@ -7,13 +7,13 @@ description: "Python coding standards:  portability-first by default, modern-adv
 
 # Python Writing Style
 
-**Version:** 1.11.20261217.0
+**Version:** 1.12.20261220.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-17
+- **Last Updated:** 2026-12-20
 - **Scope:** Defines Python coding standards for all Python files in this repository, including modules, scripts, tests, and tooling. Covers style, structure, error handling, testing, and documentation requirements.
 - **Related:** [Repository Copilot Instructions](../copilot-instructions.md)
 
@@ -251,6 +251,8 @@ except json.JSONDecodeError as error:
   ```
 
   Callers **MAY** include a deliberately chosen safe path representation in the surrounding message, such as a repo-relative path, configured display name, or otherwise sanitized path. This rule only forbids deriving that path from the exception's default string form or from `filename` / `filename2`. Internal-only diagnostics, such as `DEBUG`-level logs that never reach end users, **MAY** continue to log the full exception via `logger.exception(...)` or `str(error)`.
+
+- **Check dependency features and retain companion imports.** Code **MUST** import each companion module it uses with a dependency in the same guarded block and check the specific feature it needs. For example, jsonschema 4.18.0 introduced the `registry` argument. An optional dependency **MUST** behave as unavailable if the primary import or any companion import it needs raises `ImportError`, or if the feature is unavailable. For a required dependency, any of these conditions **MUST** stop the operation through the caller's domain error. The error **MUST** identify the unavailable import or unsupported feature, name the distribution (such as PyYAML for `yaml`) and its minimum supported or repository-pinned version, and give an installation step for the interpreter that runs the caller. Use the remedies that caller supports. Tests **SHOULD** exercise older releases using stand-ins. When a manifest-retained script imports another repository module, the manifest **MUST** retain the module in every supported selection that retains the script, or the script **MUST** carry the code it needs and verify that copy against the original with a parity test. Check both files’ `requires_all` and `requires_any` conditions. When a repository-local script outside the manifest cannot import such a module, the script **MUST** stop with one error line and no traceback. The line **MUST** name the missing file, the modules that retain it, and a remedy the downstream adoption validator accepts.
 
 ## Logging and Output
 
