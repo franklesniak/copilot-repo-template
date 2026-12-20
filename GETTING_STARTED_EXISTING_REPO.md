@@ -2659,6 +2659,8 @@ PSAvoidUsingPositionalParameters = @{
 
 ## Validation and Testing
 
+Before completing adoption, apply the [required-file review](docs/finished-adoption-file-review.md) to retained instructions affected by the selected profile.
+
 For first adoption, complete the [maintainer privacy review](#review-intended-public-artifacts-for-private-context) before final validation of affected material.
 
 Before considering adoption complete, verify that all configurations work correctly.
