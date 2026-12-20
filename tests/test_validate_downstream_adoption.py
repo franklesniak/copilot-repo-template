@@ -133,7 +133,7 @@ def test_retained_instruction_catalog_bytes_match(monkeypatch: MonkeyPatch) -> N
     monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
     validator = import_module("validate_downstream_adoption")
     profile = validator.validate_instruction_contracts.load_marker_instruction_profile(REPO_ROOT)
-    if profile is not None and profile["context"] == "upstream":
+    if profile is not None and profile["context"] == "upstream-template":
         pytest.skip("Live catalog comparison is inactive in the upstream profile.")
     marker_path = REPO_ROOT / validator.validate_marker.DEFAULT_MARKER_PATH
     if not marker_path.is_file():
@@ -353,18 +353,14 @@ def _write_retained_catalog_pair(repo_root: Path) -> None:
         ".github/instruction-profile.yml",
         {"version": 1, "mode": "marker", "context": "downstream"},
     )
-    reviewed = yaml.safe_load(
-        (REPO_ROOT / ".template-sync/instruction-contracts.yml").read_text(encoding="utf-8")
+    paragraph = (
+        "Unresolved live adopter-substitution URLs **MUST** use literal `OWNER/REPO`, for example "
+        "`https://github.com/OWNER/REPO/blob/HEAD/SECURITY.md`. Authors **MUST NOT** use "
+        "`<owner>/<repo>`, `<OWNER>/<REPO>`, or `your-org/your-repo` for that live role. Replace "
+        "the token with the adopter's real owner and repository using the retained template "
+        "replacement tool or an explicitly reviewed equivalent process, then verify the final "
+        "host and rendered URL."
     )
-    guide = next(
-        record for record in reviewed["instruction_contracts"] if record["path"] == guide_path
-    )
-    section = next(
-        record
-        for record in guide["required_sections"]
-        if record["heading"] == "### Live template URL placeholders"
-    )
-    paragraph = section["required_paragraphs"][0]
     contracts = _contracts()
     contracts["instruction_contracts"].append(
         {
@@ -428,7 +424,10 @@ def test_catalog_parity_rejects_schema_valid_paragraph_drift(
             tmp_path,
         )
     result = _run_validator(tmp_path, "--require-marker")
-    assert "Instruction catalog byte mismatch:" in result.stdout
+    assert any(
+        entry.startswith("Instruction catalog byte mismatch:")
+        for entry in _section_entries(result.stdout, "Failures")
+    )
     assert result.returncode == 1, result.stdout + result.stderr
     assert (
         ".github/instruction-contracts.yml and .template-sync/instruction-contracts.yml"
@@ -455,7 +454,10 @@ def test_catalog_parity_content_choices_keep_mismatch_active(
     _change_catalog_placeholder(tmp_path, changed_path)
     result = _run_validator(tmp_path, "--require-marker")
     assert result.returncode == 1, result.stdout + result.stderr
-    assert "Instruction catalog byte mismatch:" in result.stdout
+    assert any(
+        entry.startswith("Instruction catalog byte mismatch:")
+        for entry in _section_entries(result.stdout, "Failures")
+    )
 
 
 def test_catalog_parity_fixed_pair_is_independent_of_contracts_option(tmp_path: Path) -> None:
@@ -467,7 +469,10 @@ def test_catalog_parity_fixed_pair_is_independent_of_contracts_option(tmp_path: 
     _change_catalog_placeholder(tmp_path, ".template-sync/instruction-contracts.yml")
     result = _run_validator(tmp_path, "--require-marker", "--contracts", "alternate.yml")
     assert result.returncode == 1, result.stdout + result.stderr
-    assert "Instruction catalog byte mismatch:" in result.stdout
+    assert any(
+        entry.startswith("Instruction catalog byte mismatch:")
+        for entry in _section_entries(result.stdout, "Failures")
+    )
 
 
 @pytest.mark.parametrize(
@@ -480,10 +485,19 @@ def test_catalog_parity_preserves_required_file_failures(tmp_path: Path, missing
     (tmp_path / missing_path).unlink()
     result = _run_validator(tmp_path, "--require-marker")
     assert result.returncode == 1, result.stdout + result.stderr
-    assert f"Retained concrete mapped file is missing: {missing_path}" in result.stdout
+    failures = _section_entries(result.stdout, "Failures")
+    required_modules = (
+        "agent-instructions, instruction-enforcement"
+        if missing_path == ".github/instruction-contracts.yml"
+        else "template-sync-support"
+    )
+    assert (
+        f"Retained concrete mapped file is missing: {missing_path} "
+        f"(requires all: {required_modules})"
+    ) in failures
     assert (
         f"Instruction catalog comparison requires a regular contained file: {missing_path}"
-        in result.stdout
+        in failures
     )
     assert "Instruction catalog byte mismatch:" not in result.stdout
 
@@ -516,7 +530,10 @@ def test_catalog_parity_compares_raw_line_endings(tmp_path: Path) -> None:
     path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
     result = _run_validator(tmp_path, "--require-marker")
     assert result.returncode == 1, result.stdout + result.stderr
-    assert "Instruction catalog byte mismatch:" in result.stdout
+    assert any(
+        entry.startswith("Instruction catalog byte mismatch:")
+        for entry in _section_entries(result.stdout, "Failures")
+    )
 
 
 def test_catalog_parity_report_renderer_and_exit_agree(
