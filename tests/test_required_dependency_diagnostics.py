@@ -1391,7 +1391,15 @@ def test_windows_commands_execute_exact_owned_path(
         "[abc]/python.exe",
         "Unicode-\u03b1-\U0001f600 O'Brien $();-\x7f.exe",
     )
-    for name in (*names, "a.exe", "tick`a.exe", "tick``a.exe", "tickplain.exe", "a/python.exe"):
+    for name in (
+        *names,
+        "plain.exe",
+        "a.exe",
+        "tick`a.exe",
+        "tick``a.exe",
+        "tickplain.exe",
+        "a/python.exe",
+    ):
         target = tmp_path / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(windows_argument_recorder, target)
@@ -1403,20 +1411,21 @@ def test_windows_commands_execute_exact_owned_path(
         ]
         for value in requirements
     ]
+    targets = [tmp_path / name for name in names]
+    # The plain extended path tests execution without requiring a defensive dispatch form.
+    targets.append(Path("\\\\?\\" + str(tmp_path / "plain.exe")))
     for relative in ALL_PATHS:
         if not (REPO_ROOT / relative).exists():
             continue
         script = _script(script_tree, relative)
         commands = []
-        for name in names:
-            target = tmp_path / name
+        for target in targets:
             commands.append(_render_command_with_ascii_stderr(script, "win32", str(target)))
         result = _run_owned_windows_command(engine, "\n".join(commands))
         assert result.returncode == 0, (relative, result.stdout, result.stderr)
         lines = result.stdout.splitlines()
-        assert len(lines) == len(names), result.stdout
-        for name, line in zip(names, lines, strict=True):
-            target = tmp_path / name
+        assert len(lines) == len(targets), result.stdout
+        for target, line in zip(targets, lines, strict=True):
             assert line.startswith("OWNED-RECORDER:"), line
             values = json.loads(line.removeprefix("OWNED-RECORDER:"))
             actual = b"".join(unit.to_bytes(2, "little") for unit in values[0]).decode("utf-16-le")
