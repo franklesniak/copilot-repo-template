@@ -9238,3 +9238,98 @@ def test_materialized_fixed_input_provider_follows_runtime_ownership(
         assert "Traceback" not in result.stderr
         if "template-sync-support" not in modules:
             assert not (target / ".github/scripts/instruction_contract_core.py").exists()
+
+
+def test_local_consumer_missing_module_remedy_survives_adoption(tmp_path: Path) -> None:
+    """Keep a fixture-owned tool and verify its exact retention remedy end to end."""
+    target = materialize_module_fixture(tmp_path, ("baseline",), authorize_protected_files=True)
+    consumer_path = "local-tools/consumer.py"
+    support_path = ".github/scripts/instruction_contract_support.py"
+    _, _, mappings = materializer.load_validated_manifest_context(REPO_ROOT)
+    assert materializer.selected_relation_for_path(consumer_path, mappings) is None
+    consumer = target / consumer_path
+    consumer.parent.mkdir()
+    program = "\n".join(
+        [
+            "import sys",
+            "from pathlib import Path",
+            "root = Path(__file__).resolve().parents[1]",
+            'sys.path.insert(0, str(root / ".github/scripts"))',
+            "try:",
+            "    from instruction_contract_support import normalize_repository_path",
+            "except ModuleNotFoundError as error:",
+            '    if error.name != "instruction_contract_support":',
+            "        raise",
+            "    print(",
+            '        "ERROR: local-tools/consumer.py cannot import "',
+            '        ".github/scripts/instruction_contract_support.py. "',
+            '        "Retaining modules: instruction-enforcement, template-sync-support, github-actions. "',
+            '        "Add template-sync-support to included_modules and rerun materialization, then run "',
+            '        "python .template-sync/scripts/validate_downstream_adoption.py --require-marker.",',
+            "        file=sys.stderr,",
+            "    )",
+            "    raise SystemExit(1) from error",
+            "assert normalize_repository_path(",
+            '    "local-tools/consumer.py", "fixture"',
+            ') == ("local-tools/consumer.py", False)',
+            'print("Local consumer loaded its required module.")',
+            "",
+        ]
+    )
+    consumer.write_text(program, encoding="utf-8")
+    missing = subprocess.run(
+        [sys.executable, str(consumer)],
+        cwd=target,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert missing.returncode == 1 and not missing.stdout, missing.stderr
+    assert len(missing.stderr.splitlines()) == 1 and "Traceback" not in missing.stderr
+    assert support_path in missing.stderr
+    for module in ("instruction-enforcement", "template-sync-support", "github-actions"):
+        assert module in missing.stderr
+
+    modules = ("baseline", "template-sync-support")
+    relation = materializer.selected_relation_for_path(support_path, mappings)
+    assert relation is not None and relation.is_retained_by(modules)
+    decisions = marker_document(
+        list(modules),
+        protected_file_decisions=protected_take_decisions_for_modules(modules),
+        local_path_ownership=[{"path": consumer_path, "reason": "Fixture owns this local tool."}],
+        local_overrides=[
+            {
+                "path": consumer_path,
+                "default_decision": "SKIP",
+                "reason": "Preserve fixture-owned tool.",
+            }
+        ]
+        + [
+            {
+                "path": path,
+                "default_decision": "TAKE",
+                "reason": "Fixture adopts the selected module rendering.",
+            }
+            for path in (".pre-commit-config.yaml", "CONTRIBUTING.md", "README.md")
+        ],
+    )
+    write_yaml(target / "decisions.yml", decisions)
+    restored = run_materialize(REPO_ROOT, target, "--decisions-file", "decisions.yml")
+    assert restored.returncode == 0, restored.stdout + restored.stderr
+    assert consumer.read_text(encoding="utf-8") == program
+    assert (target / support_path).read_bytes() == (REPO_ROOT / support_path).read_bytes()
+    run_git(target, "init", "-q")
+    run_git(target, "add", ".")
+    validated = run_materialized_downstream_adoption_validator(target)
+    assert validated.returncode == 0, validated.stdout + validated.stderr
+    working = subprocess.run(
+        [sys.executable, str(consumer)],
+        cwd=target,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert working.returncode == 0 and not working.stderr, working.stdout + working.stderr
+    assert working.stdout.strip() == "Local consumer loaded its required module."

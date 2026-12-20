@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import inspect
 import json
 import os
 import re
@@ -1613,38 +1614,95 @@ def validate_local_schema_references(schema: dict[str, Any], specification: Any)
         pending.extend(resource.subresources())
 
 
+def jsonschema_accepts_registry(jsonschema_module: Any) -> bool:
+    """Return whether jsonschema_module accepts registry as a validator keyword.
+
+    Inspect Draft202012Validator without constructing it. Accept a keyword-capable
+    registry parameter or arbitrary keyword arguments; reject a missing constructor
+    or a positional-only registry without keyword support. Return False when
+    inspect.signature raises TypeError or ValueError; other failures propagate.
+    """
+    validator = getattr(jsonschema_module, "Draft202012Validator", None)
+    if validator is None:
+        return False
+    try:
+        parameters = inspect.signature(validator).parameters
+    except TypeError, ValueError:
+        return False
+    return any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD
+        or (
+            parameter.name == "registry"
+            and parameter.kind
+            in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+        )
+        for parameter in parameters.values()
+    )
+
+
 def validate_schema(
     document: dict[str, Any], schema: dict[str, Any], document_path: Path, repo_root: Path
 ) -> None:
     """Validate loaded document/schema mappings using Draft 2020-12; return None on success.
 
     Use document_path relative to repo_root in document-validation diagnostics.
-    Raise TemplateSyncMaterializationError for an invalid schema, rejected document,
-    unresolved local reference, or missing top-level jsonschema package. Other
-    ImportErrors from loading jsonschema retain their identity with a context note.
-    Later companion-import and unrelated failures propagate without that note.
+    Load jsonschema and used referencing companions, then check registry keyword
+    support before checking the schema. Raise TemplateSyncMaterializationError for
+    required-import or capability failures, invalid schemas, rejected documents or
+    unresolved local references. Keep original ImportErrors as causes, with context
+    notes for broken loading. Unrelated later validation failures propagate.
     """
+    dependency = "jsonschema"
     try:
-        jsonschema_module = cast(Any, importlib.import_module("jsonschema"))
+        jsonschema_module = cast(Any, importlib.import_module(dependency))
+        dependency = "referencing"
+        referencing_module = cast(Any, importlib.import_module(dependency))
+        dependency = "referencing.jsonschema"
+        referencing_schema = cast(Any, importlib.import_module(dependency))
+        dependency = "referencing.exceptions"
+        referencing_errors = cast(Any, importlib.import_module(dependency))
     except ImportError as error:
-        if not isinstance(error, ModuleNotFoundError) or error.name != "jsonschema":
+        known_imports = {
+            "jsonschema",
+            "referencing",
+            "referencing.jsonschema",
+            "referencing.exceptions",
+        }
+        missing_name = error.name
+        if missing_name is not None and missing_name in known_imports:
+            dependency = missing_name
+        if isinstance(error, ModuleNotFoundError) and missing_name in known_imports:
+            detail = f"Schema validation requires jsonschema>=4.18.0 (import {dependency}). "
+        else:
             error.add_note(
                 "Instruction schema validation could not load required jsonschema>=4.18.0 (import jsonschema)."
             )
-            raise
+            detail = (
+                f"Schema dependency loading failed while importing {dependency}. "
+                "Schema validation requires jsonschema>=4.18.0. "
+                "If the requirement is already installed, inspect the active environment "
+                "for a broken or shadowed dependency. "
+            )
         raise TemplateSyncMaterializationError(
-            "Schema validation requires jsonschema>=4.18.0 (import jsonschema). "
+            detail
+            + (
+                "If this interpreter is externally managed, create a virtual environment and use "
+                "that environment's Python for both installation and this command. "
+                f"Install or upgrade with {_dependency_install_command('jsonschema>=4.18.0')}"
+            )
+        ) from error
+    if not jsonschema_accepts_registry(jsonschema_module):
+        raise TemplateSyncMaterializationError(
+            "jsonschema Draft202012Validator does not support the registry keyword. "
+            "Schema validation requires jsonschema>=4.18.0. "
             "If this interpreter is externally managed, create a virtual environment and use "
             "that environment's Python for both installation and this command. "
             f"Install or upgrade with {_dependency_install_command('jsonschema>=4.18.0')}"
-        ) from error
+        )
     try:
         jsonschema_module.Draft202012Validator.check_schema(schema)
     except jsonschema_module.exceptions.SchemaError as error:
         raise TemplateSyncMaterializationError("Invalid instruction validation schema.") from error
-    referencing_module = cast(Any, importlib.import_module("referencing"))
-    referencing_schema = cast(Any, importlib.import_module("referencing.jsonschema"))
-    referencing_errors = cast(Any, importlib.import_module("referencing.exceptions"))
     try:
         validate_local_schema_references(schema, referencing_schema.DRAFT202012)
         validator = jsonschema_module.Draft202012Validator(
