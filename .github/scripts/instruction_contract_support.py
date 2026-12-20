@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
 import re
 import shlex
 import sys
@@ -28,6 +29,7 @@ REMOVAL_DECISION = "REMOVE-LOCAL"
 def _dependency_install_command(requirement: str) -> str:
     """Render an invoking-Python upgrade command for the named shell; do not run it."""
     command = [sys.executable, "-m", "pip", "install", "--upgrade", requirement]
+    line_breaks = "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"
     if sys.platform == "win32":
         single_quotes = "'\u2018\u2019\u201a\u201b"
         escaped = [
@@ -36,7 +38,22 @@ def _dependency_install_command(requirement: str) -> str:
             )
             for part in command
         ]
-        return "PowerShell: & " + " ".join(f"'{part}'" for part in escaped)
+        quoted: list[str] = []
+        for part in escaped:
+            token = f"'{part}'"
+            if any(character in line_breaks for character in part):
+                for character in line_breaks:
+                    token = token.replace(character, f"' + [char]{ord(character)} + '")
+                token = f"({token})"
+            quoted.append(token)
+        return "PowerShell: & " + " ".join(quoted)
+    if any(character in line_breaks for character in sys.executable):
+        encoded = "".join(f"\\0{byte:03o}" for byte in os.fsencode(sys.executable))
+        # The sentinel preserves trailing newlines; subshell positionals do not alter the caller.
+        return (
+            f"POSIX shell: ( set -- \"$(printf '%b_' '{encoded}')\"; "
+            f'"${{1%_}}" {shlex.join(command[1:])} )'
+        )
     return "POSIX shell: " + shlex.join(command)
 
 

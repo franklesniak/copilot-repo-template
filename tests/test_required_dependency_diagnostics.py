@@ -37,6 +37,8 @@ from pathlib import Path
 path = Path(sys.argv[1])
 mode, failure = sys.argv[2:4]
 arguments = sys.argv[4:]
+if mode == "executable":
+    sys.executable = arguments.pop(0)
 sys.path.insert(0, str(path.parent))
 original_import = builtins.__import__
 
@@ -754,6 +756,272 @@ ConvertTo-Json -InputObject $results -Compress
         rejected = subprocess.run(
             [engine, "-NoProfile", "-NonInteractive", "-Command", parser],
             input=json.dumps([commands[0] + suffix]),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+            timeout=30,
+        )
+        assert rejected.returncode == 1, rejected.stdout
+        assert rejection in rejected.stderr
+
+
+@pytest.mark.upstream_template_only
+def test_actual_upstream_invalid_example_hook_remains_available() -> None:
+    """Detect drift in the real upstream hook without constraining adopter customizations."""
+    script = _require_path(INVALID_PATH)
+    _require_path(".pre-commit-config.yaml")
+    namespace = runpy.run_path(str(script), run_name="actual_upstream_hook_control")
+    assert namespace["retains_invalid_examples_hook"](REPO_ROOT)
+
+
+@pytest.mark.parametrize("failure", ("present", "jsonschema"))
+def test_profile_command_preserves_jsonschema_diagnostic(
+    tmp_path: Path, script_tree: Path, failure: str
+) -> None:
+    """Exercise the real profile command and its documented dependency error boundary."""
+    import yaml  # type: ignore[import-untyped]
+
+    script = _script(script_tree, STARTUP_PATHS[1])
+    root = tmp_path / "profile-inputs"
+    for relative in (".github/instruction-profile.yml", "schemas/instruction-profile.schema.json"):
+        source = _require_path(relative)
+        target = root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+    profile = yaml.safe_load((root / ".github/instruction-profile.yml").read_text(encoding="utf-8"))
+    assert isinstance(profile, dict)
+    expected_mode = profile.get("required_phrase_mode", "structural")
+    assert expected_mode in {"structural", "rendered"}
+    result = _run_driver(
+        STARTUP_DRIVER,
+        script,
+        "main",
+        failure,
+        "--repo-root",
+        str(root),
+        "--print-required-phrase-mode",
+    )
+    if failure == "present":
+        assert result.returncode == 0, result.stderr
+        assert result.stdout == expected_mode + "\n"
+        assert not result.stderr
+    else:
+        assert result.returncode == 1
+        assert not result.stdout
+        assert len(result.stderr.splitlines()) == 1
+        assert result.stderr.startswith("ERROR: Schema validation requires jsonschema")
+        assert "Traceback" not in result.stderr
+        assert "pre-commit" not in result.stderr
+        _assert_remedy(result.stderr, _declared_requirement(SUPPORT_PATH, "jsonschema"))
+
+
+@pytest.mark.parametrize("relative", STARTUP_PATHS)
+def test_startup_separator_path_stays_one_domain_line(script_tree: Path, relative: str) -> None:
+    """Line separators in the invoking interpreter cannot split the direct diagnostic."""
+    executable = "Python O'Brien $() `;\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029\n"
+    result = _run_driver(
+        STARTUP_DRIVER,
+        _script(script_tree, relative),
+        "executable",
+        "missing",
+        executable,
+        "--help",
+    )
+    assert result.returncode == 1
+    assert not result.stdout
+    assert len(result.stderr.splitlines()) == 1
+    assert result.stderr.startswith(f"ERROR: {Path(relative).name} requires PyYAML")
+    assert "Traceback" not in result.stderr
+    assert _declared_requirement(relative, "PyYAML") in result.stderr
+    assert "that environment's Python for both installation and this command" in result.stderr
+
+
+@pytest.mark.parametrize("relative", ALL_PATHS)
+def test_separator_command_rendering_keeps_one_line(script_tree: Path, relative: str) -> None:
+    """Every independent copy renders all separator code points without physical lines."""
+    executable = "/Python O'Brien $() `;\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029/python\n"
+    for platform in ("linux", "win32"):
+        result = _run_driver(
+            RENDER_DRIVER,
+            _script(script_tree, relative),
+            platform,
+            executable,
+            "jsonschema>=4.18.0",
+        )
+        assert result.returncode == 0, result.stderr
+        rendered = json.loads(result.stdout)
+        assert len(rendered.splitlines()) == 1
+        assert rendered.startswith("PowerShell: & " if platform == "win32" else "POSIX shell: ")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Native POSIX shell executable/argv control")
+@pytest.mark.parametrize("relative", ALL_PATHS)
+def test_posix_separator_command_preserves_native_argv(
+    tmp_path: Path, script_tree: Path, relative: str
+) -> None:
+    """An owned recorder verifies actual invocation, trailing bytes and caller state."""
+    script = _script(script_tree, relative)
+    payloads = (
+        "python\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029tail",
+        "python O'Brien $() `;\\\n\n",
+        os.fsdecode(b"python-invalid-\xff\n"),
+    )
+    program = "import json,sys; print(json.dumps(sys.argv[1:]))"
+    recorder = "#!/bin/sh\nexec " + shlex.join([sys.executable, "-c", program]) + ' "$0" "$@"\n'
+    for payload in payloads:
+        executable = tmp_path / payload
+        executable.write_text(recorder, encoding="utf-8")
+        executable.chmod(0o700)
+        requirement = "jsonschema>=4.18.0"
+        result = _run_driver(RENDER_DRIVER, script, "linux", str(executable), requirement)
+        assert result.returncode == 0, result.stderr
+        label, command = json.loads(result.stdout).split(": ", 1)
+        assert label == "POSIX shell"
+        assert len(command.splitlines()) == 1
+        source = (
+            "readonly dependency_python=unchanged; set -- caller-argument; "
+            f"{command}; result=$?; "
+            'test "$dependency_python" = unchanged && test "$1" = caller-argument || exit 91; '
+            'exit "$result"'
+        )
+        observed = subprocess.run(
+            ["/bin/sh"],
+            input=source,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+            timeout=30,
+        )
+        assert observed.returncode == 0, observed.stderr
+        assert not observed.stderr
+        assert json.loads(observed.stdout) == [
+            str(executable),
+            "-m",
+            "pip",
+            "install",
+            "--upgrade",
+            requirement,
+        ]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Native Windows PowerShell expression control")
+@pytest.mark.parametrize("engine", ("powershell.exe", "pwsh.exe"))
+def test_windows_separator_commands_preserve_literal_arguments(
+    script_tree: Path, engine: str
+) -> None:
+    """A bounded literal-expression grammar independently recovers the exact executable."""
+    if shutil.which(engine) is None:
+        pytest.skip(f"Native PowerShell parser unavailable: {engine}")
+    executables = [
+        "C:\\Python\x85\u2028\u2029 O'Brien $() `;\\python.exe",
+        "\u2028C:\\Python\u2018\u2019\u201a\u201b\\python.exe\u2029",
+    ]
+    commands = []
+    expected = []
+    for relative in ALL_PATHS:
+        if not (REPO_ROOT / relative).exists():
+            continue
+        for executable in executables:
+            result = _run_driver(
+                RENDER_DRIVER,
+                _script(script_tree, relative),
+                "win32",
+                executable,
+                "jsonschema>=4.18.0",
+            )
+            assert result.returncode == 0, result.stderr
+            label, command = json.loads(result.stdout).split(": ", 1)
+            assert label == "PowerShell" and len(command.splitlines()) == 1
+            commands.append(command)
+            expected.append([executable, "-m", "pip", "install", "--upgrade", "jsonschema>=4.18.0"])
+    if not commands:
+        pytest.skip("Module selection omits all renderer callers")
+    parser = r"""
+$ErrorActionPreference = 'Stop'
+function Read-Executable($node) {
+    if ($node -is [System.Management.Automation.Language.StringConstantExpressionAst]) {
+        return $node.Value
+    }
+    if ($node -is [System.Management.Automation.Language.ParenExpressionAst]) {
+        $pipeline = $node.Pipeline
+        if ($pipeline -isnot [System.Management.Automation.Language.PipelineAst] -or
+            $pipeline.PipelineElements.Count -ne 1) { throw 'Unexpected nested pipeline' }
+        $element = $pipeline.PipelineElements[0]
+        if ($element -isnot [System.Management.Automation.Language.CommandExpressionAst] -or
+            $element.Redirections.Count -ne 0) { throw 'Unexpected nested command' }
+        return Read-Executable $element.Expression
+    }
+    if ($node -is [System.Management.Automation.Language.BinaryExpressionAst]) {
+        if ($node.Operator.ToString() -ne 'Plus') { throw 'Unexpected literal operator' }
+        return (Read-Executable $node.Left) + (Read-Executable $node.Right)
+    }
+    if ($node -is [System.Management.Automation.Language.ConvertExpressionAst]) {
+        if ($node.Type.TypeName.FullName -ne 'char') { throw 'Unexpected character cast' }
+        if ($node.Child -isnot [System.Management.Automation.Language.ConstantExpressionAst] -or
+            $node.Child.Value -isnot [int] -or
+            $node.Child.Value -notin @(10,13,11,12,28,29,30,133,8232,8233)) {
+            throw 'Unexpected character value'
+        }
+        return [string][char]$node.Child.Value
+    }
+    throw 'Unexpected executable expression'
+}
+$commands = ConvertFrom-Json ([Console]::In.ReadToEnd())
+$results = @()
+foreach ($command in $commands) {
+    $tokens = $null
+    $errors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseInput($command, [ref]$tokens, [ref]$errors)
+    if ($errors.Count -ne 0) { throw 'Invalid PowerShell syntax' }
+    if ($ast.EndBlock.Statements.Count -ne 1) { throw 'Unexpected additional statement' }
+    $statement = $ast.EndBlock.Statements[0]
+    if ($statement -isnot [System.Management.Automation.Language.PipelineAst] -or
+        $statement.PipelineElements.Count -ne 1) { throw 'Unexpected pipeline' }
+    $pipeline = $statement.PipelineElements[0]
+    if ($pipeline -isnot [System.Management.Automation.Language.CommandAst] -or
+        $pipeline.Redirections.Count -ne 0) { throw 'Unexpected command or redirection' }
+    if ($pipeline.InvocationOperator.ToString() -ne 'Ampersand') { throw 'Missing call operator' }
+    $values = @((Read-Executable $pipeline.CommandElements[0]))
+    foreach ($argument in $pipeline.CommandElements | Select-Object -Skip 1) {
+        if ($argument -isnot [System.Management.Automation.Language.StringConstantExpressionAst]) {
+            throw 'Argument is not a literal string'
+        }
+        $values += $argument.Value
+    }
+    $results += ,$values
+}
+ConvertTo-Json -InputObject $results -Compress
+"""
+    result = subprocess.run(
+        [engine, "-NoProfile", "-NonInteractive", "-Command", parser],
+        input=json.dumps(commands),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert not result.stderr
+    assert json.loads(result.stdout) == expected
+    for old, new, rejection in (
+        ("[char]133", "[int]133", "Unexpected character cast"),
+        ("[char]133", "[char]65", "Unexpected character value"),
+        (" + ", " - ", "Unexpected literal operator"),
+        ("[char]133", "[char](Get-Item never-read)", "Unexpected character value"),
+        ("[char]133", "(Get-Item never-read)", "Unexpected nested command"),
+        ("[char]133", "('x' | Out-Null)", "Unexpected nested pipeline"),
+        ("[char]133", "('x' > never-written.txt)", "Unexpected nested command"),
+        ("[char]133", "([char]133).ToString()", "Unexpected executable expression"),
+        ("[char]133", "-[char]133", "Unexpected executable expression"),
+        ("'-m'", "([char]45 + 'm')", "Argument is not a literal string"),
+    ):
+        assert old in commands[0]
+        rejected = subprocess.run(
+            [engine, "-NoProfile", "-NonInteractive", "-Command", parser],
+            input=json.dumps([commands[0].replace(old, new, 1)]),
             capture_output=True,
             text=True,
             encoding="utf-8",
