@@ -1620,9 +1620,9 @@ def validate_schema(
 
     Use document_path relative to repo_root in document-validation diagnostics.
     Raise TemplateSyncMaterializationError for an invalid schema, rejected document,
-    unresolved local reference, or missing top-level jsonschema package. Other
-    ImportErrors from loading jsonschema retain their identity with a context note.
-    Later companion-import and unrelated failures propagate without that note.
+    unsupported or unresolved schema references, or missing top-level jsonschema.
+    Other ImportErrors from loading jsonschema retain their identity with a context
+    note. Later companion-import and unrelated failures propagate without that note.
     """
     try:
         jsonschema_module = cast(Any, importlib.import_module("jsonschema"))

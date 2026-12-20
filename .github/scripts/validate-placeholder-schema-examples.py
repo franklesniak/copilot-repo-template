@@ -259,9 +259,12 @@ def validate_invalid_examples(
     Expect caller-provided schema_path and examples_dir beneath repo_root; return an
     empty tuple when all examples are rejected. Offer default-hook advice for missing
     jsonschema only for repository-default paths when the importer verifies its root.
-    Raise PlaceholderExampleValidationError for handled file-read, JSON/object-shape,
-    missing/empty example-directory, or unresolved example-reference failures. Other
-    decoding, dependency, schema-library and unexpected failures propagate.
+    Raise PlaceholderExampleValidationError for missing top-level jsonschema, handled
+    file-read, JSON/object-shape, missing/empty example-directory, or unresolved
+    example-reference failures. Other ImportErrors from loading jsonschema retain
+    their identity with a context note. Unexpected hook-inspection errors propagate
+    before the missing-dependency diagnostic is constructed. Other decoding,
+    companion-import, schema-library and unexpected failures propagate.
     """
     uses_default_inputs = (
         schema_path == repo_root / DEFAULT_SCHEMA_PATH
@@ -284,9 +287,10 @@ def validate_invalid_examples(
 def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     """Parse the explicit argv sequence into repository, schema and example options.
 
-    Return an argparse Namespace with unresolved path strings and a possibly absent
-    repo_root. Help explains the default-hook advice limit; parsing loads no schema
-    validation dependency. argparse raises SystemExit for help or invalid arguments.
+    Return an argparse Namespace with unresolved path strings and repo_root set to
+    None when --repo-root is omitted. Help explains the default-hook advice limit;
+    parsing loads no schema validation dependency. argparse raises SystemExit for
+    help or invalid arguments.
     """
     parser = argparse.ArgumentParser(
         description="Assert invalid template-placeholder schema examples are rejected.",
