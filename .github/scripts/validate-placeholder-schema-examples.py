@@ -267,7 +267,8 @@ def _import_jsonschema_dependencies(repo_root: Path | None = None) -> tuple[Any,
             detail = f"Unable to import {dependency}. "
         else:
             error.add_note(
-                "Invalid placeholder example validation could not load required jsonschema>=4.18.0 (import jsonschema)."
+                f"Invalid placeholder example validation could not load the required jsonschema>=4.18.0 "
+                f"dependency bundle while importing {dependency}."
             )
             detail = (
                 f"Required dependency loading failed while importing {dependency}. "

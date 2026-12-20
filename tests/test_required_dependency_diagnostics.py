@@ -769,9 +769,16 @@ else:
 """
 
 
-def _import_note(relative: str, distribution: str, context: str) -> str:
-    """Use the owning declaration and caller identity as the external note contract."""
+def _import_note(
+    relative: str, distribution: str, context: str, dependency: str = "jsonschema"
+) -> str:
+    """Use the owning declaration and controlled import as the external note contract."""
     requirement = _declared_requirement(relative, distribution)
+    if distribution == "jsonschema" and relative in {SUPPORT_PATH, INVALID_PATH}:
+        return (
+            f"{context} could not load the required {requirement} "
+            f"dependency bundle while importing {dependency}."
+        )
     module = "yaml" if distribution == "PyYAML" else "jsonschema"
     return f"{context} could not load required {requirement} (import {module})."
 
@@ -963,7 +970,7 @@ def test_required_schema_bundle_imports_preserve_domain_and_original_failure(
     script_tree: Path, route: str, relative: str, target: str, context: str, failure: str
 ) -> None:
     """Each used import fails before validation with its exact original object as cause."""
-    note = _import_note(relative, "jsonschema", context)
+    note = _import_note(relative, "jsonschema", context, target)
     result = _run_driver(
         REQUIRED_BUNDLE_DRIVER, _script(script_tree, relative), route, target, failure, note
     )
@@ -987,7 +994,8 @@ def test_required_schema_bundle_imports_preserve_domain_and_original_failure(
     assert "pre-commit" not in message
     if failure == "absent":
         assert (
-            f"(import {target})." in message
+            ("(import jsonschema)." if target == "jsonschema" else f"Unable to import {target}.")
+            in message
             if route == "shared"
             else f"Unable to import {target}." in message
         )
@@ -1034,11 +1042,12 @@ def test_required_schema_bundle_names_known_transitive_imports(
     assert not result.stderr
     payload = json.loads(result.stdout)
     assert payload["name"] == named
-    assert (
-        f"(import {named})." in payload["message"]
-        if route == "shared"
-        else f"Unable to import {named}." in payload["message"]
+    expected = (
+        "Schema validation requires jsonschema>=4.18.0 (import jsonschema)."
+        if route == "shared" and named == "jsonschema"
+        else f"Unable to import {named}."
     )
+    assert expected in payload["message"]
     assert payload["notes"] == ["original controlled note"]
 
 

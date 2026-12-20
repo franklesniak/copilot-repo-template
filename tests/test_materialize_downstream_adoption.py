@@ -9240,6 +9240,7 @@ def test_materialized_fixed_input_provider_follows_runtime_ownership(
             assert not (target / ".github/scripts/instruction_contract_core.py").exists()
 
 
+@pytest.mark.upstream_template_only
 def test_local_consumer_missing_module_remedy_survives_adoption(tmp_path: Path) -> None:
     """Keep a fixture-owned tool and verify its exact retention remedy end to end."""
     target = materialize_module_fixture(tmp_path, ("baseline",), authorize_protected_files=True)
@@ -9288,12 +9289,22 @@ def test_local_consumer_missing_module_remedy_survives_adoption(tmp_path: Path) 
     assert missing.returncode == 1 and not missing.stdout, missing.stderr
     assert len(missing.stderr.splitlines()) == 1 and "Traceback" not in missing.stderr
     assert support_path in missing.stderr
-    for module in ("instruction-enforcement", "template-sync-support", "github-actions"):
-        assert module in missing.stderr
+    heading = "Retaining modules: "
+    remedy = ". Add template-sync-support to included_modules"
+    assert missing.stderr.count(heading) == 1 and missing.stderr.count(remedy) == 1
+    advertised = missing.stderr.split(heading, 1)[1].split(remedy, 1)[0].split(", ")
+    relation = materializer.selected_relation_for_path(support_path, mappings)
+    assert relation is not None
+    assert not relation.requires_all
+    assert len(advertised) == len(set(advertised))
+    assert set(advertised) == relation.requires_any
+    for module in advertised:
+        assert relation.is_retained_by((module,))
+    for omitted in ((), ("baseline",), ("python",), ("baseline", "python")):
+        assert not relation.is_retained_by(omitted)
 
     modules = ("baseline", "template-sync-support")
-    relation = materializer.selected_relation_for_path(support_path, mappings)
-    assert relation is not None and relation.is_retained_by(modules)
+    assert relation.is_retained_by(modules)
     decisions = marker_document(
         list(modules),
         protected_file_decisions=protected_take_decisions_for_modules(modules),

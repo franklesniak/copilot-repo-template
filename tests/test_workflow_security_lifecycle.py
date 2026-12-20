@@ -1422,11 +1422,11 @@ def test_registry_capability_check_stays_in_parity_across_the_three_scripts(
     ("missing_import", "unsupported", "expected", "transitive", "broken"),
     [
         ("jsonschema", False, "(import jsonschema).", False, False),
-        ("referencing", False, "(import referencing).", False, False),
-        ("referencing.jsonschema", False, "(import referencing.jsonschema).", False, False),
-        ("referencing.exceptions", False, "(import referencing.exceptions).", False, False),
-        ("referencing.jsonschema", False, "(import referencing.jsonschema).", True, False),
-        ("referencing.exceptions", False, "(import referencing.exceptions).", True, False),
+        ("referencing", False, "Unable to import referencing.", False, False),
+        ("referencing.jsonschema", False, "Unable to import referencing.jsonschema.", False, False),
+        ("referencing.exceptions", False, "Unable to import referencing.exceptions.", False, False),
+        ("referencing.jsonschema", False, "Unable to import referencing.jsonschema.", True, False),
+        ("referencing.exceptions", False, "Unable to import referencing.exceptions.", True, False),
         (None, True, "does not support the registry keyword.", False, False),
     ]
     + [

@@ -1674,10 +1674,15 @@ def validate_schema(
         if missing_name is not None and missing_name in known_imports:
             dependency = missing_name
         if isinstance(error, ModuleNotFoundError) and missing_name in known_imports:
-            detail = f"Schema validation requires jsonschema>=4.18.0 (import {dependency}). "
+            detail = (
+                "Schema validation requires jsonschema>=4.18.0 (import jsonschema). "
+                if dependency == "jsonschema"
+                else f"Unable to import {dependency}. Schema validation requires jsonschema>=4.18.0. "
+            )
         else:
             error.add_note(
-                "Instruction schema validation could not load required jsonschema>=4.18.0 (import jsonschema)."
+                f"Instruction schema validation could not load the required jsonschema>=4.18.0 "
+                f"dependency bundle while importing {dependency}."
             )
             detail = (
                 f"Schema dependency loading failed while importing {dependency}. "

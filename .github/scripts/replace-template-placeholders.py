@@ -406,8 +406,14 @@ def validate_placeholder_manifest_schema(
         referencing_module = cast(Any, importlib.import_module("referencing"))
         referencing_errors = cast(Any, importlib.import_module("referencing.exceptions"))
     except ImportError:
+        LOGGER.debug(
+            "Skipping optional placeholder schema validation because a required schema import is unavailable; continuing standard-library checks."
+        )
         return
     if not jsonschema_accepts_registry(jsonschema_module):
+        LOGGER.debug(
+            "Skipping optional placeholder schema validation because the validator lacks registry support; continuing standard-library checks."
+        )
         return
     validator = jsonschema_module.Draft202012Validator(
         schema, registry=referencing_module.Registry()
