@@ -4731,7 +4731,12 @@ def test_native_placeholder_unique_module_selection_and_cli_precedence(
 
 
 def run_placeholder_schema_control(
-    root: Path, adapter: str, *, missing_dependency: bool = False, unsafe_default: bool = False
+    root: Path,
+    adapter: str,
+    *,
+    missing_dependency: bool = False,
+    broken_dependency: bool = False,
+    unsafe_default: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     """Execute either standalone adapter with a safe public network seam."""
     filename = (
@@ -4768,8 +4773,10 @@ def run_placeholder_schema_control(
         "    jsonschema.Draft202012Validator = dependency_default\n"
         "original_import = importlib.import_module\n"
         "def optional_import(name, *args, **kwargs):\n"
+        f"    if {broken_dependency!r} and name == 'jsonschema':\n"
+        "        raise ImportError('private broken optional dependency')\n"
         f"    if {missing_dependency!r} and name == 'jsonschema':\n"
-        "        raise ImportError('private missing optional dependency')\n"
+        "        raise ModuleNotFoundError('private missing optional dependency', name='jsonschema')\n"
         "    return original_import(name, *args, **kwargs)\n"
         "importlib.import_module = optional_import\n"
         f"sys.argv = {[str(root / '.github/scripts' / filename), *command]!r}\n"
@@ -4850,7 +4857,8 @@ def test_placeholder_schema_registry_removal_has_native_failure_oracle(
 
 @pytest.mark.parametrize("adapter", ["manifest", "examples"])
 @pytest.mark.parametrize(
-    "case", ["fragment", "annotations", "missing-fragment", "missing-dependency"]
+    "case",
+    ["fragment", "annotations", "missing-fragment", "missing-dependency", "broken-dependency"],
 )
 def test_placeholder_schema_adapter_compatibility(tmp_path: Path, adapter: str, case: str) -> None:
     """Local references and optional import behavior survive independent deployment."""
@@ -4866,18 +4874,28 @@ def test_placeholder_schema_adapter_compatibility(tmp_path: Path, adapter: str, 
         schema["allOf"] = [{"$ref": "#/$defs/missing"}]
     write_json(path, schema)
     result = run_placeholder_schema_control(
-        tmp_path, adapter, missing_dependency=case == "missing-dependency"
+        tmp_path,
+        adapter,
+        missing_dependency=case == "missing-dependency",
+        broken_dependency=case == "broken-dependency",
     )
     expected = (
         1
-        if case == "missing-fragment" or (case == "missing-dependency" and adapter == "examples")
+        if case == "missing-fragment"
+        or (case in {"missing-dependency", "broken-dependency"} and adapter == "examples")
         else 0
     )
     assert result.returncode == expected, result.stdout + result.stderr
     assert "REFERENCE_RETRIEVALS=[]" in result.stdout
     if case == "missing-dependency" and adapter == "examples":
         assert "jsonschema>=4.18.0" in result.stderr
-    assert "Traceback" not in result.stderr
+    if case == "broken-dependency" and adapter == "examples":
+        assert "Traceback" in result.stderr
+        assert "ImportError: private broken optional dependency" in result.stderr
+        assert "could not load required jsonschema>=4.18.0 (import jsonschema)." in result.stderr
+        assert "Install or upgrade" not in result.stderr
+    else:
+        assert "Traceback" not in result.stderr
 
 
 def test_placeholder_invalid_example_adapter_still_rejects_valid_examples(tmp_path: Path) -> None:

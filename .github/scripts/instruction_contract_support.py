@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 from bisect import bisect_left
 from collections.abc import Callable, Hashable, Iterable, Iterator, Sequence
@@ -27,34 +28,61 @@ REMOVAL_DECISION = "REMOVE-LOCAL"
 
 
 def _dependency_install_command(requirement: str) -> str:
-    """Render an invoking-Python upgrade command for the named shell; do not run it."""
-    command = [sys.executable, "-m", "pip", "install", "--upgrade", requirement]
-    line_breaks = "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"
+    """Render recovery text for the invoking Python and named shell; do not run it."""
+    arguments = ["-m", "pip", "install", "--upgrade", requirement]
+
+    def quote_powershell(part: str) -> str:
+        """Preserve printable ASCII or construct exact UTF-16 units in one line."""
+        pieces: list[str] = []
+        needs_expression = False
+        for character in part:
+            if not character.isascii() or not character.isprintable():
+                needs_expression = True
+                units = character.encode("utf-16-le", errors="surrogatepass")
+                for offset in range(0, len(units), 2):
+                    value = int.from_bytes(units[offset : offset + 2], "little")
+                    pieces.append(f"' + [char]{value} + '")
+            else:
+                pieces.append("''" if character == "'" else character)
+        token = "'" + "".join(pieces) + "'"
+        return f"({token})" if needs_expression else token
+
+    if not sys.executable:
+        if sys.platform == "win32":
+            shell = "PowerShell"
+            suffix = " ".join(quote_powershell(part) for part in arguments)
+        else:
+            shell = "POSIX shell"
+            suffix = shlex.join(arguments)
+        return (
+            "this environment's Python. Python did not report its executable path "
+            "(sys.executable is unavailable). Select its verified absolute Python path. "
+            "Use that path to relaunch validation and obtain a complete shell command. "
+            f"Alternatively, pass these {shell} arguments to it: {suffix}"
+        )
     if sys.platform == "win32":
-        quoted: list[str] = []
-        for part in command:
-            pieces: list[str] = []
-            needs_expression = False
-            for character in part:
-                if character in line_breaks or not character.isascii():
-                    needs_expression = True
-                    units = character.encode("utf-16-le", errors="surrogatepass")
-                    for offset in range(0, len(units), 2):
-                        value = int.from_bytes(units[offset : offset + 2], "little")
-                        pieces.append(f"' + [char]{value} + '")
-                else:
-                    pieces.append("''" if character == "'" else character)
-            token = "'" + "".join(pieces) + "'"
-            quoted.append(f"({token})" if needs_expression else token)
-        return "PowerShell: & " + " ".join(quoted)
-    if any(character in line_breaks or not character.isascii() for character in sys.executable):
+        executable = quote_powershell(sys.executable)
+        if any(character in "*?[]`" for character in sys.executable):
+            native_arguments = quote_powershell(subprocess.list2cmdline(arguments))
+            return (
+                "PowerShell (FullLanguage): & { param($process) try { "
+                "$process.WaitForExit(); $global:LASTEXITCODE = $process.ExitCode; "
+                "if ($process.ExitCode -ne 0) { throw 'Python dependency installation failed.' } "
+                "} finally { $process.Dispose() } } "
+                "([System.Diagnostics.Process]::Start([System.Diagnostics.ProcessStartInfo]@{"
+                f"FileName={executable}; Arguments={native_arguments}; UseShellExecute=$false}}))"
+            )
+        return "PowerShell: & " + " ".join(
+            [executable, *(quote_powershell(part) for part in arguments)]
+        )
+    if any(not character.isascii() or not character.isprintable() for character in sys.executable):
         encoded = "".join(f"\\0{byte:03o}" for byte in os.fsencode(sys.executable))
         # The sentinel preserves trailing newlines; subshell positionals do not alter the caller.
         return (
             f"POSIX shell: ( set -- \"$(printf '%b_' '{encoded}')\"; "
-            f'"${{1%_}}" {shlex.join(command[1:])} )'
+            f'"${{1%_}}" {shlex.join(arguments)} )'
         )
-    return "POSIX shell: " + shlex.join(command)
+    return "POSIX shell: " + shlex.join([sys.executable, *arguments])
 
 
 MARKDOWN_FENCE_CONTEXT = "markdown"
@@ -1592,6 +1620,11 @@ def validate_schema(
     try:
         jsonschema_module = cast(Any, importlib.import_module("jsonschema"))
     except ImportError as error:
+        if not isinstance(error, ModuleNotFoundError) or error.name != "jsonschema":
+            error.add_note(
+                "Instruction schema validation could not load required jsonschema>=4.18.0 (import jsonschema)."
+            )
+            raise
         raise TemplateSyncMaterializationError(
             "Schema validation requires jsonschema>=4.18.0 (import jsonschema). "
             "If this interpreter is externally managed, create a virtual environment and use "

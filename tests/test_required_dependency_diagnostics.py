@@ -89,6 +89,8 @@ route, failure, target = sys.argv[2:5]
 sys.path.insert(0, str(path.parent))
 namespace = runpy.run_path(str(path), run_name="dependency_deferred_control")
 root = path.parents[2]
+if len(sys.argv) > 5:
+    sys.executable = json.loads(sys.argv[5])
 original_import = builtins.__import__
 injected = (ModuleNotFoundError("controlled missing jsonschema", name="jsonschema")
             if failure == "missing" else RuntimeError("controlled unrelated deferred failure"))
@@ -691,6 +693,317 @@ def test_posix_command_preserves_invoking_interpreter_and_requirement(
     assert shlex.split(command) == [executable, "-m", "pip", "install", "--upgrade", requirement]
 
 
+IMPORT_PRESERVATION_DRIVER = r"""
+import builtins
+import importlib
+import json
+import runpy
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+route, mode, failure, note = sys.argv[2:6]
+sys.path.insert(0, str(path.parent))
+namespace = None if route == "startup" else runpy.run_path(str(path), run_name="deferred_import_control")
+module = "yaml" if route == "startup" else "jsonschema"
+if failure == "internal":
+    injected = ModuleNotFoundError("controlled internal import failure", name=module + ".internal")
+elif failure == "named":
+    injected = ImportError("controlled named import failure", name=module)
+elif failure == "unknown":
+    injected = ImportError("controlled unnamed import failure")
+else:
+    injected = ModuleNotFoundError("controlled companion failure", name="owned_missing_companion")
+cause = ValueError("controlled original cause")
+injected.__cause__ = cause
+injected.add_note("original controlled note")
+original_name, original_args = injected.name, injected.args
+original_import = builtins.__import__
+original_import_module = importlib.import_module
+
+def controlled_import(name, *args, **kwargs):
+    if name == module:
+        raise injected
+    return original_import(name, *args, **kwargs)
+
+def controlled_import_module(name, *args, **kwargs):
+    if name == module:
+        raise injected
+    return original_import_module(name, *args, **kwargs)
+
+builtins.__import__ = controlled_import
+importlib.import_module = controlled_import_module
+try:
+    if route == "startup":
+        runpy.run_path(str(path), run_name="library_control" if mode == "library" else "__main__")
+    else:
+        root = path.parents[2]
+        if route == "shared":
+            namespace["validate_schema"]({}, {}, root / "document.json", root)
+        elif route == "invalid":
+            namespace["import_jsonschema_validator"](None)
+        else:
+            namespace["render_workflow_contract"](root, (), {"github-actions"})
+except ImportError as error:
+    if mode == "uncaught":
+        # Scope the injected failure to the import, not interpreter exception rendering.
+        builtins.__import__ = original_import
+        importlib.import_module = original_import_module
+        raise
+    assert error is injected
+    assert error.name == original_name and error.args == original_args
+    assert error.__cause__ is cause
+    expected = ["original controlled note"]
+    if route != "startup" or mode != "library":
+        expected.append(note)
+    assert error.__notes__ == expected, error.__notes__
+    frames = []
+    traceback = error.__traceback__
+    while traceback is not None:
+        frames.append(traceback.tb_frame.f_code.co_name)
+        traceback = traceback.tb_next
+    assert "controlled_import" in frames or "controlled_import_module" in frames
+    print(json.dumps({"preserved": type(error).__name__, "notes": error.__notes__}))
+else:
+    raise AssertionError("Import failure disappeared")
+"""
+
+
+def _import_note(relative: str, distribution: str, context: str) -> str:
+    """Use the owning declaration and caller identity as the external note contract."""
+    requirement = _declared_requirement(relative, distribution)
+    module = "yaml" if distribution == "PyYAML" else "jsonschema"
+    return f"{context} could not load required {requirement} (import {module})."
+
+
+@pytest.mark.parametrize("relative", STARTUP_PATHS)
+@pytest.mark.parametrize("mode", ("main", "library"))
+@pytest.mark.parametrize("failure", ("internal", "named", "unknown", "companion"))
+def test_startup_import_failures_keep_original_objects_and_context(
+    script_tree: Path, relative: str, mode: str, failure: str
+) -> None:
+    """Broken imports stay distinct from absence and library objects remain untouched."""
+    note = _import_note(relative, "PyYAML", Path(relative).name)
+    result = _run_driver(
+        IMPORT_PRESERVATION_DRIVER,
+        _script(script_tree, relative),
+        "startup",
+        mode,
+        failure,
+        note,
+    )
+    assert result.returncode == 0, result.stderr
+    assert not result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["notes"] == (
+        ["original controlled note"] if mode == "library" else ["original controlled note", note]
+    )
+
+
+@pytest.mark.parametrize("relative", STARTUP_PATHS)
+def test_direct_broken_import_keeps_traceback_and_context(script_tree: Path, relative: str) -> None:
+    """The actual uncaught command exposes its original import failure and caller note."""
+    note = _import_note(relative, "PyYAML", Path(relative).name)
+    result = _run_driver(
+        IMPORT_PRESERVATION_DRIVER,
+        _script(script_tree, relative),
+        "startup",
+        "uncaught",
+        "internal",
+        note,
+    )
+    assert result.returncode == 1
+    assert not result.stdout
+    assert "Traceback" in result.stderr
+    assert "ModuleNotFoundError: controlled internal import failure" in result.stderr
+    assert note in result.stderr
+    assert "Install or upgrade" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("route", "relative", "context"),
+    (
+        ("shared", SUPPORT_PATH, "Instruction schema validation"),
+        ("invalid", INVALID_PATH, "Invalid placeholder example validation"),
+        ("materializer", STARTUP_PATHS[2], "Workflow contract rendering"),
+    ),
+)
+@pytest.mark.parametrize("failure", ("internal", "named", "unknown", "companion"))
+def test_deferred_import_failures_keep_original_objects_and_context(
+    script_tree: Path, route: str, relative: str, context: str, failure: str
+) -> None:
+    """Every deferred route retains the original cause, traceback and named failure."""
+    note = _import_note(relative, "jsonschema", context)
+    result = _run_driver(
+        IMPORT_PRESERVATION_DRIVER,
+        _script(script_tree, relative),
+        route,
+        "function",
+        failure,
+        note,
+    )
+    assert result.returncode == 0, result.stderr
+    assert not result.stderr
+    assert json.loads(result.stdout)["notes"] == ["original controlled note", note]
+
+
+@pytest.mark.parametrize("relative", ALL_PATHS)
+@pytest.mark.parametrize("platform", ("linux", "win32"))
+def test_ascii_controls_are_encoded_for_human_output(
+    script_tree: Path, relative: str, platform: str
+) -> None:
+    """All controls are representable without terminal effects; NUL is not a native filename."""
+    executable = "/owned/" + "".join(chr(value) for value in range(32)) + chr(127) + "/python"
+    command = _render_command_with_ascii_stderr(
+        _script(script_tree, relative), platform, executable
+    )
+    assert command.isascii() and command.isprintable()
+
+
+def _assert_unknown_executable_guidance(message: str, platform: str, requirement: str) -> None:
+    """Unknown-path output gives a quoted argument suffix and a complete-command route."""
+    assert "sys.executable is unavailable" in message
+    assert "verified absolute Python path" in message
+    assert "relaunch validation and obtain a complete shell command" in message
+    shell = "PowerShell" if platform == "win32" else "POSIX shell"
+    suffix = message.split(f"Alternatively, pass these {shell} arguments to it: ", 1)[1]
+    assert shlex.split(suffix) == ["-m", "pip", "install", "--upgrade", requirement]
+    if ">" in requirement:
+        assert f"'{requirement}'" in suffix
+    assert "PowerShell: &" not in message and "POSIX shell:" not in message
+    assert len(message.splitlines()) == 1
+
+
+@pytest.mark.parametrize("relative", ALL_PATHS)
+@pytest.mark.parametrize("platform", ("linux", "win32"))
+@pytest.mark.parametrize("executable", ("", None))
+def test_unknown_executable_returns_truthful_argument_guidance(
+    script_tree: Path, relative: str, platform: str, executable: str | None
+) -> None:
+    """Empty and None discovery cannot become an invented path or formatter exception."""
+    requirement = "jsonschema>=4.18.0"
+    result = _run_driver(
+        RENDER_DRIVER,
+        _script(script_tree, relative),
+        platform,
+        json.dumps(executable),
+        requirement,
+        "stderr",
+    )
+    assert result.returncode == 0, result.stderr
+    assert not result.stdout
+    _assert_unknown_executable_guidance(result.stderr.rstrip("\r\n"), platform, requirement)
+
+
+@pytest.mark.parametrize("relative", STARTUP_PATHS)
+@pytest.mark.parametrize("executable", ("", None))
+def test_startup_unknown_executable_preserves_domain_diagnostic(
+    script_tree: Path, relative: str, executable: str | None
+) -> None:
+    """The unavailable executable never masks a real startup dependency error."""
+    result = _run_driver(
+        STARTUP_DRIVER,
+        _script(script_tree, relative),
+        "executable-json",
+        "missing",
+        json.dumps(executable),
+        "--help",
+    )
+    assert result.returncode == 1
+    assert not result.stdout
+    assert result.stderr.startswith(f"ERROR: {Path(relative).name} requires PyYAML")
+    assert "Traceback" not in result.stderr
+    _assert_unknown_executable_guidance(
+        result.stderr.rstrip("\r\n"), sys.platform, _declared_requirement(relative, "PyYAML")
+    )
+
+
+@pytest.mark.parametrize(
+    ("route", "relative", "domain"),
+    (
+        ("shared", SUPPORT_PATH, "TemplateSyncMaterializationError"),
+        ("invalid", INVALID_PATH, "PlaceholderExampleValidationError"),
+        ("materializer", STARTUP_PATHS[2], "MaterializationError"),
+    ),
+)
+@pytest.mark.parametrize("executable", ("", None))
+def test_deferred_unknown_executable_preserves_domain_and_cause(
+    script_tree: Path, route: str, relative: str, domain: str, executable: str | None
+) -> None:
+    """All deferred absence handlers preserve their errors without guessing an interpreter."""
+    result = _run_driver(
+        DEFERRED_DRIVER,
+        _script(script_tree, relative),
+        route,
+        "missing",
+        "external",
+        json.dumps(executable),
+    )
+    assert result.returncode == 0, result.stderr
+    assert not result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["type"] == domain
+    _assert_unknown_executable_guidance(
+        payload["message"], sys.platform, _declared_requirement(relative, "jsonschema")
+    )
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Native Linux interpreter discovery control")
+@pytest.mark.parametrize("relative", STARTUP_PATHS)
+def test_startup_native_empty_executable_discovery(script_tree: Path, relative: str) -> None:
+    """A real unresolved argv[0] must produce usable guidance without inventing Python's path."""
+    script = _script(script_tree, relative)
+    environment = dict(os.environ, PATH="")
+    environment.pop("PYTHONPATH", None)
+    environment.pop("PYTHONSTARTUP", None)
+    driver = "import sys\nassert sys.executable == ''\n" + STARTUP_DRIVER
+    arguments = [
+        "dependency-interpreter-not-discoverable",
+        "-B",
+        "-c",
+        driver,
+        str(script),
+        "main",
+        "missing",
+    ]
+    result = subprocess.run(
+        arguments,
+        executable=sys.executable,
+        cwd=script.parents[2],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=environment,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 1, result.stderr
+    assert not result.stdout
+    assert "Traceback" not in result.stderr
+    assert len(result.stderr.splitlines()) == 1
+    _assert_unknown_executable_guidance(
+        result.stderr, sys.platform, _declared_requirement(relative, "PyYAML")
+    )
+    # An absolute argv[0] in the same environment remains a complete-command control.
+    arguments[0] = sys.executable
+    arguments[3] = STARTUP_DRIVER
+    control = subprocess.run(
+        arguments,
+        executable=sys.executable,
+        cwd=script.parents[2],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=environment,
+        check=False,
+        timeout=30,
+    )
+    assert control.returncode == 1, control.stderr
+    _assert_remedy(control.stderr, _declared_requirement(relative, "PyYAML"))
+
+
 POWERSHELL_COMMAND_PARSER = r"""
 $ErrorActionPreference = 'Stop'
 function Read-Executable($node) {
@@ -724,6 +1037,57 @@ function Read-Executable($node) {
     }
     throw 'Unexpected executable expression'
 }
+function Read-ProcessArguments($node) {
+    if ($node -isnot [System.Management.Automation.Language.ParenExpressionAst]) {
+        throw 'Unexpected process invocation'
+    }
+    $pipeline = $node.Pipeline
+    if ($pipeline -isnot [System.Management.Automation.Language.PipelineAst] -or
+        $pipeline.PipelineElements.Count -ne 1 -or
+        ($null -ne $pipeline.PSObject.Properties['Background'] -and $pipeline.Background)) {
+        throw 'Unexpected process pipeline'
+    }
+    $element = $pipeline.PipelineElements[0]
+    if ($element -isnot [System.Management.Automation.Language.CommandExpressionAst] -or
+        $element.Redirections.Count -ne 0) { throw 'Unexpected process expression' }
+    $call = $element.Expression
+    if ($call -isnot [System.Management.Automation.Language.InvokeMemberExpressionAst] -or
+        -not $call.Static -or
+        $call.Expression -isnot [System.Management.Automation.Language.TypeExpressionAst] -or
+        $call.Expression.TypeName.FullName -ne 'System.Diagnostics.Process' -or
+        $call.Member -isnot [System.Management.Automation.Language.StringConstantExpressionAst] -or
+        $call.Member.Value -cne 'Start' -or $call.Arguments.Count -ne 1) {
+        throw 'Unexpected process invocation'
+    }
+    $conversion = $call.Arguments[0]
+    if ($conversion -isnot [System.Management.Automation.Language.ConvertExpressionAst] -or
+        $conversion.Type.TypeName.FullName -ne 'System.Diagnostics.ProcessStartInfo' -or
+        $conversion.Child -isnot [System.Management.Automation.Language.HashtableAst] -or
+        $conversion.Child.KeyValuePairs.Count -ne 3) { throw 'Unexpected process configuration' }
+    $fields = @{}
+    foreach ($pair in $conversion.Child.KeyValuePairs) {
+        $key = $pair.Item1
+        $value = $pair.Item2
+        if ($key -isnot [System.Management.Automation.Language.StringConstantExpressionAst] -or
+            $key.Value -cnotin @('FileName', 'Arguments', 'UseShellExecute') -or
+            $fields.ContainsKey($key.Value)) { throw 'Unexpected process field' }
+        $statement = $value
+        if ($statement -isnot [System.Management.Automation.Language.PipelineAst] -or
+            $statement.PipelineElements.Count -ne 1 -or
+            ($null -ne $statement.PSObject.Properties['Background'] -and $statement.Background)) {
+            throw 'Unexpected process field pipeline'
+        }
+        $expression = $statement.PipelineElements[0]
+        if ($expression -isnot [System.Management.Automation.Language.CommandExpressionAst] -or
+            $expression.Redirections.Count -ne 0) { throw 'Unexpected process field expression' }
+        $fields[$key.Value] = $expression.Expression
+    }
+    $shell = $fields['UseShellExecute']
+    if ($shell -isnot [System.Management.Automation.Language.VariableExpressionAst] -or
+        $shell.Extent.Text -cne '$false') { throw 'Shell execution must be disabled' }
+    return @((Read-Executable $fields['FileName']),
+        'NATIVE-WINDOWS-ARGUMENTS', (Read-Executable $fields['Arguments']))
+}
 $commands = ConvertFrom-Json ([Console]::In.ReadToEnd())
 $results = @()
 foreach ($command in $commands) {
@@ -749,12 +1113,25 @@ foreach ($command in $commands) {
     if ($pipeline -isnot [System.Management.Automation.Language.CommandAst] -or
         $pipeline.Redirections.Count -ne 0) { throw 'Unexpected command or redirection' }
     if ($pipeline.InvocationOperator.ToString() -ne 'Ampersand') { throw 'Missing call operator' }
-    $values = @((Read-Executable $pipeline.CommandElements[0]))
-    foreach ($argument in $pipeline.CommandElements | Select-Object -Skip 1) {
-        if ($argument -isnot [System.Management.Automation.Language.StringConstantExpressionAst]) {
-            throw 'Argument is not a literal string'
+    if ($pipeline.CommandElements[0] -is
+        [System.Management.Automation.Language.ScriptBlockExpressionAst]) {
+        $wrapper = '{ param($process) try { $process.WaitForExit(); ' +
+            '$global:LASTEXITCODE = $process.ExitCode; if ($process.ExitCode -ne 0) ' +
+            "{ throw 'Python dependency installation failed.' } } finally { " +
+            '$process.Dispose() } }'
+        if ($pipeline.CommandElements.Count -ne 2 -or
+            $pipeline.CommandElements[0].Extent.Text -cne $wrapper) {
+            throw 'Unexpected process wrapper'
         }
-        $values += $argument.Value
+        $values = @(Read-ProcessArguments $pipeline.CommandElements[1])
+    } else {
+        $values = @((Read-Executable $pipeline.CommandElements[0]))
+        foreach ($argument in $pipeline.CommandElements | Select-Object -Skip 1) {
+            if ($argument -isnot [System.Management.Automation.Language.StringConstantExpressionAst]) {
+                throw 'Argument is not a literal string'
+            }
+            $values += $argument.Value
+        }
     }
     $arguments = @()
     foreach ($value in $values) {
@@ -779,7 +1156,9 @@ def _render_command_with_ascii_stderr(script: Path, platform: str, executable: s
     assert rendered.isascii()
     assert len(rendered.splitlines()) == 1
     label, command = rendered.split(": ", 1)
-    assert label == ("PowerShell" if platform == "win32" else "POSIX shell")
+    assert label in (
+        {"PowerShell", "PowerShell (FullLanguage)"} if platform == "win32" else {"POSIX shell"}
+    )
     return command
 
 
@@ -811,7 +1190,13 @@ def _assert_powershell_arguments(
     assert result.returncode == 0, result.stderr
     assert not result.stderr
     expected_units = []
-    for arguments in expected:
+    for command, arguments in zip(commands, expected, strict=True):
+        if command.startswith("& { param($process)"):
+            arguments = [
+                arguments[0],
+                "NATIVE-WINDOWS-ARGUMENTS",
+                subprocess.list2cmdline(arguments[1:]),
+            ]
         argument_units = []
         for argument in arguments:
             encoded = argument.encode("utf-16-le", errors="surrogatepass")
@@ -848,8 +1233,7 @@ def _assert_powershell_arguments(
         _assert_powershell_rejection(engine, source, "Unexpected additional script structure")
     if engine == "pwsh.exe":
         _assert_powershell_rejection(engine, command + " &", "Unexpected background pipeline")
-        head, tail = command.split(" '-m' ", 1)
-        nested = "& (" + head.removeprefix("& ") + " &) '-m' " + tail
+        nested = "& ('native-executable' &) '-m' 'pip'"
         _assert_powershell_rejection(engine, nested, "Unexpected nested background pipeline")
 
 
@@ -911,6 +1295,148 @@ def test_windows_commands_preserve_literal_arguments(script_tree: Path, engine: 
     if not commands:
         pytest.skip("Module selection omits all command renderers")
     _assert_powershell_arguments(engine, commands, expected)
+
+
+@pytest.fixture(scope="module")
+def windows_argument_recorder(tmp_path_factory: Any) -> Path:
+    """Compile an owned argv-only executable; no Python or package installer is launched."""
+    if sys.platform != "win32":
+        pytest.skip("Native Windows executable control")
+    if not any((REPO_ROOT / relative).exists() for relative in ALL_PATHS):
+        pytest.skip("Module selection omits all command renderers")
+    engine = Path(os.environ["SYSTEMROOT"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    root: Path = tmp_path_factory.mktemp("owned-dependency-recorder")
+    executable = root / "recorder.exe"
+    source = r"""
+using System;
+using System.Globalization;
+public static class OwnedDependencyRecorder {
+    public static int Main(string[] args) {
+        string[] values = Environment.GetCommandLineArgs();
+        Console.Write("OWNED-RECORDER:[");
+        for (int index = 0; index < values.Length; index++) {
+            if (index > 0) Console.Write(",");
+            Console.Write("[");
+            for (int unit = 0; unit < values[index].Length; unit++) {
+                if (unit > 0) Console.Write(",");
+                Console.Write(((int)values[index][unit]).ToString(CultureInfo.InvariantCulture));
+            }
+            Console.Write("]");
+        }
+        Console.WriteLine("]");
+        return Environment.GetEnvironmentVariable("CODEX_OWNED_DEPENDENCY_EXIT") == "7" ? 7 : 0;
+    }
+}
+"""
+    quoted = "'" + str(executable).replace("'", "''") + "'"
+    result = subprocess.run(
+        [
+            str(engine),
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            (
+                "$ErrorActionPreference='Stop'; Add-Type -TypeDefinition "
+                "([Console]::In.ReadToEnd()) -Language CSharp -OutputType ConsoleApplication "
+                f"-OutputAssembly {quoted}"
+            ),
+        ],
+        input=source,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    assert executable.is_file()
+    return executable
+
+
+def _run_owned_windows_command(
+    engine: str, command: str, *, fail_child: bool = False
+) -> subprocess.CompletedProcess[str]:
+    """Execute only a rendered command directed to the fixture's owned executable."""
+    environment = dict(os.environ, CODEX_OWNED_DEPENDENCY_EXIT="7" if fail_child else "0")
+    return subprocess.run(
+        [
+            engine,
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "$ErrorActionPreference='Stop'; " + command,
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=environment,
+        check=False,
+        timeout=30,
+    )
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Native Windows executable lookup control")
+@pytest.mark.parametrize("engine", ("powershell.exe", "pwsh.exe"))
+def test_windows_commands_execute_exact_owned_path(
+    script_tree: Path, windows_argument_recorder: Path, tmp_path: Path, engine: str
+) -> None:
+    """Actual shell execution must reach the intended file, even beside wildcard matches."""
+    if shutil.which(engine) is None:
+        pytest.skip(f"Native PowerShell unavailable: {engine}")
+    names = (
+        "[abc].exe",
+        "tick`[abc].exe",
+        "tick``[abc].exe",
+        "tick`plain.exe",
+        "[abc]/python.exe",
+        "Unicode-\u03b1-\U0001f600 O'Brien $();-\x7f.exe",
+    )
+    for name in (*names, "a.exe", "tick`a.exe", "tick``a.exe", "tickplain.exe", "a/python.exe"):
+        target = tmp_path / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(windows_argument_recorder, target)
+    requirements = ["-m", "pip", "install", "--upgrade", "jsonschema>=4.18.0"]
+    expected_units = [
+        [
+            int.from_bytes(value.encode("utf-16-le")[offset : offset + 2], "little")
+            for offset in range(0, len(value.encode("utf-16-le")), 2)
+        ]
+        for value in requirements
+    ]
+    for relative in ALL_PATHS:
+        if not (REPO_ROOT / relative).exists():
+            continue
+        script = _script(script_tree, relative)
+        commands = []
+        for name in names:
+            target = tmp_path / name
+            commands.append(_render_command_with_ascii_stderr(script, "win32", str(target)))
+        result = _run_owned_windows_command(engine, "\n".join(commands))
+        assert result.returncode == 0, (relative, result.stdout, result.stderr)
+        lines = result.stdout.splitlines()
+        assert len(lines) == len(names), result.stdout
+        for name, line in zip(names, lines, strict=True):
+            target = tmp_path / name
+            assert line.startswith("OWNED-RECORDER:"), line
+            values = json.loads(line.removeprefix("OWNED-RECORDER:"))
+            actual = b"".join(unit.to_bytes(2, "little") for unit in values[0]).decode("utf-16-le")
+            assert os.path.samefile(actual, target), (actual, str(target))
+            assert values[1:] == expected_units
+        absent = _render_command_with_ascii_stderr(script, "win32", str(tmp_path / "[ab].exe"))
+        result = _run_owned_windows_command(engine, absent)
+        assert result.returncode != 0
+        assert "OWNED-RECORDER:" not in result.stdout
+        failing = _render_command_with_ascii_stderr(script, "win32", str(tmp_path / names[0]))
+        # The status is observed in the same host scope; the wrapper throws on failure.
+        result = _run_owned_windows_command(
+            engine,
+            "try { " + failing + " } catch { 'CHILD-STATUS:' + $global:LASTEXITCODE; throw }",
+            fail_child=True,
+        )
+        assert result.returncode != 0
+        assert "OWNED-RECORDER:" in result.stdout
+        assert "CHILD-STATUS:7" in result.stdout
+        assert "Python dependency installation failed." in result.stderr
 
 
 @pytest.mark.upstream_template_only
@@ -999,7 +1525,9 @@ def test_separator_command_rendering_keeps_one_line(script_tree: Path, relative:
         assert result.returncode == 0, result.stderr
         rendered = json.loads(result.stdout)
         assert len(rendered.splitlines()) == 1
-        assert rendered.startswith("PowerShell: & " if platform == "win32" else "POSIX shell: ")
+        assert rendered.startswith(
+            "PowerShell (FullLanguage): & " if platform == "win32" else "POSIX shell: "
+        )
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Native POSIX shell executable/argv control")
@@ -1010,6 +1538,10 @@ def test_separator_command_rendering_keeps_one_line(script_tree: Path, relative:
         pytest.param("python\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029tail", id="separators"),
         pytest.param("python O'Brien $() `;\\\n\n", id="trailing-newlines"),
         pytest.param("python-\u03b1-\U0001f600", id="unicode"),
+        pytest.param(
+            "python-controls-" + "".join(chr(value) for value in range(1, 32)) + chr(127),
+            id="legal-ascii-controls",
+        ),
         pytest.param(
             b"python-invalid-\xff\n",
             id="invalid-byte-newline",
@@ -1106,7 +1638,47 @@ def test_windows_separator_commands_preserve_literal_arguments(
         ("[char]133", "('x' > never-written.txt)", "Unexpected nested command"),
         ("[char]133", "([char]133).ToString()", "Unexpected executable expression"),
         ("[char]133", "-[char]133", "Unexpected executable expression"),
-        ("'-m'", "([char]45 + 'm')", "Argument is not a literal string"),
+    ):
+        assert old in commands[0]
+        _assert_powershell_rejection(engine, commands[0].replace(old, new, 1), rejection)
+    _assert_powershell_rejection(
+        engine, "& 'native-executable' ([char]45 + 'm')", "Argument is not a literal string"
+    )
+    for old, new, rejection in (
+        ("$process.WaitForExit(); ", "", "Unexpected process wrapper"),
+        ("$global:LASTEXITCODE = $process.ExitCode; ", "", "Unexpected process wrapper"),
+        (
+            "if ($process.ExitCode -ne 0) { throw 'Python dependency installation failed.' } ",
+            "",
+            "Unexpected process wrapper",
+        ),
+        ("$process.Dispose()", "'extra'", "Unexpected process wrapper"),
+        ("::Start(", "::StartInfo(", "Unexpected process invocation"),
+        (
+            "[System.Diagnostics.Process]",
+            "[System.Diagnostics.ProcessStartInfo]",
+            "Unexpected process invocation",
+        ),
+        (
+            "[System.Diagnostics.ProcessStartInfo]@",
+            "[hashtable]@",
+            "Unexpected process configuration",
+        ),
+        ("UseShellExecute=$false", "UseShellExecute=$true", "Shell execution must be disabled"),
+        (
+            "UseShellExecute=$false",
+            "UseShellExecute=(Get-Item never-read)",
+            "Shell execution must be disabled",
+        ),
+        (
+            "UseShellExecute=$false",
+            "UseShellExecute=$false; Extra='x'",
+            "Unexpected process configuration",
+        ),
+        ("Arguments=", "FileName=", "Invalid PowerShell syntax"),
+        ("FileName=", "Other=", "Unexpected process field"),
+        ("Arguments='", "Arguments=Get-Item '", "Unexpected process field expression"),
+        ("Arguments='", "Arguments='extra'; '", "Invalid PowerShell syntax"),
     ):
         assert old in commands[0]
         _assert_powershell_rejection(engine, commands[0].replace(old, new, 1), rejection)
