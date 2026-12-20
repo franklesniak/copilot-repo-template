@@ -31,23 +31,23 @@ def _dependency_install_command(requirement: str) -> str:
     command = [sys.executable, "-m", "pip", "install", "--upgrade", requirement]
     line_breaks = "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"
     if sys.platform == "win32":
-        single_quotes = "'\u2018\u2019\u201a\u201b"
-        escaped = [
-            "".join(
-                character * 2 if character in single_quotes else character for character in part
-            )
-            for part in command
-        ]
         quoted: list[str] = []
-        for part in escaped:
-            token = f"'{part}'"
-            if any(character in line_breaks for character in part):
-                for character in line_breaks:
-                    token = token.replace(character, f"' + [char]{ord(character)} + '")
-                token = f"({token})"
-            quoted.append(token)
+        for part in command:
+            pieces: list[str] = []
+            needs_expression = False
+            for character in part:
+                if character in line_breaks or not character.isascii():
+                    needs_expression = True
+                    units = character.encode("utf-16-le", errors="surrogatepass")
+                    for offset in range(0, len(units), 2):
+                        value = int.from_bytes(units[offset : offset + 2], "little")
+                        pieces.append(f"' + [char]{value} + '")
+                else:
+                    pieces.append("''" if character == "'" else character)
+            token = "'" + "".join(pieces) + "'"
+            quoted.append(f"({token})" if needs_expression else token)
         return "PowerShell: & " + " ".join(quoted)
-    if any(character in line_breaks for character in sys.executable):
+    if any(character in line_breaks or not character.isascii() for character in sys.executable):
         encoded = "".join(f"\\0{byte:03o}" for byte in os.fsencode(sys.executable))
         # The sentinel preserves trailing newlines; subshell positionals do not alter the caller.
         return (
