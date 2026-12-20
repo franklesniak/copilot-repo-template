@@ -1616,7 +1616,14 @@ def validate_local_schema_references(schema: dict[str, Any], specification: Any)
 def validate_schema(
     document: dict[str, Any], schema: dict[str, Any], document_path: Path, repo_root: Path
 ) -> None:
-    """Validate a loaded document against a Draft 2020-12 JSON Schema."""
+    """Validate loaded document/schema mappings using Draft 2020-12; return None on success.
+
+    Use document_path relative to repo_root in document-validation diagnostics.
+    Raise TemplateSyncMaterializationError for an invalid schema, rejected document,
+    unresolved local reference, or missing top-level jsonschema package. Other
+    ImportErrors from loading jsonschema retain their identity with a context note.
+    Later companion-import and unrelated failures propagate without that note.
+    """
     try:
         jsonschema_module = cast(Any, importlib.import_module("jsonschema"))
     except ImportError as error:

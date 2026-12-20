@@ -2634,6 +2634,13 @@ def render_workflow_contract(
 ) -> str:
     """Prune reviewed workflow controls using only manifest and inline-marker ownership.
 
+    Use template_root, mappings and included_modules to return contract YAML text.
+    Derive template_paths and expected_workflows when omitted; require retained
+    workflows. Raise MaterializationError for missing top-level jsonschema, invalid
+    source controls, or inconsistent retained inventories. Other ImportErrors from
+    the initial jsonschema load retain their identity with a context note. Later
+    validator-loading and unrelated failures propagate outside that import guard.
+
     Validate the complete source before deriving fingerprints of pruned shell bodies.
     This is essential: unchecked regeneration would bless altered validation commands.
     The resulting runtime contract has no dependency on template-sync support.

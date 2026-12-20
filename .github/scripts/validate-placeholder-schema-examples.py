@@ -133,7 +133,14 @@ def iter_invalid_examples(examples_dir: Path, repo_root: Path) -> tuple[Path, ..
 
 
 def retains_invalid_examples_hook(repo_root: Path) -> bool:
-    """Recognize the exact default hook; valid custom dependencies can omit optional advice."""
+    """Return whether repo_root retains the supported default invalid-example hook.
+
+    For example, recognize the literal jsonschema>=4.18.0 dependency and default
+    entry, arguments and execution settings. This is not general hook validation.
+    Return False for absent, symlinked, oversized or unsupported configuration,
+    unavailable optional YAML, filesystem OSError, or handled decoding/parser errors.
+    Unexpected failures, such as RuntimeError while reading, propagate.
+    """
     path = repo_root / ".pre-commit-config.yaml"
     try:
         if path.is_symlink() or not path.is_file():
@@ -191,7 +198,15 @@ def retains_invalid_examples_hook(repo_root: Path) -> bool:
 
 
 def import_jsonschema_validator(repo_root: Path | None = None) -> Any:
-    """Import the required validator; offer the source hook only for its own target root."""
+    """Return the imported jsonschema Draft202012Validator class.
+
+    Raise PlaceholderExampleValidationError only for missing top-level jsonschema.
+    Other ImportErrors from loading jsonschema retain their identity with a context
+    note; unrelated failures, including a missing class attribute, propagate.
+    repo_root enables optional hook advice only when it equals this script's root
+    and that root retains the supported default hook. None disables that advice.
+    Successful imports do not inspect hook configuration.
+    """
     try:
         jsonschema_module = cast(Any, importlib.import_module("jsonschema"))
     except ImportError as error:
@@ -239,7 +254,15 @@ def validate_invalid_examples(
     schema_path: Path,
     examples_dir: Path,
 ) -> tuple[str, ...]:
-    """Return failures for invalid examples that unexpectedly validate."""
+    """Return failure messages for examples that unexpectedly pass schema validation.
+
+    Expect caller-provided schema_path and examples_dir beneath repo_root; return an
+    empty tuple when all examples are rejected. Offer default-hook advice for missing
+    jsonschema only for repository-default paths when the importer verifies its root.
+    Raise PlaceholderExampleValidationError for handled file-read, JSON/object-shape,
+    missing/empty example-directory, or unresolved example-reference failures. Other
+    decoding, dependency, schema-library and unexpected failures propagate.
+    """
     uses_default_inputs = (
         schema_path == repo_root / DEFAULT_SCHEMA_PATH
         and examples_dir == repo_root / DEFAULT_INVALID_EXAMPLES_DIR
@@ -259,7 +282,12 @@ def validate_invalid_examples(
 
 
 def parse_args(argv: Sequence[str]) -> argparse.Namespace:
-    """Parse command-line arguments."""
+    """Parse the explicit argv sequence into repository, schema and example options.
+
+    Return an argparse Namespace with unresolved path strings and a possibly absent
+    repo_root. Help explains the default-hook advice limit; parsing loads no schema
+    validation dependency. argparse raises SystemExit for help or invalid arguments.
+    """
     parser = argparse.ArgumentParser(
         description="Assert invalid template-placeholder schema examples are rejected.",
         epilog=(
