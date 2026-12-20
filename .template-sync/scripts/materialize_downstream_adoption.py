@@ -17,6 +17,86 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, cast
 
+
+def _dependency_install_command(requirement: str) -> str:
+    """Render recovery text for the invoking Python and named shell; do not run it."""
+    arguments = ["-m", "pip", "install", "--upgrade", requirement]
+
+    def quote_powershell(part: str) -> str:
+        """Preserve printable ASCII or construct exact UTF-16 units in one line."""
+        pieces: list[str] = []
+        needs_expression = False
+        for character in part:
+            if not character.isascii() or not character.isprintable():
+                needs_expression = True
+                units = character.encode("utf-16-le", errors="surrogatepass")
+                for offset in range(0, len(units), 2):
+                    value = int.from_bytes(units[offset : offset + 2], "little")
+                    pieces.append(f"' + [char]{value} + '")
+            else:
+                pieces.append("''" if character == "'" else character)
+        token = "'" + "".join(pieces) + "'"
+        return f"({token})" if needs_expression else token
+
+    if not sys.executable:
+        if sys.platform == "win32":
+            shell = "PowerShell"
+            suffix = " ".join(quote_powershell(part) for part in arguments)
+        else:
+            shell = "POSIX shell"
+            suffix = shlex.join(arguments)
+        return (
+            f"this environment's Python. Python did not report its executable path "
+            f"(sys.executable is unavailable). Select its verified absolute Python path. "
+            f"Use that path to relaunch validation and obtain a complete shell command. "
+            f"Alternatively, pass these {shell} arguments to it: {suffix}"
+        )
+    if sys.platform == "win32":
+        executable = quote_powershell(sys.executable)
+        if any(character in "*?[]`" for character in sys.executable):
+            native_arguments = quote_powershell(subprocess.list2cmdline(arguments))
+            return (
+                (
+                    "PowerShell (FullLanguage): & { param($process) try { "
+                    "$process.WaitForExit(); $global:LASTEXITCODE = $process.ExitCode; "
+                    "if ($process.ExitCode -ne 0) { throw 'Python dependency installation failed.' } "
+                    "} finally { $process.Dispose() } } "
+                    "([System.Diagnostics.Process]::Start([System.Diagnostics.ProcessStartInfo]@{"
+                )
+                + f"FileName={executable}; Arguments={native_arguments}; UseShellExecute=$false}}))"
+            )
+        return "PowerShell: & " + " ".join(
+            [executable, *(quote_powershell(part) for part in arguments)]
+        )
+    if any(not character.isascii() or not character.isprintable() for character in sys.executable):
+        encoded = "".join(f"\\0{byte:03o}" for byte in os.fsencode(sys.executable))
+        # The sentinel preserves trailing newlines; subshell positionals do not alter the caller.
+        return (
+            f"POSIX shell: ( set -- \"$(printf '%b_' '{encoded}')\"; "
+            f'"${{1%_}}" {shlex.join(arguments)} )'
+        )
+    return "POSIX shell: " + shlex.join([sys.executable, *arguments])
+
+
+try:
+    import yaml  # type: ignore[import-untyped]  # noqa: F401
+except ImportError as error:
+    if __name__ != "__main__":
+        raise
+    if not isinstance(error, ModuleNotFoundError) or error.name != "yaml":
+        error.add_note(
+            "materialize_downstream_adoption.py could not load required PyYAML==6.0.4 (import yaml)."
+        )
+        raise
+    print(
+        f"ERROR: materialize_downstream_adoption.py requires PyYAML (import yaml). "
+        f"If this interpreter is externally managed, create a virtual environment and use "
+        f"that environment's Python for both installation and this command. "
+        f"Install or upgrade with {_dependency_install_command('PyYAML==6.0.4')}",
+        file=sys.stderr,
+    )
+    raise SystemExit(1) from error
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 TRUSTED_TOOL_ROOT = SCRIPT_DIR.parent.parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -2556,6 +2636,13 @@ def render_workflow_contract(
 ) -> str:
     """Prune reviewed workflow controls using only manifest and inline-marker ownership.
 
+    Use template_root, mappings and included_modules to return contract YAML text.
+    Derive template_paths and expected_workflows when omitted; require retained
+    workflows. Raise MaterializationError for missing top-level jsonschema, invalid
+    source controls, or inconsistent retained inventories. Other ImportErrors from
+    the initial jsonschema load retain their identity with a context note. Later
+    validator-loading and unrelated failures propagate outside that import guard.
+
     Validate the complete source before deriving fingerprints of pruned shell bodies.
     This is essential: unchecked regeneration would bless altered validation commands.
     The resulting runtime contract has no dependency on template-sync support.
@@ -2563,9 +2650,16 @@ def render_workflow_contract(
     try:
         import jsonschema
     except ImportError as error:
+        if not isinstance(error, ModuleNotFoundError) or error.name != "jsonschema":
+            error.add_note(
+                "Workflow contract rendering could not load required jsonschema>=4.18.0 (import jsonschema)."
+            )
+            raise
         raise MaterializationError(
-            "Workflow contract rendering requires jsonschema. Install it in the "
-            "Python environment running the materializer."
+            f"Workflow contract rendering requires jsonschema>=4.18.0 (import jsonschema). "
+            f"If this interpreter is externally managed, create a virtual environment and use "
+            f"that environment's Python for both installation and this command. "
+            f"Install or upgrade with {_dependency_install_command('jsonschema>=4.18.0')}"
         ) from error
     validator_path = trusted_tool_path(".github/scripts/validate_workflow_security.py")
     spec = importlib.util.spec_from_file_location("workflow_policy_renderer", validator_path)

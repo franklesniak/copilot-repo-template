@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
 import re
+import shlex
+import subprocess
 import sys
 from bisect import bisect_left
 from collections.abc import Callable, Hashable, Iterable, Iterator, Sequence
@@ -22,6 +25,66 @@ if TYPE_CHECKING:
     from xml.etree.ElementTree import Element
 
 REMOVAL_DECISION = "REMOVE-LOCAL"
+
+
+def _dependency_install_command(requirement: str) -> str:
+    """Render recovery text for the invoking Python and named shell; do not run it."""
+    arguments = ["-m", "pip", "install", "--upgrade", requirement]
+
+    def quote_powershell(part: str) -> str:
+        """Preserve printable ASCII or construct exact UTF-16 units in one line."""
+        pieces: list[str] = []
+        needs_expression = False
+        for character in part:
+            if not character.isascii() or not character.isprintable():
+                needs_expression = True
+                units = character.encode("utf-16-le", errors="surrogatepass")
+                for offset in range(0, len(units), 2):
+                    value = int.from_bytes(units[offset : offset + 2], "little")
+                    pieces.append(f"' + [char]{value} + '")
+            else:
+                pieces.append("''" if character == "'" else character)
+        token = "'" + "".join(pieces) + "'"
+        return f"({token})" if needs_expression else token
+
+    if not sys.executable:
+        if sys.platform == "win32":
+            shell = "PowerShell"
+            suffix = " ".join(quote_powershell(part) for part in arguments)
+        else:
+            shell = "POSIX shell"
+            suffix = shlex.join(arguments)
+        return (
+            f"this environment's Python. Python did not report its executable path "
+            f"(sys.executable is unavailable). Select its verified absolute Python path. "
+            f"Use that path to relaunch validation and obtain a complete shell command. "
+            f"Alternatively, pass these {shell} arguments to it: {suffix}"
+        )
+    if sys.platform == "win32":
+        executable = quote_powershell(sys.executable)
+        if any(character in "*?[]`" for character in sys.executable):
+            native_arguments = quote_powershell(subprocess.list2cmdline(arguments))
+            return (
+                (
+                    "PowerShell (FullLanguage): & { param($process) try { "
+                    "$process.WaitForExit(); $global:LASTEXITCODE = $process.ExitCode; "
+                    "if ($process.ExitCode -ne 0) { throw 'Python dependency installation failed.' } "
+                    "} finally { $process.Dispose() } } "
+                    "([System.Diagnostics.Process]::Start([System.Diagnostics.ProcessStartInfo]@{"
+                )
+                + f"FileName={executable}; Arguments={native_arguments}; UseShellExecute=$false}}))"
+            )
+        return "PowerShell: & " + " ".join(
+            [executable, *(quote_powershell(part) for part in arguments)]
+        )
+    if any(not character.isascii() or not character.isprintable() for character in sys.executable):
+        encoded = "".join(f"\\0{byte:03o}" for byte in os.fsencode(sys.executable))
+        # The sentinel preserves trailing newlines; subshell positionals do not alter the caller.
+        return (
+            f"POSIX shell: ( set -- \"$(printf '%b_' '{encoded}')\"; "
+            f'"${{1%_}}" {shlex.join(arguments)} )'
+        )
+    return "POSIX shell: " + shlex.join([sys.executable, *arguments])
 
 
 MARKDOWN_FENCE_CONTEXT = "markdown"
@@ -1555,13 +1618,27 @@ def validate_local_schema_references(schema: dict[str, Any], specification: Any)
 def validate_schema(
     document: dict[str, Any], schema: dict[str, Any], document_path: Path, repo_root: Path
 ) -> None:
-    """Validate a loaded document against a Draft 2020-12 JSON Schema."""
+    """Validate loaded document/schema mappings using Draft 2020-12; return None on success.
+
+    Use document_path relative to repo_root in document-validation diagnostics.
+    Raise TemplateSyncMaterializationError for an invalid schema, rejected document,
+    unsupported or unresolved schema references, or missing top-level jsonschema.
+    Other ImportErrors from loading jsonschema retain their identity with a context
+    note. Later companion-import and unrelated failures propagate without that note.
+    """
     try:
         jsonschema_module = cast(Any, importlib.import_module("jsonschema"))
     except ImportError as error:
+        if not isinstance(error, ModuleNotFoundError) or error.name != "jsonschema":
+            error.add_note(
+                "Instruction schema validation could not load required jsonschema>=4.18.0 (import jsonschema)."
+            )
+            raise
         raise TemplateSyncMaterializationError(
-            "jsonschema is unavailable. Install jsonschema, or run this through "
-            "the pre-commit hook, which declares the validator dependency."
+            f"Schema validation requires jsonschema>=4.18.0 (import jsonschema). "
+            f"If this interpreter is externally managed, create a virtual environment and use "
+            f"that environment's Python for both installation and this command. "
+            f"Install or upgrade with {_dependency_install_command('jsonschema>=4.18.0')}"
         ) from error
     try:
         jsonschema_module.Draft202012Validator.check_schema(schema)
