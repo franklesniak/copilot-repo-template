@@ -600,6 +600,8 @@ def test_catalog_parity_refuses_misspelled_inputs_before_reading(
     for name in tuple(os.environ):
         if name.upper().startswith("GIT_"):
             monkeypatch.delenv(name)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     _write_retained_catalog_pair(tmp_path)
     monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
     validator = import_module("validate_downstream_adoption")
