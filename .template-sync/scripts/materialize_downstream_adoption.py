@@ -46,9 +46,9 @@ def _dependency_install_command(requirement: str) -> str:
             shell = "POSIX shell"
             suffix = shlex.join(arguments)
         return (
-            "this environment's Python. Python did not report its executable path "
-            "(sys.executable is unavailable). Select its verified absolute Python path. "
-            "Use that path to relaunch validation and obtain a complete shell command. "
+            f"this environment's Python. Python did not report its executable path "
+            f"(sys.executable is unavailable). Select its verified absolute Python path. "
+            f"Use that path to relaunch validation and obtain a complete shell command. "
             f"Alternatively, pass these {shell} arguments to it: {suffix}"
         )
     if sys.platform == "win32":
@@ -56,12 +56,14 @@ def _dependency_install_command(requirement: str) -> str:
         if any(character in "*?[]`" for character in sys.executable):
             native_arguments = quote_powershell(subprocess.list2cmdline(arguments))
             return (
-                "PowerShell (FullLanguage): & { param($process) try { "
-                "$process.WaitForExit(); $global:LASTEXITCODE = $process.ExitCode; "
-                "if ($process.ExitCode -ne 0) { throw 'Python dependency installation failed.' } "
-                "} finally { $process.Dispose() } } "
-                "([System.Diagnostics.Process]::Start([System.Diagnostics.ProcessStartInfo]@{"
-                f"FileName={executable}; Arguments={native_arguments}; UseShellExecute=$false}}))"
+                (
+                    "PowerShell (FullLanguage): & { param($process) try { "
+                    "$process.WaitForExit(); $global:LASTEXITCODE = $process.ExitCode; "
+                    "if ($process.ExitCode -ne 0) { throw 'Python dependency installation failed.' } "
+                    "} finally { $process.Dispose() } } "
+                    "([System.Diagnostics.Process]::Start([System.Diagnostics.ProcessStartInfo]@{"
+                )
+                + f"FileName={executable}; Arguments={native_arguments}; UseShellExecute=$false}}))"
             )
         return "PowerShell: & " + " ".join(
             [executable, *(quote_powershell(part) for part in arguments)]
@@ -87,9 +89,9 @@ except ImportError as error:
         )
         raise
     print(
-        "ERROR: materialize_downstream_adoption.py requires PyYAML (import yaml). "
-        "If this interpreter is externally managed, create a virtual environment and use "
-        "that environment's Python for both installation and this command. "
+        f"ERROR: materialize_downstream_adoption.py requires PyYAML (import yaml). "
+        f"If this interpreter is externally managed, create a virtual environment and use "
+        f"that environment's Python for both installation and this command. "
         f"Install or upgrade with {_dependency_install_command('PyYAML==6.0.4')}",
         file=sys.stderr,
     )
@@ -2654,9 +2656,9 @@ def render_workflow_contract(
             )
             raise
         raise MaterializationError(
-            "Workflow contract rendering requires jsonschema>=4.18.0 (import jsonschema). "
-            "If this interpreter is externally managed, create a virtual environment and use "
-            "that environment's Python for both installation and this command. "
+            f"Workflow contract rendering requires jsonschema>=4.18.0 (import jsonschema). "
+            f"If this interpreter is externally managed, create a virtual environment and use "
+            f"that environment's Python for both installation and this command. "
             f"Install or upgrade with {_dependency_install_command('jsonschema>=4.18.0')}"
         ) from error
     validator_path = trusted_tool_path(".github/scripts/validate_workflow_security.py")
