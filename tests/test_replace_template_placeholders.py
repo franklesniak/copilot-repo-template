@@ -5600,6 +5600,7 @@ def test_placeholder_schema_adapters_preserve_unrelated_errors(
     assert "RuntimeError: unrelated validator failure" in result.stderr
 
 
+@pytest.mark.upstream_template_only
 @pytest.mark.parametrize(
     ("missing_import", "validator_case", "diagnostic"),
     [

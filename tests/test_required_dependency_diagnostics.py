@@ -872,6 +872,11 @@ if failure == "internal":
     injected = ModuleNotFoundError("controlled internal import failure", name=target + ".internal")
 elif failure == "named":
     injected = ImportError("controlled named import failure", name=target)
+elif failure == "cross-named":
+    injected = ImportError(
+        "controlled cross-named import failure",
+        name="referencing.exceptions" if target == "jsonschema" else "jsonschema",
+    )
 elif failure == "unknown":
     injected = ImportError("controlled unnamed import failure")
 elif failure == "companion":
@@ -1049,6 +1054,50 @@ def test_required_schema_bundle_names_known_transitive_imports(
     )
     assert expected in payload["message"]
     assert payload["notes"] == ["original controlled note"]
+
+
+@pytest.mark.parametrize(
+    ("route", "relative", "context"),
+    (
+        ("shared", SUPPORT_PATH, "Instruction schema validation"),
+        ("invalid", INVALID_PATH, "Invalid placeholder example validation"),
+    ),
+)
+@pytest.mark.parametrize(
+    ("target", "named", "attempts"),
+    (
+        ("jsonschema", "referencing.exceptions", ["jsonschema"]),
+        ("referencing", "jsonschema", ["jsonschema", "referencing"]),
+    ),
+)
+def test_required_schema_bundle_names_known_failed_imports(
+    script_tree: Path,
+    route: str,
+    relative: str,
+    context: str,
+    target: str,
+    named: str,
+    attempts: list[str],
+) -> None:
+    """A named loading failure identifies the known module, not only the attempted import."""
+    note = _import_note(relative, "jsonschema", context, named)
+    result = _run_driver(
+        REQUIRED_BUNDLE_DRIVER,
+        _script(script_tree, relative),
+        route,
+        target,
+        "cross-named",
+        note,
+    )
+    assert result.returncode == 0, result.stderr
+    assert not result.stderr
+    payload = json.loads(result.stdout)
+    assert payload["name"] == named and payload["attempts"] == attempts
+    assert payload["notes"] == ["original controlled note", note]
+    assert payload["before_validation"]
+    assert f"loading failed while importing {named}." in payload["message"]
+    assert "Unable to import" not in payload["message"]
+    assert len(payload["message"].splitlines()) == 1
 
 
 LATER_VALIDATION_DRIVER = r"""
