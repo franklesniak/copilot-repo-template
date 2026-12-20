@@ -5517,8 +5517,8 @@ def test_standalone_provider_ignores_ambient_module_collisions(
         ("jsonschema", None, "Unable to import jsonschema."),
         ("referencing", "old", "Unable to import referencing."),
         ("referencing.exceptions", None, "Unable to import referencing.exceptions."),
-        (None, "old", "does not support the registry keyword."),
-        (None, "absent", "does not support the registry keyword."),
+        (None, "old", "is unavailable or does not support the registry keyword."),
+        (None, "absent", "is unavailable or does not support the registry keyword."),
     ],
 )
 def test_placeholder_schema_adapters_check_dependencies_before_validation(
@@ -5606,7 +5606,7 @@ def test_placeholder_schema_adapters_preserve_unrelated_errors(
         ("jsonschema", None, "Unable to import jsonschema."),
         ("referencing", None, "Unable to import referencing."),
         ("referencing.exceptions", None, "Unable to import referencing.exceptions."),
-        (None, "old", "does not support the registry keyword."),
+        (None, "old", "is unavailable or does not support the registry keyword."),
     ],
 )
 def test_placeholder_schema_adapter_offers_actual_retained_hook(

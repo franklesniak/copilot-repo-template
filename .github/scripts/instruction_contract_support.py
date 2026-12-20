@@ -1700,7 +1700,7 @@ def validate_schema(
         ) from error
     if not jsonschema_accepts_registry(jsonschema_module):
         raise TemplateSyncMaterializationError(
-            f"jsonschema Draft202012Validator does not support the registry keyword. "
+            f"jsonschema Draft202012Validator is unavailable or does not support the registry keyword. "
             f"Schema validation requires jsonschema>=4.18.0. "
             f"If this interpreter is externally managed, create a virtual environment and use "
             f"that environment's Python for both installation and this command. "

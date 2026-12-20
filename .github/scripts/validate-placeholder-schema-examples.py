@@ -280,7 +280,7 @@ def _import_jsonschema_dependencies(repo_root: Path | None = None) -> tuple[Any,
         ) from error
     if not jsonschema_accepts_registry(jsonschema_module):
         raise PlaceholderExampleValidationError(
-            "jsonschema Draft202012Validator does not support the registry keyword. "
+            "jsonschema Draft202012Validator is unavailable or does not support the registry keyword. "
             + _jsonschema_install_steps(repo_root)
         )
     return jsonschema_module.Draft202012Validator, referencing_module, referencing_errors

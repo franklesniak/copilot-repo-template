@@ -1427,7 +1427,7 @@ def test_registry_capability_check_stays_in_parity_across_the_three_scripts(
         ("referencing.exceptions", False, "Unable to import referencing.exceptions.", False, False),
         ("referencing.jsonschema", False, "Unable to import referencing.jsonschema.", True, False),
         ("referencing.exceptions", False, "Unable to import referencing.exceptions.", True, False),
-        (None, True, "does not support the registry keyword.", False, False),
+        (None, True, "is unavailable or does not support the registry keyword.", False, False),
     ]
     + [
         (dependency, False, f"loading failed while importing {dependency}.", False, True)
