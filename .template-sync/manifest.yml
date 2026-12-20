@@ -955,6 +955,10 @@ template_manifest:
         Contains Markdown-safe *-reference-only inline blocks.
         Remove the agent-instructions-reference-only block around the
         Related link to the repository Copilot instructions when its module is excluded.
+    - pattern: 'docs/finished-adoption-file-review.md'
+      requires_any:
+        - template-onboarding
+        - template-sync-support
     - pattern: 'GETTING_STARTED_NEW_REPO.md'
       requires_all:
         - template-onboarding

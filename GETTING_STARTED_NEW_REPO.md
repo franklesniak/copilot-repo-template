@@ -2416,6 +2416,8 @@ For detailed guidance on branch ruleset setup, see the "Branch Ruleset Setup" se
 
 ## Validation and Testing
 
+Before completing adoption, apply the [required-file review](docs/finished-adoption-file-review.md) to retained instructions affected by the selected profile.
+
 Complete the [maintainer privacy review](#review-intended-public-artifacts-for-private-context) before final validation of affected material.
 
 Before committing your changes, validate that everything is configured correctly.
