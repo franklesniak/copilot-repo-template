@@ -53,9 +53,9 @@ def _dependency_install_command(requirement: str) -> str:
             shell = "POSIX shell"
             suffix = shlex.join(arguments)
         return (
-            "this environment's Python. Python did not report its executable path "
-            "(sys.executable is unavailable). Select its verified absolute Python path. "
-            "Use that path to relaunch validation and obtain a complete shell command. "
+            f"this environment's Python. Python did not report its executable path "
+            f"(sys.executable is unavailable). Select its verified absolute Python path. "
+            f"Use that path to relaunch validation and obtain a complete shell command. "
             f"Alternatively, pass these {shell} arguments to it: {suffix}"
         )
     if sys.platform == "win32":
@@ -63,12 +63,14 @@ def _dependency_install_command(requirement: str) -> str:
         if any(character in "*?[]`" for character in sys.executable):
             native_arguments = quote_powershell(subprocess.list2cmdline(arguments))
             return (
-                "PowerShell (FullLanguage): & { param($process) try { "
-                "$process.WaitForExit(); $global:LASTEXITCODE = $process.ExitCode; "
-                "if ($process.ExitCode -ne 0) { throw 'Python dependency installation failed.' } "
-                "} finally { $process.Dispose() } } "
-                "([System.Diagnostics.Process]::Start([System.Diagnostics.ProcessStartInfo]@{"
-                f"FileName={executable}; Arguments={native_arguments}; UseShellExecute=$false}}))"
+                (
+                    "PowerShell (FullLanguage): & { param($process) try { "
+                    "$process.WaitForExit(); $global:LASTEXITCODE = $process.ExitCode; "
+                    "if ($process.ExitCode -ne 0) { throw 'Python dependency installation failed.' } "
+                    "} finally { $process.Dispose() } } "
+                    "([System.Diagnostics.Process]::Start([System.Diagnostics.ProcessStartInfo]@{"
+                )
+                + f"FileName={executable}; Arguments={native_arguments}; UseShellExecute=$false}}))"
             )
         return "PowerShell: & " + " ".join(
             [executable, *(quote_powershell(part) for part in arguments)]
@@ -223,10 +225,10 @@ def import_jsonschema_validator(repo_root: Path | None = None) -> Any:
                 "that hook declares this dependency. "
             )
         raise PlaceholderExampleValidationError(
-            "Invalid placeholder example validation requires jsonschema>=4.18.0 "
-            "(import jsonschema). "
-            "If this interpreter is externally managed, create a virtual environment and use "
-            "that environment's Python for both installation and this command. "
+            f"Invalid placeholder example validation requires jsonschema>=4.18.0 "
+            f"(import jsonschema). "
+            f"If this interpreter is externally managed, create a virtual environment and use "
+            f"that environment's Python for both installation and this command. "
             f"{hook_remedy}Install or upgrade with "
             f"{_dependency_install_command('jsonschema>=4.18.0')}"
         ) from error

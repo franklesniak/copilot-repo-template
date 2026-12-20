@@ -1336,8 +1336,8 @@ public static class OwnedDependencyRecorder {
             "-NonInteractive",
             "-Command",
             (
-                "$ErrorActionPreference='Stop'; Add-Type -TypeDefinition "
-                "([Console]::In.ReadToEnd()) -Language CSharp -OutputType ConsoleApplication "
+                f"$ErrorActionPreference='Stop'; Add-Type -TypeDefinition "
+                f"([Console]::In.ReadToEnd()) -Language CSharp -OutputType ConsoleApplication "
                 f"-OutputAssembly {quoted}"
             ),
         ],
@@ -1582,10 +1582,10 @@ def test_posix_separator_command_preserves_native_argv(
     executable.chmod(0o700)
     command = _render_command_with_ascii_stderr(script, "linux", str(executable))
     source = (
-        "readonly dependency_python=unchanged; set -- caller-argument; "
+        f"readonly dependency_python=unchanged; set -- caller-argument; "
         f"{command}; result=$?; "
-        'test "$dependency_python" = unchanged && test "$1" = caller-argument || exit 91; '
-        'exit "$result"'
+        f'test "$dependency_python" = unchanged && test "$1" = caller-argument || exit 91; '
+        f'exit "$result"'
     )
     observed = subprocess.run(
         ["/bin/sh"],
