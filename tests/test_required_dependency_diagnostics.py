@@ -2078,9 +2078,8 @@ def test_windows_separator_commands_preserve_literal_arguments(
 
 def test_invalid_example_importer_preserves_validator_class_contract() -> None:
     """The existing no-argument importer still returns the installed validator class."""
+    script = _require_path(INVALID_PATH)
     import jsonschema
 
-    namespace = runpy.run_path(
-        str(_require_path(INVALID_PATH)), run_name="validator_class_contract_control"
-    )
+    namespace = runpy.run_path(str(script), run_name="validator_class_contract_control")
     assert namespace["import_jsonschema_validator"]() is jsonschema.Draft202012Validator

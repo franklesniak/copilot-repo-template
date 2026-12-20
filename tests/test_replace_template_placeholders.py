@@ -5547,21 +5547,32 @@ def test_placeholder_schema_adapters_check_dependencies_before_validation(
         assert not result.stderr
         path = tmp_path / ".github/template-placeholders.json"
         original = read_file(path)
+        manifest = json.loads(original)
+        missing_source = next(
+            f"no-such-source-{index}"
+            for index in range(len(manifest["replacementSources"]) + 1)
+            if f"no-such-source-{index}" not in manifest["replacementSources"]
+        )
+        missing_group = next(
+            f"no-such-group-{index}"
+            for index in range(len(manifest["pathGroups"]) + 1)
+            if f"no-such-group-{index}" not in manifest["pathGroups"]
+        )
         for kind, expected in (
             ("version", "Placeholder manifest version must be 1"),
-            ("token", "unknown replacementSource no-such-source"),
+            ("token", f"unknown replacementSource {missing_source}"),
             ("path", "must not contain empty or traversal segments"),
-            ("renderer", "rendererPathGroups.probe: unknown no-such-group"),
+            ("renderer", f"rendererPathGroups.probe: unknown {missing_group}"),
         ):
             manifest = json.loads(original)
             if kind == "version":
                 manifest["version"] = 2
             elif kind == "token":
-                manifest["tokens"][0]["replacementSource"] = "no-such-source"
+                manifest["tokens"][0]["replacementSource"] = missing_source
             elif kind == "path":
                 manifest["pathGroups"]["githubRepositoryUrls"] = ["../outside.md"]
             else:
-                manifest["rendererPathGroups"]["probe"] = ["no-such-group"]
+                manifest["rendererPathGroups"]["probe"] = [missing_group]
             write_json(path, manifest)
             rejected = run_placeholder_schema_control(
                 tmp_path, adapter, missing_import=missing_import, validator_case=validator_case
@@ -5618,8 +5629,7 @@ def test_placeholder_schema_adapter_offers_actual_retained_hook(
 ) -> None:
     """Each unavailable bundle state offers advice from the current real hook declaration."""
     config = REPO_ROOT / ".pre-commit-config.yaml"
-    if not config.is_file():
-        pytest.skip("Module selection omits the default hook configuration")
+    assert config.is_file(), "Upstream hook integration requires .pre-commit-config.yaml"
     copy_placeholder_schema_adapter(tmp_path, "examples")
     shutil.copyfile(config, tmp_path / config.name)
     result = run_placeholder_schema_control(
