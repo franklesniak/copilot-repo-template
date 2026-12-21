@@ -11,7 +11,7 @@ import subprocess
 import sys
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any, TypeGuard, cast
 
 import yaml  # type: ignore[import-untyped]
@@ -1873,9 +1873,17 @@ def inline_block_module_requirement(marker_name: str) -> frozenset[str] | None:
     return INLINE_BLOCK_ANY_MODULES.get(marker_name)
 
 
+def has_file_extension(name: str | PurePath, extensions: Collection[str]) -> bool:
+    """Match a lowercase extension against a basename with a preceding name character."""
+    basename = PurePath(name).name.lower()
+    return any(
+        len(basename) > len(extension) and basename.endswith(extension) for extension in extensions
+    )
+
+
 def markdown_fence_context_for_path(relative_path: str) -> str | None:
     """Return the fence context for live inline markers in ``relative_path``."""
-    if Path(relative_path).suffix.lower() in MARKDOWN_RENDERED_SUFFIXES:
+    if has_file_extension(relative_path, MARKDOWN_RENDERED_SUFFIXES):
         return MARKDOWN_FENCE_CONTEXT
     return None
 
@@ -1893,14 +1901,14 @@ def fence_context_for_path(relative_path: str) -> str:
     scalars whose fences are indented further, so they use the embedded context,
     which allows arbitrary leading indentation.
     """
-    if Path(relative_path).suffix.lower() in MARKDOWN_RENDERED_SUFFIXES:
+    if has_file_extension(relative_path, MARKDOWN_RENDERED_SUFFIXES):
         return MARKDOWN_FENCE_CONTEXT
     return EMBEDDED_MARKDOWN_FENCE_CONTEXT
 
 
 def blank_line_limit_for_path(relative_path: str) -> int:
     """Return the post-pruning blank-line limit for a retained text file."""
-    if Path(relative_path).suffix.lower() in YAML_SUFFIXES:
+    if has_file_extension(relative_path, YAML_SUFFIXES):
         return 1
     return 2
 
