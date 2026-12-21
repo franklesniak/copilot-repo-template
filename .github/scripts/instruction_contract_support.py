@@ -1484,7 +1484,41 @@ def _load_yaml_with_merge_compatibility(text: str, yaml_module: Any, loader_type
 # END TEMPORARY PYYAML 6.0.4 COMPATIBILITY
 
 
-class UniqueKeySafeLoader(yaml.SafeLoader):
+# Keep this local constructor aligned with the integer guard in
+# instruction_contract_support.py; standalone copies have an AST parity test.
+# The 1000-place bound follows PyYAML 6.0.5's SafeConstructor.
+_ORIGINAL_INTEGER_CONSTRUCTOR = yaml.SafeLoader.yaml_constructors["tag:yaml.org,2002:int"]
+
+
+class BoundedIntegerSafeLoader(yaml.SafeLoader):
+    """Limit base-60 integers while retaining the installed integer constructor."""
+
+    def construct_bounded_yaml_int(self, node: Any) -> Any:
+        """Refuse more than 1000 base-60 places before numeric construction."""
+        value = self.construct_scalar(node).replace("_", "")
+        if value and value[0] in "+-":
+            value = value[1:]
+        # Preserve the installed constructor's zero/binary/hex/octal priority.
+        if (
+            value
+            and value[0] != "0"
+            and ":" in value
+            and len(value.split(":", maxsplit=1000)) > 1000
+        ):
+            raise yaml.constructor.ConstructorError(
+                "while constructing a sexagesimal int",
+                node.start_mark,
+                "exceeded maximum (1000) places",
+            )
+        return _ORIGINAL_INTEGER_CONSTRUCTOR(self, node)
+
+
+BoundedIntegerSafeLoader.add_constructor(
+    "tag:yaml.org,2002:int", BoundedIntegerSafeLoader.construct_bounded_yaml_int
+)
+
+
+class UniqueKeySafeLoader(BoundedIntegerSafeLoader):
     """Reject repeated explicit keys while preserving safe YAML merge behavior."""
 
     def __init__(self, stream: str) -> None:
@@ -1581,7 +1615,7 @@ def parse_yaml_mapping(
 
 def load_permissive_yaml(text: str) -> Any:
     """Safely read operational YAML with its existing permissive policy."""
-    return _load_yaml_with_merge_compatibility(text, yaml, yaml.SafeLoader)
+    return _load_yaml_with_merge_compatibility(text, yaml, BoundedIntegerSafeLoader)
 
 
 def load_yaml_mapping(

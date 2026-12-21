@@ -26,6 +26,7 @@ if _SHARED_SCRIPTS not in sys.path:
 from instruction_contract_support import (  # noqa: E402
     LIST_MARKER_RE,
     MARKDOWN_FENCE_CONTEXT,
+    BoundedIntegerSafeLoader,
     MarkdownFence,
     active_fence_content,
     consume_blockquote_prefix,
@@ -81,7 +82,7 @@ class PolicyError(ValueError):
     """A policy input is unsafe, invalid, or inconsistent with the contract."""
 
 
-class WorkflowLoader(yaml.SafeLoader):
+class WorkflowLoader(BoundedIntegerSafeLoader):
     """Use YAML 1.2 booleans, unique keys, and bounded non-aliased trees."""
 
     yaml_implicit_resolvers = copy.deepcopy(yaml.SafeLoader.yaml_implicit_resolvers)

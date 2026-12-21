@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ast
+import importlib.util
 import json
 import shutil
 import subprocess
@@ -20,6 +22,7 @@ sys.path.insert(0, str(ROOT / ".template-sync/scripts"))
 import instruction_contract_core as core  # noqa: E402
 import instruction_contract_support as support  # noqa: E402
 import materialize_downstream_adoption as materializer  # noqa: E402
+import template_sync_materialization_helpers as helpers  # noqa: E402
 
 pytestmark = pytest.mark.upstream_template_only
 
@@ -631,3 +634,306 @@ def test_unreadable_yaml_version_preserves_parse_error_precedence(
         )
     assert caught.value.problem_mark.line == 0
     assert module.reads == 3
+
+
+@pytest.fixture(scope="module")
+def integer_reader_modules() -> dict[str, Any]:
+    """Load real standalone readers without invoking their CLI entry points."""
+    modules = {}
+    for name, relative in {
+        "replacement": ".github/scripts/replace-template-placeholders.py",
+        "workflow": ".github/scripts/validate_workflow_security.py",
+        "hook": ".github/scripts/validate-placeholder-schema-examples.py",
+    }.items():
+        spec = importlib.util.spec_from_file_location(f"integer_limit_{name}", ROOT / relative)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        modules[name] = module
+    return modules
+
+
+@pytest.mark.parametrize(
+    "route",
+    [
+        "strict",
+        "profile",
+        "permissive",
+        "sync-strict",
+        "sync-permissive",
+        "replacement",
+        "args",
+        "workflow",
+    ],
+)
+def test_bounded_integer_public_reader_boundaries(
+    tmp_path: Path, integer_reader_modules: dict[str, Any], route: str
+) -> None:
+    """Every public route accepts 1000 places and refuses 1001 with its existing wrapper."""
+    source = tmp_path / "operator.yaml"
+    replacement = integer_reader_modules["replacement"]
+    readers = {
+        "strict": lambda text: support.parse_yaml_mapping(text, "operator.yaml"),
+        "profile": lambda text: support.parse_yaml_mapping(
+            text, "operator.yaml", instruction_profile=True
+        ),
+        "permissive": support.load_permissive_yaml,
+        "sync-strict": lambda text: helpers.parse_yaml_mapping(text, "operator.yaml"),
+        "sync-permissive": helpers.load_permissive_yaml,
+        "replacement": lambda _text: replacement.load_yaml_mapping(source, "operator.yaml"),
+        "args": lambda _text: replacement.load_yaml_args_file(source),
+        "workflow": integer_reader_modules["workflow"].parse_yaml,
+    }
+    read = readers[route]
+    registry = yaml.SafeLoader.yaml_constructors
+    contents = registry.copy()
+    for prefix in ("", "-", "+", "!!int "):
+        scalar = prefix + "1" + ":00" * 999
+        text = f"value: {scalar}\n"
+        source.write_text(text, encoding="utf-8")
+        expected = -(60**999) if prefix == "-" else 60**999
+        assert read(text) == {"value": expected}
+        text = f"value: {scalar}:00\n"
+        source.write_text(text, encoding="utf-8")
+        error_types = (
+            yaml.YAMLError,
+            support.TemplateSyncMaterializationError,
+            replacement.PlaceholderError,
+            integer_reader_modules["workflow"].PolicyError,
+        )
+        with pytest.raises(error_types, match=r"exceeded maximum \(1000\) places") as caught:
+            read(text)
+        native = caught.value.__cause__ or caught.value
+        assert isinstance(native, yaml.constructor.ConstructorError)
+        assert native.context == "while constructing a sexagesimal int"
+        assert native.context_mark is not None
+        assert native.context_mark.line == 0 and native.context_mark.column == 7
+        assert yaml.SafeLoader.yaml_constructors is registry
+        assert yaml.SafeLoader.yaml_constructors == contents
+    # Interleave a later ordinary document and the unrelated global constructor.
+    source.write_text("value: 61\n", encoding="utf-8")
+    assert read("value: 61\n") == {"value": 61}
+    assert yaml.safe_load("value: 1" + ":00" * 1000) == {"value": 60**1000}
+
+
+@pytest.mark.parametrize(
+    ("scalar", "expected"),
+    [
+        ("42", 42),
+        ("-0x2a", -42),
+        ("0b11", 3),
+        ("012", 10),
+        ("1_234", 1234),
+        ("-1:01", -61),
+        ("+1:0_1", "+1:0_1"),
+        ("!!int +1:0_1", 61),
+        ("!!int --1:01", 59),
+        ("1_0:01", 601),
+        ("0", 0),
+        ("1:01.5", 61.5),
+        ('"1:01"', "1:01"),
+    ],
+)
+def test_bounded_integer_preserves_other_scalar_branches(
+    integer_reader_modules: dict[str, Any], scalar: str, expected: Any
+) -> None:
+    """Independent fixed values protect prefix, sign, underscore, float and quoted branches."""
+    text = f"value: {scalar}\n"
+    assert support.parse_yaml_mapping(text, "operator.yaml") == {"value": expected}
+    assert support.load_permissive_yaml(text) == {"value": expected}
+    assert integer_reader_modules["replacement"].parse_unique_yaml(text, yaml) == {
+        "value": expected
+    }
+    assert integer_reader_modules["workflow"].parse_yaml(text) == {"value": expected}
+
+
+def test_bounded_integer_marker_validation_keeps_its_own_loader(tmp_path: Path) -> None:
+    """A caller-supplied schema allows numeric inspection after actual marker parsing."""
+    schema = {
+        "type": "object",
+        "required": ["template_sync", "value"],
+        "properties": {"value": {"type": "integer"}},
+    }
+    write(tmp_path, "reader-schema.json", json.dumps(schema))
+    prefix = "template_sync: {included_modules: []}\nvalue: 1"
+    accepted = prefix + ":00" * 999 + "\n"
+    result = helpers.validate_marker_yaml_text(
+        accepted, repo_root=tmp_path, marker_schema_path="reader-schema.json"
+    )
+    assert result["value"] == 60**999
+    with pytest.raises(
+        support.TemplateSyncMaterializationError, match=r"exceeded maximum \(1000\) places"
+    ) as caught:
+        helpers.validate_marker_yaml_text(
+            prefix + ":00" * 1000 + "\n",
+            repo_root=tmp_path,
+            marker_schema_path="reader-schema.json",
+        )
+    assert isinstance(caught.value.__cause__, yaml.constructor.ConstructorError)
+    # Raw SafeLoader accepts duplicate keys here; strict support parsing does not.
+    ordinary = "template_sync: {included_modules: []}\nvalue: 1\nvalue: 2\n"
+    assert (
+        helpers.validate_marker_yaml_text(
+            ordinary, repo_root=tmp_path, marker_schema_path="reader-schema.json"
+        )["value"]
+        == 2
+    )
+
+
+def test_bounded_integer_optional_hook_keeps_false_failure_policy(
+    tmp_path: Path, integer_reader_modules: dict[str, Any]
+) -> None:
+    """A valid retained hook survives 1000 places; over-limit YAML yields False."""
+    config = {
+        "repos": [
+            {
+                "repo": "local",
+                "hooks": [
+                    {
+                        "id": "validate-template-placeholders-invalid-examples",
+                        "entry": "python .github/scripts/validate-placeholder-schema-examples.py",
+                        "language": "python",
+                        "additional_dependencies": ["jsonschema>=4.18.0"],
+                        "pass_filenames": False,
+                        "always_run": True,
+                    }
+                ],
+            }
+        ]
+    }
+    path = tmp_path / ".pre-commit-config.yaml"
+    inspect = integer_reader_modules["hook"].retains_invalid_examples_hook
+    prefix = yaml.safe_dump(config) + "value: 1"
+    registry = yaml.SafeLoader.yaml_constructors
+    contents = registry.copy()
+    for places, expected in [(1000, True), (1001, False)]:
+        path.write_text(prefix + ":00" * (places - 1) + "\n", encoding="utf-8")
+        assert inspect(tmp_path) is expected
+        assert yaml.SafeLoader.yaml_constructors is registry
+        assert yaml.SafeLoader.yaml_constructors == contents
+    path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    assert inspect(tmp_path) is True
+
+
+def test_bounded_integer_refuses_before_original_numeric_callback(
+    integer_reader_modules: dict[str, Any],
+) -> None:
+    """The public lazy-parser seam exposes whether refused input reaches conversion."""
+    calls = []
+    original = yaml.SafeLoader.yaml_constructors["tag:yaml.org,2002:int"]
+
+    class CountedLoader(yaml.SafeLoader):
+        """Keep the independent counting callback in a private registry."""
+
+    def count_integer(loader: Any, node: Any) -> Any:
+        calls.append(node.start_mark.line)
+        return original(loader, node)
+
+    CountedLoader.add_constructor("tag:yaml.org,2002:int", count_integer)
+
+    class CountedYaml:
+        SafeLoader = CountedLoader
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(yaml, name)
+
+    read = integer_reader_modules["replacement"].parse_unique_yaml
+    with pytest.raises(
+        yaml.constructor.ConstructorError, match=r"exceeded maximum \(1000\) places"
+    ):
+        read("value: 1" + ":00" * 1000, CountedYaml())
+    assert calls == []
+    assert read("value: 1" + ":00" * 999, CountedYaml()) == {"value": 60**999}
+    assert calls == [0]
+
+
+def test_bounded_integer_constructor_copies_have_exact_ast_parity() -> None:
+    """Standalone constructor bodies, original dispatch and registration match support."""
+
+    class NormalizeYamlModule(ast.NodeTransformer):
+        def visit_Name(self, node: ast.Name) -> ast.Name:
+            if node.id == "yaml_module":
+                node.id = "yaml"
+            return node
+
+    copies = []
+    for relative in (
+        ".github/scripts/instruction_contract_support.py",
+        ".github/scripts/replace-template-placeholders.py",
+        ".github/scripts/validate-placeholder-schema-examples.py",
+    ):
+        tree = NormalizeYamlModule().visit(ast.parse((ROOT / relative).read_text(encoding="utf-8")))
+        classes = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ClassDef) and node.name == "BoundedIntegerSafeLoader"
+        ]
+        originals = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Assign)
+            and any(
+                isinstance(target, ast.Name) and target.id == "_ORIGINAL_INTEGER_CONSTRUCTOR"
+                for target in node.targets
+            )
+        ]
+        registrations = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Expr)
+            and isinstance(node.value, ast.Call)
+            and isinstance(node.value.func, ast.Attribute)
+            and isinstance(node.value.func.value, ast.Name)
+            and node.value.func.value.id == "BoundedIntegerSafeLoader"
+            and node.value.func.attr == "add_constructor"
+        ]
+        assert len(classes) == len(originals) == len(registrations) == 1, relative
+        copies.append(
+            tuple(
+                ast.dump(node, include_attributes=False)
+                for node in [originals[0], classes[0], registrations[0]]
+            )
+        )
+    assert copies[0] == copies[1] == copies[2]
+
+
+def test_bounded_integer_guard_removal_is_caught_by_refusal_oracle(tmp_path: Path) -> None:
+    """An isolated missing-guard mutant accepts the exact value that must be refused."""
+    source = (ROOT / RUNTIME[1]).read_text(encoding="utf-8")
+    guard = 'and len(value.split(":", maxsplit=1000)) > 1000'
+    assert source.count(guard) == 1
+    copy = write(tmp_path, "instruction_contract_support.py", source)
+    driver = (
+        "import runpy,sys; reader=runpy.run_path(sys.argv[1]); "
+        "reader['load_permissive_yaml']('value: 1'+':00'*1000); print('accepted')"
+    )
+    command = [sys.executable, "-c", driver, str(copy)]
+    original = subprocess.run(command, capture_output=True, text=True, check=False)
+    assert original.returncode == 1, (original.stdout, original.stderr)
+    assert "exceeded maximum (1000) places" in original.stderr
+    assert original.stdout == ""
+    copy.write_text(source.replace(guard, "and False", 1), encoding="utf-8")
+    mutant = subprocess.run(command, capture_output=True, text=True, check=False)
+    assert mutant.returncode == 0, mutant.stderr
+    assert mutant.stdout.strip() == "accepted"
+    with pytest.raises(AssertionError, match="1001 places must be refused"):
+        assert mutant.returncode == 1, "1001 places must be refused"
+
+
+@pytest.mark.parametrize("scalar", ['!!int ""', "!!int 0:01", "!!int abc", "!!int [one]"])
+def test_bounded_integer_preserves_malformed_explicit_tag_errors(
+    integer_reader_modules: dict[str, Any], scalar: str
+) -> None:
+    """Malformed explicit tags retain the installed constructor's exception and marks."""
+    text = f"value: {scalar}\n"
+    with pytest.raises((IndexError, ValueError, yaml.YAMLError)) as original:
+        yaml.safe_load(text)
+    readers = [
+        support.load_permissive_yaml,
+        lambda value: integer_reader_modules["replacement"].parse_unique_yaml(value, yaml),
+    ]
+    for read in readers:
+        with pytest.raises(type(original.value)) as actual:
+            read(text)
+        assert str(actual.value) == str(original.value)
