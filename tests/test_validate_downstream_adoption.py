@@ -128,6 +128,167 @@ def _section_entries(output: str, heading: str) -> set[str]:
     return entries
 
 
+def test_retained_instruction_catalog_bytes_match(monkeypatch: MonkeyPatch) -> None:
+    """Check the deployed pair in the retained downstream pytest gate."""
+    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
+    validator = import_module("validate_downstream_adoption")
+    fixed_inputs = (
+        validator.validate_marker.DEFAULT_MARKER_PATH,
+        validator.validate_marker.DEFAULT_MANIFEST_PATH,
+        validator.validate_marker.DEFAULT_MARKER_SCHEMA_PATH,
+        validator.validate_marker.DEFAULT_MANIFEST_SCHEMA_PATH,
+    )
+    validator.instruction_contract_core.refuse_misspelled_inputs(REPO_ROOT, fixed_inputs)
+    marker_path, manifest_path, marker_schema_path, manifest_schema_path = (
+        validator.validate_marker.resolve_repo_path(REPO_ROOT, relative_path)
+        for relative_path in fixed_inputs
+    )
+    profile = validator.validate_instruction_contracts.load_marker_instruction_profile(REPO_ROOT)
+    if profile is not None and profile["context"] == "upstream-template":
+        pytest.skip("Live catalog comparison is inactive in the upstream profile.")
+    if not marker_path.exists():
+        assert (
+            profile is None or profile["context"] != "downstream"
+        ), "The downstream profile requires its marker before live catalog comparison."
+        pytest.skip("No configured downstream marker; live catalog comparison is inactive.")
+    assert marker_path.is_file(), (
+        "Live catalog comparison requires a regular marker: "
+        f"{validator.validate_marker.DEFAULT_MARKER_PATH}."
+    )
+    modules, mappings = validator.load_validated_manifest_context(
+        REPO_ROOT, manifest_path, manifest_schema_path
+    )
+    included_modules, _, _, _, _ = validator.load_validated_marker_context(
+        REPO_ROOT, marker_path, marker_schema_path, modules
+    )
+    comparison = validator.compare_instruction_catalogs(REPO_ROOT, mappings, included_modules)
+    if not comparison.applicable:
+        pytest.skip("The configured downstream selection excludes one or both catalogs.")
+    assert not comparison.failures, "\n".join(comparison.failures)
+
+
+def _prepare_live_catalog_input_guard(repo_root: Path, monkeypatch: MonkeyPatch) -> Any:
+    """Create indexed fixed inputs and fail if the consumer reaches profile reads."""
+    for name in tuple(os.environ):
+        if name.upper().startswith("GIT_"):
+            monkeypatch.delenv(name)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    for relative_path in (
+        ".template-sync/marker.yml",
+        ".template-sync/manifest.yml",
+        "schemas/template-sync-marker.schema.json",
+        "schemas/template-sync-manifest.schema.json",
+    ):
+        _write_text(repo_root, relative_path)
+    _run_git(repo_root, "init", "--quiet")
+    _run_git(repo_root, "add", "--", ".template-sync", "schemas")
+    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
+    validator = import_module("validate_downstream_adoption")
+
+    def refuse_profile_read(_repo_root: Path) -> None:
+        raise AssertionError("Unsafe fixed input reached profile reading or mode selection.")
+
+    monkeypatch.setattr(
+        validator.validate_instruction_contracts,
+        "load_marker_instruction_profile",
+        refuse_profile_read,
+    )
+    monkeypatch.setattr(sys.modules[__name__], "REPO_ROOT", repo_root)
+    return validator
+
+
+@pytest.mark.parametrize("hazard", ["symlink", "filesystem", "index"])
+@pytest.mark.parametrize(
+    "relative_path",
+    [
+        ".template-sync/marker.yml",
+        ".template-sync/manifest.yml",
+        "schemas/template-sync-marker.schema.json",
+        "schemas/template-sync-manifest.schema.json",
+    ],
+)
+def test_live_catalog_comparison_preflights_fixed_inputs(
+    tmp_path: Path, monkeypatch: MonkeyPatch, relative_path: str, hazard: str
+) -> None:
+    """Reject each unsafe input before profile reads or marker-based inactivity."""
+    validator = _prepare_live_catalog_input_guard(tmp_path, monkeypatch)
+    source = tmp_path / relative_path
+    variant = source.with_name(source.name.title())
+    if hazard == "symlink":
+        external = tmp_path.parent / f"{tmp_path.name}-external-input"
+        external.write_bytes(b"unread fixture sentinel\n")
+        source.unlink()
+        try:
+            source.symlink_to(external)
+        except (OSError, NotImplementedError) as link_error:
+            pytest.skip(f"Native symlink creation is unavailable: {type(link_error).__name__}")
+    elif hazard == "filesystem":
+        temporary = source.with_name("unused-spelling.tmp")
+        source.rename(temporary)
+        temporary.rename(variant)
+    else:
+        blob = subprocess.run(
+            ["git", "hash-object", "--", relative_path],
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        _run_git(tmp_path, "update-index", "--force-remove", "--", relative_path)
+        _run_git(
+            tmp_path,
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            f"100644,{blob},{variant.relative_to(tmp_path).as_posix()}",
+        )
+    with pytest.raises(
+        validator.instruction_contract_core.InstructionContractValidationError
+    ) as error:
+        test_retained_instruction_catalog_bytes_match(monkeypatch)
+    assert relative_path in str(error.value)
+    assert str(tmp_path) not in str(error.value)
+
+
+@pytest.mark.parametrize("directory", [".template-sync", "schemas"])
+def test_live_catalog_comparison_preflights_ancestor_links(
+    tmp_path: Path, monkeypatch: MonkeyPatch, directory: str
+) -> None:
+    """Refuse linked configuration ancestors before any profile/content read."""
+    validator = _prepare_live_catalog_input_guard(tmp_path, monkeypatch)
+    source = tmp_path / directory
+    external = tmp_path.parent / f"{tmp_path.name}-external-directory"
+    source.rename(external)
+    try:
+        source.symlink_to(external, target_is_directory=True)
+    except (OSError, NotImplementedError) as link_error:
+        pytest.skip(f"Native symlink creation is unavailable: {type(link_error).__name__}")
+    with pytest.raises(
+        validator.instruction_contract_core.InstructionContractValidationError
+    ) as error:
+        test_retained_instruction_catalog_bytes_match(monkeypatch)
+    assert directory in str(error.value)
+    assert str(external) not in str(error.value)
+
+
+def test_live_catalog_comparison_refuses_directory_marker(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    """A present non-file marker must fail instead of selecting legacy inactivity."""
+    validator = _prepare_live_catalog_input_guard(tmp_path, monkeypatch)
+    marker = tmp_path / ".template-sync/marker.yml"
+    marker.unlink()
+    marker.mkdir()
+    monkeypatch.setattr(
+        validator.validate_instruction_contracts,
+        "load_marker_instruction_profile",
+        lambda _repo_root: None,
+    )
+    with pytest.raises(AssertionError, match="requires a regular marker"):
+        test_retained_instruction_catalog_bytes_match(monkeypatch)
+
+
 def _manifest() -> dict[str, Any]:
     """Build a schema-valid manifest fixture with retained and excluded modules."""
     return {
@@ -292,6 +453,386 @@ def _write_common_downstream_repo(
     )
     _write_text(repo_root, ".yamllint.yml", "extends: default\n")
     _write_text(repo_root, "templates/powershell/Example.Tests.ps1")
+
+
+def _write_retained_catalog_pair(repo_root: Path) -> None:
+    """Install equal catalogs with one static, schema-valid placeholder paragraph."""
+    _write_common_downstream_repo(
+        repo_root, marker=_marker([*PARTIAL_MODULES, "instruction-enforcement"])
+    )
+    manifest = _manifest()
+    manifest["template_manifest"]["modules"].append(
+        {"name": "instruction-enforcement", "description": "Instruction enforcement."}
+    )
+    guide_path = ".github/instructions/yaml.instructions.md"
+    manifest["template_manifest"]["path_mappings"].extend(
+        [
+            {
+                "pattern": ".github/instruction-contracts.yml",
+                "requires_all": ["agent-instructions", "instruction-enforcement"],
+            },
+            {
+                "pattern": ".github/instruction-profile.yml",
+                "requires_all": ["agent-instructions", "instruction-enforcement"],
+            },
+            {"pattern": guide_path, "requires_all": ["agent-instructions", "yaml"]},
+        ]
+    )
+    _write_yaml(repo_root, ".template-sync/manifest.yml", manifest)
+    shutil.copyfile(
+        REPO_ROOT / "schemas/instruction-profile.schema.json",
+        repo_root / "schemas/instruction-profile.schema.json",
+    )
+    _write_yaml(
+        repo_root,
+        ".github/instruction-profile.yml",
+        {"version": 1, "mode": "marker", "context": "downstream"},
+    )
+    paragraph = (
+        "Unresolved live adopter-substitution URLs **MUST** use literal `OWNER/REPO`, for example "
+        "`https://github.com/OWNER/REPO/blob/HEAD/SECURITY.md`. Authors **MUST NOT** use "
+        "`<owner>/<repo>`, `<OWNER>/<REPO>`, or `your-org/your-repo` for that live role. Replace "
+        "the token with the adopter's real owner and repository using the retained template "
+        "replacement tool or an explicitly reviewed equivalent process, then verify the final "
+        "host and rendered URL."
+    )
+    contracts = _contracts()
+    contracts["instruction_contracts"].append(
+        {
+            "path": guide_path,
+            "requires_modules": ["agent-instructions", "yaml"],
+            "required_sections": [
+                {
+                    "heading": "### Live template URL placeholders",
+                    "next_heading": "## Conservative YAML Subset",
+                    "required_paragraphs": [paragraph],
+                }
+            ],
+        }
+    )
+    for path in (".github/instruction-contracts.yml", ".template-sync/instruction-contracts.yml"):
+        _write_yaml(repo_root, path, contracts)
+    _write_text(
+        repo_root,
+        guide_path,
+        f"# YAML Writing Style\n\n### Live template URL placeholders\n\n{paragraph}\n\n## Conservative YAML Subset\n",
+    )
+
+
+def _change_catalog_placeholder(repo_root: Path, relative_path: str) -> None:
+    """Change one example paragraph while retaining its schema-bound tokens."""
+    catalog = yaml.safe_load((repo_root / relative_path).read_text(encoding="utf-8"))
+    paragraphs = catalog["instruction_contracts"][-1]["required_sections"][0]["required_paragraphs"]
+    assert "`OWNER/REPO`" in paragraphs[0] and "for example" in paragraphs[0]
+    paragraphs[0] = paragraphs[0].replace("for example", "for this revised example", 1)
+    _write_yaml(repo_root, relative_path, catalog)
+
+
+def test_catalog_parity_equal_pair_passes_aggregate(tmp_path: Path) -> None:
+    """An active equal pair reaches the actual aggregate command successfully."""
+    _write_retained_catalog_pair(tmp_path)
+    result = _run_validator(tmp_path, "--require-marker")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Retained instruction catalog byte comparison" in result.stdout
+    assert "Instruction catalog byte mismatch:" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    "changed_path",
+    [".github/instruction-contracts.yml", ".template-sync/instruction-contracts.yml"],
+)
+def test_catalog_parity_rejects_schema_valid_paragraph_drift(
+    tmp_path: Path, monkeypatch: MonkeyPatch, changed_path: str
+) -> None:
+    """Each independently valid direction must reach equality-specific rejection."""
+    _write_retained_catalog_pair(tmp_path)
+    _change_catalog_placeholder(tmp_path, changed_path)
+    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
+    validator = import_module("validate_downstream_adoption")
+    for relative_path in (
+        ".github/instruction-contracts.yml",
+        ".template-sync/instruction-contracts.yml",
+    ):
+        validator.validate_instruction_contracts.load_schema_validated_yaml(
+            tmp_path / relative_path,
+            tmp_path / "schemas/template-sync-instruction-contracts.schema.json",
+            tmp_path,
+        )
+    result = _run_validator(tmp_path, "--require-marker")
+    assert any(
+        entry.startswith("Instruction catalog byte mismatch:")
+        for entry in _section_entries(result.stdout, "Failures")
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert (
+        ".github/instruction-contracts.yml and .template-sync/instruction-contracts.yml"
+        in result.stdout
+    )
+
+
+@pytest.mark.parametrize("decision", ["SKIP", "MERGE"])
+@pytest.mark.parametrize(
+    "changed_path",
+    [".github/instruction-contracts.yml", ".template-sync/instruction-contracts.yml"],
+)
+def test_catalog_parity_content_choices_keep_mismatch_active(
+    tmp_path: Path, decision: str, changed_path: str
+) -> None:
+    """Content decisions on either retained catalog never waive equality."""
+    _write_retained_catalog_pair(tmp_path)
+    marker_path = tmp_path / ".template-sync/marker.yml"
+    marker = yaml.safe_load(marker_path.read_text(encoding="utf-8"))
+    marker["template_sync"]["local_overrides"] = [
+        {"path": changed_path, "reason": "Fixture content choice.", "default_decision": decision}
+    ]
+    _write_yaml(tmp_path, ".template-sync/marker.yml", marker)
+    _change_catalog_placeholder(tmp_path, changed_path)
+    result = _run_validator(tmp_path, "--require-marker")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert any(
+        entry.startswith("Instruction catalog byte mismatch:")
+        for entry in _section_entries(result.stdout, "Failures")
+    )
+
+
+def test_catalog_parity_fixed_pair_is_independent_of_contracts_option(tmp_path: Path) -> None:
+    """A separate validation catalog cannot redirect the required fixed pair."""
+    _write_retained_catalog_pair(tmp_path)
+    shutil.copyfile(
+        tmp_path / ".template-sync/instruction-contracts.yml", tmp_path / "alternate.yml"
+    )
+    _change_catalog_placeholder(tmp_path, ".template-sync/instruction-contracts.yml")
+    result = _run_validator(tmp_path, "--require-marker", "--contracts", "alternate.yml")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert any(
+        entry.startswith("Instruction catalog byte mismatch:")
+        for entry in _section_entries(result.stdout, "Failures")
+    )
+
+
+@pytest.mark.parametrize(
+    "missing_path",
+    [".github/instruction-contracts.yml", ".template-sync/instruction-contracts.yml"],
+)
+def test_catalog_parity_preserves_required_file_failures(tmp_path: Path, missing_path: str) -> None:
+    """A required absent catalog is unavailable, not an inactive equality success."""
+    _write_retained_catalog_pair(tmp_path)
+    (tmp_path / missing_path).unlink()
+    result = _run_validator(tmp_path, "--require-marker")
+    assert result.returncode == 1, result.stdout + result.stderr
+    failures = _section_entries(result.stdout, "Failures")
+    required_modules = (
+        "agent-instructions, instruction-enforcement"
+        if missing_path == ".github/instruction-contracts.yml"
+        else "template-sync-support"
+    )
+    assert (
+        f"Retained concrete mapped file is missing: {missing_path} "
+        f"(requires all: {required_modules})"
+    ) in failures
+    assert (
+        f"Instruction catalog comparison requires a regular contained file: {missing_path}"
+        in failures
+    )
+    assert "Instruction catalog byte mismatch:" not in result.stdout
+
+
+def test_catalog_parity_excluded_local_catalog_is_inactive(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    """Deliberate local-catalog exclusion leaves the independently valid CLI usable."""
+    _write_retained_catalog_pair(tmp_path)
+    marker = yaml.safe_load((tmp_path / ".template-sync/marker.yml").read_text(encoding="utf-8"))
+    marker["template_sync"]["included_modules"].remove("instruction-enforcement")
+    _write_yaml(tmp_path, ".template-sync/marker.yml", marker)
+    (tmp_path / ".github/instruction-contracts.yml").unlink()
+    (tmp_path / ".github/instruction-profile.yml").unlink()
+    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
+    validator = import_module("validate_downstream_adoption")
+    _, mappings = validator.load_validated_manifest_context(
+        tmp_path, tmp_path / ".template-sync/manifest.yml", MANIFEST_SCHEMA_PATH
+    )
+    comparison = validator.compare_instruction_catalogs(tmp_path, mappings, set(PARTIAL_MODULES))
+    assert comparison.applicable is False and comparison.failures == ()
+    result = _run_validator(tmp_path, "--require-marker")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_catalog_parity_compares_raw_line_endings(tmp_path: Path) -> None:
+    """Schema-equivalent CRLF and LF catalogs are still byte-different."""
+    _write_retained_catalog_pair(tmp_path)
+    path = tmp_path / ".github/instruction-contracts.yml"
+    path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+    result = _run_validator(tmp_path, "--require-marker")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert any(
+        entry.startswith("Instruction catalog byte mismatch:")
+        for entry in _section_entries(result.stdout, "Failures")
+    )
+
+
+def test_catalog_parity_report_renderer_and_exit_agree(
+    tmp_path: Path, monkeypatch: MonkeyPatch, capsys: CaptureFixture[str]
+) -> None:
+    """The actual main path carries one computed mismatch through the report handoff."""
+    _write_retained_catalog_pair(tmp_path)
+    _change_catalog_placeholder(tmp_path, ".github/instruction-contracts.yml")
+    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
+    validator = import_module("validate_downstream_adoption")
+    build_report = validator.build_report
+    reports: list[Any] = []
+
+    def capture_report(**kwargs: Any) -> Any:
+        report = build_report(**kwargs)
+        reports.append(report)
+        return report
+
+    monkeypatch.setattr(validator, "build_report", capture_report)
+    exit_code = validator.main(["--repo-root", str(tmp_path), "--require-marker"])
+    output = capsys.readouterr().out
+    assert len(reports) == 1 and reports[0].has_failures
+    assert len(reports[0].failures) == 1
+    failure = reports[0].failures[0]
+    assert failure.startswith("Instruction catalog byte mismatch:")
+    assert (
+        ".github/instruction-contracts.yml and .template-sync/instruction-contracts.yml" in failure
+    )
+    assert output.count(failure) == 1 and exit_code == 1
+
+
+@pytest.mark.parametrize("ancestor", [False, True], ids=["file", "ancestor"])
+@pytest.mark.parametrize("internal", [False, True], ids=["external", "internal"])
+def test_catalog_parity_refuses_symlinks_before_reading(
+    tmp_path: Path, monkeypatch: MonkeyPatch, ancestor: bool, internal: bool
+) -> None:
+    """Reject final and ancestor aliases without opening either catalog."""
+    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
+    validator = import_module("validate_downstream_adoption")
+    modules, mappings = validator.load_validated_manifest_context(
+        REPO_ROOT, REPO_ROOT / ".template-sync/manifest.yml", MANIFEST_SCHEMA_PATH
+    )
+    repo_root = tmp_path / "repo"
+    repo_root.mkdir()
+    target_root = (repo_root if internal else tmp_path) / "target"
+    target_root.mkdir()
+    target_file = target_root / "instruction-contracts.yml"
+    target_file.write_bytes(b"fixture sentinel\n")
+    sync = repo_root / ".template-sync/instruction-contracts.yml"
+    sync.parent.mkdir()
+    sync.write_bytes(b"fixture sentinel\n")
+    if ancestor:
+        link, target = repo_root / ".github", target_root
+    else:
+        (repo_root / ".github").mkdir()
+        link, target = repo_root / ".github/instruction-contracts.yml", target_file
+    try:
+        link.symlink_to(target, target_is_directory=ancestor)
+    except (OSError, NotImplementedError) as error:
+        pytest.skip(f"Native symlink creation is unavailable: {type(error).__name__}")
+
+    def refuse_read(path: Path) -> bytes:
+        raise AssertionError(f"An unsafe comparison attempted to read {path.name}")
+
+    monkeypatch.setattr(Path, "read_bytes", refuse_read)
+    result = validator.compare_instruction_catalogs(repo_root, mappings, modules)
+    assert result.applicable is True and result.failures
+    assert link.relative_to(repo_root).as_posix() in result.failures[0]
+    assert str(target_root) not in result.failures[0]
+
+
+@pytest.mark.parametrize("index_only", [False, True], ids=["filesystem", "index"])
+@pytest.mark.parametrize(
+    "relative_path",
+    [".github/instruction-contracts.yml", ".template-sync/instruction-contracts.yml"],
+)
+def test_catalog_parity_refuses_misspelled_inputs_before_reading(
+    tmp_path: Path, monkeypatch: MonkeyPatch, relative_path: str, index_only: bool
+) -> None:
+    """Refuse physical and own-index variants before opening either catalog."""
+    for name in tuple(os.environ):
+        if name.upper().startswith("GIT_"):
+            monkeypatch.delenv(name)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    _write_retained_catalog_pair(tmp_path)
+    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
+    validator = import_module("validate_downstream_adoption")
+    _, mappings = validator.load_validated_manifest_context(
+        tmp_path, tmp_path / ".template-sync/manifest.yml", MANIFEST_SCHEMA_PATH
+    )
+    source = tmp_path / relative_path
+    variant = source.with_name("Instruction-Contracts.yml")
+    _run_git(tmp_path, "add", "--", relative_path)
+    if index_only:
+        blob = subprocess.run(
+            ["git", "hash-object", "--", relative_path],
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        _run_git(tmp_path, "update-index", "--force-remove", "--", relative_path)
+        _run_git(
+            tmp_path,
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            f"100644,{blob},{variant.relative_to(tmp_path).as_posix()}",
+        )
+    else:
+        temporary = source.with_name("catalog-spelling-temporary.yml")
+        assert temporary.parent.resolve().is_relative_to(tmp_path.resolve())
+        assert not temporary.exists()
+        source.rename(temporary)
+        temporary.rename(variant)
+
+    original_read = Path.read_bytes
+    reads: list[str] = []
+
+    def refuse_catalog_read(path: Path) -> bytes:
+        if path.name.casefold() == "instruction-contracts.yml":
+            reads.append(path.name)
+            raise AssertionError("A misspelled catalog comparison attempted a read")
+        return original_read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", refuse_catalog_read)
+    result = validator.compare_instruction_catalogs(
+        tmp_path, mappings, {*PARTIAL_MODULES, "instruction-enforcement"}
+    )
+    assert result.applicable is True and len(result.failures) == 1
+    assert "Incorrect spelling for" in result.failures[0]
+    assert variant.relative_to(tmp_path).as_posix() in result.failures[0]
+    assert str(tmp_path) not in result.failures[0] and not reads
+    aggregate = _run_validator(tmp_path, "--require-marker")
+    assert aggregate.returncode == 1
+    assert "Incorrect spelling for" in aggregate.stdout + aggregate.stderr
+
+
+def test_catalog_parity_read_failure_is_safe_and_active(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    """A read failure is distinct from equality and does not echo exception filenames."""
+    _write_retained_catalog_pair(tmp_path)
+    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
+    validator = import_module("validate_downstream_adoption")
+    _, mappings = validator.load_validated_manifest_context(
+        tmp_path, tmp_path / ".template-sync/manifest.yml", MANIFEST_SCHEMA_PATH
+    )
+    original_read = Path.read_bytes
+    private_path = tmp_path / "operator-private/catalog.yml"
+
+    def deny_catalog(path: Path) -> bytes:
+        if path == tmp_path / ".github/instruction-contracts.yml":
+            raise PermissionError(errno.EACCES, "Permission denied", str(private_path))
+        return original_read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", deny_catalog)
+    result = validator.compare_instruction_catalogs(
+        tmp_path, mappings, {*PARTIAL_MODULES, "instruction-enforcement"}
+    )
+    assert result.applicable is True and len(result.failures) == 1
+    assert "PermissionError: Permission denied" in result.failures[0]
+    assert str(private_path) not in result.failures[0]
 
 
 def test_upstream_template_without_marker_skips_by_default_and_fails_when_required(

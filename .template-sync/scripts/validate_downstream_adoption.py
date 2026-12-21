@@ -39,6 +39,10 @@ DEFAULT_CONTRACTS_PATH = validate_instruction_contracts.DEFAULT_CONTRACTS_PATH
 DEFAULT_CONTRACTS_SCHEMA_PATH = validate_instruction_contracts.DEFAULT_CONTRACTS_SCHEMA_PATH
 MARKDOWN_FILE_SUFFIXES = frozenset({".md", ".mdc"})
 GITHUB_INSTRUCTION_DIRECTORY = ".github/instructions"
+INSTRUCTION_CATALOG_PATHS = (
+    ".github/instruction-contracts.yml",
+    ".template-sync/instruction-contracts.yml",
+)
 REQUIRED_TEMPLATE_SYNC_SUPPORT_FILES = (
     ".template-sync/scripts/validate_marker.py",
     ".template-sync/scripts/validate_instruction_contracts.py",
@@ -61,6 +65,14 @@ class ValidationCommand:
 
     name: str
     command: str
+
+
+@dataclass(frozen=True)
+class InstructionCatalogComparison:
+    """Separate inactive parity from equal bytes or active comparison failures."""
+
+    applicable: bool
+    failures: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -208,6 +220,10 @@ def validation_commands(require_marker: bool) -> tuple[ValidationCommand, ...]:
         ValidationCommand(
             name="Inline-block consistency",
             command="in-process check: template-sync inline blocks match retained modules",
+        ),
+        ValidationCommand(
+            name="Retained instruction catalog byte comparison",
+            command="in-process check: both configured retained catalogs have identical bytes",
         ),
         ValidationCommand(
             name="Retained Markdown relative links",
@@ -457,6 +473,74 @@ def retained_relation(
     if relation is None or not relation.is_retained_by(included_modules):
         return None
     return relation
+
+
+def compare_instruction_catalogs(
+    repo_root: Path,
+    mappings: tuple[ManifestMapping, ...],
+    included_modules: set[str],
+) -> InstructionCatalogComparison:
+    """Compare safe raw catalog bytes only when both fixed paths are retained.
+
+    Content choices, including SKIP and MERGE, do not change applicability.
+    Missing or unsafe retained inputs are failures, never equality successes.
+    For example, a schema-valid paragraph edit in either retained catalog
+    produces an applicable result with a byte-mismatch failure. An excluded
+    catalog instead produces an inapplicable result with no failures.
+    """
+    if any(
+        retained_relation(path, mappings, included_modules) is None
+        for path in INSTRUCTION_CATALOG_PATHS
+    ):
+        return InstructionCatalogComparison(False, ())
+
+    try:
+        instruction_contract_core.refuse_misspelled_inputs(repo_root, INSTRUCTION_CATALOG_PATHS)
+    except instruction_contract_core.InstructionContractValidationError as error:
+        return InstructionCatalogComparison(True, (str(error),))
+
+    paths: list[tuple[str, Path]] = []
+    for relative_path in INSTRUCTION_CATALOG_PATHS:
+        candidate = repo_root / relative_path
+        try:
+            path = validate_marker.resolve_repo_path(repo_root, relative_path)
+            if path != candidate or candidate.is_symlink() or not path.is_file():
+                return InstructionCatalogComparison(
+                    True,
+                    (
+                        f"Instruction catalog comparison requires a regular contained file: {relative_path}",
+                    ),
+                )
+        except OSError, validate_marker.MarkerValidationError:
+            return InstructionCatalogComparison(
+                True,
+                (f"Instruction catalog comparison cannot safely access: {relative_path}",),
+            )
+        paths.append((relative_path, path))
+
+    contents: list[bytes] = []
+    for relative_path, path in paths:
+        try:
+            contents.append(path.read_bytes())
+        except OSError as error:
+            error_summary = f"{type(error).__name__}: {error.strerror or 'I/O error'}"
+            return InstructionCatalogComparison(
+                True,
+                (f"Unable to read retained instruction catalog {relative_path}: {error_summary}",),
+            )
+    if contents[0] != contents[1]:
+        return InstructionCatalogComparison(
+            True,
+            (
+                (
+                    f"Instruction catalog byte mismatch: "
+                    f"{INSTRUCTION_CATALOG_PATHS[0]} and {INSTRUCTION_CATALOG_PATHS[1]}. "
+                    f"Review the differences and obtain required protected-file authorization "
+                    f"before reconciling catalog content."
+                ),
+            ),
+        )
+    return InstructionCatalogComparison(True, ())
 
 
 def retained_markdown_spelling(
@@ -1095,6 +1179,8 @@ def build_report(
         )
 
     failures.extend(marker_report_failures(marker_report))
+    catalog_comparison = compare_instruction_catalogs(repo_root, mappings, included_modules)
+    failures.extend(catalog_comparison.failures)
     warnings.extend(marker_report_warnings(marker_report))
     failures.extend(retained_support_file_failures(repo_root, included_modules))
     waivers.extend(local_override_waiver_items(local_overrides))
