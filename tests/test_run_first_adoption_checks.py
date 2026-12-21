@@ -2654,6 +2654,10 @@ def test_direct_fixed_readers_check_spelling_before_read(
     ) as caught:
         getattr(first_adoption, reader)(tmp_path)
     assert type(caught.value.__cause__).__name__ == "FixedInputSpellingError"
+    message = str(caught.value)
+    assert path.with_name(path.name.upper()).as_posix() in message
+    assert "git mv" in message
+    assert str(tmp_path) not in message
 
 
 @pytest.mark.parametrize("required", [False, True], ids=["optional", "required"])

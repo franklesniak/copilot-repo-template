@@ -341,6 +341,29 @@ def observed_input_spellings(
     return expected, observed, host_changes[-1]
 
 
+def _spelling_refusal(
+    expected: str, spelling: str | None, *, host_changed: bool = False
+) -> FixedInputSpellingError:
+    """Keep safe correction guidance shared by spelling checks and checked reads."""
+    if spelling is None:
+        return FixedInputSpellingError(
+            f"Incorrect spelling for {expected!r}: observed spelling cannot be established. "
+            "Preserve existing entries and inspect the input option or declaration."
+        )
+    remedy = (
+        "Correct the input option or declaration to use the observed spelling. "
+        "The host normalizes the requested spelling."
+        if host_changed
+        else "Do not overwrite an existing entry. For a tracked path, use git mv through "
+        "an unused temporary path, then rename to the expected spelling only when that "
+        "destination is unused. For an untracked path, use a filesystem rename through "
+        "an unused temporary path. Preserve distinct existing entries."
+    )
+    return FixedInputSpellingError(
+        f"Incorrect spelling for {expected!r}: found {spelling!r}. {remedy}"
+    )
+
+
 def refuse_misspelled_input(
     root: Path, raw_path: str | Path, *, allow_external: bool = False
 ) -> None:
@@ -366,18 +389,7 @@ def refuse_misspelled_input(
         return
     expected, observed, host_changed = observation
     for spelling in sorted(observed - {expected}):
-        remedy = (
-            "Correct the input option or declaration to use the observed spelling. "
-            "The host normalizes the requested spelling."
-            if host_changed
-            else "Do not overwrite an existing entry. For a tracked path, use git mv through "
-            "an unused temporary path, then rename to the expected spelling only when that "
-            "destination is unused. For an untracked path, use a filesystem rename through "
-            "an unused temporary path. Preserve distinct existing entries."
-        )
-        raise FixedInputSpellingError(
-            f"Incorrect spelling for {expected!r}: found {spelling!r}. {remedy}"
-        )
+        raise _spelling_refusal(expected, spelling, host_changed=host_changed)
 
 
 def _checked_input_parts(relative_path: str) -> tuple[str, ...]:
@@ -403,16 +415,30 @@ def _checked_input_entry(
     """Inspect reached lexical entries before following any permitted junction."""
     current = root
     for index, part in enumerate(parts):
-        names = {entry.name for entry in current.iterdir()}
+        try:
+            entries = list(current.iterdir())
+        except OSError as error:
+            location = relative_location(root, current)
+            raise FixedInputSpellingError(
+                f"Cannot list input directory {location}: {safe_os_reason(error)}."
+            ) from error
+        names = {entry.name for entry in entries}
         current = current / part
         if part not in names:
-            if any(spelling_key(name) == spelling_key(part) for name in names):
-                raise FixedInputSpellingError("Incorrect spelling for the checked input.")
+            expected = PurePosixPath(*parts[: index + 1]).as_posix()
+            matches = sorted(name for name in names if spelling_key(name) == spelling_key(part))
+            if matches:
+                observed: str | None = relative_location(root, current.parent / matches[0])
+                raise _spelling_refusal(expected, observed)
             try:
                 current.lstat()
             except FileNotFoundError:
                 return None
-            raise FixedInputSpellingError("Incorrect spelling for the checked input.")
+            aliases = windows_alias_entry(
+                root, current, entries, intermediate=index < len(parts) - 1
+            )
+            observed = relative_location(root, aliases[0]) if aliases else None
+            raise _spelling_refusal(expected, observed, host_changed=bool(aliases))
         info = current.lstat()
         if stat.S_ISLNK(info.st_mode):
             raise FixedInputSpellingError("The checked input contains a symbolic link.")

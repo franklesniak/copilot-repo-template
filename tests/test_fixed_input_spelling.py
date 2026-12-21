@@ -171,8 +171,9 @@ def test_checked_reader_refuses_unknown_reparse_before_resolution(
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows ordinary filename aliases")
+@pytest.mark.parametrize("known_identity", [True, False], ids=["native", "unverified"])
 def test_checked_reader_refuses_actual_filename_alias_before_open(
-    tmp_path: Path, monkeypatch: Any
+    tmp_path: Path, monkeypatch: Any, known_identity: bool
 ) -> None:
     """A real host alias is refused by the new reader rather than reported absent."""
     target = write_input(tmp_path)
@@ -183,9 +184,29 @@ def test_checked_reader_refuses_actual_filename_alias_before_open(
     def forbidden(*args: object, **kwargs: object) -> None:
         raise AssertionError("A native filename alias reached acquisition")
 
+    reached: list[Path] = []
+
+    def unverified(
+        root: Path, lookup: Path, entries: list[Path], *, intermediate: bool
+    ) -> list[Path]:
+        reached.append(lookup)
+        return []
+
+    if not known_identity:
+        monkeypatch.setattr(spelling, "windows_alias_entry", unverified)
     monkeypatch.setattr(spelling.os, "open", forbidden)
-    with pytest.raises(spelling.FixedInputSpellingError, match="Incorrect spelling"):
+    with pytest.raises(spelling.FixedInputSpellingError, match="Incorrect spelling") as caught:
         spelling.read_checked_input_text(tmp_path, "config/Rules.json.")
+
+    message = str(caught.value)
+    assert str(tmp_path) not in message
+    if known_identity:
+        assert "found 'config/Rules.json'" in message
+        assert "The host normalizes the requested spelling" in message
+    else:
+        assert reached == [alias]
+        assert "observed spelling cannot be established" in message
+        assert "found " not in message
 
 
 @pytest.mark.parametrize("kind", ["outside", "dangling"])
@@ -476,9 +497,10 @@ def test_external_alias_to_descendant_replays_checked_prefix(tmp_path: Path) -> 
         spelling.refuse_misspelled_input(root, alias / target.name.upper(), allow_external=True)
 
 
+@pytest.mark.parametrize("reader", ["spelling", "checked"])
 @pytest.mark.parametrize("error_kind", ["permission", "generic", "fallback"], ids=str)
 def test_listing_failure_retains_safe_cause(
-    tmp_path: Path, monkeypatch: Any, error_kind: str
+    tmp_path: Path, monkeypatch: Any, error_kind: str, reader: str
 ) -> None:
     """Listing errors name the checked relative directory without exception paths."""
     write_input(tmp_path)
@@ -501,8 +523,15 @@ def test_listing_failure_retains_safe_cause(
     with pytest.raises(
         spelling.FixedInputSpellingError, match="Cannot list input directory config"
     ) as caught:
-        spelling.refuse_misspelled_input(tmp_path, "config/Rules.json")
-    assert caught.value.__cause__ is cause
+        if reader == "spelling":
+            spelling.refuse_misspelled_input(tmp_path, "config/Rules.json")
+        else:
+            spelling.read_checked_input_text(tmp_path, "config/Rules.json")
+    actual_cause = caught.value.__cause__
+    if reader == "checked":
+        assert isinstance(actual_cause, spelling.FixedInputSpellingError)
+        actual_cause = actual_cause.__cause__
+    assert actual_cause is cause
     message = str(caught.value)
     assert type(cause).__name__ in message
     assert (os.strerror(cause.errno) if isinstance(cause.errno, int) else "I/O error") in message
