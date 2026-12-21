@@ -7,13 +7,13 @@ description: "Documentation standards:  contract-first, traceable, drift-resista
 
 # Documentation Writing Style
 
-**Version:** 1.13.20261220.0
+**Version:** 1.14.20261221.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-20
+- **Last Updated:** 2026-12-21
 - **Scope:** Defines documentation standards for Markdown (`**/*.md`) and Cursor Markdown rule (`**/*.mdc`) files in this repository, including specs, design docs, runbooks, ADRs, instruction files, and developer documentation. Does not cover code comments or inline documentation in source files.
 - **Related:** [Repository Copilot Instructions](../copilot-instructions.md)
 
@@ -450,6 +450,10 @@ Avoid "implementation leakage" in requirements unless the constraint is truly re
 These rules apply to specifications and to the documents that support them, such as data models, samples, and ADRs. A supporting document meets these rules for a behavior that a requirement defines when it cites that requirement. Citing a requirement does not change its scope, conditions or strength. The Derived statements rule still applies to any additional result, guarantee or reason that the supporting document derives. Each rule names a class of gap that lets two conforming implementations behave differently or leaves a reader without a defined result. When a repository tracks formal requirements, these rules apply at their stated requirement levels. A link serves as a citation only when the document identifies the linked requirement as the source of the stated behavior.
 
 - **Configuration keys for configurable behavior.** When a specification defines configuration keys, each requirement that lets an operator set a value or change a behavior MUST name the key, or MUST carry an **Open Question:** entry instead. The key MUST accept every value that the requirement allows and every input of the rule that it changes, or the requirement MUST name the exceptions. When one evaluation uses two or more values of one setting, such as one value per source, the requirement MUST state which value applies, also when a value is missing or empty, and MUST name any processing order that this choice depends on. For example: "Operators MAY set the retry limit with `max_retries`."
+
+- **Guard every cause of a guarded effect.** When a requirement guards against an effect (for example, with a stop or a required operator request), the document MUST name each input and event that can cause the same effect, such as each field, mapping, and comparison rule that decides a guarded derived value. When the guard leaves out a cause, or another input that the guarded requirement uses, the document MUST state why and when a change to it takes effect. When the guard, or a warning or report entry that the document requires or recommends, decides from data that the system reads, such as the owner or the access of a file, or the reply of another service, the document MUST state the result when the system cannot read that data. For an operator request that overrides the guard for one run or action, the document MUST state the result when the guard would not act without the request, for example when a scheduled task repeats the request. For a migration that the guard offers, the document MUST state what happens when an input that the migration needs is gone. Example: a run that stops when the key fields change also stops when the key comparison rule changes or the stored state is missing.
+
+  The specification's author chooses the outcomes. A stated decision-read outcome can continue, stop, retry, or define another result. This rule does not require a reason solely because a stated read-failure outcome permits continuation; separately applicable accepted-risk requirements still apply. Successful reads of uninterpretable values and failures of guarded operations remain governed by their input-validity and operation requirements.
 
 - **Derived statements.** If text, including an example or rationale, derives a result, guarantee or reason from rules, the claim **MUST** hold for every allowed step order, step failure, later step or run, and state-entry path within its stated scope. If it holds only under narrower conditions, the text **MUST** say when it holds or explicitly name the excluded cases. A limit on the claim does not change which operations are allowed. Where a reason for losing state depends on a property of that state, the property **MUST** hold on every allowed entry path to which the loss applies. If it does not, limit the loss to the cases that support the reason, guard against the adverse case, or establish that the adverse case cannot occur. Separately applicable rules for justifying or guarding state loss still apply. An independently accepted loss does not make an inaccurate reason true.
 
