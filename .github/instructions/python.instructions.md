@@ -7,7 +7,7 @@ description: "Python coding standards:  portability-first by default, modern-adv
 
 # Python Writing Style
 
-**Version:** 1.13.20261221.0
+**Version:** 1.14.20261221.0
 
 ## Metadata
 
@@ -366,6 +366,10 @@ A deliberately retained no-op or deprecated flag **MAY** exist only as a compati
 Such a flag **SHOULD** additionally surface its retained-for-compatibility behavior at runtime when that will not break reasonable scripted usage, for example with a clear CLI warning on stderr, or with Python warning categories such as `DeprecationWarning` or `FutureWarning` when those are appropriate for the audience and visible under the tool's warning policy.
 
 This rule applies regardless of parser library. Examples **MAY** use `argparse` because it is the standard-library parser and matches this guide's stdlib-first default. Tests for non-trivial CLI behavior **SHOULD** follow the mode-coverage guidance in [Tests](#tests).
+
+When a readable repository file defines the valid names for an option or an arguments-file field, code **MUST** refuse each well-formed name absent from that file before the first command or write that depends on the value. The error **MUST** identify the option or field and each unknown name. For example, a misspelled module name can select nothing and cause checks to be skipped. If the repository file is absent, code **MUST** either refuse the option or use a documented rule under which the value has no effect. The output **MUST** say which rule was used.
+
+When a program uses a value to change files and writes it to a record that later runs read, such as a marker or state file, it **MUST** record the value it actually used, regardless of the source of the value, including a value it inferred. If input from the command line differs from an earlier record, code **MUST** either refuse the difference or document which source wins and record the winning value. A program replacing an existing record without reading it as input **MUST NOT** lose a field or value. Read and use the existing record or, if the proposed replacement would drop a field or value, stop before the first write and name each affected field. Compare the earlier values, including all list entries, and preserve decisions the current run does not apply, such as a decision to skip a file. Only a value supplied by the operator for this run may differ, and the documentation must say that the supplied value replaces the recorded one. When replacing a record, stop before the first write if the existing record is unreadable or if Git tracks it in the index and it is absent from the working tree.
 
 Compliant example:
 
