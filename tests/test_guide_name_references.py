@@ -857,7 +857,8 @@ def instruction_names(root: Path, errors: list[str]) -> list[str]:
     return sorted(names)
 
 
-_JAVASCRIPT_TIMEOUT_SECONDS = 10
+# Allow Windows process latency while retaining a finite bound for stalled probes.
+_JAVASCRIPT_TIMEOUT_SECONDS = 30 if os.name == "nt" else 10
 
 # The probe is fixed. The file being checked is UTF-8 input to the parser on
 # stdin, and the node: prefix limits both requires to Node's bundled modules.
@@ -1630,6 +1631,34 @@ const alsoImported = await import("./another-absent-module.mjs");
         "template",
         "pattern",
     }
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows process-latency headroom")
+@pytest.mark.usefixtures("javascript_runtime")
+def test_javascript_parser_allows_bounded_windows_process_latency(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Allow a valid real parser to complete beyond the former ten-second limit."""
+    delay = "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 11_000);\n"
+    monkeypatch.setitem(globals(), "_JAVASCRIPT_PROBE", delay + _JAVASCRIPT_PROBE)
+    assert javascript_definitions(b"export const ready = 1;\n", ".mjs") == {"ready"}
+    assert 10 < _JAVASCRIPT_TIMEOUT_SECONDS < float("inf")
+
+
+@pytest.mark.usefixtures("javascript_runtime")
+def test_javascript_parser_enforces_a_real_child_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reject a real delayed process and retain the timeout cause."""
+    delay = "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2_000);\n"
+    monkeypatch.setitem(globals(), "_JAVASCRIPT_PROBE", delay + _JAVASCRIPT_PROBE)
+    monkeypatch.setitem(globals(), "_JAVASCRIPT_TIMEOUT_SECONDS", 0.2)
+    with pytest.raises(
+        SyntaxError, match=r"^JavaScript syntax checking timed out after 0\.2 seconds$"
+    ) as failure:
+        javascript_definitions(b"export const ready = 1;\n", ".mjs")
+    assert isinstance(failure.value.__cause__, subprocess.TimeoutExpired)
+    assert failure.value.__cause__.timeout == 0.2
 
 
 @pytest.mark.usefixtures("javascript_runtime")
@@ -3455,6 +3484,7 @@ def test_javascript_parser_process_failures_are_reported(
     monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
     """Summarize a child-process failure without exposing an absolute filename."""
+    monkeypatch.setitem(globals(), "_JAVASCRIPT_TIMEOUT_SECONDS", 10)
     monkeypatch.setattr(shutil, "which", lambda _name: "/test/node")
 
     def run(*args: object, **kwargs: object) -> subprocess.CompletedProcess[bytes]:
