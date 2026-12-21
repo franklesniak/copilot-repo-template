@@ -1,11 +1,13 @@
-"""Exercise directory spelling checks and their selected-root boundaries."""
+"""Exercise fixed-input spelling and checked-read boundaries."""
 
 from __future__ import annotations
 
 import errno
 import os
+import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unicodedata import normalize
 
@@ -14,6 +16,273 @@ from tests._pytest_compat import pytest
 SCRIPT_DIR = Path(__file__).resolve().parents[1] / ".github" / "scripts"
 sys.path.insert(0, str(SCRIPT_DIR))
 import fixed_input_spelling as spelling  # noqa: E402
+
+
+def _checked_reader_junction(link: Path, target: Path) -> None:
+    """Create a real Windows fixture junction, without changing its target."""
+    if sys.platform != "win32":
+        pytest.skip("Windows directory junction qualification")
+    result = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    if result.returncode:
+        pytest.skip(f"Directory junction creation unavailable: exit {result.returncode}")
+    assert link.is_junction()
+
+
+def test_checked_reader_text_and_absence(tmp_path: Path) -> None:
+    """Native acquisition preserves BOM/newlines and ordinary absence."""
+    target = write_input(tmp_path)
+    target.write_bytes(b"\xef\xbb\xbfvalue\r\nnext\rline\n")
+    assert spelling.read_checked_input_text(tmp_path, "config/Rules.json") == "value\nnext\nline\n"
+    assert spelling.read_checked_input_text(tmp_path, "config/absent.json") is None
+    assert spelling.read_checked_input_text(tmp_path, "absent/Rules.json") is None
+
+
+@pytest.mark.parametrize(
+    "declared", ["Config/Rules.json", "config/rules.json", "config/../Rules.json"]
+)
+def test_checked_reader_spelling_and_traversal_refusal(tmp_path: Path, declared: str) -> None:
+    """Unsafe spellings are refusals, never ordinary absence."""
+    write_input(tmp_path)
+    with pytest.raises(spelling.FixedInputSpellingError):
+        spelling.read_checked_input_text(tmp_path, declared)
+
+
+@pytest.mark.parametrize("policy", [False, True], ids=["default", "designated"])
+@pytest.mark.parametrize("kind", ["file", "dangling-file", "directory", "missing-leaf"])
+def test_checked_reader_refuses_symbolic_links_before_open(
+    tmp_path: Path, monkeypatch: Any, policy: bool, kind: str
+) -> None:
+    """A designated junction allowance never admits a symbolic-link component."""
+    if kind in {"file", "dangling-file"}:
+        target = tmp_path / "actual.json"
+        if kind == "file":
+            target.write_text("inside\n", encoding="utf-8")
+        link = tmp_path / "config/Rules.json"
+        link.parent.mkdir()
+        try:
+            link.symlink_to(target)
+        except (NotImplementedError, OSError) as error:
+            pytest.skip(f"File symlink unavailable: {type(error).__name__}")
+    else:
+        target = tmp_path / "actual"
+        target.mkdir()
+        if kind == "directory":
+            (target / "Rules.json").write_text("inside\n", encoding="utf-8")
+        directory_link(tmp_path / "config", target)
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        raise AssertionError("A symbolic-link input reached acquisition")
+
+    monkeypatch.setattr(spelling.os, "open", forbidden)
+    with pytest.raises(spelling.FixedInputSpellingError, match="symbolic link"):
+        spelling.read_checked_input_text(
+            tmp_path, "config/Rules.json", allow_contained_junctions=policy
+        )
+
+
+@pytest.mark.parametrize("kind", ["file-parent", "directory-leaf"])
+def test_checked_reader_refuses_wrong_kinds_before_open(
+    tmp_path: Path, monkeypatch: Any, kind: str
+) -> None:
+    """An existing wrong kind is an explicit refusal rather than ordinary absence."""
+    if kind == "file-parent":
+        (tmp_path / "config").write_text("not a directory\n", encoding="utf-8")
+        diagnostic = "non-directory parent"
+    else:
+        (tmp_path / "config/Rules.json").mkdir(parents=True)
+        diagnostic = "not a regular file"
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        raise AssertionError("A wrong-kind input reached acquisition")
+
+    monkeypatch.setattr(spelling.os, "open", forbidden)
+    with pytest.raises(spelling.FixedInputSpellingError, match=diagnostic):
+        spelling.read_checked_input_text(tmp_path, "config/Rules.json")
+
+
+@pytest.mark.parametrize("policy", [False, True], ids=["default", "designated"])
+def test_checked_reader_contained_junction_policy(tmp_path: Path, policy: bool) -> None:
+    """The same native junction is accepted only by the designated policy."""
+    root = tmp_path / "repo"
+    root.mkdir()
+    destination = root / "data"
+    destination.mkdir()
+    (destination / "Rules.json").write_text("inside\n", encoding="utf-8")
+    _checked_reader_junction(root / "config", destination)
+    if policy:
+        assert (
+            spelling.read_checked_input_text(
+                root, "config/Rules.json", allow_contained_junctions=True
+            )
+            == "inside\n"
+        )
+    else:
+        with pytest.raises(spelling.FixedInputSpellingError, match="junction"):
+            spelling.read_checked_input_text(root, "config/Rules.json")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows reparse metadata qualification")
+@pytest.mark.parametrize("component", ["parent", "leaf"])
+def test_checked_reader_refuses_unknown_reparse_before_resolution(
+    tmp_path: Path, monkeypatch: Any, component: str
+) -> None:
+    """Controlled non-junction metadata refuses before resolving the reached entry."""
+    target = write_input(tmp_path)
+    blocked = target.parent if component == "parent" else target
+    assert not blocked.is_junction()
+    original_lstat = Path.lstat
+    original_target = spelling._contained_input_target
+    inspected: list[Path] = []
+    reparse_flag = getattr(spelling.stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    assert reparse_flag
+
+    def inspect(path: Path, *args: Any, **kwargs: Any) -> Any:
+        info = original_lstat(path, *args, **kwargs)
+        if path == blocked:
+            inspected.append(path)
+            return SimpleNamespace(
+                st_mode=info.st_mode,
+                st_file_attributes=getattr(info, "st_file_attributes", 0) | reparse_flag,
+                st_reparse_tag=0x800000FF,
+            )
+        return info
+
+    def checked_target(root: Path, path: Path) -> Path:
+        assert path != blocked, "Unknown reparse entry reached target resolution"
+        return original_target(root, path)
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        raise AssertionError("Unknown reparse entry reached acquisition")
+
+    monkeypatch.setattr(Path, "lstat", inspect)
+    monkeypatch.setattr(spelling, "_contained_input_target", checked_target)
+    monkeypatch.setattr(spelling.os, "open", forbidden)
+    with pytest.raises(spelling.FixedInputSpellingError, match="unknown reparse"):
+        spelling.read_checked_input_text(
+            tmp_path, "config/Rules.json", allow_contained_junctions=True
+        )
+    assert blocked in inspected
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows ordinary filename aliases")
+def test_checked_reader_refuses_actual_filename_alias_before_open(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """A real host alias is refused by the new reader rather than reported absent."""
+    target = write_input(tmp_path)
+    alias = tmp_path / "config/Rules.json."
+    if not alias.exists() or not alias.samefile(target):
+        pytest.skip("This actual fixture does not accept the ordinary filename alias.")
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        raise AssertionError("A native filename alias reached acquisition")
+
+    monkeypatch.setattr(spelling.os, "open", forbidden)
+    with pytest.raises(spelling.FixedInputSpellingError, match="Incorrect spelling"):
+        spelling.read_checked_input_text(tmp_path, "config/Rules.json.")
+
+
+@pytest.mark.parametrize("kind", ["outside", "dangling"])
+def test_checked_reader_unsafe_junction_is_not_absence(tmp_path: Path, kind: str) -> None:
+    """Reached outside/dangling junctions refuse even when the leaf is missing."""
+    root = tmp_path / "repo"
+    root.mkdir()
+    destination = tmp_path / "outside"
+    if kind == "outside":
+        destination.mkdir()
+    _checked_reader_junction(root / "config", destination)
+    with pytest.raises(spelling.FixedInputSpellingError):
+        spelling.read_checked_input_text(root, "config/absent.json", allow_contained_junctions=True)
+
+
+@pytest.mark.parametrize("fault", ["outside-final", "unavailable-final", "identity"])
+def test_checked_reader_opened_proof_precedes_content(
+    tmp_path: Path, monkeypatch: Any, fault: str
+) -> None:
+    """Reached opened-object failures cannot progress to content acquisition."""
+    root = tmp_path / "repo"
+    root.mkdir()
+    target = write_input(root)
+    outside = tmp_path / "same-object.json"
+    os.link(target, outside)
+    reached: list[str] = []
+    real_fstat = os.fstat
+
+    def final_path(descriptor: int) -> Path:
+        reached.append("final")
+        if fault == "unavailable-final":
+            raise OSError(errno.EACCES, "injected unavailable proof")
+        return outside
+
+    def changed_identity(descriptor: int) -> os.stat_result:
+        reached.append("identity")
+        values = list(real_fstat(descriptor))
+        values[1] += 1
+        return os.stat_result(values)
+
+    def forbidden_content(*args: object, **kwargs: object) -> None:
+        raise AssertionError("Content acquisition started before the required proof")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(spelling.os, "fdopen", forbidden_content)
+        if fault == "identity":
+            patch.setattr(spelling.os, "fstat", changed_identity)
+        else:
+            patch.setattr(spelling, "_opened_input_final_path", final_path)
+        with pytest.raises(spelling.FixedInputSpellingError):
+            spelling.read_checked_input_text(root, "config/Rules.json")
+    assert reached == (["identity"] if fault == "identity" else ["final"])
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX FIFO acquisition")
+def test_checked_reader_rejects_fifo_swapped_at_open(tmp_path: Path, monkeypatch: Any) -> None:
+    """A reached regular-to-FIFO swap cannot block before the regular-file check."""
+    target = write_input(tmp_path)
+    real_open = os.open
+    reached: list[int] = []
+
+    def swap_and_open(path: Path, flags: int) -> int:
+        assert Path(path) == target
+        nonblocking = getattr(os, "O_NONBLOCK", 0)
+        no_follow = getattr(os, "O_NOFOLLOW", 0)
+        assert nonblocking and no_follow
+        assert flags & nonblocking and flags & no_follow
+        target.unlink()
+        fifo_factory = getattr(os, "mkfifo", None)
+        assert callable(fifo_factory)
+        fifo_factory(target)
+        reached.append(1)
+        return real_open(path, flags)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(spelling.os, "open", swap_and_open)
+        with pytest.raises(spelling.FixedInputSpellingError, match="not a regular file"):
+            spelling.read_checked_input_text(tmp_path, "config/Rules.json")
+    assert reached == [1]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX safe-open capability")
+@pytest.mark.parametrize("missing", ["O_NONBLOCK", "O_NOFOLLOW"])
+def test_checked_reader_refuses_unavailable_open_flags(
+    tmp_path: Path, monkeypatch: Any, missing: str
+) -> None:
+    """Unavailable required flags refuse before any potentially blocking open."""
+    write_input(tmp_path)
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        raise AssertionError("Acquisition started without required safe-open flags")
+
+    with monkeypatch.context() as patch:
+        patch.delattr(spelling.os, missing)
+        patch.setattr(spelling.os, "open", forbidden)
+        with pytest.raises(spelling.FixedInputSpellingError, match="flags are unavailable"):
+            spelling.read_checked_input_text(tmp_path, "config/Rules.json")
 
 
 def write_input(root: Path, relative: str = "config/Rules.json") -> Path:
