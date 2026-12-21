@@ -445,6 +445,22 @@ repos:
         language_version: python3.14
         pass_filenames: false
         always_run: true
+      - id: check-code-fences
+        name: Check explicit Markdown code fences
+        entry: python .github/scripts/check_code_fences.py
+        language: python
+        language_version: python3.14
+        additional_dependencies: [PyYAML==6.0.4]
+        types: [file]
+        files: '(?i)\.(md|markdown|mdc)$'
+      - id: check-code-fences-tests
+        name: Test Markdown code fence checks
+        entry: python tests/test_check_code_fences.py
+        language: python
+        language_version: python3.14
+        additional_dependencies: [PyYAML==6.0.4]
+        pass_filenames: false
+        always_run: true
 
   # Markdown linting
   - repo: https://github.com/DavidAnson/markdownlint-cli2

@@ -164,11 +164,19 @@ template_manifest:
       requires_any:
         - instruction-enforcement
         - template-sync-support
+        - markdown
     - pattern: '.github/scripts/instruction_contract_support.py'
       requires_any:
         - instruction-enforcement
         - template-sync-support
         - github-actions
+        - markdown
+    - pattern: '.github/scripts/markdown_source_blocks.py'
+      requires_any:
+        - instruction-enforcement
+        - template-sync-support
+        - github-actions
+        - markdown
     - pattern: '.github/scripts/validate_instruction_profile.py'
       requires_all:
         - agent-instructions
@@ -758,6 +766,16 @@ template_manifest:
     - pattern: 'tests/test_invisible_characters.py'
       requires_all:
         - markdown
+    - pattern: '.github/scripts/check_code_fences.py'
+      requires_all:
+        - markdown
+    - pattern: 'tests/test_check_code_fences.py'
+      requires_all:
+        - markdown
+    - pattern: 'tests/test_markdown_checker_adoption.py'
+      requires_all:
+        - markdown
+        - template-sync-support
     - pattern: 'tests/test_replace_template_placeholders.py'
       requires_all:
         - baseline
