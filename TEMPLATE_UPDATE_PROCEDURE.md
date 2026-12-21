@@ -1,13 +1,13 @@
 <!-- markdownlint-disable MD013 -->
 # Downstream Template Update Procedure
 
-**Version:** 1.3.20261220.1
+**Version:** 1.4.20261221.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-20
+- **Last Updated:** 2026-12-21
 - **Scope:** Defines the selective review procedure for downstream repositories that were created from, or adopted files from, this template repository. Covers manual and agent-assisted syncs from later upstream template changes, first-adoption preflight state, the first-adoption bootstrap command, the read-only first-adoption preflight/questionnaire mode, raw first-adoption state reporting, first-adoption quality-debt reports and suppressions, the adoption difficulties journal, one-shot first-adoption materialization, shell-safe first-adoption args files, package identity and collaboration-policy materialization, first-adoption structural convention assessment, first-adoption working-tree validation and doctor diagnostics, downstream local path ownership records, the human-readable view of the template sync manifest, required/recommended/deferred structural-change classification, protected-file decision records, the marker-aware retained-state validation helper command, the excluded-module cleanup report, the sync candidate table generator, post-adoption issue drafting, the generated adoption ledger review artifact, and the concise adoption summary for PR descriptions. Does not define an automated ongoing upstream sync tool.
 - **Related:**
   - [Optional Configurations](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/OPTIONAL_CONFIGURATIONS.md), [Getting Started for New Repositories](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/GETTING_STARTED_NEW_REPO.md), [Getting Started for Existing Repositories](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/GETTING_STARTED_EXISTING_REPO.md)
@@ -696,6 +696,8 @@ Duplicate normalized local ownership paths MUST be rejected. Parent and child re
 
 Exact collisions with concrete upstream-owned manifest paths MUST fail validation and cannot be overridden with `overlap_exception_reason`. A local path inside a broad manifest-owned area, such as `schemas/local-project.schema.json` near `schemas/**`, MUST include `overlap_exception_reason`. That exception reason is permitted only for broad-area proximity, not for exact upstream-file collisions and not for unrelated local paths.
 
+When the upstream Markdown checks replace a local implementation, remove a matching exact `local_path_ownership` entry for `.github/scripts/check_invisible_characters.py` or `.github/scripts/check_code_fences.py` only in the same sync that adopts the corresponding upstream file and its dependencies. Adopting one check retires only its ownership entry. Adopting both retires both matching entries. Preserve all other local ownership and require resolution of any exact collision before finalizing the sync. Keep the fence model and its provider with the fence checker when that check is adopted. A documented or draft check, or an unrelated hook installation, leaves the ownership records in effect. Verify each adopted hook with its actual upstream script and dependencies present.
+
 Local path ownership affects only unrecorded local-path diagnostics. It MUST NOT silence retained-template-file missing checks, excluded-module leftover checks, protected-file decision checks, downstream instruction-contract checks, or inline-block consistency checks. Use:
 
 - `local_path_ownership` when the path family is downstream-owned project state.
@@ -887,6 +889,9 @@ Manifest version 2 and version 3 rows MAY also use `requires_any`: the path is i
 | `.markdownlint.jsonc`, `.remarkignore`, `.remarkrc.mjs`, `package.json`, `package-lock.json`, `.github/scripts/lint-nested-markdown.js`, `.github/scripts/lint-nested-markdown.test.js` | `markdown` |
 | `.github/scripts/lint_nested_markdown_hook.py` | `baseline`, `markdown` |
 | `.github/scripts/check-toolchain-eol.js`, `.github/scripts/check-prohibited-placeholders.py` | `markdown` |
+| `.github/scripts/check_invisible_characters.py`, `.github/scripts/invisible_unicode_data.py`, `.github/scripts/generate_invisible_unicode_data.py`, `.github/scripts/invisible-characters-unicode.LICENSE.txt` | `markdown` |
+| `.github/scripts/markdown_checked_files.py`, `.github/scripts/markdown_checked_windows.py`, `.github/scripts/markdown_explicit_files.py` | `markdown` |
+| `.github/scripts/markdown_git_query.py`, `.github/scripts/markdown_git_records.py`, `.github/scripts/markdown_git_worktree.py`, `tests/test_invisible_characters.py` | `markdown` |
 | `tests/test_replace_template_placeholders.py` | `baseline` |
 | `tests/test_fixed_input_spelling.py` | one of `baseline`, `template-sync-support` |
 | `tests/test_check_prohibited_placeholders.py`, `tests/toolchain-eol/check-toolchain-eol.test.js`, `tests/toolchain-eol/fixtures/**`, `templates/markdown/**` | `markdown` |

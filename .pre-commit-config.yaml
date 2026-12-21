@@ -430,6 +430,21 @@ repos:
         language: python
         types: [file]
         files: '\.(md|mdc)$'
+      # The ordinary hook environment uses Python 3.14 and Git in a checkout.
+      - id: check-invisible-characters
+        name: Check invisible Markdown characters
+        entry: python .github/scripts/check_invisible_characters.py
+        language: python
+        language_version: python3.14
+        types: [file]
+        files: '(?i)\.(md|markdown|mdc)$'
+      - id: check-invisible-characters-tests
+        name: Test invisible Markdown character checks
+        entry: python tests/test_invisible_characters.py
+        language: python
+        language_version: python3.14
+        pass_filenames: false
+        always_run: true
 
   # Markdown linting
   - repo: https://github.com/DavidAnson/markdownlint-cli2
