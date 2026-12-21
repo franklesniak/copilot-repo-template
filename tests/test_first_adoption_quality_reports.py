@@ -1973,13 +1973,13 @@ def test_vendored_report_observes_local_candidate_independently_of_head(tmp_path
     unverified = report(*flags)
     assert "Retained, origin unverified" in unverified
     assert "Candidate origin differs from the reviewed pin." in unverified
-    assert "Observed Git storage blob: ced1d71e702b7d41a906a7afb16fecf673ffdba9" in unverified
+    assert "Observed Git storage blob: fa120ff47fdfd92064bbfe23f04511c6d4ae3fef" in unverified
     assert "Verified unchanged retention" not in unverified
     assert (tmp_path / record).read_bytes() == changed_origin
     assert _run_git(tmp_path, "rev-parse", "HEAD") == head
 
     missing_blob = origins.replace(
-        b"- **Imported consumer Git blob:** `ced1d71e702b7d41a906a7afb16fecf673ffdba9`.\n",
+        b"- **Imported consumer Git blob:** `fa120ff47fdfd92064bbfe23f04511c6d4ae3fef`.\n",
         b"",
         1,
     )
@@ -1990,7 +1990,7 @@ def test_vendored_report_observes_local_candidate_independently_of_head(tmp_path
     assert (
         "The origin must have one valid Imported consumer Git blob field." in without_expected_blob
     )
-    assert "Observed Git storage blob: ced1d71e702b7d41a906a7afb16fecf673ffdba9" in (
+    assert "Observed Git storage blob: fa120ff47fdfd92064bbfe23f04511c6d4ae3fef" in (
         without_expected_blob
     )
     assert "Verified unchanged retention" not in without_expected_blob
@@ -2003,14 +2003,30 @@ def test_vendored_report_observes_local_candidate_independently_of_head(tmp_path
     (tmp_path / record).unlink()
     without_origin = report(*flags)
     assert "Retained, origin unverified" in without_origin
-    assert "Observed Git storage blob: ced1d71e702b7d41a906a7afb16fecf673ffdba9" in without_origin
+    assert "Observed Git storage blob: fa120ff47fdfd92064bbfe23f04511c6d4ae3fef" in without_origin
     assert "Verified unchanged retention" not in without_origin
 
 
 VENDORED_GUIDE_PATH = ".github/instructions/powershell.instructions.md"
 VENDORED_ORIGIN_PATH = "docs/upstream-style-guides.md"
-VENDORED_IMPORT = "ced1d71e702b7d41a906a7afb16fecf673ffdba9"
+VENDORED_IMPORT = "fa120ff47fdfd92064bbfe23f04511c6d4ae3fef"
 POWERSHELL_PRIOR_IMPORT = "534762988c0634d34c01059c9acb310e14c24371"
+POWERSHELL_ARCHIVED_IMPORTS = (
+    (
+        "PRIOR_POWERSHELL_IMPORT",
+        "986a78cfad02abe9698ee258735d8451abeb9249",
+        POWERSHELL_PRIOR_IMPORT,
+        "2.23.20260726.0",
+        "2026-07-26",
+    ),
+    (
+        "PREVIOUS_POWERSHELL_IMPORT",
+        "c2299be7a84c42b1217b84f2a326cad910a87cc5",
+        "ced1d71e702b7d41a906a7afb16fecf673ffdba9",
+        "2.28.20261127.0",
+        "2026-11-27",
+    ),
+)
 VENDORED_TASK = "first-adoption-test"
 VENDORED_MODULES = ("--retained-module", "agent-instructions", "--retained-module", "powershell")
 TERRAFORM_GUIDE_PATH = ".github/instructions/terraform.instructions.md"
@@ -2606,8 +2622,8 @@ def test_vendored_evidence_refuses_external_symlink_before_open(
 def test_vendored_metadata_failure_preserves_independently_documented_fork(tmp_path: Path) -> None:
     """Validate exact metadata reconstruction and report a subsequent authorized body fork."""
     root, evidence, source, origin = _vendored_checkout(tmp_path)
-    derivative = source.replace(b"2.28.20261127.0", b"2.28.20261129.0", 1).replace(
-        b"- **Last Updated:** 2026-11-27", b"- **Last Updated:** 2026-11-29", 1
+    derivative = source.replace(b"2.30.20261128.0", b"2.30.20261130.0", 1).replace(
+        b"- **Last Updated:** 2026-11-28", b"- **Last Updated:** 2026-11-30", 1
     )
     assert derivative != source
     first = _vendored_action(root, "metadata-only", VENDORED_IMPORT, _vendored_blob(derivative))
@@ -2782,8 +2798,8 @@ def test_vendored_refresh_binds_new_pin_origin_and_worktree(tmp_path: Path) -> N
     origin_url = "https://github.com/franklesniak/PSStyleGuide.git"
     _run_git(upstream, "remote", "add", "origin", origin_url)
     _write_bytes(upstream, ".gitattributes", b"*.md text eol=lf\n")
-    fresh_source = source.replace(b"2.28.20261127.0", b"2.29.20261128.0", 1).replace(
-        b"2026-11-27", b"2026-11-28", 1
+    fresh_source = source.replace(b"2.30.20261128.0", b"2.31.20261129.0", 1).replace(
+        b"2026-11-28", b"2026-11-29", 1
     )
     _write_bytes(upstream, upstream_path, fresh_source)
     _run_git(upstream, "add", "--", ".")
@@ -2791,10 +2807,10 @@ def test_vendored_refresh_binds_new_pin_origin_and_worktree(tmp_path: Path) -> N
     new_commit = _run_git(upstream, "rev-parse", "HEAD")
     fresh_blob = _vendored_blob(fresh_source)
     new_origin = (
-        origin.replace(b"c2299be7a84c42b1217b84f2a326cad910a87cc5", new_commit.encode())
+        origin.replace(b"b4c20703956eab5ebb335767fb22005dd08fd4ed", new_commit.encode())
         .replace(VENDORED_IMPORT.encode(), fresh_blob.encode(), 1)
-        .replace(b"2.28.20261127.0", b"2.29.20261128.0", 1)
-        .replace(b"2026-11-27", b"2026-11-28", 1)
+        .replace(b"2.30.20261128.0", b"2.31.20261129.0", 1)
+        .replace(b"2026-11-28", b"2026-11-29", 1)
     )
     local_note = b"\nPreviously authorized local difference.\n"
     before, after = source + local_note, fresh_source + local_note
@@ -2814,8 +2830,8 @@ def test_vendored_refresh_binds_new_pin_origin_and_worktree(tmp_path: Path) -> N
         "destination": VENDORED_GUIDE_PATH,
         "checkout": upstream.as_posix(),
         "blob": fresh_blob,
-        "imported_version": "2.29.20261128.0",
-        "imported_date": "2026-11-28",
+        "imported_version": "2.31.20261129.0",
+        "imported_date": "2026-11-29",
     }
     action["decision"]["reviewed_source_id"] = "external-source"
     action["grant"]["reviewed_source_id"] = "external-source"
@@ -2952,7 +2968,7 @@ def test_vendored_refresh_history_establishes_later_import(tmp_path: Path) -> No
     _run_git(upstream, "add", "--", ".gitattributes")
     note = b"\nLocal policy to preserve.\n"
     difference = "Keep the separately authorized local policy."
-    original_revision = b"c2299be7a84c42b1217b84f2a326cad910a87cc5"
+    original_revision = b"b4c20703956eab5ebb335767fb22005dd08fd4ed"
     before = initial + note
 
     def store(content: bytes) -> str:
@@ -2972,8 +2988,8 @@ def test_vendored_refresh_history_establishes_later_import(tmp_path: Path) -> No
         version: str, date: str, prior: str, before: bytes
     ) -> tuple[dict[str, Any], bytes, str]:
         """Give the selected upstream a real commit and write the exact working result."""
-        imported = initial.replace(b"2.28.20261127.0", version.encode(), 1).replace(
-            b"2026-11-27", date.encode(), 1
+        imported = initial.replace(b"2.30.20261128.0", version.encode(), 1).replace(
+            b"2026-11-28", date.encode(), 1
         )
         _write_bytes(upstream, source_path, imported)
         _run_git(upstream, "add", "--", source_path)
@@ -2984,8 +3000,8 @@ def test_vendored_refresh_history_establishes_later_import(tmp_path: Path) -> No
         origin = (
             initial_origin.replace(original_revision, revision.encode())
             .replace(VENDORED_IMPORT.encode(), pinned_blob.encode(), 1)
-            .replace(b"2.28.20261127.0", version.encode(), 1)
-            .replace(b"2026-11-27", date.encode(), 1)
+            .replace(b"2.30.20261128.0", version.encode(), 1)
+            .replace(b"2026-11-28", date.encode(), 1)
         )
         origin = _vendored_difference(origin, difference)
         _write_bytes(root, VENDORED_GUIDE_PATH, installed)
@@ -3016,7 +3032,7 @@ def test_vendored_refresh_history_establishes_later_import(tmp_path: Path) -> No
     for record in (old_fork["grant"], old_fork["receipt"]):
         record.update(task="fork-adoption", effective_difference=difference)
     first, first_result, first_import = install_refresh(
-        "2.29.20261128.0", "2026-11-28", VENDORED_IMPORT, before
+        "2.31.20261129.0", "2026-11-29", VENDORED_IMPORT, before
     )
     fresh = _vendored_report(root, evidence, [first], history=(old_fork,))
     assert "Verified authorized refresh" in fresh
@@ -3065,7 +3081,7 @@ def test_vendored_refresh_history_establishes_later_import(tmp_path: Path) -> No
     assert "Verified historical refresh" not in archive_without_metadata
     _write_bytes(root, VENDORED_ORIGIN_PATH, recorded_origin)
     second, second_result, second_import = install_refresh(
-        "2.30.20261129.0", "2026-11-29", first_import, first_result
+        "2.32.20261130.0", "2026-11-30", first_import, first_result
     )
     latest = _vendored_report(root, evidence, [second], history=(old_fork, first))
     assert f"Verified authorized refresh, prior import {first_import}" in latest
@@ -3141,17 +3157,19 @@ def _powershell_report_section(report: str) -> str:
     return "\n".join(_powershell_vendored_report_lines(report))
 
 
-def _prior_powershell_origin(origin: bytes) -> bytes:
+def _prior_powershell_origin(
+    origin: bytes, archived: tuple[str, str, str, str, str] = POWERSHELL_ARCHIVED_IMPORTS[0]
+) -> bytes:
     """Build the former exact PowerShell identity without changing Terraform."""
     header, heading, rest = origin.partition(b"\n## PowerShell\n")
     assert heading
     entry, ending, suffix = rest.partition(b"<!-- template-sync: end powershell-reference-only -->")
     assert ending
     for current, previous in (
-        (b"c2299be7a84c42b1217b84f2a326cad910a87cc5", b"986a78cfad02abe9698ee258735d8451abeb9249"),
-        (VENDORED_IMPORT.encode(), POWERSHELL_PRIOR_IMPORT.encode()),
-        (b"2.28.20261127.0", b"2.23.20260726.0"),
-        (b"2026-11-27", b"2026-07-26"),
+        (b"b4c20703956eab5ebb335767fb22005dd08fd4ed", archived[1].encode()),
+        (VENDORED_IMPORT.encode(), archived[2].encode()),
+        (b"2.30.20261128.0", archived[3].encode()),
+        (b"2026-11-28", archived[4].encode()),
     ):
         assert current in entry
         entry = entry.replace(current, previous)
@@ -3421,7 +3439,10 @@ def test_vendored_terraform_prior_refresh_requires_an_exact_archived_transition(
 
 
 @pytest.mark.upstream_template_only
-def test_vendored_powershell_prior_fork_can_match_as_history_only(tmp_path: Path) -> None:
+@pytest.mark.parametrize("archived", POWERSHELL_ARCHIVED_IMPORTS, ids=["original", "receiver"])
+def test_vendored_powershell_prior_fork_can_match_as_history_only(
+    tmp_path: Path, archived: tuple[str, str, str, str, str]
+) -> None:
     """Attribute a scoped old fork without substituting its source for today's import."""
     root, evidence, source, origin = _vendored_checkout(
         tmp_path, guide_path=VENDORED_GUIDE_PATH, imported_blob=VENDORED_IMPORT
@@ -3432,15 +3453,15 @@ def test_vendored_powershell_prior_fork_can_match_as_history_only(tmp_path: Path
     action = _vendored_action(
         root,
         "fork",
-        POWERSHELL_PRIOR_IMPORT,
+        archived[2],
         fork_blob,
         path=VENDORED_GUIDE_PATH,
-        prior_import=POWERSHELL_PRIOR_IMPORT,
+        prior_import=archived[2],
     )
     for record in (action["grant"], action["receipt"]):
         record.update(task="earlier-powershell-adoption", effective_difference=difference)
     old_origin = _vendored_difference(
-        _prior_powershell_origin(origin), difference, heading=b"PowerShell"
+        _prior_powershell_origin(origin, archived), difference, heading=b"PowerShell"
     )
     _write_bytes(root, VENDORED_GUIDE_PATH, forked)
     _write_bytes(root, VENDORED_ORIGIN_PATH, old_origin)
@@ -3455,7 +3476,7 @@ def test_vendored_powershell_prior_fork_can_match_as_history_only(tmp_path: Path
     assert "Historical deliberate fork" not in without_history
     accepted = report(action)
     assert "Disposition: Historical deliberate fork matches the current candidate" in accepted
-    assert f"Import at fork {POWERSHELL_PRIOR_IMPORT}, recorded result {fork_blob}" in accepted
+    assert f"Import at fork {archived[2]}, recorded result {fork_blob}" in accepted
     assert f"Expected imported Git blob: {VENDORED_IMPORT}" in accepted
     assert "Current-task protected grant unverified" in accepted
     assert "Verified deliberate fork" not in accepted
@@ -3470,7 +3491,7 @@ def test_vendored_powershell_prior_fork_can_match_as_history_only(tmp_path: Path
     _write_bytes(
         root,
         VENDORED_ORIGIN_PATH,
-        old_origin.replace(b"2.23.20260726.0", b"2.23.20260727.0"),
+        old_origin.replace(archived[3].encode(), b"9.99.20270101.0"),
     )
     changed = report(action)
     assert "Disposition: Retained, origin unverified" in changed
@@ -3496,18 +3517,26 @@ def test_vendored_powershell_prior_fork_can_match_as_history_only(tmp_path: Path
 
 
 @pytest.mark.upstream_template_only
+@pytest.mark.parametrize("archived", POWERSHELL_ARCHIVED_IMPORTS, ids=["original", "receiver"])
 def test_vendored_powershell_prior_refresh_requires_an_exact_archived_transition(
-    tmp_path: Path, monkeypatch: Any
+    tmp_path: Path, monkeypatch: Any, archived: tuple[str, str, str, str, str]
 ) -> None:
     """Prove the historical seed from scoped receipts and independently stored bytes."""
     reporter = cast(Any, importlib.import_module("vendored_guide_adoption_report"))
+    prior = getattr(reporter, archived[0])
+    assert (
+        prior.revision,
+        prior.imported_blob,
+        prior.imported_version,
+        prior.imported_date,
+    ) == archived[1:]
     # A small deterministic fixture exercises replay without fetching the old blob.
     old = b"# Old PowerShell Guide\n"
     old_blob = _vendored_blob(old)
     monkeypatch.setattr(
         reporter,
-        "PRIOR_POWERSHELL_IMPORT",
-        replace(reporter.PRIOR_POWERSHELL_IMPORT, imported_blob=old_blob),
+        archived[0],
+        replace(prior, imported_blob=old_blob),
     )
     root, evidence, source, origin = _vendored_checkout(
         tmp_path, guide_path=VENDORED_GUIDE_PATH, imported_blob=VENDORED_IMPORT
@@ -3529,8 +3558,8 @@ def test_vendored_powershell_prior_refresh_requires_an_exact_archived_transition
             _vendored_report(root, evidence, [], modules=VENDORED_MODULES, history=history)
         )
 
-    old_origin = _prior_powershell_origin(origin).replace(
-        POWERSHELL_PRIOR_IMPORT.encode(), old_blob.encode()
+    old_origin = _prior_powershell_origin(origin, archived).replace(
+        archived[2].encode(), old_blob.encode()
     )
     _write_bytes(root, VENDORED_GUIDE_PATH, old)
     _write_bytes(root, VENDORED_ORIGIN_PATH, old_origin)
@@ -3540,7 +3569,7 @@ def test_vendored_powershell_prior_refresh_requires_an_exact_archived_transition
     assert f"Expected imported Git blob: {VENDORED_IMPORT}" in old_pristine
     assert f"Observed Git storage blob: {old_blob}" in old_pristine
 
-    result_origin = origin.replace(b"c2299be7a84c42b1217b84f2a326cad910a87cc5", revision.encode())
+    result_origin = origin.replace(b"b4c20703956eab5ebb335767fb22005dd08fd4ed", revision.encode())
     _write_bytes(root, VENDORED_GUIDE_PATH, source)
     _write_bytes(root, VENDORED_ORIGIN_PATH, result_origin)
     action = _vendored_action(
@@ -3562,8 +3591,8 @@ def test_vendored_powershell_prior_refresh_requires_an_exact_archived_transition
         "destination": VENDORED_GUIDE_PATH,
         "checkout": upstream.as_posix(),
         "blob": VENDORED_IMPORT,
-        "imported_version": "2.28.20261127.0",
-        "imported_date": "2026-11-27",
+        "imported_version": "2.30.20261128.0",
+        "imported_date": "2026-11-28",
     }
     for record in (action["decision"], action["grant"]):
         record["reviewed_source_id"] = "reviewed-powershell-source"
@@ -3578,7 +3607,7 @@ def test_vendored_powershell_prior_refresh_requires_an_exact_archived_transition
     assert "The archived outcome matches the live guide" in accepted
     assert f"Origin: {repository}@{revision}:{upstream_path}" in accepted
     assert f"Expected imported Git blob: {VENDORED_IMPORT}" in accepted
-    assert f"Original import: {repository}@986a78cf" in accepted
+    assert f"Original import: {repository}@{archived[1][:8]}" in accepted
     assert f"blob {old_blob}" in accepted
     assert "Historical grant for task earlier-powershell-refresh." in accepted
 

@@ -87,6 +87,16 @@ PRIOR_POWERSHELL_IMPORT = ImportedGuide(
     "2026-07-26",
 )
 
+PREVIOUS_POWERSHELL_IMPORT = ImportedGuide(
+    "powershell",
+    "franklesniak/PSStyleGuide",
+    "c2299be7a84c42b1217b84f2a326cad910a87cc5",
+    "powershell.instructions.md",
+    "ced1d71e702b7d41a906a7afb16fecf673ffdba9",
+    "2.28.20261127.0",
+    "2026-11-27",
+)
+
 PRIOR_TERRAFORM_IMPORT = ImportedGuide(
     "terraform",
     "franklesniak/TerraformStyleGuide",
@@ -101,11 +111,11 @@ IMPORTED_GUIDES = (
     ImportedGuide(
         "powershell",
         "franklesniak/PSStyleGuide",
-        "c2299be7a84c42b1217b84f2a326cad910a87cc5",
+        "b4c20703956eab5ebb335767fb22005dd08fd4ed",
         "powershell.instructions.md",
-        "ced1d71e702b7d41a906a7afb16fecf673ffdba9",
-        "2.28.20261127.0",
-        "2026-11-27",
+        "fa120ff47fdfd92064bbfe23f04511c6d4ae3fef",
+        "2.30.20261128.0",
+        "2026-11-28",
     ),
     ImportedGuide(
         "terraform",
@@ -424,7 +434,11 @@ def guide_histories(evidence: GuideEvidence) -> dict[str, GuideHistory]:
                 continue
             prior = guide
             if last_snapshot is None:
-                for archived_import in (PRIOR_POWERSHELL_IMPORT, PRIOR_TERRAFORM_IMPORT):
+                for archived_import in (
+                    PRIOR_POWERSHELL_IMPORT,
+                    PREVIOUS_POWERSHELL_IMPORT,
+                    PRIOR_TERRAFORM_IMPORT,
+                ):
                     if (
                         action.path == archived_import.destination
                         and action.grant.get("prior_import") == archived_import.imported_blob
@@ -576,7 +590,11 @@ def historical_fork(
         observed.origin_trust == "verified"
         or (not has_refresh and observed.origin_trust == "legacy-match")
     )
-    if not has_refresh and fork_import in (PRIOR_POWERSHELL_IMPORT, PRIOR_TERRAFORM_IMPORT):
+    if not has_refresh and fork_import in (
+        PRIOR_POWERSHELL_IMPORT,
+        PREVIOUS_POWERSHELL_IMPORT,
+        PRIOR_TERRAFORM_IMPORT,
+    ):
         # This match describes the archived fork only. The current import is separate.
         matching_origin = observed.history_problem is None and fork_import.matches_legacy_origin(
             observed.recorded_origin
