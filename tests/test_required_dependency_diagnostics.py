@@ -583,6 +583,95 @@ def test_optional_hook_inspection_needs_no_yaml(
     assert "PyYAML" not in result.stderr
 
 
+@pytest.mark.parametrize(
+    "feature",
+    [
+        "loader",
+        "loader-class",
+        "registry",
+        "integer",
+        "integer-callable",
+        "registration",
+        "load",
+        "constructor",
+        "exception",
+        "exception-callable",
+        "exception-family",
+        "registration-runtime",
+    ],
+)
+def test_optional_hook_missing_yaml_feature_is_unavailable(
+    invalid_hook_tree: tuple[Path, dict[str, Any]], monkeypatch: Any, feature: str
+) -> None:
+    """Missing optional features refuse advice; the same complete fake remains usable."""
+    import types
+
+    import yaml  # type: ignore[import-untyped]
+
+    root, namespace = invalid_hook_tree
+    inspect_hook = namespace["retains_invalid_examples_hook"]
+    assert inspect_hook(root) is True
+    loads: list[str] = []
+
+    def observed_load(text: str, **kwargs: Any) -> Any:
+        loads.append(text)
+        return yaml.load(text, **kwargs)
+
+    constructors = yaml.SafeLoader.yaml_constructors.copy()
+    loader = type("ControlledLoader", (yaml.SafeLoader,), {"yaml_constructors": constructors})
+    fake = types.SimpleNamespace(
+        YAMLError=yaml.YAMLError,
+        safe_load=yaml.safe_load,
+        load=observed_load,
+        SafeLoader=loader,
+        constructor=types.SimpleNamespace(ConstructorError=yaml.constructor.ConstructorError),
+    )
+    with monkeypatch.context() as module_patch:
+        module_patch.setitem(sys.modules, "yaml", fake)
+        assert inspect_hook(root) is True
+        assert len(loads) == 1
+        with monkeypatch.context() as patch:
+            if feature == "loader":
+                patch.delattr(fake, "SafeLoader")
+            elif feature == "loader-class":
+                patch.setattr(fake, "SafeLoader", None)
+            elif feature == "registry":
+                patch.setattr(fake, "SafeLoader", type("UnavailableRegistryLoader", (), {}))
+            elif feature == "integer":
+                patch.delitem(constructors, "tag:yaml.org,2002:int")
+            elif feature == "integer-callable":
+                patch.setitem(constructors, "tag:yaml.org,2002:int", None)
+            elif feature == "registration":
+                patch.setattr(loader, "add_constructor", None)
+            elif feature == "load":
+                patch.setattr(fake, "load", None)
+            elif feature == "constructor":
+                patch.delattr(fake, "constructor")
+            elif feature == "exception":
+                patch.delattr(fake.constructor, "ConstructorError")
+            elif feature == "exception-callable":
+                patch.setattr(fake.constructor, "ConstructorError", None)
+            elif feature == "exception-family":
+                patch.setattr(fake.constructor, "ConstructorError", RuntimeError)
+            else:
+
+                def unexpected_registration(*_args: Any, **_kwargs: Any) -> None:
+                    raise RuntimeError("controlled unexpected registration failure")
+
+                patch.setattr(loader, "add_constructor", unexpected_registration)
+            if feature == "registration-runtime":
+                with pytest.raises(
+                    RuntimeError, match="controlled unexpected registration failure"
+                ):
+                    inspect_hook(root)
+            else:
+                assert inspect_hook(root) is False
+            assert len(loads) == 1
+        assert inspect_hook(root) is True
+        assert len(loads) == 2
+    assert inspect_hook(root) is True
+
+
 def test_default_invalid_example_cli_offers_retained_hook(
     invalid_hook_tree: tuple[Path, dict[str, Any]],
 ) -> None:

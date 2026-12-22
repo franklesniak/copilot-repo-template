@@ -1484,8 +1484,9 @@ def _load_yaml_with_merge_compatibility(text: str, yaml_module: Any, loader_type
 # END TEMPORARY PYYAML 6.0.4 COMPATIBILITY
 
 
-# Keep this local constructor aligned with the integer guard in
-# instruction_contract_support.py; standalone copies have an AST parity test.
+# Keep this constructor aligned with the standalone copies in
+# replace-template-placeholders.py and validate-placeholder-schema-examples.py;
+# test_bounded_integer_constructor_copies_have_exact_ast_parity covers all three.
 # The 1000-place bound follows PyYAML 6.0.5's SafeConstructor.
 _ORIGINAL_INTEGER_CONSTRUCTOR = yaml.SafeLoader.yaml_constructors["tag:yaml.org,2002:int"]
 

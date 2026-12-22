@@ -717,6 +717,32 @@ def test_bounded_integer_public_reader_boundaries(
     assert yaml.safe_load("value: 1" + ":00" * 1000) == {"value": 60**1000}
 
 
+@pytest.mark.parametrize("style", ["alias", "merge"])
+def test_bounded_integer_alias_and_merge_boundaries(
+    style: str,
+) -> None:
+    """Aliases and merge sources retain the same numeric boundary on public readers."""
+    for places in (1000, 1001):
+        scalar = "1" + ":00" * (places - 1)
+        if style == "alias":
+            text = f"anchor: &value {scalar}\nresult: *value\n"
+            expected: dict[str, int] | dict[str, dict[str, int]] = {
+                "anchor": 60**999,
+                "result": 60**999,
+            }
+        else:
+            text = f"base: &base {{value: {scalar}}}\nresult: {{<<: *base}}\n"
+            expected = {"base": {"value": 60**999}, "result": {"value": 60**999}}
+        if places == 1000:
+            assert support.parse_yaml_mapping(text, "operator.yaml") == expected
+        else:
+            with pytest.raises(
+                (yaml.YAMLError, support.TemplateSyncMaterializationError),
+                match=r"exceeded maximum \(1000\) places",
+            ):
+                support.parse_yaml_mapping(text, "operator.yaml")
+
+
 @pytest.mark.parametrize(
     ("scalar", "expected"),
     [
@@ -917,8 +943,6 @@ def test_bounded_integer_guard_removal_is_caught_by_refusal_oracle(tmp_path: Pat
     mutant = subprocess.run(command, capture_output=True, text=True, check=False)
     assert mutant.returncode == 0, mutant.stderr
     assert mutant.stdout.strip() == "accepted"
-    with pytest.raises(AssertionError, match="1001 places must be refused"):
-        assert mutant.returncode == 1, "1001 places must be refused"
 
 
 @pytest.mark.parametrize("scalar", ['!!int ""', "!!int 0:01", "!!int abc", "!!int [one]"])
