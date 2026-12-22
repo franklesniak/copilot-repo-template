@@ -1919,32 +1919,31 @@ def test_ci_yaml_required_features_use_report_domain_errors(
             return getattr(quality_reports.yaml, name)
 
     proxy = YamlProxy()
+    monkeypatch.setattr(support, "yaml", proxy)
+    _write_text(tmp_path, "workflow.yml", "n: 61\n")
+    assert quality_reports.load_ci_yaml_mapping(
+        tmp_path, "workflow.yml", platform_name="GitHub"
+    ) == ({"n": 61}, ())
+    constructor.assert_called_once()
+    call = constructor.call_args
+    assert call is not None and call.args[1].value == "61"
+    if state == "complete":
+        return
     if state == "missing-int":
         del loader.yaml_constructors["tag:yaml.org,2002:int"]
     elif state == "missing-loader":
         monkeypatch.setattr(proxy, "SafeLoader", None)
     elif state == "missing-resolver":
         loader.yaml_implicit_resolvers = None
-    elif state == "unexpected":
+    else:
 
         def unexpected_registration(*args: Any) -> None:
             raise RuntimeError("unexpected registration")
 
         loader.add_constructor = classmethod(unexpected_registration)
-    monkeypatch.setattr(support, "yaml", proxy)
-    _write_text(tmp_path, "workflow.yml", "n: 61\n")
-    if state == "complete":
-        assert quality_reports.load_ci_yaml_mapping(
-            tmp_path, "workflow.yml", platform_name="GitHub"
-        ) == ({"n": 61}, ())
-        assert constructor.call_count == 1
-        call = constructor.call_args
-        assert call is not None
-        assert call.args[1].value == "61"
-    elif state == "unexpected":
+    if state == "unexpected":
         with pytest.raises(RuntimeError, match="unexpected registration"):
             quality_reports.load_ci_yaml_mapping(tmp_path, "workflow.yml", platform_name="GitHub")
-        constructor.assert_not_called()
     else:
         feature = {
             "missing-int": "integer constructor table entry",
@@ -1960,7 +1959,7 @@ def test_ci_yaml_required_features_use_report_domain_errors(
         assert "In a managed environment, restore the caller's retained PyYAML requirement." in str(
             error.value
         )
-        constructor.assert_not_called()
+    constructor.assert_called_once()
 
 
 def test_ci_yaml_preserves_merges_and_reports_compatibility_errors(

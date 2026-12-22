@@ -136,10 +136,10 @@ def parse_yaml(text: str) -> dict[str, Any]:
         feature = "SafeLoader workflow policy construction"
         raise PolicyError(
             f"PyYAML feature {feature} is unavailable. This reader requires the retained "
-            "PyYAML 6.0.3/6.0.4 feature set. In a managed environment, restore "
-            "the caller's retained PyYAML requirement. Otherwise use the running interpreter "
+            f"PyYAML 6.0.3/6.0.4 feature set. In a managed environment, restore "
+            f"the caller's retained PyYAML requirement. Otherwise use the running interpreter "
             f"{sys.executable!r} with argument list "
-            "['-m', 'pip', 'install', 'PyYAML==6.0.4']."
+            f"['-m', 'pip', 'install', 'PyYAML==6.0.4']."
         ) from _YAML_POLICY_SETUP_ERROR
     try:
         document = _load_yaml_with_merge_compatibility(
@@ -411,10 +411,10 @@ def check_executable_annotations(text: str, resolver: Callable[[str, str], str] 
         feature = "SafeLoader workflow policy construction"
         raise PolicyError(
             f"PyYAML feature {feature} is unavailable. This reader requires the retained "
-            "PyYAML 6.0.3/6.0.4 feature set. In a managed environment, restore "
-            "the caller's retained PyYAML requirement. Otherwise use the running interpreter "
+            f"PyYAML 6.0.3/6.0.4 feature set. In a managed environment, restore "
+            f"the caller's retained PyYAML requirement. Otherwise use the running interpreter "
             f"{sys.executable!r} with argument list "
-            "['-m', 'pip', 'install', 'PyYAML==6.0.4']."
+            f"['-m', 'pip', 'install', 'PyYAML==6.0.4']."
         ) from _YAML_POLICY_SETUP_ERROR
     tree = yaml.compose(text, Loader=WorkflowLoader)
     lines = text.splitlines()

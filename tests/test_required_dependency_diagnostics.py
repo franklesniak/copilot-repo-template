@@ -601,7 +601,7 @@ def test_optional_hook_inspection_needs_no_yaml(
     ],
 )
 def test_optional_hook_missing_yaml_feature_is_unavailable(
-    invalid_hook_tree: tuple[Path, dict[str, Any]], monkeypatch: Any, feature: str
+    invalid_hook_tree: tuple[Path, dict[str, Any]], monkeypatch: Any, caplog: Any, feature: str
 ) -> None:
     """Missing optional features refuse advice; the same complete fake remains usable."""
     import types
@@ -610,6 +610,7 @@ def test_optional_hook_missing_yaml_feature_is_unavailable(
 
     root, namespace = invalid_hook_tree
     inspect_hook = namespace["retains_invalid_examples_hook"]
+    caplog.set_level("DEBUG", logger=inspect_hook.__module__)
     assert inspect_hook(root) is True
     loads: list[str] = []
 
@@ -667,6 +668,28 @@ def test_optional_hook_missing_yaml_feature_is_unavailable(
             else:
                 assert inspect_hook(root) is False
             assert len(loads) == 1
+            records = [
+                record
+                for record in caplog.records
+                if record.name == inspect_hook.__module__
+                and record.getMessage().startswith("Optional YAML features are unavailable")
+            ]
+            expected = feature not in {
+                "integer-callable",
+                "load",
+                "exception-family",
+                "registration-runtime",
+            }
+            assert len(records) == int(expected)
+            if expected:
+                record = records[0]
+                assert record.exc_info is not None and record.exc_info[1] is not None
+                cause = record.exc_info[1]
+                assert record.args[1] is cause
+                assert (
+                    type(cause).__name__ in record.getMessage()
+                    and str(cause) in record.getMessage()
+                )
         assert inspect_hook(root) is True
         assert len(loads) == 2
     assert inspect_hook(root) is True

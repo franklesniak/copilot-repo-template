@@ -5,11 +5,15 @@ from __future__ import annotations
 import ast
 import importlib.util
 import json
+import locale
 import shutil
 import subprocess
 import sys
+import threading
+import time
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 import yaml  # type: ignore[import-untyped]
 
@@ -946,12 +950,12 @@ def test_bounded_integer_guard_removal_is_caught_by_refusal_oracle(tmp_path: Pat
         "reader['load_permissive_yaml']('value: 1'+':00'*1000); print('accepted')"
     )
     command = [sys.executable, "-c", driver, str(copy)]
-    original = subprocess.run(command, capture_output=True, text=True, check=False)
+    original = run_test_command(command)
     assert original.returncode == 1, (original.stdout, original.stderr)
     assert "exceeded maximum (1000) places" in original.stderr
     assert original.stdout == ""
     copy.write_text(source.replace(guard, "and False", 1), encoding="utf-8")
-    mutant = subprocess.run(command, capture_output=True, text=True, check=False)
+    mutant = run_test_command(command)
     assert mutant.returncode == 0, mutant.stderr
     assert mutant.stdout.strip() == "accepted"
 
@@ -1145,9 +1149,9 @@ sys.argv=[str(path),"--repo-root",str(path.parents[2])]
 runpy.run_path(str(path),run_name="__main__")
 """
     command = [sys.executable, "-c", driver, str(tmp_path / RUNTIME[2])]
-    control = subprocess.run([*command, "complete"], capture_output=True, text=True, check=False)
+    control = run_test_command([*command, "complete"])
     assert control.returncode == 0, control.stdout + control.stderr
-    failure = subprocess.run([*command, "missing"], capture_output=True, text=True, check=False)
+    failure = run_test_command([*command, "missing"])
     assert failure.returncode == 1
     assert failure.stdout == ""
     assert len(failure.stderr.splitlines()) == 1
@@ -1226,3 +1230,136 @@ def test_raw_owned_integer_reads_do_not_consult_merge_version(
     with pytest.raises(domain, match=r"exceeded maximum \(1000\) places"):
         read(prefix + "1" + ":00" * 1000 + "\n")
     assert version_reads == []
+
+
+def run_test_command(
+    command: Sequence[str], *, timeout: float = 15, limit: int = 64 * 1024
+) -> subprocess.CompletedProcess[str]:
+    """Capture owned test drivers with per-stream bounds and finite waits.
+
+    A caller that creates descendants owns their teardown separately from the
+    finite captured-stream wait.
+    """
+    if not 0 < timeout <= 60 or not 0 < limit <= 1024 * 1024:
+        raise ValueError("Test capture requires finite positive execution/output limits.")
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    assert process.stdout is not None and process.stderr is not None
+    buffers = (bytearray(), bytearray())
+    exceeded = threading.Event()
+    lock = threading.Lock()
+    errors: list[Exception] = []
+
+    def drain(stream: IO[bytes], destination: bytearray) -> None:
+        try:
+            while chunk := stream.read(8192):
+                with lock:
+                    remaining = limit - len(destination)
+                    destination.extend(chunk[:remaining])
+                if len(chunk) > remaining:
+                    exceeded.set()
+                # Continue draining until the supervisor stops/reaps the child.
+        except Exception as error:  # noqa: BLE001 - Re-raise after bounded cleanup.
+            with lock:
+                errors.append(error)
+            exceeded.set()
+        finally:
+            try:
+                stream.close()
+            except OSError as error:
+                with lock:
+                    errors.append(error)
+
+    readers = [
+        threading.Thread(target=drain, args=(stream, buffer), daemon=True)
+        for stream, buffer in zip((process.stdout, process.stderr), buffers, strict=True)
+    ]
+    started: list[threading.Thread] = []
+    timed_out = False
+    try:
+        for reader in readers:
+            reader.start()
+            started.append(reader)
+        deadline = time.monotonic() + timeout
+        while process.poll() is None and not exceeded.is_set():
+            remaining_time = deadline - time.monotonic()
+            if remaining_time <= 0:
+                timed_out = True
+                break
+            exceeded.wait(min(0.05, remaining_time))
+    finally:
+        if process.poll() is None:
+            process.kill()
+        returncode = process.wait(timeout=5)
+        collection_deadline = time.monotonic() + 2
+        for reader in started:
+            reader.join(timeout=max(0, collection_deadline - time.monotonic()))
+    with lock:
+        output, diagnostic = (bytes(buffer) for buffer in buffers)
+    if any(reader.is_alive() for reader in started):
+        error = subprocess.TimeoutExpired(command, 2, output=output, stderr=diagnostic)
+        error.add_note("The child stopped; bounded captured-output collection is incomplete.")
+        raise error
+    if errors:
+        raise RuntimeError("The test child output reader failed.") from errors[0]
+    if exceeded.is_set():
+        raise OverflowError(f"Test capture exceeded its {limit}-byte per-stream limit.")
+    if timed_out:
+        raise subprocess.TimeoutExpired(command, timeout, output=output, stderr=diagnostic)
+    encoding = locale.getpreferredencoding(False)
+
+    def text(data: bytes) -> str:
+        return data.decode(encoding).replace("\r\n", "\n").replace("\r", "\n")
+
+    return subprocess.CompletedProcess(command, returncode, text(output), text(diagnostic))
+
+
+@pytest.fixture
+def owned_capture_children(monkeypatch: Any) -> Any:
+    """Observe and always reap real children created by the test capture helper."""
+    children = []
+    original = subprocess.Popen
+
+    def launch(*args: Any, **kwargs: Any) -> Any:
+        child = original(*args, **kwargs)
+        children.append(child)
+        return child
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    try:
+        yield children
+    finally:
+        for child in children:
+            if child.poll() is None:
+                child.kill()
+            child.wait(timeout=5)
+
+
+def test_capture_preserves_both_channels_and_status(owned_capture_children: Any) -> None:
+    """Real writes exceeding pipe capacity drain concurrently without losing status."""
+    code = (
+        "import sys; sys.stdout.write('O'*70000); "
+        "sys.stdout.flush(); sys.stderr.write('E'*70000); sys.exit(7)"
+    )
+    result = run_test_command([sys.executable, "-c", code], limit=128 * 1024)
+    assert result.returncode == 7
+    assert result.stdout == "O" * 70000 and result.stderr == "E" * 70000
+    assert len(owned_capture_children) == 1
+    assert owned_capture_children[0].poll() is not None
+
+
+@pytest.mark.parametrize("fault", ["stdout", "stderr", "timeout"])
+def test_capture_refuses_output_or_time_excess(owned_capture_children: Any, fault: str) -> None:
+    """The same real capture passes a baseline before independent limit faults."""
+    healthy = run_test_command([sys.executable, "-c", "print('healthy')"], limit=128)
+    assert healthy.returncode == 0 and healthy.stdout == "healthy\n" and healthy.stderr == ""
+    if fault == "timeout":
+        code = "import time; print('waiting',flush=True); time.sleep(60)"
+        with pytest.raises(subprocess.TimeoutExpired) as caught:
+            run_test_command([sys.executable, "-c", code], timeout=2, limit=128)
+        assert b"waiting" in caught.value.output
+    else:
+        code = f"import sys; sys.{fault}.write('X'*129)"
+        with pytest.raises(OverflowError, match="128-byte per-stream limit"):
+            run_test_command([sys.executable, "-c", code], limit=128)
+    assert len(owned_capture_children) == 2
+    assert all(child.poll() is not None for child in owned_capture_children)

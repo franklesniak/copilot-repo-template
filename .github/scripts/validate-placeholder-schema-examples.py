@@ -6,6 +6,7 @@ import argparse
 import importlib
 import inspect
 import json
+import logging
 import os
 import shlex
 import subprocess
@@ -193,8 +194,14 @@ def retains_invalid_examples_hook(repo_root: Path) -> bool:
         BoundedIntegerSafeLoader.add_constructor(
             "tag:yaml.org,2002:int", BoundedIntegerSafeLoader.construct_bounded_yaml_int
         )
-    except AttributeError, LookupError, TypeError:
-        # Optional YAML features that are unavailable cannot support this advice.
+    except (AttributeError, LookupError, TypeError) as error:
+        # Preserve the optional False policy and the actual unavailable-feature cause.
+        logging.getLogger(__name__).debug(
+            "Optional YAML features are unavailable; omit hook advice (%s: %s).",
+            type(error).__name__,
+            error,
+            exc_info=True,
+        )
         return False
 
     try:

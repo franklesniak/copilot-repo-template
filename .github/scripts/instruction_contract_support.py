@@ -1520,10 +1520,10 @@ def _load_yaml_with_merge_compatibility(
     except (AttributeError, LookupError, TypeError) as error:
         raise dependency_error(
             f"PyYAML feature {feature} is unavailable. This reader requires the retained "
-            "PyYAML 6.0.3/6.0.4 feature set. In a managed environment, restore "
-            "the caller's retained PyYAML requirement. Otherwise use the running interpreter "
+            f"PyYAML 6.0.3/6.0.4 feature set. In a managed environment, restore "
+            f"the caller's retained PyYAML requirement. Otherwise use the running interpreter "
             f"{sys.executable!r} with argument list "
-            "['-m', 'pip', 'install', 'PyYAML==6.0.4']."
+            f"['-m', 'pip', 'install', 'PyYAML==6.0.4']."
         ) from error
     loader_type = BoundedIntegerSafeLoader
     if merge_compatibility:
@@ -1642,10 +1642,10 @@ def parse_yaml_mapping(
         feature = "SafeLoader policy construction"
         raise TemplateSyncMaterializationError(
             f"PyYAML feature {feature} is unavailable. This reader requires the retained "
-            "PyYAML 6.0.3/6.0.4 feature set. In a managed environment, restore "
-            "the caller's retained PyYAML requirement. Otherwise use the running interpreter "
+            f"PyYAML 6.0.3/6.0.4 feature set. In a managed environment, restore "
+            f"the caller's retained PyYAML requirement. Otherwise use the running interpreter "
             f"{sys.executable!r} with argument list "
-            "['-m', 'pip', 'install', 'PyYAML==6.0.4']."
+            f"['-m', 'pip', 'install', 'PyYAML==6.0.4']."
         ) from _YAML_POLICY_SETUP_ERROR
     try:
         loader = InstructionProfileSafeLoader if instruction_profile else UniqueKeySafeLoader
