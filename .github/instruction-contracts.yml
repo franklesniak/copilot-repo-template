@@ -2571,11 +2571,37 @@ instruction_contracts:
             both setup inputs; a check of another field; a missing equality check; or verification after
             `npm ci`. Correct the source or verification before dependent work.
           - >-
-            Instruction contracts and focused example tests protect this guidance. They do not validate
-            every downstream workflow or prove agent compliance. When a repository retains a toolchain
-            inventory scanner, its selected-file parsing MUST agree with the action. The inventory does not
-            replace checks of tracked provenance, exactness, or verification ordering. This rule does not
-            require retaining an optional scanner or its module.
+            Instruction contracts and focused example tests protect this guidance. They do not
+            validate every downstream workflow or prove agent compliance. When a repository retains
+            a toolchain inventory scanner, its selected-file parsing MUST agree with the action. Its
+            release-line mapping **MUST** also agree with the action or task. The retained scanner
+            **MUST** report a CI runtime selector that accepts multiple release lines as an
+            inventory problem, because the selector can install the newest matching version. For a
+            support floor such as `engines.node`, it **MUST** evaluate the minimum admitted release
+            line. Preserve selectors confined to one release line where their form is otherwise
+            allowed; the Azure task authoring restrictions above still apply. The inventory does not
+            replace checks of tracked provenance, exactness, or verification ordering. This rule
+            does not require retaining an optional scanner or its module.
+          - >-
+            For supported checked-in forms, a retained scanner **MUST** report a selector it cannot
+            resolve from checked-in YAML as an inventory problem. This includes an unresolved GitHub
+            strategy expression or Azure conditional input. It **MUST NOT** substitute a fallback
+            result for that selector. Preserve existing handling of absent and static strategies and
+            checked-in values that can be resolved. Keep `fromJSON()` and strategy-default
+            evaluation outside this resolver scope.
+          - >-
+            When Azure Pipelines is in scope, a retained scanner **MUST** treat task names resolved
+            from checked-in parameter defaults, `values:` entries, variables, or template arguments
+            like literal task names. It **MUST** apply the same task-identity and
+            task-definition-version classification to resolved and literal names. It **MUST** report
+            Azure-evaluated task-name expressions outside that resolvable set and conditional task
+            names as inventory problems. Resolved non-Node alternatives and unexpanded task-name
+            macros such as `$(nodeTask)` **MUST** remain outside both the Node selector inventory
+            and its problem list. This bounded scope does not include `format()` or `coalesce()`
+            evaluation. See [Azure template expression
+            context](https://learn.microsoft.com/en-us/azure/devops/pipelines/process/template-expressions?view=azure-devops#context).
+            These requirements apply only when the repository retains a scanner; they do not require
+            retaining one.
       - heading: '### Privileged verification of proposed changes'
         next_heading: '## Definition of Done for YAML Changes'
         required_paragraphs:
