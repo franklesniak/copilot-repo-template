@@ -2101,7 +2101,7 @@ Invoke-Pester -Path tests/ -Output Detailed
 **Files manually merged:** `.github/workflows/powershell-ci.yml`, `.github/pull_request_template.md`
 **Protected files deferred:** `.github/copilot-instructions.md` at `2222222222222222222222222222222222222222`, `.github/instructions/powershell.instructions.md` at `2222222222222222222222222222222222222222`
 **Local overrides applied:** `.github/workflows/powershell-ci.yml` defaulted to `MERGE`; upstream updated action pins; final decision `MERGE`. `.github/pull_request_template.md` defaulted to `MERGE`; upstream added checklist items; final decision `MERGE`.
-**Local customizations preserved:** self-hosted runner block and its workflow security contract entry; project-specific PR checklist
+**Local customizations preserved:** self-hosted runner block and its workflow security contract entry; project-specific PR checklist; removal of the complete Azure DevOps Services with Azure Repos section from `.github/copilot-instructions.md`
 **Line-ending normalization:** not needed; `.gitattributes` unchanged.
 **Validation:** `pre-commit run --all-files` (passed), `npm run lint:md` (passed), `npm run lint:md:nested` (passed), `Invoke-Pester -Path tests/ -Output Detailed` (passed)
 **Saved candidate table:** `.cache/template-sync/candidates.md` for `1111111111111111111111111111111111111111..2222222222222222222222222222222222222222`
