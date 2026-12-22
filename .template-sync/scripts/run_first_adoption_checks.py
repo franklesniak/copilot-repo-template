@@ -161,7 +161,15 @@ def check_fixed_input_spelling(repo_root: Path, raw_path: str | Path) -> None:
 
 
 def read_designated_data_input(repo_root: Path, relative_path: str) -> str | None:
-    """Acquire only the manifest/marker through the installed checked reader."""
+    """Acquire only the manifest/marker through the installed checked reader.
+
+    Return None for ordinary absence. Other unexpected provider errors propagate.
+
+    Raises:
+        FirstAdoptionCheckError: The input is not designated, the installed
+            provider is unavailable or refused, or checked acquisition refuses.
+        UnicodeDecodeError: Acquired content is not UTF-8.
+    """
     if relative_path not in {MANIFEST_PATH, MARKER_PATH}:
         raise FirstAdoptionCheckError("Not a designated runner data input.")
     spelling = installed_spelling_provider()

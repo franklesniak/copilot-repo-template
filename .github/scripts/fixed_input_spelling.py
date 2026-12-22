@@ -513,6 +513,11 @@ def read_checked_input_text(
     This separate acquisition API leaves the existing spelling-only policy intact.
     Contained Windows junctions need explicit caller designation. Every opened
     object must prove native identity and final-path containment before any read.
+
+    Raises:
+        FixedInputSpellingError: Acquisition is unsafe or unverifiable, or a
+            handled filesystem or resolution operation fails.
+        UnicodeDecodeError: Acquired content is not UTF-8.
     """
     descriptor = -1
     try:

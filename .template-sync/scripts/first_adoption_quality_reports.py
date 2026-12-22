@@ -58,7 +58,14 @@ class CheckedCiInputError(ValueError):
 
 @lru_cache(maxsize=1)
 def installed_ci_input_provider() -> ModuleType:
-    """Load the installed provider without executing inspected-repository code."""
+    """Load the installed provider without executing inspected-repository code.
+
+    Filesystem, resolution and provider-import errors propagate unchanged.
+
+    Raises:
+        CheckedCiInputError: The installed provider fails its local-file check
+            or has no usable module loader.
+    """
     path = Path(__file__).resolve().parents[2] / ".github/scripts/fixed_input_spelling.py"
     if path.resolve(strict=True) != path or not path.is_file():
         raise CheckedCiInputError("Installed checked-input provider is not a regular local file.")
