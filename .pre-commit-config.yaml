@@ -118,6 +118,8 @@ repos:
     rev: v1.7.12
     hooks:
       - id: actionlint
+        files: '^\.github/workflows/[^/]+\.ya?ml\Z'
+        types: [file]
   - repo: local
     hooks:
       - id: validate-workflow-security
