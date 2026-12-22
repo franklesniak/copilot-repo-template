@@ -2255,16 +2255,23 @@ def test_optional_hook_parser_preserves_cause(
     with monkeypatch.context() as patch:
         patch.setattr(yaml, "load", observed_load)
         assert inspect_hook(root) is True
-        fault = True
         if state == "numeric":
-            with (root / ".pre-commit-config.yaml").open("a", encoding="utf-8") as stream:
-                stream.write("value: 1" + ":00" * 1000 + "\n")
+            path = root / ".pre-commit-config.yaml"
+            config = json.loads(path.read_text(encoding="utf-8"))
+            prefix = yaml.safe_dump(config) + "value: 1"
+            path.write_text(prefix + ":00" * 999 + "\n", encoding="utf-8")
+            assert inspect_hook(root) is True
+            path.write_text(prefix + ":00" * 1000 + "\n", encoding="utf-8")
+        fault = True
         if state == "unexpected":
             with pytest.raises(RuntimeError, match="controlled parser runtime failure"):
                 inspect_hook(root)
         else:
             assert inspect_hook(root) is False
     assert len(causes) == 1
+    if state == "numeric":
+        assert isinstance(causes[0], yaml.constructor.ConstructorError)
+        assert causes[0].problem == "exceeded maximum (1000) places"
     records = [r for r in caplog.records if r.name == inspect_hook.__module__]
     if state == "unexpected":
         assert records == []
