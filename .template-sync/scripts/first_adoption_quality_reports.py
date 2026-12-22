@@ -1575,6 +1575,8 @@ def load_ci_yaml_mapping(
         )
     try:
         document = load_permissive_yaml(path.read_text(encoding="utf-8-sig"))
+    except TemplateSyncMaterializationError as error:
+        raise FirstAdoptionQualityError(str(error)) from error
     except YamlMergeCompatibilityError as error:
         return None, (
             f"{platform_name}: {relative_path}: {single_line_text(error)}; manual review is required.",
