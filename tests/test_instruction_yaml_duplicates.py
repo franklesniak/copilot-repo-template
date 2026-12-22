@@ -6,6 +6,7 @@ import ast
 import importlib.util
 import json
 import locale
+import os
 import shutil
 import subprocess
 import sys
@@ -1242,7 +1243,7 @@ def run_test_command(
     """
     if not 0 < timeout <= 60 or not 0 < limit <= 1024 * 1024:
         raise ValueError("Test capture requires finite positive execution/output limits.")
-    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
     assert process.stdout is not None and process.stderr is not None
     buffers = (bytearray(), bytearray())
     exceeded = threading.Event()
@@ -1361,5 +1362,70 @@ def test_capture_refuses_output_or_time_excess(owned_capture_children: Any, faul
         code = f"import sys; sys.{fault}.write('X'*129)"
         with pytest.raises(OverflowError, match="128-byte per-stream limit"):
             run_test_command([sys.executable, "-c", code], limit=128)
+    assert len(owned_capture_children) == 2
+    assert all(child.poll() is not None for child in owned_capture_children)
+
+
+@pytest.mark.parametrize("stream_name", ["stdout", "stderr"])
+def test_capture_incomplete_collection_keeps_observed_prefix(
+    owned_capture_children: Any, monkeypatch: Any, stream_name: str
+) -> None:
+    """An owned held writer exercises incomplete collection without a descendant."""
+    original_process = subprocess.Popen
+    original_thread = threading.Thread
+    writers: list[int] = []
+    streams: list[IO[bytes]] = []
+    threads = []
+    hold_writer = False
+
+    def launch(*args: Any, **kwargs: Any) -> Any:
+        read_fd, write_fd = os.pipe()
+        writers.append(write_fd)
+        stream = os.fdopen(read_fd, "rb", buffering=kwargs.get("bufsize", -1))
+        streams.append(stream)
+        options = dict(kwargs)
+        options[stream_name] = write_fd
+        child = original_process(*args, **options)
+        assert getattr(child, stream_name) is None
+        other_name = "stderr" if stream_name == "stdout" else "stdout"
+        assert type(getattr(child, other_name)) is type(stream)
+        setattr(child, stream_name, stream)
+        if not hold_writer:
+            os.close(writers.pop())
+        return child
+
+    def start_reader(*args: Any, **kwargs: Any) -> Any:
+        thread = original_thread(*args, **kwargs)
+        threads.append(thread)
+        return thread
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    monkeypatch.setattr(threading, "Thread", start_reader)
+    command = [
+        sys.executable,
+        "-c",
+        (
+            "import sys; sys.stdout.buffer.write(b'seen-out\\n'); sys.stdout.flush();"
+            "sys.stderr.buffer.write(b'seen-err\\n'); sys.stderr.flush()"
+        ),
+    ]
+    try:
+        healthy = run_test_command(command)
+        assert healthy.returncode == 0
+        assert healthy.stdout == "seen-out\n" and healthy.stderr == "seen-err\n"
+        hold_writer = True
+        with pytest.raises(subprocess.TimeoutExpired) as caught:
+            run_test_command(command)
+        assert caught.value.timeout == 2
+        assert caught.value.output == b"seen-out\n"
+        assert caught.value.stderr == b"seen-err\n"
+    finally:
+        for writer in writers:
+            os.close(writer)
+        for thread in threads:
+            thread.join(timeout=2)
+        for stream in streams:
+            stream.close()
+    assert all(not thread.is_alive() for thread in threads)
     assert len(owned_capture_children) == 2
     assert all(child.poll() is not None for child in owned_capture_children)

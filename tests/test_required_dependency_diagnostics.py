@@ -2195,3 +2195,79 @@ def test_invalid_example_importer_preserves_validator_class_contract() -> None:
 
     namespace = runpy.run_path(str(script), run_name="validator_class_contract_control")
     assert namespace["import_jsonschema_validator"]() is jsonschema.Draft202012Validator
+
+
+def test_optional_hook_import_preserves_cause(
+    invalid_hook_tree: tuple[Path, dict[str, Any]], monkeypatch: Any, caplog: Any
+) -> None:
+    """A healthy optional predicate precedes a real caught import object."""
+    import builtins
+
+    root, namespace = invalid_hook_tree
+    inspect_hook = namespace["retains_invalid_examples_hook"]
+    caplog.set_level("DEBUG", logger=inspect_hook.__module__)
+    assert inspect_hook(root) is True
+    original = builtins.__import__
+    cause = ModuleNotFoundError("controlled optional YAML absence", name="yaml")
+
+    def unavailable(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name == "yaml":
+            raise cause
+        return original(name, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(builtins, "__import__", unavailable)
+        assert inspect_hook(root) is False
+    records = [r for r in caplog.records if r.name == inspect_hook.__module__]
+    assert len(records) == 1 and records[0].exc_info[1] is cause
+    assert "Optional YAML import failed" in records[0].getMessage()
+
+
+@pytest.mark.parametrize("state", ["numeric", "controlled", "unexpected"])
+def test_optional_hook_parser_preserves_cause(
+    invalid_hook_tree: tuple[Path, dict[str, Any]], monkeypatch: Any, caplog: Any, state: str
+) -> None:
+    """The same observed loader works before numeric/parser faults or RuntimeError."""
+    import yaml  # type: ignore[import-untyped]
+
+    root, namespace = invalid_hook_tree
+    inspect_hook = namespace["retains_invalid_examples_hook"]
+    caplog.set_level("DEBUG", logger=inspect_hook.__module__)
+    original = yaml.load
+    fault = False
+    causes = []
+
+    def observed_load(*args: Any, **kwargs: Any) -> Any:
+        if fault and state != "numeric":
+            error = (
+                RuntimeError("controlled parser runtime failure")
+                if state == "unexpected"
+                else yaml.YAMLError("controlled parser refusal")
+            )
+            causes.append(error)
+            raise error
+        try:
+            return original(*args, **kwargs)
+        except yaml.YAMLError as error:
+            causes.append(error)
+            raise
+
+    with monkeypatch.context() as patch:
+        patch.setattr(yaml, "load", observed_load)
+        assert inspect_hook(root) is True
+        fault = True
+        if state == "numeric":
+            with (root / ".pre-commit-config.yaml").open("a", encoding="utf-8") as stream:
+                stream.write("value: 1" + ":00" * 1000 + "\n")
+        if state == "unexpected":
+            with pytest.raises(RuntimeError, match="controlled parser runtime failure"):
+                inspect_hook(root)
+        else:
+            assert inspect_hook(root) is False
+    assert len(causes) == 1
+    records = [r for r in caplog.records if r.name == inspect_hook.__module__]
+    if state == "unexpected":
+        assert records == []
+    else:
+        assert len(records) == 1 and records[0].exc_info[1] is causes[0]
+        assert "Optional YAML configuration is unusable" in records[0].getMessage()

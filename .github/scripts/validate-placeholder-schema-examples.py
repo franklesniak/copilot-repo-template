@@ -155,7 +155,13 @@ def retains_invalid_examples_hook(repo_root: Path) -> bool:
     try:
         import yaml as yaml_module  # type: ignore[import-untyped]
         from yaml import YAMLError  # type: ignore[import-untyped]
-    except ImportError:
+    except ImportError as error:
+        logging.getLogger(__name__).debug(
+            "Optional YAML import failed; omit hook advice (%s: %s).",
+            type(error).__name__,
+            error,
+            exc_info=True,
+        )
         return False
 
     # Keep this local constructor aligned with the integer guard in
@@ -213,8 +219,20 @@ def retains_invalid_examples_hook(repo_root: Path) -> bool:
         return False
     try:
         config = yaml_module.load(content.decode("utf-8-sig"), Loader=BoundedIntegerSafeLoader)
-    except AttributeError, LookupError, OverflowError, RecursionError, ValueError, YAMLError:
-        # These errors can arise in the safe parser's scalar constructors.
+    except (
+        AttributeError,
+        LookupError,
+        OverflowError,
+        RecursionError,
+        ValueError,
+        YAMLError,
+    ) as error:
+        logging.getLogger(__name__).debug(
+            "Optional YAML configuration is unusable; omit hook advice (%s: %s).",
+            type(error).__name__,
+            error,
+            exc_info=True,
+        )
         return False
 
     repositories = config.get("repos") if isinstance(config, dict) else None
