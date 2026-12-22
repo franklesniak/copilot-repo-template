@@ -161,15 +161,14 @@ def retains_invalid_examples_hook(repo_root: Path) -> bool:
     # instruction_contract_support.py; standalone copies have an AST parity test.
     # The 1000-place bound follows PyYAML 6.0.5's SafeConstructor.
     try:
-        _ORIGINAL_INTEGER_CONSTRUCTOR = yaml_module.SafeLoader.yaml_constructors[
-            "tag:yaml.org,2002:int"
-        ]
+        loader_type = yaml_module.SafeLoader
+        _ORIGINAL_INTEGER_CONSTRUCTOR = loader_type.yaml_constructors["tag:yaml.org,2002:int"]
         if not callable(_ORIGINAL_INTEGER_CONSTRUCTOR) or not callable(yaml_module.load):
             return False
         if not issubclass(yaml_module.constructor.ConstructorError, YAMLError):
             return False
 
-        class BoundedIntegerSafeLoader(yaml_module.SafeLoader):
+        class BoundedIntegerSafeLoader(loader_type):
             """Limit base-60 integers while retaining the installed integer constructor."""
 
             def construct_bounded_yaml_int(self, node: Any) -> Any:

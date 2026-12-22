@@ -619,18 +619,27 @@ def test_unreadable_yaml_version_preserves_parse_error_precedence(
 
     module = UnreadableVersion()
     load = support._load_yaml_with_merge_compatibility
-    assert load("key: {'<<': literal}", module, support.UniqueKeySafeLoader) == {
-        "key": {"<<": "literal"}
-    }
+    assert load(
+        "key: {'<<': literal}",
+        module,
+        support.UniqueKeySafeLoader,
+        dependency_error=support.TemplateSyncMaterializationError,
+    ) == {"key": {"<<": "literal"}}
     assert module.reads == 1
     with pytest.raises(yaml.YAMLError, match="expected"):
-        load("[", module, support.UniqueKeySafeLoader)
+        load(
+            "[",
+            module,
+            support.UniqueKeySafeLoader,
+            dependency_error=support.TemplateSyncMaterializationError,
+        )
     assert module.reads == 2
     with pytest.raises(support.YamlMergeCompatibilityError, match="PyYAML unknown") as caught:
         load(
             "first: {<<: {name: plain}}\nsecond: {<<: {name: other}}\n",
             module,
             support.UniqueKeySafeLoader,
+            dependency_error=support.TemplateSyncMaterializationError,
         )
     assert caught.value.problem_mark.line == 0
     assert module.reads == 3
@@ -714,6 +723,8 @@ def test_bounded_integer_public_reader_boundaries(
     # Interleave a later ordinary document and the unrelated global constructor.
     source.write_text("value: 61\n", encoding="utf-8")
     assert read("value: 61\n") == {"value": 61}
+    # The retained 6.0.3/6.0.4 pins deliberately leave this global parse uncapped.
+    # Requalify this behavioral canary when an upstream cap becomes supported.
     assert yaml.safe_load("value: 1" + ":00" * 1000) == {"value": 60**1000}
 
 
@@ -961,3 +972,254 @@ def test_bounded_integer_preserves_malformed_explicit_tag_errors(
         with pytest.raises(type(original.value)) as actual:
             read(text)
         assert str(actual.value) == str(original.value)
+
+
+def _required_integer_reader(
+    monkeypatch: Any, fake: Any, route: str, source: Path
+) -> tuple[Any, type[Exception]]:
+    """Load actual reader entrypoints against the controlled dependency."""
+    modules = {}
+    selected = {"instruction_contract_support": ".github/scripts/instruction_contract_support.py"}
+    if route in {"replacement", "args"}:
+        selected["required_integer_replacement"] = (
+            ".github/scripts/replace-template-placeholders.py"
+        )
+    elif route in {"workflow", "compose"}:
+        selected["required_integer_workflow"] = ".github/scripts/validate_workflow_security.py"
+    monkeypatch.setitem(sys.modules, "yaml", fake)
+    for name, relative in selected.items():
+        spec = importlib.util.spec_from_file_location(name, ROOT / relative)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        monkeypatch.setitem(sys.modules, name, module)
+        spec.loader.exec_module(module)
+        modules[name] = module
+    shared = modules["instruction_contract_support"]
+    if route == "strict":
+        return (
+            lambda: shared.parse_yaml_mapping("value: 61", "operator.yaml"),
+            shared.TemplateSyncMaterializationError,
+        )
+    if route == "profile":
+        return (
+            lambda: shared.parse_yaml_mapping(
+                "value: 61", "operator.yaml", instruction_profile=True
+            ),
+            shared.TemplateSyncMaterializationError,
+        )
+    if route == "permissive":
+        return (
+            lambda: shared.load_permissive_yaml("value: 61"),
+            shared.TemplateSyncMaterializationError,
+        )
+    if route in {"workflow", "compose"}:
+        workflow = modules["required_integer_workflow"]
+        if route == "compose":
+            return (
+                lambda: workflow.check_executable_annotations("jobs: {}", None),
+                workflow.PolicyError,
+            )
+        return lambda: workflow.parse_yaml("value: 61"), workflow.PolicyError
+    replacement = modules["required_integer_replacement"]
+    if route == "args":
+        return (
+            lambda: replacement.load_yaml_args_file(source, yaml_module_loader=lambda _name: fake),
+            replacement.PlaceholderError,
+        )
+    return (
+        lambda: replacement.load_yaml_mapping(
+            source, "operator.yaml", yaml_module_loader=lambda _name: fake
+        ),
+        replacement.PlaceholderError,
+    )
+
+
+@pytest.mark.parametrize(
+    "route", ["strict", "profile", "permissive", "replacement", "args", "workflow"]
+)
+@pytest.mark.parametrize(
+    "feature",
+    [
+        "loader",
+        "loader-class",
+        "registry",
+        "integer",
+        "integer-callable",
+        "registration",
+        "constructor",
+        "exception",
+        "exception-callable",
+        "exception-family",
+        "resolvers",
+        "resolver-get",
+        "registration-runtime",
+    ],
+)
+def test_required_integer_features_use_actual_caller_domain(
+    tmp_path: Path, monkeypatch: Any, route: str, feature: str
+) -> None:
+    """Reach a complete fake before removing one feature and requiring actionable failure."""
+    import types
+
+    source = write(tmp_path, "operator.yaml", "value: 61\n")
+    calls: list[str] = []
+    original = yaml.SafeLoader.yaml_constructors["tag:yaml.org,2002:int"]
+
+    def counted(loader: Any, node: Any) -> Any:
+        calls.append(node.value)
+        return original(loader, node)
+
+    constructors = yaml.SafeLoader.yaml_constructors.copy()
+    constructors["tag:yaml.org,2002:int"] = counted
+    loader = type("RequiredFeatureLoader", (yaml.SafeLoader,), {"yaml_constructors": constructors})
+    fake = types.SimpleNamespace(**vars(yaml))
+    fake.SafeLoader = loader
+    fake.constructor = types.SimpleNamespace(**vars(yaml.constructor))
+    read, _domain = _required_integer_reader(monkeypatch, fake, route, source)
+    assert read() == {"value": 61}
+    assert calls == ["61"]
+    if feature == "loader":
+        monkeypatch.delattr(fake, "SafeLoader")
+    elif feature == "loader-class":
+        monkeypatch.setattr(fake, "SafeLoader", None)
+    elif feature == "registry":
+        monkeypatch.setattr(loader, "yaml_constructors", None)
+    elif feature == "integer":
+        monkeypatch.delitem(constructors, "tag:yaml.org,2002:int")
+    elif feature == "integer-callable":
+        monkeypatch.setitem(constructors, "tag:yaml.org,2002:int", None)
+    elif feature == "registration":
+        monkeypatch.setattr(loader, "add_constructor", None)
+    elif feature == "constructor":
+        monkeypatch.delattr(fake, "constructor")
+    elif feature == "exception":
+        monkeypatch.delattr(fake.constructor, "ConstructorError")
+    elif feature == "exception-callable":
+        monkeypatch.setattr(fake.constructor, "ConstructorError", None)
+    elif feature == "exception-family":
+        monkeypatch.setattr(fake.constructor, "ConstructorError", RuntimeError)
+    elif feature == "resolvers":
+        monkeypatch.setattr(loader, "yaml_implicit_resolvers", None)
+    elif feature == "resolver-get":
+        monkeypatch.setattr(loader, "yaml_implicit_resolvers", types.SimpleNamespace(get=None))
+    else:
+
+        def unexpected_registration(*_args: Any, **_kwargs: Any) -> None:
+            raise RuntimeError("controlled unexpected registration")
+
+        monkeypatch.setattr(loader, "add_constructor", unexpected_registration)
+    read, domain = _required_integer_reader(monkeypatch, fake, route, source)
+    if feature == "registration-runtime":
+        with pytest.raises(RuntimeError, match="controlled unexpected registration"):
+            read()
+    else:
+        with pytest.raises(domain) as caught:
+            read()
+        message = str(caught.value)
+        assert "PyYAML feature" in message
+        assert "6.0.3/6.0.4" in message
+        assert repr(sys.executable) in message
+        assert "['-m', 'pip', 'install', 'PyYAML==6.0.4']" in message
+        assert caught.value.__cause__ is not None
+    assert calls == ["61"]
+
+
+def test_required_integer_feature_cli_has_one_domain_error(tmp_path: Path) -> None:
+    """Actual standalone startup reaches a complete fake and handles the missing entry."""
+    deploy(tmp_path)
+    driver = """
+import runpy,sys,types,yaml
+from pathlib import Path
+constructors=yaml.SafeLoader.yaml_constructors.copy()
+loader=type("CliFeatureLoader",(yaml.SafeLoader,),{"yaml_constructors":constructors})
+fake=types.SimpleNamespace(**vars(yaml));fake.SafeLoader=loader
+sys.modules["yaml"]=fake
+if sys.argv[2]=="missing":
+    del constructors["tag:yaml.org,2002:int"]
+path=Path(sys.argv[1])
+sys.path.insert(0,str(path.parent))
+sys.argv=[str(path),"--repo-root",str(path.parents[2])]
+runpy.run_path(str(path),run_name="__main__")
+"""
+    command = [sys.executable, "-c", driver, str(tmp_path / RUNTIME[2])]
+    control = subprocess.run([*command, "complete"], capture_output=True, text=True, check=False)
+    assert control.returncode == 0, control.stdout + control.stderr
+    failure = subprocess.run([*command, "missing"], capture_output=True, text=True, check=False)
+    assert failure.returncode == 1
+    assert failure.stdout == ""
+    assert len(failure.stderr.splitlines()) == 1
+    assert failure.stderr.startswith("ERROR: ")
+    assert "Traceback" not in failure.stderr
+    assert "integer constructor table entry" in failure.stderr
+    assert "PyYAML" in failure.stderr and "6.0.3/6.0.4" in failure.stderr
+    assert repr(sys.executable) in failure.stderr
+    assert "['-m', 'pip', 'install', 'PyYAML==6.0.4']" in failure.stderr
+
+
+@pytest.mark.parametrize("feature", ["loader", "resolvers"])
+def test_required_workflow_composition_features_use_domain(
+    tmp_path: Path, monkeypatch: Any, feature: str
+) -> None:
+    """Reach source composition before a missing base or resolver triggers PolicyError."""
+    import types
+
+    calls = []
+    original = yaml.SafeLoader.compose_node
+
+    def observed(loader: Any, parent: Any, index: Any) -> Any:
+        calls.append(index)
+        return original(loader, parent, index)
+
+    loader = type("ComposeFeatureLoader", (yaml.SafeLoader,), {"compose_node": observed})
+    fake = types.SimpleNamespace(**vars(yaml))
+    fake.SafeLoader = loader
+    source = write(tmp_path, "operator.yaml", "jobs: {}\n")
+    read, _domain = _required_integer_reader(monkeypatch, fake, "compose", source)
+    assert isinstance(read(), yaml.MappingNode)
+    assert calls
+    before = len(calls)
+    if feature == "loader":
+        monkeypatch.delattr(fake, "SafeLoader")
+    else:
+        monkeypatch.setattr(loader, "yaml_implicit_resolvers", None)
+    read, domain = _required_integer_reader(monkeypatch, fake, "compose", source)
+    with pytest.raises(domain, match="SafeLoader workflow policy construction"):
+        read()
+    assert len(calls) == before
+
+
+@pytest.mark.parametrize("route", ["workflow", "marker"])
+def test_raw_owned_integer_reads_do_not_consult_merge_version(
+    tmp_path: Path, monkeypatch: Any, integer_reader_modules: dict[str, Any], route: str
+) -> None:
+    """Actual raw-policy readers keep the cap without introducing metadata dependency."""
+    version_reads = []
+
+    class UnreadableVersion:
+        def __getattr__(self, name: str) -> Any:
+            if name == "__version__":
+                version_reads.append(name)
+                raise RuntimeError("raw reader must not inspect merge metadata")
+            return getattr(yaml, name)
+
+    if route == "workflow":
+        module = integer_reader_modules["workflow"]
+        monkeypatch.setattr(module, "yaml", UnreadableVersion())
+        read = module.parse_yaml
+        domain = module.PolicyError
+        prefix = "value: "
+    else:
+        monkeypatch.setattr(helpers, "yaml", UnreadableVersion())
+        write(tmp_path, "raw-schema.json", '{"type": "object"}')
+
+        def read(text: str) -> Any:
+            return helpers.validate_marker_yaml_text(
+                text, repo_root=tmp_path, marker_schema_path="raw-schema.json"
+            )
+
+        domain = support.TemplateSyncMaterializationError
+        prefix = "template_sync: {included_modules: []}\nvalue: "
+    assert read(prefix + "61\n")["value"] == 61
+    with pytest.raises(domain, match=r"exceeded maximum \(1000\) places"):
+        read(prefix + "1" + ":00" * 1000 + "\n")
+    assert version_reads == []

@@ -5115,21 +5115,82 @@ class _Yaml604MergeLoader(_YamlMergeAdmission):
             stack.pop()
 
 
-def _load_yaml_with_merge_compatibility(text: str, yaml_module: Any, loader_type: Any) -> Any:
-    """Replace the yaml.load call with a loader scoped to this read."""
+def _load_yaml_with_merge_compatibility(
+    text: str,
+    yaml_module: Any,
+    loader_type: Any,
+    *,
+    dependency_error: type[Exception],
+    merge_compatibility: bool = True,
+) -> Any:
+    """Bound integer construction and optionally apply the retained merge policy."""
+    # The integer bound remains required after the temporary merge layer retires.
+    feature = "SafeLoader class"
     try:
-        value = getattr(yaml_module, "__version__", None)
-    except Exception:  # noqa: BLE001
-        # Metadata may be absent or unreadable. Never wrap parse errors here.
-        value = None
-    version = value if type(value) is str else None
-    if version != _YAML_LEGACY_VERSION:
-        mixin = _Yaml604MergeLoader if version == _YAML_604 else _YamlMergeAdmission
-        loader_type = type(
-            "TemporaryYamlMergeLoader",
-            (mixin, loader_type),
-            {"_yaml": yaml_module, "_yaml_version": version},
+        if not isinstance(loader_type, type):
+            raise TypeError("SafeLoader must be a class")
+        loader_type = cast(Any, loader_type)
+        feature = "implicit resolver table get"
+        if not callable(loader_type.yaml_implicit_resolvers.get):
+            raise TypeError("implicit resolver table get must be callable")
+        feature = "integer constructor table entry"
+        _ORIGINAL_INTEGER_CONSTRUCTOR = loader_type.yaml_constructors["tag:yaml.org,2002:int"]
+        feature = "callable integer constructor"
+        if not callable(_ORIGINAL_INTEGER_CONSTRUCTOR):
+            raise TypeError("integer constructor must be callable")
+        feature = "ConstructorError exception family"
+        error_type = yaml_module.constructor.ConstructorError
+        if not isinstance(error_type, type) or not issubclass(error_type, yaml_module.YAMLError):
+            raise TypeError("ConstructorError must derive from YAMLError")
+        feature = "loader-local integer constructor registration"
+
+        class BoundedIntegerSafeLoader(loader_type):
+            """Limit base-60 integers while retaining the installed integer constructor."""
+
+            def construct_bounded_yaml_int(self, node: Any) -> Any:
+                """Refuse more than 1000 base-60 places before numeric construction."""
+                value = self.construct_scalar(node).replace("_", "")
+                if value and value[0] in "+-":
+                    value = value[1:]
+                # Preserve the installed constructor's zero/binary/hex/octal priority.
+                if (
+                    value
+                    and value[0] != "0"
+                    and ":" in value
+                    and len(value.split(":", maxsplit=1000)) > 1000
+                ):
+                    raise yaml_module.constructor.ConstructorError(
+                        "while constructing a sexagesimal int",
+                        node.start_mark,
+                        "exceeded maximum (1000) places",
+                    )
+                return _ORIGINAL_INTEGER_CONSTRUCTOR(self, node)
+
+        BoundedIntegerSafeLoader.add_constructor(
+            "tag:yaml.org,2002:int", BoundedIntegerSafeLoader.construct_bounded_yaml_int
         )
+    except (AttributeError, LookupError, TypeError) as error:
+        raise dependency_error(
+            f"PyYAML feature {feature} is unavailable. This reader requires the retained "
+            "PyYAML 6.0.3/6.0.4 feature set. Use the running interpreter "
+            f"{sys.executable!r} with argument list "
+            "['-m', 'pip', 'install', 'PyYAML==6.0.4']."
+        ) from error
+    loader_type = BoundedIntegerSafeLoader
+    if merge_compatibility:
+        try:
+            value = getattr(yaml_module, "__version__", None)
+        except Exception:  # noqa: BLE001
+            # Metadata may be absent or unreadable. Never wrap parse errors here.
+            value = None
+        version = value if type(value) is str else None
+        if version != _YAML_LEGACY_VERSION:
+            mixin = _Yaml604MergeLoader if version == _YAML_604 else _YamlMergeAdmission
+            loader_type = type(
+                "TemporaryYamlMergeLoader",
+                (mixin, loader_type),
+                {"_yaml": yaml_module, "_yaml_version": version},
+            )
     loader = loader_type(text)
     try:
         return loader.get_single_data()
@@ -5148,79 +5209,58 @@ def parse_unique_yaml(text: str, yaml_module: Any) -> Any:
     including explicit overrides of inherited values and reused merge aliases.
     """
 
-    # Keep this local constructor aligned with the integer guard in
-    # instruction_contract_support.py; standalone copies have an AST parity test.
-    # The 1000-place bound follows PyYAML 6.0.5's SafeConstructor.
-    _ORIGINAL_INTEGER_CONSTRUCTOR = yaml_module.SafeLoader.yaml_constructors[
-        "tag:yaml.org,2002:int"
-    ]
+    feature = "SafeLoader subclass construction"
+    try:
 
-    class BoundedIntegerSafeLoader(yaml_module.SafeLoader):
-        """Limit base-60 integers while retaining the installed integer constructor."""
+        class UniqueKeySafeLoader(yaml_module.SafeLoader):
+            """Check original mapping keys without modifying global constructors."""
 
-        def construct_bounded_yaml_int(self, node: Any) -> Any:
-            """Refuse more than 1000 base-60 places before numeric construction."""
-            value = self.construct_scalar(node).replace("_", "")
-            if value and value[0] in "+-":
-                value = value[1:]
-            # Preserve the installed constructor's zero/binary/hex/octal priority.
-            if (
-                value
-                and value[0] != "0"
-                and ":" in value
-                and len(value.split(":", maxsplit=1000)) > 1000
-            ):
-                raise yaml_module.constructor.ConstructorError(
-                    "while constructing a sexagesimal int",
-                    node.start_mark,
-                    "exceeded maximum (1000) places",
-                )
-            return _ORIGINAL_INTEGER_CONSTRUCTOR(self, node)
+            def __init__(self, stream: str) -> None:
+                """Keep mapping identities local to this parse for safe alias reuse."""
+                super().__init__(stream)
+                self.checked_mapping_nodes: set[int] = set()
 
-    BoundedIntegerSafeLoader.add_constructor(
-        "tag:yaml.org,2002:int", BoundedIntegerSafeLoader.construct_bounded_yaml_int
+            def flatten_mapping(self, node: Any) -> None:
+                """Check keys once before safe merge expansion creates overrides."""
+                if id(node) in self.checked_mapping_nodes:
+                    return
+                self.checked_mapping_nodes.add(id(node))
+                explicit_keys: dict[Any, Any] = {}
+                merge_key = object()
+                for key_node, _ in node.value:
+                    if key_node.tag == "tag:yaml.org,2002:merge":
+                        key = merge_key
+                    elif key_node.tag == "tag:yaml.org,2002:value":
+                        key = self.construct_scalar(key_node)
+                    else:
+                        key = self.construct_object(key_node)
+                    if not isinstance(key, Hashable):
+                        raise yaml_module.constructor.ConstructorError(
+                            "while constructing a mapping",
+                            node.start_mark,
+                            "found unhashable key",
+                            key_node.start_mark,
+                        )
+                    if key in explicit_keys:
+                        raise yaml_module.constructor.ConstructorError(
+                            "while constructing a mapping",
+                            explicit_keys[key],
+                            "found duplicate explicit mapping key",
+                            key_node.start_mark,
+                        )
+                    explicit_keys[key] = key_node.start_mark
+                super().flatten_mapping(node)
+
+    except (AttributeError, LookupError, TypeError) as error:
+        raise PlaceholderError(
+            f"PyYAML feature {feature} is unavailable. This reader requires the retained "
+            "PyYAML 6.0.3/6.0.4 feature set. Use the running interpreter "
+            f"{sys.executable!r} with argument list "
+            "['-m', 'pip', 'install', 'PyYAML==6.0.4']."
+        ) from error
+    return _load_yaml_with_merge_compatibility(
+        text, yaml_module, UniqueKeySafeLoader, dependency_error=PlaceholderError
     )
-
-    class UniqueKeySafeLoader(BoundedIntegerSafeLoader):
-        """Check original mapping keys without modifying global constructors."""
-
-        def __init__(self, stream: str) -> None:
-            """Keep mapping identities local to this parse for safe alias reuse."""
-            super().__init__(stream)
-            self.checked_mapping_nodes: set[int] = set()
-
-        def flatten_mapping(self, node: Any) -> None:
-            """Check keys once before safe merge expansion creates overrides."""
-            if id(node) in self.checked_mapping_nodes:
-                return
-            self.checked_mapping_nodes.add(id(node))
-            explicit_keys: dict[Any, Any] = {}
-            merge_key = object()
-            for key_node, _ in node.value:
-                if key_node.tag == "tag:yaml.org,2002:merge":
-                    key = merge_key
-                elif key_node.tag == "tag:yaml.org,2002:value":
-                    key = self.construct_scalar(key_node)
-                else:
-                    key = self.construct_object(key_node)
-                if not isinstance(key, Hashable):
-                    raise yaml_module.constructor.ConstructorError(
-                        "while constructing a mapping",
-                        node.start_mark,
-                        "found unhashable key",
-                        key_node.start_mark,
-                    )
-                if key in explicit_keys:
-                    raise yaml_module.constructor.ConstructorError(
-                        "while constructing a mapping",
-                        explicit_keys[key],
-                        "found duplicate explicit mapping key",
-                        key_node.start_mark,
-                    )
-                explicit_keys[key] = key_node.start_mark
-            super().flatten_mapping(node)
-
-    return _load_yaml_with_merge_compatibility(text, yaml_module, UniqueKeySafeLoader)
 
 
 def load_yaml_mapping(
@@ -5244,6 +5284,8 @@ def load_yaml_mapping(
     except OSError as error:
         error_summary = f"{type(error).__name__}: {error.strerror or 'I/O error'}"
         raise PlaceholderError(f"{display_path}: unable to read file ({error_summary}).") from error
+    except PlaceholderError:
+        raise
     except yaml_module.YAMLError as error:
         raise PlaceholderError(f"{display_path}: invalid YAML ({error}).") from error
     if not isinstance(parsed, dict):
@@ -6011,6 +6053,8 @@ def load_yaml_args_file(
     text = read_args_file_text(path)
     try:
         parsed = parse_unique_yaml(text, yaml_module)
+    except PlaceholderError:
+        raise
     except yaml_module.YAMLError as error:
         raise PlaceholderError(f"--args-file: invalid YAML ({error}).") from error
     if not isinstance(parsed, dict):
