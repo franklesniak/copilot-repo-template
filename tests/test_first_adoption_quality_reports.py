@@ -7,6 +7,7 @@ import hashlib
 import importlib
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -33,6 +34,16 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 quality_reports = cast(Any, importlib.import_module("first_adoption_quality_reports"))
+
+
+@pytest.fixture(autouse=True)
+def _isolate_git_configuration(monkeypatch: Any) -> None:
+    """Exclude host Git settings from fixture and report subprocesses."""
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.delenv("GIT_CONFIG_PARAMETERS", raising=False)
+    monkeypatch.delenv("GIT_CONFIG_COUNT", raising=False)
+    monkeypatch.delenv("GIT_CONFIG", raising=False)
 
 
 def _patch_report_child(
