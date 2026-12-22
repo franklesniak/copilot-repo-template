@@ -25,7 +25,7 @@
 repos:
   # General hooks
   - repo: https://github.com/pre-commit/pre-commit-hooks
-    rev: v6.0.0
+    rev: "v6.0.0"
     hooks:
       - id: trailing-whitespace
       - id: end-of-file-fixer
@@ -102,7 +102,7 @@ repos:
   # template-sync: begin yaml-only
   # YAML linting
   - repo: https://github.com/adrienverge/yamllint
-    rev: v1.38.0
+    rev: "v1.38.0"
     hooks:
       - id: yamllint
         args: [-c, .yamllint.yml]
@@ -115,7 +115,7 @@ repos:
   # shared enforcement environment, so contributors who hit a network
   # restriction locally can rely on CI to enforce this hook.
   - repo: https://github.com/rhysd/actionlint
-    rev: v1.7.12
+    rev: "v1.7.12"
     hooks:
       - id: actionlint
   - repo: local
@@ -132,14 +132,14 @@ repos:
   # template-sync: begin python-only
   # Python formatting
   - repo: https://github.com/psf/black
-    rev: 26.12.0
+    rev: "26.12.0"
     hooks:
       - id: black
         args: [--line-length=100]
 
   # Python linting
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.0
+    rev: "v0.17.0"
     hooks:
       - id: ruff-check
         # Ruff 0.16 enlarged its default rule set and removed the E4 and E7
@@ -433,7 +433,7 @@ repos:
 
   # Markdown linting
   - repo: https://github.com/DavidAnson/markdownlint-cli2
-    rev: v0.24.2
+    rev: "v0.24.2"
     hooks:
       - id: markdownlint-cli2
         language_version: "lts"
