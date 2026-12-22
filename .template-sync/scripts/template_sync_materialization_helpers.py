@@ -1874,7 +1874,7 @@ def inline_block_module_requirement(marker_name: str) -> frozenset[str] | None:
 
 
 def has_file_extension(name: str | PurePath, extensions: Collection[str]) -> bool:
-    """Match a lowercase extension against a basename with a preceding name character."""
+    """Match a lowercased basename to supplied lowercase endings after a name character."""
     basename = PurePath(name).name.lower()
     return any(
         len(basename) > len(extension) and basename.endswith(extension) for extension in extensions
