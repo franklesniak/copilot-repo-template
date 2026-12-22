@@ -11,6 +11,7 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
+from unittest.mock import Mock
 
 from tests._pytest_compat import pytest
 
@@ -995,11 +996,8 @@ def test_plan_powershell_report_uses_basename_rules(
     tmp_path: Path, monkeypatch: Any, files: tuple[str, ...], expected: bool
 ) -> None:
     """A public runner plan uses complete selected PowerShell basenames."""
-    monkeypatch.setattr(
-        first_adoption,
-        "default_pre_commit_prefix",
-        lambda: ("pre-commit", "run", "--files"),
-    )
+    prefix = Mock(return_value=("pre-commit", "run", "--files"))
+    monkeypatch.setattr(first_adoption, "default_pre_commit_prefix", prefix)
     _write_text(tmp_path, ".template-sync/scripts/first_adoption_quality_reports.py")
     _write_text(tmp_path, ".template-sync/scripts/validate_marker.py")
     _write_text(
@@ -1013,6 +1011,7 @@ def test_plan_powershell_report_uses_basename_rules(
         for command in plan.commands
         if command.group_label == first_adoption.QUALITY_REPORT_GROUP
     ]
+    assert prefix.called
     assert ("powershell" in quality_modes) is expected
 
 
