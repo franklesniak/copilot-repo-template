@@ -7,13 +7,13 @@ description: "Python coding standards:  portability-first by default, modern-adv
 
 # Python Writing Style
 
-**Version:** 1.14.20261221.0
+**Version:** 1.15.20261222.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-21
+- **Last Updated:** 2026-12-22
 - **Scope:** Defines Python coding standards for all Python files in this repository, including modules, scripts, tests, and tooling. Covers style, structure, error handling, testing, and documentation requirements.
 - **Related:** [Repository Copilot Instructions](../copilot-instructions.md)
 
@@ -482,6 +482,7 @@ def load_args_file(path: Path) -> dict[str, object]:
 - This requirement covers prerequisites that CI can reasonably install, build, or otherwise provision. It does **NOT** apply to skips that gate on local or platform capabilities CI cannot reasonably provide on every runner, such as symlink creation support in a particular OS or filesystem environment. Such skips **SHOULD** still describe the missing capability in the skip reason.
 - When the prerequisite belongs to another toolchain already provisioned by an existing workflow or pipeline, such as the Node setup plus `npm ci` in the retained Markdown lint CI surface (`.github/workflows/markdownlint.yml` for GitHub Actions or `.azuredevops/pipelines/markdownlint.yml` for Azure Pipelines), the regression **SHOULD** run in the workflow, pipeline, or job that owns or already provisions that prerequisite rather than adding a redundant install to an unrelated job, as long as that CI path exercises the non-skipped behavior.
 - A PR that adds such a conditionally skipped test **SHOULD** identify the CI workflow or job that exercises the non-skipped path so reviewers can confirm the behavior is actually enforced.
+- A mutation or guard-removal test **SHOULD** first show in the same test that the unchanged input passes. Keep a valid sibling control where applicable and explain any justified exception. When the real call could produce the asserted result, the test **MUST** show that it reached the fake. Use an exact call count, an inspected call record, or an outcome only the fake can produce. For a runner that actually starts processes through `Popen`, a process-layer fake **SHOULD** replace `Popen` at each lookup name used by that runner. This also covers `subprocess.run` when it uses that path. A runner that uses a different process API can demonstrate fake reach using the same evidence options when the fake-reach requirement applies. When a change alters a value pinned by a test and CI deselects that test, the author **MUST** update the test or record the failure and its reason in the repository’s test-results location. For example, check whether the selected workflow deselects a test marked `upstream_template_only`. During template sync, record the failure and reason in the sync summary when it is the applicable test-results record.
 - Tests **SHOULD NOT** read from or monkeypatch private (single-underscore-prefixed) attributes or methods of production classes.
 - When a test needs to substitute collaborators or inject fixtures that production code would normally build internally, production code **SHOULD** expose a narrow public seam (for example, a keyword-only `__init__` parameter or another explicit injection point) rather than relying on tests to monkeypatch private internals.
 - Production call sites **SHOULD** use the default behavior of that seam unless an override is intentionally required.
