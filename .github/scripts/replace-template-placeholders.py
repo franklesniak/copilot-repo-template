@@ -5125,6 +5125,10 @@ def _load_yaml_with_merge_compatibility(
 ) -> Any:
     """Bound integer construction and optionally apply the retained merge policy."""
     # The integer bound remains required after the temporary merge layer retires.
+    # Synchronize integer changes in instruction_contract_support.py,
+    # replace-template-placeholders.py, and validate-placeholder-schema-examples.py.
+    # Run test_bounded_integer_constructor_copies_have_exact_ast_parity in
+    # tests/test_instruction_yaml_duplicates.py after changes.
     feature = "SafeLoader class"
     try:
         if not isinstance(loader_type, type):
@@ -5172,7 +5176,8 @@ def _load_yaml_with_merge_compatibility(
     except (AttributeError, LookupError, TypeError) as error:
         raise dependency_error(
             f"PyYAML feature {feature} is unavailable. This reader requires the retained "
-            "PyYAML 6.0.3/6.0.4 feature set. Use the running interpreter "
+            "PyYAML 6.0.3/6.0.4 feature set. In a managed environment, restore "
+            "the caller's retained PyYAML requirement. Otherwise use the running interpreter "
             f"{sys.executable!r} with argument list "
             "['-m', 'pip', 'install', 'PyYAML==6.0.4']."
         ) from error
@@ -5254,7 +5259,8 @@ def parse_unique_yaml(text: str, yaml_module: Any) -> Any:
     except (AttributeError, LookupError, TypeError) as error:
         raise PlaceholderError(
             f"PyYAML feature {feature} is unavailable. This reader requires the retained "
-            "PyYAML 6.0.3/6.0.4 feature set. Use the running interpreter "
+            "PyYAML 6.0.3/6.0.4 feature set. In a managed environment, restore "
+            "the caller's retained PyYAML requirement. Otherwise use the running interpreter "
             f"{sys.executable!r} with argument list "
             "['-m', 'pip', 'install', 'PyYAML==6.0.4']."
         ) from error

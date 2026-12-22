@@ -1120,6 +1120,9 @@ def test_required_integer_features_use_actual_caller_domain(
         assert "6.0.3/6.0.4" in message
         assert repr(sys.executable) in message
         assert "['-m', 'pip', 'install', 'PyYAML==6.0.4']" in message
+        assert (
+            "In a managed environment, restore the caller's retained PyYAML requirement." in message
+        )
         assert caught.value.__cause__ is not None
     assert calls == ["61"]
 
