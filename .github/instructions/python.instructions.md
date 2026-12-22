@@ -563,7 +563,6 @@ When a test or test helper isolates an external tool's configuration by setting 
 - **SHOULD** avoid quadratic algorithms in obvious hot paths (parsers, matchers, large loops).
 - **MUST** validate untrusted input at boundaries; **MUST NOT** use `eval`.
 - **MUST** escape serialized output appropriately for its output context before embedding it into markup, templates, or generated documents. For example, `json.dumps()` output embedded in an inline HTML `<script>` block **MUST** escape `</` sequences (for example, `<\/`) so user-controlled data cannot terminate the script tag and enable XSS. Use framework-provided escaping utilities when available.
-
 - Code **MUST** impose an explicit memory or storage bound on child-process output it retains. Inherit or stream output when the caller does not need to capture it. When capture is necessary, bound the amount retained and drain both output streams without letting either fill; capturing unlimited output and truncating it afterward does not bound memory use. A file-backed capture also needs an explicit storage bound and owned cleanup.
 
 The bounded-output rule also applies to diagnostic probes, such as a tool's version command. Expected short output does not enforce a bound. A probe **SHOULD** retain only the bounded result it needs, use finite execution and output-collection waits, and report truncation or timeout so incomplete evidence cannot be mistaken for a successful observation.
