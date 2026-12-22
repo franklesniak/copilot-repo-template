@@ -7,7 +7,7 @@ description: "Python coding standards:  portability-first by default, modern-adv
 
 # Python Writing Style
 
-**Version:** 1.17.20261222.0
+**Version:** 1.18.20261222.0
 
 ## Metadata
 
@@ -408,6 +408,10 @@ args = parser.parse_args()
 print(f"Running in {args.mode} mode")
 run_checks(paths)  # Identical work regardless of --mode; no fixes are ever applied.
 ```
+
+When a command-line option or arguments-file field supplies text the command can write to a file, the command **MUST** apply the documented precedence and reject every effective writable text value containing a code point from U+D800 to U+DFFF. Name the supplying option or field without reproducing the value. Perform this validation before reading or writing application file content. The arguments file needed to obtain the effective values may be read first, and every write, including a write to that file, must follow validation. The surrogate check permits valid Unicode scalar values. Keep the command’s other input validation, encoding, and BOM rules. Apply the surrogate check to writable text. The command **MUST NOT** reject a POSIX filesystem path in its path role solely for containing a surrogate-escaped code point. Apply the normal safety checks to paths and path metadata. [Python filesystem encoding and error handling](https://docs.python.org/3.14/library/os.html#file-names-command-line-arguments-and-environment-variables)
+
+Use documented precedence and any existing null-as-unset handling to identify which configuration or arguments-file values enter the merge. A file value replaced by a command-line option is outside this file-merge check, as it is for the file value's type check. JSON escapes can supply NUL. [JSON string escapes](https://www.rfc-editor.org/rfc/rfc8259#section-7) For each contributing field, the command **MUST** check the established type first and then reject a NUL (U+0000) in each accepted string. Apply the check to every string-list element and to paths, writable text, and non-path values such as Git refs. Name the supplying field without reproducing its value. Read the supplying file as needed to obtain its values. Perform the check before passing an in-scope value to a filesystem or process operation, including a path metadata lookup. Finish the checks before reading any other application file content and before every write, including a write to the supplying file. The filesystem-path rule for surrogate-escaped bytes does not permit NUL. Keep existing documented line-break policies unchanged. Tests **SHOULD** cover a NUL in each applicable string field and string-list element in each supported file format. [CPython path handling](https://github.com/python/cpython/blob/v3.14.0/Objects/unicodeobject.c#L4160-L4240)
 
 ## Data Modeling
 
