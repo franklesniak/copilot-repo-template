@@ -1,7 +1,7 @@
 <!-- markdownlint-disable MD013 -->
 # Downstream Template Update Procedure
 
-**Version:** 1.4.20261221.0
+**Version:** 1.5.20261221.0
 
 ## Metadata
 
@@ -698,6 +698,18 @@ Exact collisions with concrete upstream-owned manifest paths MUST fail validatio
 
 When the upstream Markdown checks replace a local implementation, remove a matching exact `local_path_ownership` entry for `.github/scripts/check_invisible_characters.py` or `.github/scripts/check_code_fences.py` only in the same sync that adopts the corresponding upstream file and its dependencies. Adopting one check retires only its ownership entry. Adopting both retires both matching entries. Preserve all other local ownership and require resolution of any exact collision before finalizing the sync. Keep the fence model and its provider with the fence checker when that check is adopted. A documented or draft check, or an unrelated hook installation, leaves the ownership records in effect. Verify each adopted hook with its actual upstream script and dependencies present.
 
+The `markdown` module retains both source checkers and their required local files. The fence check's retained files include `instruction_contract_support.py`, `instruction_contract_core.py`, `markdown_source_blocks.py` and the explicit-input helpers listed in the inventory below. The invisible-character checker remains standard-library-only. Manual use of either checker requires Python 3.14 or 3.15; the fence checker also requires PyYAML 6.0.3 or later. A checkout needs Git on PATH for explicit-file classification. The ordinary baseline-plus-Markdown fence and test hooks select Python 3.14 and install PyYAML 6.0.4.
+
+Without the baseline hooks, use the selected interpreter directly. When `python` selects that interpreter, the following commands install the fence dependency and check `README.md`; replace that filename with the literal relative paths being checked:
+
+```bash
+python -m pip install 'PyYAML>=6.0.3'
+python .github/scripts/check_invisible_characters.py README.md
+python .github/scripts/check_code_fences.py README.md
+```
+
+These commands do not require the product Python module or pytest. Where the writing guide or hooks are omitted, the retained checkers provide self-contained diagnostics. Adopt and validate the fence check with its complete model and input-provider closure, independently of whether the invisible-character hook or guide is selected.
+
 Local path ownership affects only unrecorded local-path diagnostics. It MUST NOT silence retained-template-file missing checks, excluded-module leftover checks, protected-file decision checks, downstream instruction-contract checks, or inline-block consistency checks. Use:
 
 - `local_path_ownership` when the path family is downstream-owned project state.
@@ -821,8 +833,8 @@ Manifest version 2 and version 3 rows MAY also use `requires_any`: the path is i
 | `.claude/commands/review-loop.md` | `agent-instructions`, `agent-claude`, `github-actions` |
 | `.github/workflows/copilot-setup-steps.yml`, `docs/copilot-setup.md` | `agent-instructions`, `agent-copilot`, `github-actions` |
 | `tests/test_copilot_setup.py` | `template-sync-support`, `github-actions` |
-| `.github/scripts/instruction_contract_core.py` | one of `instruction-enforcement`, `template-sync-support` |
-| `.github/scripts/instruction_contract_support.py` | one of `instruction-enforcement`, `template-sync-support`, `github-actions` |
+| `.github/scripts/instruction_contract_core.py` | one of `instruction-enforcement`, `template-sync-support`, `markdown` |
+| `.github/scripts/instruction_contract_support.py`, `.github/scripts/markdown_source_blocks.py` | one of `instruction-enforcement`, `template-sync-support`, `github-actions`, `markdown` |
 | `.github/scripts/validate_instruction_profile.py`, `.github/instruction-profile.yml`, `.github/instruction-contracts.yml` | `agent-instructions`, `instruction-enforcement` |
 | `schemas/instruction-profile.schema.json`, `schemas/instruction-contracts.schema.json` | one of `instruction-enforcement`, `template-sync-support` |
 | `schemas/examples/instruction-contracts/**`, `schemas/examples/instruction-profile/**`, `docs/instruction-enforcement.md` | `agent-instructions`, `instruction-enforcement` |
@@ -892,6 +904,8 @@ Manifest version 2 and version 3 rows MAY also use `requires_any`: the path is i
 | `.github/scripts/check_invisible_characters.py`, `.github/scripts/invisible_unicode_data.py`, `.github/scripts/generate_invisible_unicode_data.py`, `.github/scripts/invisible-characters-unicode.LICENSE.txt` | `markdown` |
 | `.github/scripts/markdown_checked_files.py`, `.github/scripts/markdown_checked_windows.py`, `.github/scripts/markdown_explicit_files.py` | `markdown` |
 | `.github/scripts/markdown_git_query.py`, `.github/scripts/markdown_git_records.py`, `.github/scripts/markdown_git_worktree.py`, `tests/test_invisible_characters.py` | `markdown` |
+| `.github/scripts/check_code_fences.py`, `tests/test_check_code_fences.py` | `markdown` |
+| `tests/test_markdown_checker_adoption.py` | `markdown`, `template-sync-support` |
 | `tests/test_replace_template_placeholders.py` | `baseline` |
 | `tests/test_fixed_input_spelling.py` | one of `baseline`, `template-sync-support` |
 | `tests/test_check_prohibited_placeholders.py`, `tests/toolchain-eol/check-toolchain-eol.test.js`, `tests/toolchain-eol/fixtures/**`, `templates/markdown/**` | `markdown` |

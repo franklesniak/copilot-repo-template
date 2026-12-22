@@ -2509,3 +2509,47 @@ def lines_outside_markdown_fences(
         )
         if not state.is_fenced
     )
+
+
+MARKDOWN_FENCED_CODE_LINE = "fenced-code"
+
+
+def markdown_block_line_kinds(
+    lines: list[str],
+    *,
+    footnotes: bool = False,
+    fence_infos: dict[int, str] | None = None,
+    fence_closes: set[int] | None = None,
+    fence_containers: dict[int, str] | None = None,
+    tables: bool = False,
+    table_starts: set[int] | None = None,
+    uppercase_cdata: bool = False,
+    cdata_starts: set[int] | None = None,
+    html_blocks: list[list[tuple[int, str]]] | None = None,
+    github_items: bool = False,
+    github_item_lines: set[int] | None = None,
+) -> list[str]:
+    """Load the co-retained source model without changing legacy parser imports."""
+    from markdown_source_blocks import markdown_block_line_kinds as implementation
+
+    return implementation(
+        lines,
+        footnotes=footnotes,
+        fence_infos=fence_infos,
+        fence_closes=fence_closes,
+        fence_containers=fence_containers,
+        tables=tables,
+        table_starts=table_starts,
+        uppercase_cdata=uppercase_cdata,
+        cdata_starts=cdata_starts,
+        html_blocks=html_blocks,
+        github_items=github_items,
+        github_item_lines=github_item_lines,
+    )
+
+
+def markdown_front_matter_ends(lines: list[str]) -> tuple[int, ...]:
+    """Load the co-retained source model without changing legacy parser imports."""
+    from markdown_source_blocks import markdown_front_matter_ends as implementation
+
+    return implementation(lines)

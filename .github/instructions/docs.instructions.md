@@ -7,7 +7,7 @@ description: "Documentation standards:  contract-first, traceable, drift-resista
 
 # Documentation Writing Style
 
-**Version:** 1.14.20261221.0
+**Version:** 1.15.20261221.0
 
 ## Metadata
 
@@ -258,7 +258,7 @@ Per-exemplar applicability excludes rules for aggregate coverage. Those rules co
 
 ### Markdown Conventions
 
-- Use fenced code blocks with language tags.
+- Use fenced code blocks with language tags. Each block MUST close explicitly within its list item, block quote, footnote definition or document. The closing line MUST use the same fence character as the opener, contain at least as many of that character, and have only optional spaces or tabs after the run. A line between the fences MUST NOT begin, after any spaces, tabs or literal `>` characters, with a run of the same fence character as long as the opener or longer, including at four-column indentation or as literal code. Use a longer outer fence for that content; shorter runs and runs of the other fence character can remain content. Follow [Fenced code blocks inside list items](#fenced-code-blocks-inside-list-items) for list indentation. Where the repo-local `check-code-fences` hook is installed, it checks these authored-source rules. Where the hook is absent, inspect the Markdown source, including blocks omitted by rendering.
 - Avoid trailing whitespace; keep blank lines truly blank.
 - **Invisible characters.** A Markdown file MUST NOT contain a character of the Unicode General_Category Cf, Co, Cs, Zl, or Zp, a control character other than tab, line feed, and carriage return, or a code point with the Unicode property Default_Ignorable_Code_Point of Unicode 17.0.0, which [DerivedCoreProperties.txt](https://www.unicode.org/Public/17.0.0/ucd/DerivedCoreProperties.txt) lists, also an unassigned one. Such a character can change what a reader sees or hide text. For example, U+202E RIGHT-TO-LEFT OVERRIDE changes the display order of the text after it, and a run of variation selectors, such as U+E0100 VARIATION SELECTOR-17, shows nothing and can carry hidden text. The one exception is one U+FE0F VARIATION SELECTOR-16 directly after a character that forms a Basic_Emoji sequence with it in [emoji-sequences.txt](https://www.unicode.org/Public/17.0.0/emoji/emoji-sequences.txt), as U+26A0 WARNING SIGN does. U+FE0F shows such a character as an emoji. This rule also applies to a zero width joiner in an emoji sequence, to U+FE0E VARIATION SELECTOR-15, to a Hangul filler, such as U+3164 HANGUL FILLER, and to a leading byte order mark. To show such a character, write its code point and name, or an escape notation in a code span. Where the repo-local `check-invisible-characters` pre-commit hook is installed, it rejects each such character in `.md`, `.markdown`, and `.mdc` files and names its file, line, column, and code point. Where the hook is absent, use the retained detector at `.github/scripts/check_invisible_characters.py` to check each changed file, because a reviewer cannot see these characters.
 - In a list, keep the same spacing between all items. One blank line between two items makes the whole list loose, and each item then renders as a separate paragraph. Add a blank line between items only when every item of the list needs paragraph spacing, and check a list that you extend with a Markdown preview.

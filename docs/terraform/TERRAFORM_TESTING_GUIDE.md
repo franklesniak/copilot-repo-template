@@ -1,12 +1,12 @@
 # Terraform Unit Testing Implementation Guide
 
-**Version:** 1.0.20261213.0
+**Version:** 1.0.20261221.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-13
+- **Last Updated:** 2026-12-21
 - **Scope:** This document provides comprehensive guidance for implementing Terraform unit testing in CI for the `franklesniak/copilot-repo-template` repository. It serves two purposes: (1) CI/Infrastructure Implementation Guide for setting up Terraform testing in GitHub Actions, and (2) Content Specification for what testing guidance should be embedded in `terraform.instructions.md`. This is a **guidance-only** document—it does not modify workflows or configurations directly.
 - **Related:**
   <!-- template-sync: begin agent-instructions-reference-only -->
@@ -1340,7 +1340,7 @@ Include a table of what to test and what not to test.
 
 The following demonstrates the style and structure that **SHOULD** be followed (already present in terraform.instructions.md):
 
-```markdown
+````markdown
 ## Testing with Terraform Test
 
 Terraform's native test framework (introduced in Terraform 1.6) provides a way to validate configurations without external testing tools.
@@ -1367,6 +1367,7 @@ modules/
 ```
 
 [Continue with remaining sections...]
+````
 
 ---
 
@@ -1557,7 +1558,7 @@ The repository's `terraform-fmt` hook already includes `templates/terraform/**` 
 
 The repository README **SHOULD** include a testing section:
 
-```markdown
+````markdown
 ## Testing
 
 ### Terraform
@@ -1573,6 +1574,7 @@ terraform test -filter=tests/unit.tftest.hcl
 ```
 
 Tests are located in `modules/*/tests/` directories.
+````
 
 ---
 
