@@ -725,6 +725,39 @@ template_manifest:
     - pattern: '.github/scripts/check-prohibited-placeholders.py'
       requires_all:
         - markdown
+    - pattern: '.github/scripts/check_invisible_characters.py'
+      requires_all:
+        - markdown
+    - pattern: '.github/scripts/invisible_unicode_data.py'
+      requires_all:
+        - markdown
+    - pattern: '.github/scripts/generate_invisible_unicode_data.py'
+      requires_all:
+        - markdown
+    - pattern: '.github/scripts/invisible-characters-unicode.LICENSE.txt'
+      requires_all:
+        - markdown
+    - pattern: '.github/scripts/markdown_checked_files.py'
+      requires_all:
+        - markdown
+    - pattern: '.github/scripts/markdown_checked_windows.py'
+      requires_all:
+        - markdown
+    - pattern: '.github/scripts/markdown_explicit_files.py'
+      requires_all:
+        - markdown
+    - pattern: '.github/scripts/markdown_git_query.py'
+      requires_all:
+        - markdown
+    - pattern: '.github/scripts/markdown_git_records.py'
+      requires_all:
+        - markdown
+    - pattern: '.github/scripts/markdown_git_worktree.py'
+      requires_all:
+        - markdown
+    - pattern: 'tests/test_invisible_characters.py'
+      requires_all:
+        - markdown
     - pattern: 'tests/test_replace_template_placeholders.py'
       requires_all:
         - baseline

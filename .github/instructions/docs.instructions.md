@@ -7,13 +7,13 @@ description: "Documentation standards:  contract-first, traceable, drift-resista
 
 # Documentation Writing Style
 
-**Version:** 1.13.20261220.0
+**Version:** 1.14.20261223.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-20
+- **Last Updated:** 2026-12-23
 - **Scope:** Defines documentation standards for Markdown (`**/*.md`) and Cursor Markdown rule (`**/*.mdc`) files in this repository, including specs, design docs, runbooks, ADRs, instruction files, and developer documentation. Does not cover code comments or inline documentation in source files.
 - **Related:** [Repository Copilot Instructions](../copilot-instructions.md)
 
@@ -260,6 +260,7 @@ Per-exemplar applicability excludes rules for aggregate coverage. Those rules co
 
 - Use fenced code blocks with language tags.
 - Avoid trailing whitespace; keep blank lines truly blank.
+- **Invisible characters.** A Markdown file MUST NOT contain a character of the Unicode General_Category Cf, Co, Cs, Zl, or Zp, a control character other than tab, line feed, and carriage return, or a code point with the Unicode property Default_Ignorable_Code_Point of Unicode 17.0.0, which [DerivedCoreProperties.txt](https://www.unicode.org/Public/17.0.0/ucd/DerivedCoreProperties.txt) lists, also an unassigned one. Such a character can change what a reader sees or hide text. For example, U+202E RIGHT-TO-LEFT OVERRIDE changes the display order of the text after it, and a run of variation selectors, such as U+E0100 VARIATION SELECTOR-17, shows nothing and can carry hidden text. The one exception is one U+FE0F VARIATION SELECTOR-16 directly after a character that forms a Basic_Emoji sequence with it in [emoji-sequences.txt](https://www.unicode.org/Public/17.0.0/emoji/emoji-sequences.txt), as U+26A0 WARNING SIGN does. U+FE0F shows such a character as an emoji. This rule also applies to a zero width joiner in an emoji sequence, to U+FE0E VARIATION SELECTOR-15, to a Hangul filler, such as U+3164 HANGUL FILLER, and to a leading byte order mark. To show such a character, write its code point and name, or an escape notation in a code span. Where the repo-local `check-invisible-characters` pre-commit hook is installed, it rejects each such character in `.md`, `.markdown`, and `.mdc` files and names its file, line, column, and code point. Where the hook is absent, use the retained detector at `.github/scripts/check_invisible_characters.py` to check each changed file, because a reviewer cannot see these characters.
 - In a list, keep the same spacing between all items. One blank line between two items makes the whole list loose, and each item then renders as a separate paragraph. Add a blank line between items only when every item of the list needs paragraph spacing, and check a list that you extend with a Markdown preview.
 - Prefer relative links within the repo (e.g., `docs/spec/requirements.md`). **Exception:** Markdown links inside `.github/ISSUE_TEMPLATE/*.yml` issue-form `value:` blocks (e.g., `bug_report.yml`), the `url:` values inside `.github/ISSUE_TEMPLATE/config.yml`'s `contact_links` entries, and links inside `.github/pull_request_template.md` MUST use absolute repository URLs — `https://github.com/OWNER/REPO/blob/HEAD/<path>` for repo-internal **file** targets and `https://github.com/OWNER/REPO/<other-path>` for non-file repo-internal targets such as the GitHub Security tab (`/security`), Discussions (`/discussions`), or Issues (`/issues`). See **Issue and PR templates** and **Cross-module links in template-managed repositories** below.
 - Avoid raw URLs in prose; use descriptive link text when possible.
