@@ -43,6 +43,53 @@ def test_checked_reader_text_and_absence(tmp_path: Path) -> None:
     assert spelling.read_checked_input_text(tmp_path, "absent/Rules.json") is None
 
 
+@pytest.mark.parametrize("failure", ["value", "missing", "permission", "io"])
+def test_checked_reader_strict_root_errors_are_refusals(
+    tmp_path: Path, monkeypatch: Any, failure: str
+) -> None:
+    """Only the supplied strict-root boundary normalizes its path failures."""
+    root = tmp_path.resolve(strict=True)
+    relative = "config/Rules.json"
+    write_input(root, relative)
+    assert spelling.read_checked_input_text(root, relative) == "{}\n"
+    assert spelling.read_checked_input_text(root, "config/absent.json") is None
+
+    errors = {
+        "value": ValueError("private root detail"),
+        "missing": FileNotFoundError(errno.ENOENT, "private root detail", "private root name"),
+        "permission": PermissionError(errno.EACCES, "private root detail", "private root name"),
+        "io": OSError("private root detail"),
+    }
+    reasons = {
+        "value": "Cannot resolve the repository root (ValueError)",
+        "missing": f"FileNotFoundError: {os.strerror(errno.ENOENT)}",
+        "permission": f"PermissionError: {os.strerror(errno.EACCES)}",
+        "io": "OSError: I/O error",
+    }
+    error = errors[failure]
+    original_resolve = Path.resolve
+    reached: list[Path] = []
+
+    def resolve(path: Path, strict: bool = False) -> Path:
+        if path == root and strict:
+            reached.append(path)
+            raise error
+        return original_resolve(path, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    with pytest.raises(spelling.FixedInputSpellingError) as refusal:
+        spelling.read_checked_input_text(root, relative)
+
+    assert reached == [root]
+    assert str(refusal.value) == f"Cannot read {relative!r}: {reasons[failure]}."
+    cause = refusal.value.__cause__
+    if failure == "value":
+        assert isinstance(cause, spelling.FixedInputSpellingError)
+        assert cause.__cause__ is error
+    else:
+        assert cause is error
+
+
 def test_checked_reader_overlong_supplied_name_is_absent(tmp_path: Path) -> None:
     """An invalid caller path at the unlisted lookup has the no-entry outcome."""
     assert spelling.read_checked_input_text(tmp_path, "a" * 32768) is None

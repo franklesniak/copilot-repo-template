@@ -523,8 +523,11 @@ def read_checked_input_text(
 ) -> str | None:
     """Read a verified original spelling, or return None for a no-entry outcome.
 
-    An unlisted lookup treats specified supplied path-text errors as no entry.
+    An unlisted lookup returns None when its status check raises FileNotFoundError
+    or ValueError, reports ENAMETOOLONG on POSIX, or reports Windows error 123.
     A failed status or access check for a listed entry is a refusal.
+
+    A path value error from strict repository-root resolution is a refusal.
 
     This separate acquisition API leaves the existing spelling-only policy intact.
     Contained Windows junctions need explicit caller designation. Every opened
@@ -538,7 +541,14 @@ def read_checked_input_text(
     descriptor = -1
     try:
         parts = _checked_input_parts(relative_path)
-        trusted_root = root.resolve(strict=True)
+        try:
+            trusted_root = root.resolve(strict=True)
+        except (OSError, ValueError) as error:
+            if isinstance(error, OSError):
+                raise
+            raise FixedInputSpellingError(
+                f"Cannot resolve the repository root ({type(error).__name__})."
+            ) from error
         checked = _checked_input_entry(
             trusted_root, parts, allow_contained_junctions=allow_contained_junctions
         )
