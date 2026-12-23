@@ -6,6 +6,7 @@ code. Callers retain their own parsing, mode selection and error domains.
 
 from __future__ import annotations
 
+import errno
 import os
 import stat
 import sys
@@ -432,14 +433,26 @@ def _checked_input_entry(
                 raise _spelling_refusal(expected, observed)
             try:
                 current.lstat()
-            except FileNotFoundError:
+            except FileNotFoundError, ValueError:
                 return None
+            except OSError as error:
+                too_long = os.name == "posix" and error.errno == errno.ENAMETOOLONG
+                invalid_name = os.name == "nt" and getattr(error, "winerror", None) == 123
+                if too_long or invalid_name:
+                    return None
+                raise
             aliases = windows_alias_entry(
                 root, current, entries, intermediate=index < len(parts) - 1
             )
             observed = relative_location(root, aliases[0]) if aliases else None
             raise _spelling_refusal(expected, observed, host_changed=bool(aliases))
-        info = current.lstat()
+        try:
+            info = current.lstat()
+        except ValueError as error:
+            location = relative_location(root, current)
+            raise FixedInputSpellingError(
+                f"Cannot inspect checked input {location} ({type(error).__name__})."
+            ) from error
         if stat.S_ISLNK(info.st_mode):
             raise FixedInputSpellingError("The checked input contains a symbolic link.")
         junction = current.is_junction()
@@ -508,7 +521,10 @@ def _opened_input_final_path(descriptor: int) -> Path:
 def read_checked_input_text(
     root: Path, relative_path: str, *, allow_contained_junctions: bool = False
 ) -> str | None:
-    """Read a verified original spelling, or return None for ordinary absence.
+    """Read a verified original spelling, or return None for a no-entry outcome.
+
+    An unlisted lookup treats specified supplied path-text errors as no entry.
+    A failed status or access check for a listed entry is a refusal.
 
     This separate acquisition API leaves the existing spelling-only policy intact.
     Contained Windows junctions need explicit caller designation. Every opened

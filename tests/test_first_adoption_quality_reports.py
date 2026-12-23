@@ -2201,11 +2201,12 @@ def test_host_report_preserves_marker_symlink_rejection(tmp_path: Path, escape: 
         quality_reports.build_host_setup_report(target)
 
 
+@pytest.mark.parametrize("route", ["generic", "github", "azure"])
 @pytest.mark.parametrize(
     "state", ["complete", "missing-int", "missing-loader", "missing-resolver", "unexpected"]
 )
 def test_ci_yaml_required_features_use_report_domain_errors(
-    tmp_path: Path, monkeypatch: Any, state: str
+    tmp_path: Path, monkeypatch: Any, state: str, route: str
 ) -> None:
     """Feature failures use the report boundary; unrelated failures still propagate."""
     support = cast(Any, importlib.import_module("instruction_contract_support"))
@@ -2227,15 +2228,39 @@ def test_ci_yaml_required_features_use_report_domain_errors(
 
     proxy = YamlProxy()
     monkeypatch.setattr(support, "yaml", proxy)
-    _write_text(tmp_path, "workflow.yml", "n: 61\n")
-    assert quality_reports.load_ci_yaml_mapping(
-        tmp_path, "workflow.yml", platform_name="GitHub"
-    ) == ({"n": 61}, ())
+    if route == "generic":
+        root, relative = tmp_path, "workflow.yml"
+    else:
+        root, relative = _checked_report_fixture(tmp_path, route, "ordinary")
+    _write_text(root, relative, "n: 61\n")
+
+    platform_names = {"generic": "GitHub", "github": "GitHub Actions", "azure": "Azure Pipelines"}
+    platform_name = platform_names[route]
+    observed_loader = MagicMock(wraps=quality_reports.load_ci_yaml_mapping)
+    monkeypatch.setattr(quality_reports, "load_ci_yaml_mapping", observed_loader)
+
+    def invoke() -> object:
+        if route == "generic":
+            return quality_reports.load_ci_yaml_mapping(root, relative, platform_name=platform_name)
+        return _invoke_designated_report(root, route)
+
+    def assert_loader_route() -> None:
+        if route == "generic":
+            observed_loader.assert_called_once_with(root, relative, platform_name=platform_name)
+        else:
+            observed_loader.assert_called_once_with(
+                root, relative, platform_name=platform_name, checked_fixed_input=True
+            )
+
+    expected = ({"n": 61}, ()) if route == "generic" else ()
+    assert invoke() == expected
+    assert_loader_route()
     constructor.assert_called_once()
     call = constructor.call_args
     assert call is not None and call.args[1].value == "61"
     if state == "complete":
         return
+    observed_loader.reset_mock()
     if state == "missing-int":
         del loader.yaml_constructors["tag:yaml.org,2002:int"]
     elif state == "missing-loader":
@@ -2250,7 +2275,7 @@ def test_ci_yaml_required_features_use_report_domain_errors(
         loader.add_constructor = classmethod(unexpected_registration)
     if state == "unexpected":
         with pytest.raises(RuntimeError, match="unexpected registration"):
-            quality_reports.load_ci_yaml_mapping(tmp_path, "workflow.yml", platform_name="GitHub")
+            invoke()
     else:
         feature = {
             "missing-int": "integer constructor table entry",
@@ -2258,7 +2283,7 @@ def test_ci_yaml_required_features_use_report_domain_errors(
             "missing-resolver": "implicit resolver table get",
         }[state]
         with pytest.raises(quality_reports.FirstAdoptionQualityError, match=feature) as error:
-            quality_reports.load_ci_yaml_mapping(tmp_path, "workflow.yml", platform_name="GitHub")
+            invoke()
         assert isinstance(error.value.__cause__, quality_reports.TemplateSyncMaterializationError)
         assert str(error.value) == str(error.value.__cause__)
         assert "running interpreter" in str(error.value)
@@ -2266,6 +2291,7 @@ def test_ci_yaml_required_features_use_report_domain_errors(
         assert "In a managed environment, restore the caller's retained PyYAML requirement." in str(
             error.value
         )
+    assert_loader_route()
     constructor.assert_called_once()
 
 

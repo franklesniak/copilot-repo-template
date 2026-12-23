@@ -43,6 +43,78 @@ def test_checked_reader_text_and_absence(tmp_path: Path) -> None:
     assert spelling.read_checked_input_text(tmp_path, "absent/Rules.json") is None
 
 
+def test_checked_reader_overlong_supplied_name_is_absent(tmp_path: Path) -> None:
+    """An invalid caller path at the unlisted lookup has the no-entry outcome."""
+    assert spelling.read_checked_input_text(tmp_path, "a" * 32768) is None
+
+
+@pytest.mark.parametrize("listed", [False, True])
+@pytest.mark.parametrize(
+    "failure", ["value", "too-long", "invalid-name", "permission", "other-einval"]
+)
+def test_checked_reader_path_text_errors_respect_proof_state(
+    tmp_path: Path, monkeypatch: Any, listed: bool, failure: str
+) -> None:
+    """Normalize invalid text only for the unlisted lookup and preserve proof loss."""
+    root = tmp_path.resolve()
+    relative = "config/Rules.json"
+    target = root / relative
+    if listed:
+        write_input(root, relative)
+    else:
+        target.parent.mkdir()
+    error: ValueError | OSError
+    if failure == "value":
+        error = ValueError("private path detail")
+    elif failure == "too-long":
+        if os.name != "posix":
+            pytest.skip("POSIX long-path result")
+        error = OSError(errno.ENAMETOOLONG, "private path detail")
+    elif failure == "invalid-name":
+        if os.name != "nt":
+            pytest.skip("Windows invalid-name result")
+        error = OSError(errno.EINVAL, "private path detail", None, 123)
+    elif failure == "permission":
+        error = PermissionError(errno.EACCES, "private path detail")
+    else:
+        error = OSError(errno.EINVAL, "private path detail")
+
+    original_lstat = Path.lstat
+    reached: list[Path] = []
+
+    def lstat(path: Path) -> os.stat_result:
+        if path == target:
+            reached.append(path)
+            raise error
+        return original_lstat(path)
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+    if not listed and failure in {"value", "too-long", "invalid-name"}:
+        assert spelling.read_checked_input_text(root, relative) is None
+    else:
+        with pytest.raises(spelling.FixedInputSpellingError) as refusal:
+            spelling.read_checked_input_text(root, relative)
+        diagnostic = str(refusal.value)
+        assert relative in diagnostic
+        assert "private path detail" not in diagnostic
+        cause = refusal.value.__cause__
+        if isinstance(error, ValueError):
+            assert isinstance(cause, spelling.FixedInputSpellingError)
+            assert cause.__cause__ is error
+            assert "ValueError" in diagnostic
+        else:
+            assert cause is error
+    assert reached == [target]
+
+
+def test_checked_reader_preserves_content_decode_error(tmp_path: Path) -> None:
+    """The path text handlers do not catch content decoding errors."""
+    target = write_input(tmp_path)
+    target.write_bytes(b"\xff")
+    with pytest.raises(UnicodeDecodeError):
+        spelling.read_checked_input_text(tmp_path, "config/Rules.json")
+
+
 @pytest.mark.parametrize(
     "declared", ["Config/Rules.json", "config/rules.json", "config/../Rules.json"]
 )

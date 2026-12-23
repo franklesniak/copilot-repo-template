@@ -2703,6 +2703,8 @@ verification, implemented for native Windows Python, Linux and macOS. Other Pyth
 refuse these reads. Every file needs a nonzero native identity and available final-path proof, so an implemented
 platform branch does not guarantee acceptance on every filesystem. Ordinary absence retains each caller's existing result.
 
+On macOS, if a checked read refuses containment after you pass an alternate spelling to `--repo-root`, retry with the root spelling shown by the filesystem. If containment still cannot be verified, stop and investigate the reported path.
+
 The first-adoption checks include a read-only report for vendored instruction guides. It uses the recorded module selection and shows the expected source and observed working bytes for retained guides. Investigate unexplained drift with the maintainer. Obtain and record the maintainer’s separate fork-policy decision for the exact path before changing a guide with unexplained drift or starting any deliberate fork, including when the retained guide still matches its imported bytes. Before editing, verify that the current task’s protected-file grant covers the exact path, action, and content.
 
 Before a marker exists, pass each selected module with a separate `--retained-module` flag to either command. For a retained PowerShell guide, include `--retained-module template-sync-support --retained-module agent-instructions --retained-module powershell` with the rest of the selection. Template sync support provides the report tooling. The agent-instructions and language modules determine guide selection. An existing marker supplies the selection. Correct a malformed marker before running the report. With no module selection, the report shows that selection is pending.
@@ -3194,7 +3196,7 @@ Before considering adoption complete, verify:
 ### Functionality
 
 - [ ] Pre-commit runs successfully (`pre-commit run --all-files`)
-- [ ] First-adoption working-tree validation passes (`python .template-sync/scripts/run_first_adoption_checks.py`) before the first adoption commit, so untracked non-ignored files are checked
+- [ ] If the runner is retained, make sure the [first-adoption working-tree checks](#verify-all-configurations-work) pass before the first adoption commit, so untracked non-ignored files are checked. If the checks cannot verify the opened-file final path for a present designated input, use a supported Python environment where the required verification is available.
 - [ ] Retained test roots, workflow roots, package scripts, and validator config paths are consistent with the adopted structure
 - [ ] Template sync marker validation passes (`python .template-sync/scripts/validate_marker.py --require-marker`) if `.template-sync/marker.yml` is adopted
 - [ ] Template sync candidate generation is available for future syncs (`python .template-sync/scripts/generate_sync_candidates.py --range-head RANGE_HEAD_SHA`) after fetching and choosing a reviewed range
