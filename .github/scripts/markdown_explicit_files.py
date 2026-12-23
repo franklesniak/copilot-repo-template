@@ -39,18 +39,23 @@ def _git_path(parts: tuple[str, ...]) -> bytes:
     return os.fsencode(component_path)
 
 
+def _git_spelling(raw: bytes) -> str | None:
+    try:
+        spelling = raw.decode("utf-8") if os.name == "nt" else os.fsdecode(raw)
+    except UnicodeDecodeError:
+        # An unrelated malformed index name cannot name a valid Windows argument.
+        return None
+    if os.name == "nt" and "\\" in spelling:
+        return None
+    return spelling
+
+
 def _index_aliases(entries: Iterable[bytes]) -> dict[tuple[str, ...], list[tuple[bytes, str]]]:
     aliases: dict[tuple[str, ...], list[tuple[bytes, str]]] = {}
     for raw in entries:
-        try:
-            spelling = raw.decode("utf-8") if os.name == "nt" else os.fsdecode(raw)
-        except UnicodeDecodeError:
-            # An unrelated malformed index name cannot name a valid Windows argument.
-            continue
-        if os.name == "nt" and "\\" in spelling:
-            continue
-        key = alias_key(tuple(spelling.split("/")))
-        aliases.setdefault(key, []).append((raw, spelling))
+        if (spelling := _git_spelling(raw)) is not None:
+            key = alias_key(tuple(spelling.split("/")))
+            aliases.setdefault(key, []).append((raw, spelling))
     return aliases
 
 
@@ -166,9 +171,20 @@ def check_files(
             requests.append(_RequestedFile(argument, error=error))
 
     skipped: set[int] = set()
+    selected_names = {request.key for request in requests if request.key is not None}
+    selected_aliases = {
+        alias_key(request.checked.parts) for request in requests if request.checked is not None
+    }
+
+    def matches_index_name(raw: bytes) -> bool:
+        if raw in selected_names:
+            return True
+        spelling = _git_spelling(raw)
+        return spelling is not None and alias_key(tuple(spelling.split("/"))) in selected_aliases
+
     try:
-        if any(request.error is None for request in requests):
-            inventory = load_git_inventory(trusted_root, entry_base, inherited)
+        if selected_names:
+            inventory = load_git_inventory(trusted_root, entry_base, inherited, matches_index_name)
             if inventory is not None:
                 skipped = _link_placeholders(requests, trusted_root, inventory)
     except (InputPathError, MarkdownGitError, OSError, ValueError) as error:

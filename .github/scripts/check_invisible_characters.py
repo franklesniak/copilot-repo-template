@@ -12,6 +12,9 @@ coexist in Python 3.13, which is an API floor, not a wider compatibility claim.
 No product Python module, pytest or PyYAML is required. Git on PATH is required
 when this root has its own .git entry. An archive without that entry checks
 explicit files without Git and never borrows a parent worktree's index.
+Git queries time out after 30 seconds. The staged index stream is limited to
+64 MiB, with a 1 MiB limit on each record and all retained records combined.
+Other Git output, including diagnostics, is limited to 1 MiB per stream.
 The offline property and emoji tables are pinned to Unicode 17 independently
 of the runtime unicodedata database; the portable test entry reports its version.
 """

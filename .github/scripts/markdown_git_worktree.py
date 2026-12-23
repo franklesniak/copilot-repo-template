@@ -5,15 +5,15 @@ from __future__ import annotations
 import os
 import re
 import stat
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
 from markdown_git_query import find_git_program, run_git_query, safe_index_prefix
 from markdown_git_records import (
     IndexEntry,
+    IndexEntryCollector,
     MarkdownGitError,
-    parse_index_entries,
     parse_worktree_status,
 )
 
@@ -162,9 +162,9 @@ class GitInventory:
 
 
 def load_git_inventory(
-    root: Path, entry_base: Path, inherited_index: str | None
+    root: Path, entry_base: Path, inherited_index: str | None, matches: Callable[[bytes], bool]
 ) -> GitInventory | None:
-    """Read the checked index once, or retain archive semantics without Git."""
+    """Check the entire index once and keep only requested candidate records."""
     if not has_own_git_entry(root):
         return None
     program = find_git_program()
@@ -186,7 +186,14 @@ def load_git_inventory(
         if not stat.S_ISREG(status.st_mode) or selected.is_junction():
             raise MarkdownGitError("the default Git index is not a regular nonsymlink file")
     signature = _index_signature(selected)
-    output = run_git_query(program, root, [*prefix, "ls-files", "--stage", "-z"], index=selected)
+    collector = IndexEntryCollector(matches)
+    run_git_query(
+        program,
+        root,
+        [*prefix, "ls-files", "--stage", "-z"],
+        index=selected,
+        receive_stdout=collector.receive,
+    )
     if _index_signature(selected) != signature:
         raise MarkdownGitError("the checked Git index changed while Git listed its entries")
-    return GitInventory(root, program, prefix, selected, parse_index_entries(output), signature)
+    return GitInventory(root, program, prefix, selected, collector.finish(), signature)

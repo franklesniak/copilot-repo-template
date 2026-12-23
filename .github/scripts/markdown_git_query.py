@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import BinaryIO
 
@@ -15,6 +16,7 @@ from markdown_git_records import MarkdownGitError
 
 GIT_TIMEOUT_SECONDS = 30
 GIT_OUTPUT_LIMIT = 1024 * 1024
+GIT_INDEX_OUTPUT_LIMIT = 64 * 1024 * 1024
 _READ_CHUNK_SIZE = 64 * 1024
 
 
@@ -62,8 +64,14 @@ def run_git_query(
     index: Path | None = None,
     accepted_exits: tuple[int, ...] = (0,),
     reject_stderr: bool = False,
+    receive_stdout: Callable[[bytes], None] | None = None,
 ) -> bytes:
-    """Run one read with null stdin and bounded time and output per stream."""
+    """Run Git with null stdin, a 30-second deadline, and bounded streams.
+
+    Captured streams are limited to 1 MiB each. A staged-index receiver
+    consumes up to 64 MiB of stdout and leaves the returned bytes empty.
+    A receiver failure aborts the query and reaches the caller.
+    """
     try:
         process = subprocess.Popen(
             [str(program), *args],
@@ -79,8 +87,7 @@ def run_git_query(
     assert process.stdout is not None and process.stderr is not None
     output = bytearray()
     diagnostics = bytearray()
-    excess = threading.Event()
-    failures: list[OSError] = []
+    failures: list[OSError | MarkdownGitError] = []
     failures_lock = threading.Lock()
 
     def stop() -> None:
@@ -89,23 +96,38 @@ def run_git_query(
         except OSError:
             pass
 
-    def collect(stream: BinaryIO, saved: bytearray) -> None:
+    def collect(
+        stream: BinaryIO,
+        saved: bytearray,
+        receive: Callable[[bytes], None] | None = None,
+    ) -> None:
+        remaining = GIT_OUTPUT_LIMIT if receive is None else GIT_INDEX_OUTPUT_LIMIT
         try:
             with stream:
                 while chunk := stream.read(_READ_CHUNK_SIZE):
-                    remaining = GIT_OUTPUT_LIMIT - len(saved)
                     if len(chunk) > remaining:
-                        excess.set()
-                        stop()
-                        return
-                    saved.extend(chunk)
-        except OSError as error:
+                        if receive is not None:
+                            raise MarkdownGitError("Git ls-files exceeded the 64-MiB output limit")
+                        raise MarkdownGitError("Git query exceeded the one-MiB per-stream limit")
+                    remaining -= len(chunk)
+                    if receive is None:
+                        saved.extend(chunk)
+                    else:
+                        try:
+                            receive(chunk)
+                        except MarkdownGitError:
+                            raise
+                        except Exception as error:
+                            raise MarkdownGitError("Git query output receiver failed") from error
+        except (OSError, MarkdownGitError) as error:
             with failures_lock:
                 failures.append(error)
             stop()
 
     readers = [
-        threading.Thread(target=collect, args=(process.stdout, output), daemon=True),
+        threading.Thread(
+            target=collect, args=(process.stdout, output, receive_stdout), daemon=True
+        ),
         threading.Thread(target=collect, args=(process.stderr, diagnostics), daemon=True),
     ]
     deadline = time.monotonic() + GIT_TIMEOUT_SECONDS
@@ -126,12 +148,21 @@ def run_git_query(
         reader.join(timeout=max(0.0, deadline - time.monotonic()))
     if any(reader.is_alive() for reader in readers):
         raise MarkdownGitError("Git query streams did not close within the time limit")
-    if excess.is_set():
-        raise MarkdownGitError("Git query exceeded the one-MiB per-stream limit")
     if failures:
-        raise MarkdownGitError(f"Git query output could not be read ({_cause(failures[0])})")
+        failure = failures[0]
+        if isinstance(failure, MarkdownGitError):
+            raise failure
+        raise MarkdownGitError(
+            f"Git query output could not be read ({_cause(failure)})"
+        ) from failure
     if process.returncode not in accepted_exits:
         lines = diagnostics.decode("utf-8", errors="backslashreplace").splitlines()
+        if lines and lines[0].startswith("fatal: detected dubious ownership"):
+            raise MarkdownGitError(
+                f"Git exited with status {process.returncode} because of dubious ownership. "
+                "The checker disables global and system Git configuration. "
+                "Use a checkout Git accepts without a safe.directory exception."
+            )
         detail = f": {lines[-1][:500]}" if lines else ""
         raise MarkdownGitError(f"Git exited with status {process.returncode}{detail}")
     if reject_stderr and diagnostics:

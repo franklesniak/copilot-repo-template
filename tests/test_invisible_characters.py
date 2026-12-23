@@ -13,6 +13,8 @@ import subprocess
 import sys
 import unicodedata
 import unittest
+from collections.abc import Callable, Iterator
+from contextlib import chdir
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -43,14 +45,21 @@ from markdown_git_query import (  # noqa: E402
     safe_index_prefix,
 )
 from markdown_git_records import (  # noqa: E402
+    IndexEntry,
+    IndexEntryCollector,
     MarkdownGitError,
-    parse_index_entries,
     parse_worktree_status,
 )
 from markdown_git_worktree import (  # noqa: E402
     choose_inherited_index,
     decode_git_absolute_path,
 )
+
+
+def _parse_index_entries(output: bytes) -> dict[bytes, list[IndexEntry]]:
+    collector = IndexEntryCollector(lambda _: True)
+    collector.receive(output)
+    return collector.finish()
 
 
 class ContentPolicyTests(unittest.TestCase):
@@ -220,15 +229,21 @@ class InitialResolutionTests(unittest.TestCase):
             )
         else:
             cases["/note.md"] = "absolute paths"
-        root = Path.cwd()
-        with patch("markdown_checked_files.os.lstat") as lstat:
-            for argument, reason in cases.items():
-                with (
-                    self.subTest(argument=argument),
-                    self.assertRaisesRegex(InputPathError, reason),
-                ):
-                    resolve_input(argument, root)
-            lstat.assert_not_called()
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            note = root / "note.md"
+            note.write_bytes(b"ordinary text\n")
+            with patch("markdown_checked_files.os.lstat", wraps=os.lstat) as lstat:
+                self.assertEqual(resolve_input(note.name, root).resolved, note)
+                lstat.assert_any_call(note)
+                lstat.reset_mock()
+                for argument, reason in cases.items():
+                    with (
+                        self.subTest(argument=argument),
+                        self.assertRaisesRegex(InputPathError, reason),
+                    ):
+                        resolve_input(argument, root)
+                lstat.assert_not_called()
 
     @unittest.skipIf(os.name == "nt", "these literal filenames require POSIX path syntax")
     def test_posix_addressable_names(self) -> None:
@@ -268,8 +283,10 @@ class InitialResolutionTests(unittest.TestCase):
             ):
                 resolve_input(file.name, root)
 
-            invalid_windows_name = OSError(errno.EINVAL, "invalid native name")
-            invalid_windows_name.winerror = 123
+            class InvalidWindowsNameError(OSError):
+                winerror = 123
+
+            invalid_windows_name = InvalidWindowsNameError(errno.EINVAL, "invalid native name")
             with (
                 patch("markdown_checked_files.os.lstat", side_effect=invalid_windows_name),
                 self.assertRaisesRegex(InputPathError, "no filesystem entry"),
@@ -505,7 +522,7 @@ class GitRecordTests(unittest.TestCase):
             + b"2" * 64
             + b" 0\tother.md\0"
         )
-        result = parse_index_entries(data)
+        result = _parse_index_entries(data)
         self.assertEqual(list(result), [name, b"other.md"])
         self.assertEqual([entry.stage for entry in result[name]], [2, 1])
         self.assertEqual([entry.is_symlink for entry in result[name]], [True, False])
@@ -521,8 +538,51 @@ class GitRecordTests(unittest.TestCase):
         )
         for record in records:
             with self.subTest(record=record), self.assertRaises(MarkdownGitError):
-                parse_index_entries(record)
-        self.assertEqual(parse_index_entries(b""), {})
+                _parse_index_entries(record)
+        self.assertEqual(_parse_index_entries(b""), {})
+
+    def test_streamed_index_keeps_matching_stages_and_validates_unselected_records(self) -> None:
+        oid = b"1" * 40
+        first = b"120000 " + oid + b" 1\tmatch.md\0"
+        second = b"100644 " + oid + b" 2\tmatch.md\0"
+        unrelated = b"100644 " + oid + b" 0\tother.md\0"
+
+        collector = IndexEntryCollector(lambda name: name == b"match.md")
+        collector.receive(first[:-1])
+        collector.receive(first[-1:] + unrelated + second[:5])
+        collector.receive(second[5:])
+        self.assertEqual(
+            collector.finish(),
+            {b"match.md": [IndexEntry(b"120000", oid, 1), IndexEntry(b"100644", oid, 2)]},
+        )
+        for suffix in (b"invalid\tother.md\0", unrelated[:-1]):
+            with self.subTest(suffix=suffix):
+                collector = IndexEntryCollector(lambda name: name == b"match.md")
+                collector.receive(first + second)
+                with self.assertRaisesRegex(MarkdownGitError, "malformed|unterminated"):
+                    collector.receive(suffix)
+                    collector.finish()
+
+    def test_streamed_index_enforces_record_and_retained_selection_limits(self) -> None:
+        record = b"100644 " + b"1" * 40 + b" 0\tfile.md\0"
+        with patch("markdown_git_records.INDEX_RECORD_LIMIT", len(record) - 1):
+            accepted = IndexEntryCollector(lambda _: True)
+            accepted.receive(record)
+            self.assertEqual(list(accepted.finish()), [b"file.md"])
+            for extra in (b"", b"\0"):
+                with self.subTest(extra=extra):
+                    rejected = IndexEntryCollector(lambda _: False)
+                    with self.assertRaisesRegex(MarkdownGitError, "record limit"):
+                        rejected.receive(record[:-1] + b"x" + extra)
+        with patch("markdown_git_records.INDEX_SELECTION_LIMIT", len(record)):
+            selected = IndexEntryCollector(lambda _: True)
+            selected.receive(record)
+            self.assertEqual(len(selected.finish()[b"file.md"]), 1)
+            with self.assertRaisesRegex(MarkdownGitError, "selection limit"):
+                selected.receive(record)
+            unselected = IndexEntryCollector(lambda _: False)
+            unselected.receive(record + record)
+            self.assertEqual(unselected.finish(), {})
 
     def test_type_changes_remain_visible_after_unmerged_status(self) -> None:
         self.assertEqual(
@@ -668,6 +728,73 @@ class GitRecordTests(unittest.TestCase):
                 ["-S", "-c", "import sys;sys.stderr.write('warning')"],
                 reject_stderr=True,
             )
+
+    def test_streamed_query_rejects_receiver_failures_and_failed_git(self) -> None:
+        program, root = Path(sys.executable), Path.cwd()
+        command = ["-S", "-c", "import sys;sys.stdout.buffer.write(b'output')"]
+        received: list[bytes] = []
+        result = run_git_query(program, root, command, receive_stdout=received.append)
+        self.assertEqual((result, b"".join(received)), (b"", b"output"))
+
+        def fail_receiver(_: bytes) -> None:
+            raise ValueError("controlled receiver failure")
+
+        with (
+            patch("markdown_git_query.GIT_TIMEOUT_SECONDS", 5),
+            self.assertRaisesRegex(MarkdownGitError, "receiver failed") as failure,
+        ):
+            run_git_query(
+                program,
+                root,
+                [
+                    "-S",
+                    "-c",
+                    (
+                        "import sys,time;sys.stdout.buffer.write(b'x'*65536);"
+                        "sys.stdout.flush();time.sleep(10)"
+                    ),
+                ],
+                receive_stdout=fail_receiver,
+            )
+        self.assertIsInstance(failure.exception.__cause__, ValueError)
+        with (
+            patch("markdown_git_query.GIT_INDEX_OUTPUT_LIMIT", 5),
+            self.assertRaisesRegex(MarkdownGitError, "ls-files exceeded"),
+        ):
+            run_git_query(program, root, command, receive_stdout=received.append)
+        for suffix, message in (
+            (";sys.exit(7)", "status 7"),
+            (";sys.stderr.write('warning')", "diagnostic: warning"),
+        ):
+            with self.subTest(suffix=suffix), self.assertRaisesRegex(MarkdownGitError, message):
+                run_git_query(
+                    program,
+                    root,
+                    [*command[:-1], command[-1] + suffix],
+                    receive_stdout=received.append,
+                    reject_stderr=True,
+                )
+
+    def test_git_ownership_failure_reports_recovery_under_isolated_configuration(self) -> None:
+        program, root = Path(sys.executable), Path.cwd()
+        message = (
+            "fatal: detected dubious ownership in repository at 'local-checkout'\n"
+            "To add an exception, call:\n"
+            "    git config --global --add safe.directory local-checkout\n"
+        )
+        with self.assertRaisesRegex(
+            MarkdownGitError, "status 128 because of dubious ownership"
+        ) as failure:
+            run_git_query(
+                program,
+                root,
+                ["-S", "-c", f"import sys;sys.stderr.write({message!r});sys.exit(128)"],
+            )
+        self.assertIn("disables global and system Git configuration", str(failure.exception))
+        self.assertIn(
+            "checkout Git accepts without a safe.directory exception", str(failure.exception)
+        )
+        self.assertNotIn("git config --global", str(failure.exception))
 
 
 class ExplicitDispatchTests(unittest.TestCase):
@@ -877,7 +1004,7 @@ class ExplicitDispatchTests(unittest.TestCase):
                     for stage, mode in enumerate(modes, 1)
                 )
                 inventory = SimpleNamespace(
-                    entries=parse_index_entries(records),
+                    entries=_parse_index_entries(records),
                     worktree_status=lambda _, result=status: result,
                 )
                 with (
@@ -890,20 +1017,24 @@ class ExplicitDispatchTests(unittest.TestCase):
                 self.assertEqual("invisible character U+200B" in out, not skip)
 
     def test_both_missing_api_controls_prevent_resolution_and_reading(self) -> None:
-        for attribute in ("Path.is_junction", "ntpath.isreserved"):
-            module, name = attribute.split(".")
-            owner = Path if module == "Path" else ntpath
-            with (
-                self.subTest(attribute=attribute),
-                patch.object(owner, name, None),
-                patch("markdown_explicit_files.resolve_input") as resolver,
-                patch("markdown_explicit_files.open_checked_file") as reader,
-            ):
-                code, out, err = self._run(Path.cwd(), ["note.md"])
-            resolver.assert_not_called()
-            reader.assert_not_called()
-            self.assertEqual((code, out), (1, ""))
-            self.assertIn("Path.is_junction and ntpath.isreserved", err)
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            (root / "note.md").write_bytes(b"ordinary text\n")
+            self.assertEqual(self._run(root, ["note.md"]), (0, "", ""))
+            for attribute in ("Path.is_junction", "ntpath.isreserved"):
+                module, name = attribute.split(".")
+                owner = Path if module == "Path" else ntpath
+                with (
+                    self.subTest(attribute=attribute),
+                    patch.object(owner, name, None),
+                    patch("markdown_explicit_files.resolve_input") as resolver,
+                    patch("markdown_explicit_files.open_checked_file") as reader,
+                ):
+                    code, out, err = self._run(root, ["note.md"])
+                resolver.assert_not_called()
+                reader.assert_not_called()
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn("Path.is_junction and ntpath.isreserved", err)
 
     def test_failed_root_queries_preserve_causes_and_prevent_content_reads(self) -> None:
         with TemporaryDirectory() as temporary:
@@ -969,6 +1100,29 @@ class ExplicitDispatchTests(unittest.TestCase):
             self.assertEqual((code, err), (1, ""))
             self.assertIn("invisible character U+200B", out)
 
+    def test_native_large_index_checks_selected_content_and_skips_placeholder(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            self._git(root, "init", "-q")
+            self._git(root, "config", "core.symlinks", "false")
+            content = "\u200b".encode()
+            (root / "ordinary.md").write_bytes(content)
+            (root / "placeholder.md").write_bytes(content)
+            self._git(root, "add", "ordinary.md")
+            oid = self._git(root, "hash-object", "-w", "--stdin", content=content).strip()
+            records = [b"120000 " + oid + b"\tplaceholder.md\n"]
+            for number in range(8_000):
+                name = f"unrelated-{number:05d}-{'x' * 100}.md".encode("ascii")
+                records.append(b"100644 " + oid + b"\t" + name + b"\n")
+            self._git(root, "update-index", "--index-info", content=b"".join(records))
+            self.assertGreater(len(self._git(root, "ls-files", "--stage", "-z")), 1024 * 1024)
+
+            code, out, err = self._run(root, ["ordinary.md", "placeholder.md"])
+            self.assertEqual(code, 1)
+            self.assertTrue(out.startswith("ordinary.md:1:1: invisible character U+200B"))
+            self.assertEqual(len(out.splitlines()), 1)
+            self.assertIn("placeholder.md: skipped checkout placeholder", err)
+
     def test_native_relative_checked_index_and_ineligible_default_fallback(self) -> None:
         with TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
@@ -988,12 +1142,15 @@ class ExplicitDispatchTests(unittest.TestCase):
                 f"120000,{oid},note.md",
                 index=alternate,
             )
+            entry_base = root / "caller"
+            entry_base.mkdir()
             for inherited, skip in (
-                (os.path.relpath(alternate, Path.cwd()), True),
+                (os.path.relpath(alternate, entry_base), True),
                 (str(root / ".git" / "arbitrary-index"), False),
             ):
                 with (
                     self.subTest(inherited=inherited),
+                    chdir(entry_base),
                     patch.dict(os.environ, {"GIT_INDEX_FILE": inherited}),
                     patch("markdown_git_worktree.run_git_query", wraps=run_git_query) as query,
                 ):
@@ -1186,7 +1343,21 @@ class ExplicitDispatchTests(unittest.TestCase):
                     if kind == "worktree":
                         replies.append(b"T\0" if malformed else b"")
                     elif malformed:
-                        replies[-1] = b"invalid staged record\0"
+                        replies[-1] += b"invalid staged record\0"
+                    pending = iter(replies)
+
+                    def respond(
+                        *_arguments: object,
+                        receive_stdout: Callable[[bytes], None] | None = None,
+                        remaining: Iterator[bytes] = pending,
+                        **_options: object,
+                    ) -> bytes:
+                        reply = next(remaining)
+                        if receive_stdout is not None:
+                            receive_stdout(reply)
+                            return b""
+                        return reply
+
                     with (
                         self.subTest(kind=kind, malformed=malformed),
                         patch(
@@ -1197,7 +1368,7 @@ class ExplicitDispatchTests(unittest.TestCase):
                             "markdown_git_worktree.safe_index_prefix",
                             return_value=["-c", "core.fsmonitor=false"],
                         ),
-                        patch("markdown_git_worktree.run_git_query", side_effect=replies),
+                        patch("markdown_git_worktree.run_git_query", side_effect=respond),
                         patch.dict(os.environ, {"GIT_INDEX_FILE": ""}),
                     ):
                         if malformed:

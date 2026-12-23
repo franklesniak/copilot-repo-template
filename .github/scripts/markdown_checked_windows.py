@@ -6,6 +6,7 @@ import ctypes
 import msvcrt
 import os
 import stat
+import sys
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from ctypes import wintypes
@@ -13,6 +14,9 @@ from pathlib import Path, PureWindowsPath
 from typing import BinaryIO
 
 from markdown_checked_files import CheckedFile, InputPathError, alias_key
+
+# The dispatcher imports this module only on Windows, where these APIs exist.
+assert sys.platform == "win32"
 
 _FILE_READ_DATA = 0x0001
 _FILE_TRAVERSE = 0x0020

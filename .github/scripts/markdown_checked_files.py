@@ -7,6 +7,7 @@ import ntpath
 import os
 import re
 import stat
+import sys
 import unicodedata
 from collections.abc import Iterator
 from contextlib import AbstractContextManager, ExitStack, contextmanager
@@ -171,7 +172,7 @@ def open_checked_posix(trusted_root: Path, checked: CheckedFile) -> Iterator[Bin
 
 def open_checked_file(trusted_root: Path, checked: CheckedFile) -> AbstractContextManager[BinaryIO]:
     """Open the checked input with the native no-follow acquisition mechanism."""
-    if os.name == "nt":
+    if sys.platform == "win32":
         from markdown_checked_windows import open_checked_windows
 
         return open_checked_windows(trusted_root, checked)
@@ -239,7 +240,7 @@ def same_checked_entry(trusted_root: Path, left: CheckedFile, right: CheckedFile
         raise InputPathError("filesystem did not provide a usable file identity")
     if not os.path.samestat(left.status, right.status):
         return False
-    if os.name == "nt":
+    if sys.platform == "win32":
         from markdown_checked_windows import same_entry_windows
 
         return same_entry_windows(trusted_root, left, right)

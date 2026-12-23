@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 
+INDEX_RECORD_LIMIT = 1024 * 1024
+INDEX_SELECTION_LIMIT = 1024 * 1024
 _STAGE_HEADER = re.compile(rb"([0-7]{6}) ([a-f0-9]{40}|[a-f0-9]{64}) ([0-3])")
 _DIFF_STATUSES = frozenset({b"A", b"D", b"M", b"T", b"U", b"X", b"B"})
 _SYMLINK_MODE = b"120000"
@@ -37,17 +40,40 @@ def _terminated_fields(output: bytes, source: str) -> list[bytes]:
     return fields[:-1]
 
 
-def parse_index_entries(output: bytes) -> dict[bytes, list[IndexEntry]]:
-    """Read all staged modes and object identities for each exact raw name."""
-    entries: dict[bytes, list[IndexEntry]] = {}
-    for record in _terminated_fields(output, "Git ls-files"):
-        header, separator, name = record.partition(b"\t")
-        match = _STAGE_HEADER.fullmatch(header)
-        if match is None or not separator or not name:
-            raise MarkdownGitError("Git ls-files returned a malformed staged entry")
-        mode, object_id, stage = match.groups()
-        entries.setdefault(name, []).append(IndexEntry(mode, object_id, int(stage)))
-    return entries
+class IndexEntryCollector:
+    """Validate every staged record and retain all stages of matching names."""
+
+    def __init__(self, matches: Callable[[bytes], bool]) -> None:
+        self._matches = matches
+        self._entries: dict[bytes, list[IndexEntry]] = {}
+        self._pending = b""
+        self._selected_bytes = 0
+
+    def receive(self, chunk: bytes) -> None:
+        """Process complete NUL-delimited records from the next stdout chunk."""
+        records = (self._pending + chunk).split(b"\0")
+        self._pending = records.pop()
+        if len(self._pending) > INDEX_RECORD_LIMIT:
+            raise MarkdownGitError("Git ls-files exceeded the one-MiB record limit")
+        for record in records:
+            if len(record) > INDEX_RECORD_LIMIT:
+                raise MarkdownGitError("Git ls-files exceeded the one-MiB record limit")
+            header, separator, name = record.partition(b"\t")
+            match = _STAGE_HEADER.fullmatch(header)
+            if match is None or not separator or not name:
+                raise MarkdownGitError("Git ls-files returned a malformed staged entry")
+            if self._matches(name):
+                self._selected_bytes += len(record) + 1
+                if self._selected_bytes > INDEX_SELECTION_LIMIT:
+                    raise MarkdownGitError("Git ls-files exceeded the one-MiB selection limit")
+                mode, object_id, stage = match.groups()
+                self._entries.setdefault(name, []).append(IndexEntry(mode, object_id, int(stage)))
+
+    def finish(self) -> dict[bytes, list[IndexEntry]]:
+        """Return the selected records after confirming the final termination."""
+        if self._pending:
+            raise MarkdownGitError("Git ls-files returned an unterminated record")
+        return self._entries
 
 
 def parse_worktree_status(output: bytes) -> dict[bytes, list[bytes]]:
