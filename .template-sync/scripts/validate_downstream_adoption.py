@@ -30,6 +30,7 @@ from template_sync_materialization_helpers import (
     PathRelation,
     collect_live_inline_block_spans,
     directory_prefix_relation,
+    has_file_extension,
     inline_block_module_requirement,
     is_protected_instruction_path,
     manifest_covers_directory,
@@ -547,7 +548,7 @@ def retained_markdown_spelling(
     source_path: str, mappings: tuple[ManifestMapping, ...], included_modules: set[str]
 ) -> str | None:
     """Return the retained Markdown source's exact Git path spelling."""
-    if Path(source_path).suffix not in MARKDOWN_FILE_SUFFIXES:
+    if not has_file_extension(source_path, MARKDOWN_FILE_SUFFIXES):
         return None
     spelling = git_path_spelling(source_path)
     return spelling if retained_relation(spelling, mappings, included_modules) is not None else None
@@ -979,7 +980,7 @@ def protected_guide_markdown_reference_findings(
     """Preserve marker path applicability while sharing reference matching."""
     if obligation.target_path is None:
         return ()
-    if Path(obligation.path).suffix not in MARKDOWN_FILE_SUFFIXES:
+    if not has_file_extension(obligation.path, MARKDOWN_FILE_SUFFIXES):
         return ()
     if retained_relation(obligation.path, mappings, included_modules) is None:
         return ()

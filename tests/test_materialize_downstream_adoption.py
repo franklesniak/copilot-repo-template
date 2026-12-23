@@ -15,7 +15,7 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, cast
 
 import yaml  # type: ignore[import-untyped]
@@ -6857,6 +6857,45 @@ def test_remove_local_is_recorded_but_not_applied(tmp_path: Path) -> None:
     assert "README.md" in result.stdout
 
 
+@pytest.mark.upstream_template_only
+def test_materializer_args_file_reader_uses_basename_rules(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """The public argument reader selects supported formats by basename."""
+    calls: set[tuple[str, tuple[str, ...]]] = set()
+    original = materializer.has_file_extension
+
+    def capture(path: Path, extensions: tuple[str, ...]) -> bool:
+        calls.add((path.name, extensions))
+        return bool(original(path, extensions))
+
+    monkeypatch.setattr(materializer, "has_file_extension", capture)
+    (tmp_path / "..json").write_text('{"package_name": "test"}', encoding="utf-8")
+    for name in ("ARGS.YML", "a.yaml", "args.unknown"):
+        (tmp_path / name).write_text("package_name: test\n", encoding="utf-8")
+    (tmp_path / ".json").write_text('{"package_name": "test"}', encoding="utf-8")
+
+    for name in ("..json", "ARGS.YML", "a.yaml"):
+        assert materializer.load_args_file_mapping(str(tmp_path / name), None) == {
+            "package_name": "test"
+        }
+    with pytest.raises(
+        materializer.MaterializationError, match="Unable to determine --args-file format"
+    ):
+        materializer.load_args_file_mapping(str(tmp_path / ".json"), None)
+    assert materializer.load_args_file_mapping(str(tmp_path / "args.unknown"), "yaml") == {
+        "package_name": "test"
+    }
+
+    assert {
+        ("..json", (".json",)),
+        ("ARGS.YML", (".yml",)),
+        ("a.yaml", (".yaml",)),
+        (".json", (".json",)),
+    } <= calls
+    assert all(name != "args.unknown" for name, _ in calls)
+
+
 def test_materializer_json_args_file_supplies_package_metadata(
     tmp_path: Path,
 ) -> None:
@@ -8317,6 +8356,71 @@ def test_workflow_render_preserves_named_optional_checks(enforcement: bool) -> N
         )
     else:
         assert instruction not in workflows
+
+
+@pytest.mark.upstream_template_only
+def test_workflow_render_checks_uppercase_markdown_example_inventory(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """A retained real Markdown example must appear in the reviewed inventory."""
+    contract_path = ".github/workflow-security-contract.yml"
+    workflow_path = ".github/workflows/markdownlint.yml"
+    example_path = "docs/GUIDE.MD"
+    (tmp_path / workflow_path).parent.mkdir(parents=True)
+    (tmp_path / example_path).parent.mkdir()
+    shutil.copyfile(REPO_ROOT / workflow_path, tmp_path / workflow_path)
+    shutil.copyfile(
+        REPO_ROOT / ".github/instructions/yaml.instructions.md", tmp_path / example_path
+    )
+    source_contract = yaml.safe_load((REPO_ROOT / contract_path).read_text(encoding="utf-8"))
+    contract = {
+        "version": 1,
+        "workflows": {workflow_path: source_contract["workflows"][workflow_path]},
+        "examples": [],
+    }
+    (tmp_path / contract_path).write_text(yaml.safe_dump(contract), encoding="utf-8")
+    modules = {"github-actions"}
+    mappings = tuple(
+        materializer.ManifestMapping(path, frozenset(modules), frozenset())
+        for path in (workflow_path, example_path)
+    )
+    calls: list[tuple[str, tuple[str, ...]]] = []
+    original = materializer.has_file_extension
+
+    def capture(path: PurePosixPath, extensions: tuple[str, ...]) -> bool:
+        calls.append((path.as_posix(), extensions))
+        return bool(original(path, extensions))
+
+    monkeypatch.setattr(materializer, "has_file_extension", capture)
+    with pytest.raises(
+        materializer.MaterializationError,
+        match=r"Retained workflow example inventory differs from the reviewed contract; missing: docs/GUIDE\.MD",
+    ):
+        materializer.render_workflow_contract(tmp_path, mappings, modules)
+
+    contract["examples"] = [example_path]
+    (tmp_path / contract_path).write_text(yaml.safe_dump(contract), encoding="utf-8")
+    rendered = yaml.safe_load(materializer.render_workflow_contract(tmp_path, mappings, modules))
+    assert rendered["examples"] == [example_path]
+    assert (example_path, (".md", ".mdc")) in calls
+
+
+@pytest.mark.upstream_template_only
+def test_materializer_keeps_existing_strict_workflow_inventory() -> None:
+    """The new report rule does not redefine materializer workflow selection."""
+    paths = (
+        ".github/workflows/Active.yml",
+        ".github/workflows/..yml",
+        ".github/workflows/.yml",
+        ".github/workflows/uppercase.YML",
+        ".github/workflows/sub/nested.yml",
+        ".github/workflows/alternate.yaml",
+    )
+    modules = {"github-actions"}
+    mappings = tuple(
+        materializer.ManifestMapping(path, frozenset(modules), frozenset()) for path in paths
+    )
+    assert materializer.retained_workflow_paths(paths, mappings, modules) == {paths[0], paths[5]}
 
 
 def test_summarize_helper_failure_includes_exit_code_and_output() -> None:
