@@ -1867,6 +1867,27 @@ def test_yaml_args_file_is_supported_when_yaml_parser_is_available(tmp_path: Pat
     assert read_file(tmp_path / ".github" / "CODEOWNERS") == "* @octo/yaml-team\n"
 
 
+@pytest.mark.upstream_template_only
+def test_placeholder_args_file_reader_uses_basename_rules(tmp_path: Path) -> None:
+    """The standalone reader selects supported formats by basename."""
+    write_file(tmp_path / "..json", '{"package_name": "test"}')
+    for name in ("ARGS.YML", "a.yaml", "args.unknown"):
+        write_file(tmp_path / name, "package_name: test\n")
+    write_file(tmp_path / ".json", '{"package_name": "test"}')
+
+    for name in ("..json", "ARGS.YML", "a.yaml"):
+        assert placeholder_helper.load_args_file_mapping(str(tmp_path / name), None) == {
+            "package_name": "test"
+        }
+    with pytest.raises(
+        placeholder_helper.PlaceholderError, match="Unable to determine --args-file format"
+    ):
+        placeholder_helper.load_args_file_mapping(str(tmp_path / ".json"), None)
+    assert placeholder_helper.load_args_file_mapping(str(tmp_path / "args.unknown"), "yaml") == {
+        "package_name": "test"
+    }
+
+
 def test_yaml_args_file_unavailable_message_is_actionable(tmp_path: Path) -> None:
     """Unavailable YAML support tells operators to use JSON or enable YAML support."""
     args_file = write_file(tmp_path / "identity.yml", "repository: octo/widget\n")
@@ -4534,7 +4555,11 @@ def test_native_placeholder_duplicate_yaml_guard(tmp_path: Path, source: str, mu
     script = _copy_standalone_placeholder_tool(tmp_path / "installed")
     if mutate:
         text = read_file(script)
-        guard = "return _load_yaml_with_merge_compatibility(text, yaml_module, UniqueKeySafeLoader)"
+        guard = (
+            "return _load_yaml_with_merge_compatibility(\n"
+            "        text, yaml_module, UniqueKeySafeLoader, dependency_error=PlaceholderError\n"
+            "    )"
+        )
         assert text.count(guard) == 1
         write_file(script, text.replace(guard, "return yaml_module.safe_load(text)"))
     target = tmp_path / "target"

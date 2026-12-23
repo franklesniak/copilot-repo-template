@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -16,7 +17,9 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
+from types import ModuleType
 from typing import TYPE_CHECKING, NoReturn, Protocol, TextIO, cast
 
 if __name__ == "__main__":
@@ -26,6 +29,7 @@ import yaml  # type: ignore[import-untyped]
 from template_sync_materialization_helpers import (
     TemplateSyncMaterializationError,
     YamlMergeCompatibilityError,
+    has_file_extension,
     load_permissive_yaml,
     parse_yaml_mapping,
 )
@@ -47,6 +51,33 @@ if TYPE_CHECKING:
 
 DEFAULT_SUPPRESSION_PATH = ".template-sync/first-adoption/quality-suppressions.json"
 MARKER_PATH = ".template-sync/marker.yml"
+
+
+class CheckedCiInputError(ValueError):
+    """A designated CI input cannot establish its required acquisition proof."""
+
+
+@lru_cache(maxsize=1)
+def installed_ci_input_provider() -> ModuleType:
+    """Load the installed provider without executing inspected-repository code.
+
+    Filesystem, resolution and provider-import errors propagate unchanged.
+
+    Raises:
+        CheckedCiInputError: The installed provider fails its local-file check
+            or has no usable module loader.
+    """
+    path = Path(__file__).resolve().parents[2] / ".github/scripts/fixed_input_spelling.py"
+    if path.resolve(strict=True) != path or not path.is_file():
+        raise CheckedCiInputError("Installed checked-input provider is not a regular local file.")
+    spec = importlib.util.spec_from_file_location("_installed_quality_report_checked_input", path)
+    if spec is None or spec.loader is None:
+        raise CheckedCiInputError("Installed checked-input provider is unavailable.")
+    provider = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(provider)
+    return provider
+
+
 GIT_VISIBLE_FILES_COMMAND = (
     "git",
     "ls-files",
@@ -107,7 +138,8 @@ CONFIG_SURFACES = frozenset(
         "pyproject.toml",
     )
 )
-WORKFLOW_SURFACE_PATTERNS = (".github/workflows/*.yml", ".github/workflows/*.yaml")
+WORKFLOW_DIRECTORY = PurePosixPath(".github/workflows")
+WORKFLOW_FILE_SUFFIXES = (".yml", ".yaml")
 # Generic report scan exclusions are intentionally separate from PowerShell
 # analyzer candidate policy, which is enforced by the PowerShell helper.
 IGNORED_SCAN_DIRECTORIES = frozenset(
@@ -783,14 +815,19 @@ def is_path_reference_surface(relative_path: str) -> bool:
     if is_excluded_scan_path(relative_path):
         return False
     path = PurePosixPath(relative_path)
-    suffix = path.suffix.lower()
-    if suffix in MARKDOWN_FILE_SUFFIXES:
+    if has_file_extension(path, MARKDOWN_FILE_SUFFIXES):
         return True
-    if relative_path.startswith(".github/ISSUE_TEMPLATE/") and suffix in ISSUE_TEMPLATE_SUFFIXES:
+    if relative_path.startswith(".github/ISSUE_TEMPLATE/") and has_file_extension(
+        path, ISSUE_TEMPLATE_SUFFIXES
+    ):
         return True
     if relative_path in CONFIG_SURFACES:
         return True
-    return any(fnmatch.fnmatchcase(relative_path, pattern) for pattern in WORKFLOW_SURFACE_PATTERNS)
+    return (
+        path.parent == WORKFLOW_DIRECTORY
+        and path.name.endswith(WORKFLOW_FILE_SUFFIXES)
+        and has_file_extension(path, WORKFLOW_FILE_SUFFIXES)
+    )
 
 
 def repo_directories(files: Sequence[str]) -> set[str]:
@@ -1324,7 +1361,7 @@ def powershell_executable() -> str | None:
 def is_powershell_analyzer_candidate_path(path: str) -> bool:
     """Return whether ``path`` has a PSScriptAnalyzer input suffix."""
     normalized_path = path.replace("\\", "/")
-    return PurePosixPath(normalized_path).suffix.casefold() in PSSCRIPTANALYZER_CANDIDATE_SUFFIXES
+    return has_file_extension(PurePosixPath(normalized_path), PSSCRIPTANALYZER_CANDIDATE_SUFFIXES)
 
 
 def powershell_files(files: Sequence[str]) -> tuple[str, ...]:
@@ -1557,6 +1594,7 @@ def load_ci_yaml_mapping(
     relative_path: str,
     *,
     platform_name: str,
+    checked_fixed_input: bool = False,
 ) -> tuple[Mapping[str, object] | None, tuple[str, ...]]:
     """Safely load a CI YAML surface as a mapping for non-mutating guidance."""
     path = repo_root / relative_path
@@ -1564,9 +1602,9 @@ def load_ci_yaml_mapping(
     # (it follows the link to a missing target), so guard on ``is_symlink()`` too.
     # Otherwise a symlink placed at the CI YAML path would be silently ignored
     # instead of falling through to the not-a-regular-file manual-review note.
-    if not path.exists() and not path.is_symlink():
+    if not checked_fixed_input and not path.exists() and not path.is_symlink():
         return None, ()
-    if not is_present_regular_file(path):
+    if not checked_fixed_input and not is_present_regular_file(path):
         return None, (
             (
                 f"{platform_name}: {relative_path} is not a regular YAML file; "
@@ -1574,7 +1612,30 @@ def load_ci_yaml_mapping(
             ),
         )
     try:
-        document = load_permissive_yaml(path.read_text(encoding="utf-8-sig"))
+        if checked_fixed_input:
+            if relative_path not in {GITHUB_ACTIONS_POWERSHELL_CI, AZURE_PIPELINES_POWERSHELL_CI}:
+                raise CheckedCiInputError("Not a designated fixed CI input.")
+            provider = installed_ci_input_provider()
+            try:
+                text = cast(
+                    str | None,
+                    provider.read_checked_input_text(
+                        repo_root, relative_path, allow_contained_junctions=True
+                    ),
+                )
+            except provider.FixedInputSpellingError as error:
+                raise CheckedCiInputError(str(error)) from error
+            if text is None:
+                return None, ()
+        else:
+            text = path.read_text(encoding="utf-8-sig")
+        document = load_permissive_yaml(text)
+    except CheckedCiInputError as error:
+        return None, (
+            f"{platform_name}: {relative_path}: {single_line_text(error)}; manual review is required.",
+        )
+    except TemplateSyncMaterializationError as error:
+        raise FirstAdoptionQualityError(str(error)) from error
     except YamlMergeCompatibilityError as error:
         return None, (
             f"{platform_name}: {relative_path}: {single_line_text(error)}; manual review is required.",
@@ -2002,6 +2063,7 @@ def github_actions_opt_in_guidance(
         repo_root,
         GITHUB_ACTIONS_POWERSHELL_CI,
         platform_name="GitHub Actions",
+        checked_fixed_input=True,
     )
     if document is None:
         return notes
@@ -2072,6 +2134,7 @@ def azure_pipelines_opt_in_guidance(
         repo_root,
         AZURE_PIPELINES_POWERSHELL_CI,
         platform_name="Azure Pipelines",
+        checked_fixed_input=True,
     )
     if document is None:
         return notes
