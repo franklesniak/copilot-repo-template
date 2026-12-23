@@ -1091,7 +1091,7 @@ The default line length is 100 characters for both Black and Ruff. In `.pre-comm
 ```yaml
 # template-sync: begin python-only
 - repo: https://github.com/psf/black
-  rev: "26.10.1"
+  rev: "26.12.0"
   hooks:
     - id: black
       args: [--line-length=100]
