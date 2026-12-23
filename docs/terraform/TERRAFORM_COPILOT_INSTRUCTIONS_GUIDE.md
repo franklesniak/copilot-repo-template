@@ -1,12 +1,12 @@
 # Guide: Writing Terraform Copilot Instructions
 
-**Version:** 1.0.20261213.0
+**Version:** 1.0.20261223.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-13
+- **Last Updated:** 2026-12-23
 - **Scope:** This document provides comprehensive guidance for creating a `.github/instructions/terraform.instructions.md` file that matches the depth, structure, and quality of the PowerShell instructions file (~143KB). It covers best practices, recommendations, rationale, and implementation guidance for Terraform-specific Copilot instructions.
 <!-- template-sync: begin agent-instructions-reference-only -->
 - **Related:** [Repository Copilot Instructions](../../.github/copilot-instructions.md)
@@ -407,7 +407,7 @@ terraform fmt -recursive
 
 \`\`\`yaml
 - repo: https://github.com/antonbabenko/pre-commit-terraform
-  rev: v1.105.0
+  rev: 'v1.105.0'
   hooks:
     - id: terraform_fmt
 \`\`\`
@@ -1047,7 +1047,7 @@ Security scanning tools **SHOULD** be integrated into the development workflow.
 
 \`\`\`yaml
 - repo: https://github.com/antonbabenko/pre-commit-terraform
-  rev: v1.105.0
+  rev: 'v1.105.0'
   hooks:
     - id: terraform_tfsec
     - id: terraform_checkov
@@ -1593,7 +1593,7 @@ The following pre-commit configuration is **RECOMMENDED** for Terraform:
 # .pre-commit-config.yaml (Terraform section)
 repos:
   - repo: https://github.com/antonbabenko/pre-commit-terraform
-    rev: v1.105.0  # Pinned version – update periodically
+    rev: 'v1.105.0'  # Pinned version – update periodically
     hooks:
       # Required hooks
       - id: terraform_fmt

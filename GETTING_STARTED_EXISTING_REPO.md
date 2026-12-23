@@ -1987,14 +1987,14 @@ If your project doesn't have a `.pre-commit-config.yaml`:
    ```yaml
    # Remove this section if not using Python
    - repo: https://github.com/psf/black
-     rev: "26.12.0"
+     rev: '26.12.0'
      hooks:
        - id: black
          args: [--line-length=100]
 
    # Remove this section if not using Python
    - repo: https://github.com/astral-sh/ruff-pre-commit
-     rev: "v0.17.8"
+     rev: 'v0.17.8'
      hooks:
        - id: ruff-check
          args:
@@ -2108,7 +2108,7 @@ If your project already uses pre-commit:
 
 ```yaml
 - repo: https://github.com/psf/black
-  rev: "26.12.0"
+  rev: '26.12.0'
   hooks:
     - id: black
       args: [--line-length=88]  # Change from 100 to 88 (Black's default)
@@ -2119,7 +2119,7 @@ If your project already uses pre-commit:
 ```yaml
 # Example: Prettier for JavaScript/TypeScript
 - repo: https://github.com/pre-commit/mirrors-prettier
-  rev: v3.1.0
+  rev: 'v3.1.0'
   hooks:
     - id: prettier
       types_or: [javascript, typescript, json, yaml]
