@@ -3988,17 +3988,23 @@ def test_javascript_capture_preserves_simultaneous_failures(
         group = caught.value if fault == "unexpected" else caught.value.__cause__
         assert isinstance(group, ExceptionGroup)
         collection = next(
-            x for x in group.exceptions if isinstance(x, _JavaScriptCollectionTimeout)
+            exception
+            for exception in group.exceptions
+            if isinstance(exception, _JavaScriptCollectionTimeout)
         )
         assert collection.timeout == 2
         assert collection.output == b"output-prefix\n"
         assert collection.stderr == b"error-prefix\n"
         if fault == "unexpected":
-            assert any(x is cause for x in group.exceptions)
+            assert any(exception is cause for exception in group.exceptions)
         elif fault == "expected":
-            assert any(x.__cause__ is cause for x in group.exceptions)
+            assert any(exception.__cause__ is cause for exception in group.exceptions)
         else:
-            execution = next(x for x in group.exceptions if type(x) is subprocess.TimeoutExpired)
+            execution = next(
+                exception
+                for exception in group.exceptions
+                if type(exception) is subprocess.TimeoutExpired
+            )
             assert execution.timeout == 0.2
     finally:
         for writer in writers:
