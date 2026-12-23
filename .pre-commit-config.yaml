@@ -118,6 +118,8 @@ repos:
     rev: v1.7.12
     hooks:
       - id: actionlint
+        # Match direct, hidden workflows; see .github/instructions/yaml.instructions.md when retained.
+        # Use filenames because identify can omit YAML tags for ..yml and ..yaml.
         files: '^\.github/workflows/[^/]+\.ya?ml\Z'
         types: [file]
   - repo: local
