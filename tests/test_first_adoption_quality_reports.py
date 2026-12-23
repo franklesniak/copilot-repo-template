@@ -1817,12 +1817,17 @@ def test_host_report_old_wrapper_fails_exact_shape_diagnostic(tmp_path: Path) ->
     """A fixed diagnostic oracle catches restoration of the misleading wrapper."""
     script = _copy_installed_quality_report(tmp_path / "installed")
     source = script.read_text(encoding="utf-8")
-    translation = "raise FirstAdoptionQualityError(str(error)) from error"
+    translation = (
+        "raise FirstAdoptionQualityError(str(error)) from error\n    except OSError as error:"
+    )
     assert source.count(translation) == 1
     script.write_text(
         source.replace(
             translation,
-            'raise FirstAdoptionQualityError(f"{MARKER_PATH} is not valid YAML: {error}") from error',
+            (
+                'raise FirstAdoptionQualityError(f"{MARKER_PATH} is not valid YAML: {error}") from error\n'
+                "    except OSError as error:"
+            ),
         ),
         encoding="utf-8",
     )
@@ -1887,6 +1892,74 @@ def test_host_report_preserves_marker_symlink_rejection(tmp_path: Path, escape: 
     (target / ".template-sync/marker.yml").symlink_to(destination)
     with pytest.raises(quality_reports.FirstAdoptionQualityError, match="escapes|regular file"):
         quality_reports.build_host_setup_report(target)
+
+
+@pytest.mark.parametrize(
+    "state", ["complete", "missing-int", "missing-loader", "missing-resolver", "unexpected"]
+)
+def test_ci_yaml_required_features_use_report_domain_errors(
+    tmp_path: Path, monkeypatch: Any, state: str
+) -> None:
+    """Feature failures use the report boundary; unrelated failures still propagate."""
+    support = cast(Any, importlib.import_module("instruction_contract_support"))
+    loader: Any = type(
+        "FeatureLoader",
+        (quality_reports.yaml.SafeLoader,),
+        {"yaml_constructors": dict(quality_reports.yaml.SafeLoader.yaml_constructors)},
+    )
+    constructor = MagicMock(wraps=loader.yaml_constructors["tag:yaml.org,2002:int"])
+    loader.yaml_constructors["tag:yaml.org,2002:int"] = constructor
+
+    class YamlProxy:
+        """Supply a local loader without changing the installed YAML registries."""
+
+        SafeLoader = loader
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(quality_reports.yaml, name)
+
+    proxy = YamlProxy()
+    monkeypatch.setattr(support, "yaml", proxy)
+    _write_text(tmp_path, "workflow.yml", "n: 61\n")
+    assert quality_reports.load_ci_yaml_mapping(
+        tmp_path, "workflow.yml", platform_name="GitHub"
+    ) == ({"n": 61}, ())
+    constructor.assert_called_once()
+    call = constructor.call_args
+    assert call is not None and call.args[1].value == "61"
+    if state == "complete":
+        return
+    if state == "missing-int":
+        del loader.yaml_constructors["tag:yaml.org,2002:int"]
+    elif state == "missing-loader":
+        monkeypatch.setattr(proxy, "SafeLoader", None)
+    elif state == "missing-resolver":
+        loader.yaml_implicit_resolvers = None
+    else:
+
+        def unexpected_registration(*args: Any) -> None:
+            raise RuntimeError("unexpected registration")
+
+        loader.add_constructor = classmethod(unexpected_registration)
+    if state == "unexpected":
+        with pytest.raises(RuntimeError, match="unexpected registration"):
+            quality_reports.load_ci_yaml_mapping(tmp_path, "workflow.yml", platform_name="GitHub")
+    else:
+        feature = {
+            "missing-int": "integer constructor table entry",
+            "missing-loader": "SafeLoader class",
+            "missing-resolver": "implicit resolver table get",
+        }[state]
+        with pytest.raises(quality_reports.FirstAdoptionQualityError, match=feature) as error:
+            quality_reports.load_ci_yaml_mapping(tmp_path, "workflow.yml", platform_name="GitHub")
+        assert isinstance(error.value.__cause__, quality_reports.TemplateSyncMaterializationError)
+        assert str(error.value) == str(error.value.__cause__)
+        assert "running interpreter" in str(error.value)
+        assert "PyYAML==6.0.4" in str(error.value)
+        assert "In a managed environment, restore the caller's retained PyYAML requirement." in str(
+            error.value
+        )
+    constructor.assert_called_once()
 
 
 def test_ci_yaml_preserves_merges_and_reports_compatibility_errors(
