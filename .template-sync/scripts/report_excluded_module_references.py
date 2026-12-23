@@ -43,6 +43,7 @@ from template_sync_materialization_helpers import (  # noqa: E402
     collect_live_inline_block_spans,
     fence_context_for_path,
     git_present_paths,
+    has_file_extension,
     inline_block_families_to_prune,
     inline_block_module_requirement,
     inline_block_pruning_order,
@@ -947,7 +948,7 @@ def reference_link_findings(repo_root: Path, state: ReportState) -> tuple[Findin
     """Return stale and documented-reference findings for retained links."""
     findings: list[Finding] = []
     for relative_path in state.safe_files:
-        if Path(relative_path).suffix not in REFERENCE_LINK_FILE_SUFFIXES:
+        if not has_file_extension(relative_path, REFERENCE_LINK_FILE_SUFFIXES):
             continue
         if is_locally_overridden(relative_path, state.local_overrides):
             continue

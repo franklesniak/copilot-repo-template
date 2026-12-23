@@ -6000,14 +6000,16 @@ def args_file_format_for_path(path: Path, args_format: str | None) -> str:
     """Return the parser format selected by override or recognized file extension."""
     if args_format is not None:
         return args_format
-    inferred_format = ARGS_FILE_EXTENSION_FORMATS.get(path.suffix.lower())
-    if inferred_format is None:
-        raise PlaceholderError(
-            "Unable to determine --args-file format from extension; use "
-            "--args-format json or --args-format yaml, or name the file with "
-            "a .json, .yaml, or .yml extension."
-        )
-    return inferred_format
+    # Apply the shared materialization basename rule without importing its dependencies.
+    name = path.name.lower()
+    for extension, inferred_format in ARGS_FILE_EXTENSION_FORMATS.items():
+        if len(name) > len(extension) and name.endswith(extension):
+            return inferred_format
+    raise PlaceholderError(
+        "Unable to determine --args-file format from extension; use "
+        "--args-format json or --args-format yaml, or name the file with "
+        "a .json, .yaml, or .yml extension."
+    )
 
 
 def read_args_file_text(path: Path) -> str:
