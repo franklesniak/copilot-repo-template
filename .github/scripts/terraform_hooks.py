@@ -2,6 +2,11 @@
 
 The hooks in this module intentionally avoid shell scripts so that native
 Windows / PowerShell, WSL/Linux, and macOS execute the same Python code path.
+
+Callers can pass root explicitly or use None for call-time repository resolution;
+an import-time REPO_ROOT value is no longer exposed. Discovery APIs report missing
+or incomplete roots through DiscoveryError. The CLI translates documented hook
+errors to exit 1; injected callback exceptions retain their existing contract.
 """
 
 from __future__ import annotations
@@ -23,6 +28,25 @@ TFLINT_CONFIG_REFERENCE_URL = (
     "https://github.com/terraform-linters/tflint/blob/master/docs/user-guide/config.md"
 )
 TFLINT_CONFIG_FILENAME = ".tflint.hcl"
+HOOK_HELP = """Repo-local Terraform pre-commit hook entrypoints.
+
+The hooks run the same Python entrypoints on Windows, WSL/Linux, and macOS.
+Each hook completes required input discovery before starting a validation tool.
+A genuine empty input set skips successfully; partial discovery is never a skip.
+
+Discovery or configuration failures print a safe operation, relative path and
+actual cause, then exit 1 without starting Terraform or TFLint. Check the named
+path, its permissions and link target. A path classified as having no entry can
+also contain invalid or unrepresentable path text; correct the supplied path.
+If a resolved path repeats an ancestor, repair that cycle. Ordinary supported
+in-repository aliases keep their lexical paths and are inspected independently.
+
+For a missing .tflint.hcl, restore it or remove the optional TFLint hook. Replace
+a wrong-kind configuration entry with a regular file, or repair its link target.
+A native execution call can fail after the tool has started. Check the cause,
+installation, permissions and process state before retrying. For a completed
+call, the nonzero exit status is preserved.
+"""
 SKIPPED_DIRECTORY_NAMES = {
     ".git",
     ".mypy_cache",
@@ -50,7 +74,11 @@ class InvalidConfigurationError(RuntimeError):
 
 
 class DiscoveryError(RuntimeError):
-    """Raised when a filesystem error prevents complete hook input discovery."""
+    """Raised when required hook input discovery cannot complete."""
+
+
+class ToolExecutionError(RuntimeError):
+    """Raised when the native validation execution API reports an OS error."""
 
 
 def resolve_executable(name: str) -> str:
@@ -126,12 +154,26 @@ def build_missing_executable_message(name: str) -> str:
 
 
 def run_subprocess(command: Sequence[str], cwd: Path) -> int:
-    """Run a validation command without invoking a shell."""
-    completed = subprocess.run(command, cwd=cwd, shell=False, check=False)
+    """Return completed status or translate native run OSError to ToolExecutionError."""
+    try:
+        completed = subprocess.run(command, cwd=cwd, shell=False, check=False)
+    except OSError as error:
+        error_number = error.errno
+        reason = (
+            os.strerror(error_number)
+            if error_number is not None and error_number in errno.errorcode
+            else "native execution failed"
+        )
+        raise ToolExecutionError(
+            f"Native validation tool execution failed for {Path(command[0]).name!a}: "
+            f"{type(error).__name__} ({reason})."
+        ) from error
     return completed.returncode
 
 
-def _discovery_error(operation: str, relative_path: Path, error: Exception) -> DiscoveryError:
+def _discovery_error(
+    operation: str, relative_path: Path, error: Exception, *, no_entry: bool = False
+) -> DiscoveryError:
     # Use only the OS error code for the reason. Exception text may contain a local path.
     error_number = error.errno if isinstance(error, OSError) else None
     if error_number is not None and error_number in errno.errorcode:
@@ -139,25 +181,47 @@ def _discovery_error(operation: str, relative_path: Path, error: Exception) -> D
     else:
         reason = "filesystem operation failed"
 
+    if no_entry:
+        reason = f"no entry for supplied path; {reason}"
+
     return DiscoveryError(
         f"Cannot {operation} {relative_path.as_posix()!a}: {type(error).__name__} ({reason})."
     )
 
 
 def _resolve_root(root: Path | None) -> Path:
+    requested_path = Path(__file__) if root is None else root
     try:
         if root is None:
-            root = Path(__file__).resolve(strict=True).parents[2]
+            root = requested_path.resolve(strict=True).parents[2]
+            requested_path = root
         return root.resolve(strict=True)
     except (OSError, RuntimeError, ValueError) as error:
-        raise _discovery_error("resolve repository root", Path("."), error) from error
+        # Preserve actual classes/reasons; classify only identified path-text causes.
+        no_entry = (
+            isinstance(error, FileNotFoundError)
+            or (isinstance(error, ValueError) and not isinstance(error, UnicodeDecodeError))
+            or (
+                isinstance(error, OSError)
+                and (error.errno == errno.ENAMETOOLONG or getattr(error, "winerror", None) == 123)
+            )
+            or (
+                type(error) is OSError
+                and error.errno is None
+                and getattr(error, "winerror", None) is None
+                and "\0" in str(requested_path)
+            )
+        )
+        raise _discovery_error(
+            "resolve repository root", Path("."), error, no_entry=no_entry
+        ) from error
 
 
 def _find_files(root: Path, predicate: Callable[[Path], bool]) -> list[Path]:
     matches: list[Path] = []
-    directories = [root]
+    directories = [(root, frozenset((str(root),)))]
     while directories:
-        directory = directories.pop()
+        directory, ancestors = directories.pop()
         try:
             entries = sorted(directory.iterdir(), key=lambda entry: entry.name)
         except OSError as error:
@@ -165,7 +229,7 @@ def _find_files(root: Path, predicate: Callable[[Path], bool]) -> list[Path]:
                 "enumerate directory", directory.relative_to(root), error
             ) from error
 
-        subdirectories: list[Path] = []
+        subdirectories: list[tuple[Path, frozenset[str]]] = []
         for candidate in entries:
             relative_path = candidate.relative_to(root)
             try:
@@ -189,7 +253,13 @@ def _find_files(root: Path, predicate: Callable[[Path], bool]) -> list[Path]:
             if not resolved_candidate.is_relative_to(root):
                 continue
             if is_directory:
-                subdirectories.append(candidate)
+                resolved_spelling = str(resolved_candidate)
+                if resolved_spelling in ancestors:
+                    raise DiscoveryError(
+                        f"Cannot traverse directory cycle {relative_path.as_posix()!a}: "
+                        "DiscoveryError (resolved directory repeats an ancestor)."
+                    )
+                subdirectories.append((candidate, ancestors | {resolved_spelling}))
             elif predicate(candidate):
                 matches.append(candidate)
         directories.extend(reversed(subdirectories))
@@ -198,7 +268,12 @@ def _find_files(root: Path, predicate: Callable[[Path], bool]) -> list[Path]:
 
 
 def find_files(root: Path, predicate: Callable[[Path], bool]) -> list[Path]:
-    """Find repo-contained, non-symlink files or fail if discovery is incomplete."""
+    """Find contained non-symlink files; raise DiscoveryError on incomplete discovery.
+
+    Missing/malformed roots, failed inspections and repeated resolved path spellings
+    are failures. Distinct supported in-root aliases retain their lexical paths.
+    The predicate runs only after containment; its own exceptions propagate.
+    """
     return _find_files(_resolve_root(root), predicate)
 
 
@@ -229,7 +304,7 @@ def _find_terraform_directories(root: Path) -> list[Path]:
 
 
 def find_terraform_directories(root: Path) -> list[Path]:
-    """Find directories containing Terraform `.tf` or `.tf.json` configuration files."""
+    """Find .tf/.tf.json directories or raise DiscoveryError on incomplete discovery."""
     return _find_terraform_directories(_resolve_root(root))
 
 
@@ -238,7 +313,13 @@ def run_terraform_format(
     resolve: ExecutableResolver = resolve_executable,
     runner: CommandRunner = run_subprocess,
 ) -> int:
-    """Run `terraform fmt -check -recursive -diff` from the repository root."""
+    """Run fmt or return zero for a genuinely empty input set.
+
+    Resolve root=None from this module at call time. Raise DiscoveryError for
+    incomplete discovery, MissingExecutableError if lookup fails, and
+    ToolExecutionError for native execution API failure. Preserve tool exit codes and
+    exceptions raised by injected resolver/runner callbacks.
+    """
     resolved_root = _resolve_root(root)
     format_targets = _find_files(
         resolved_root, lambda path: is_terraform_format_target(path, resolved_root)
@@ -256,7 +337,13 @@ def run_terraform_validate(
     resolve: ExecutableResolver = resolve_executable,
     runner: CommandRunner = run_subprocess,
 ) -> int:
-    """Run `terraform init -backend=false` and `terraform validate` per `.tf` or `.tf.json` directory."""
+    """Run init/validate for each discovered .tf/.tf.json directory.
+
+    Resolve root=None at call time; skip a genuinely empty input set. Raise
+    DiscoveryError for incomplete discovery, MissingExecutableError if lookup
+    fails, and ToolExecutionError for native execution API failure. Preserve tool exit
+    codes and exceptions from injected resolver/runner callbacks.
+    """
     resolved_root = _resolve_root(root)
     terraform_directories = _find_terraform_directories(resolved_root)
     if not terraform_directories:
@@ -268,7 +355,7 @@ def run_terraform_validate(
 
     terraform = require_executable("terraform", resolve)
     for terraform_directory in terraform_directories:
-        print(f"=== Validating {terraform_directory.relative_to(resolved_root)} ===")
+        print(f"=== Validating {terraform_directory.relative_to(resolved_root).as_posix()!a} ===")
         init_result = runner([terraform, "init", "-backend=false"], terraform_directory)
         if init_result != 0:
             return init_result
@@ -309,7 +396,15 @@ def run_tflint(
     resolve: ExecutableResolver = resolve_executable,
     runner: CommandRunner = run_subprocess,
 ) -> int:
-    """Run `tflint --init` and recursive linting with the repo root config."""
+    """Run TFLint init/lint with the root configuration, preserving tool exits.
+
+    Resolve root=None at call time and skip genuine empty inputs. Raise
+    DiscoveryError for incomplete discovery or config inspection failure,
+    MissingConfigurationError for an absent config, InvalidConfigurationError
+    for a wrong-kind config, MissingExecutableError for lookup failure, and
+    ToolExecutionError for native execution API failure. Preserve exceptions from
+    injected resolver/runner callbacks.
+    """
     resolved_root = _resolve_root(root)
     terraform_directories = _find_terraform_directories(resolved_root)
     if not terraform_directories:
@@ -328,7 +423,9 @@ def run_tflint(
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """Parse Terraform hook CLI arguments."""
-    parser = argparse.ArgumentParser(description="Run repo-local Terraform pre-commit hooks.")
+    parser = argparse.ArgumentParser(
+        description=HOOK_HELP, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     parser.add_argument(
         "hook",
         choices=("fmt", "validate", "tflint"),
@@ -338,7 +435,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run the requested Terraform hook."""
+    """Dispatch a hook, translating documented hook errors to a safe stderr exit 1.
+
+    Preserve tool return codes; argparse retains its help/syntax exits. Other
+    callback/programming exceptions propagate instead of being reclassified.
+    """
     args = parse_args(argv)
     hook_functions = {
         "fmt": run_terraform_format,
@@ -350,11 +451,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         return hook_functions[args.hook]()
     except (
         DiscoveryError,
+        ToolExecutionError,
         InvalidConfigurationError,
         MissingExecutableError,
         MissingConfigurationError,
     ) as error:
-        print(error, file=sys.stderr)
+        if isinstance(error, (DiscoveryError, InvalidConfigurationError, ToolExecutionError)):
+            print(
+                f"{error} Recovery: run python .github/scripts/terraform_hooks.py "
+                "--help from the repository root.",
+                file=sys.stderr,
+            )
+        else:
+            print(error, file=sys.stderr)
         return 1
 
 

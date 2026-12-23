@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import errno
 import importlib.util
+import os
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
-from tests._pytest_compat import pytest
+import pytest
 
 if TYPE_CHECKING:
     from pytest import CaptureFixture
@@ -587,6 +588,7 @@ def test_cli_reports_native_malformed_root_without_starting_a_tool(
         f"Cannot resolve repository root '.': {type(native_error.value).__name__}",
     )
     assert str(tmp_path) not in message
+    assert "no entry for supplied path" in message
     assert "root-marker" not in message
     assert "\0" not in message
     assert len(message.splitlines()) == 1
@@ -618,3 +620,342 @@ def test_cli_does_not_reclassify_an_unrelated_tool_lookup_value_error(
     with pytest.raises(ValueError, match="unrelated tool lookup"):
         terraform_hooks.main(["fmt"])
     assert cli_commands == []
+
+
+@pytest.mark.parametrize("hook", CLI_HOOKS)
+def test_cli_root_enumeration_error_names_dot(
+    hook: str,
+    tmp_path: Path,
+    monkeypatch: Any,
+    capsys: CaptureFixture[str],
+    cli_commands: list[tuple[list[str], Path]],
+) -> None:
+    """A reached ordinary CLI becomes a prelaunch failure when root listing fails."""
+    write_file(tmp_path / "main.tf")
+    write_file(tmp_path / ".tflint.hcl")
+    assert terraform_hooks.main([hook]) == 0
+    assert cli_commands
+    cli_commands.clear()
+    capsys.readouterr()
+    original = Path.iterdir
+    failure = PermissionError(errno.EACCES, "private native reason", str(tmp_path))
+
+    def deny_root(path: Path) -> Any:
+        if path == tmp_path:
+            raise failure
+        return original(path)
+
+    monkeypatch.setattr(Path, "iterdir", deny_root)
+    message = assert_cli_discovery_failure(
+        hook, capsys, cli_commands, "Cannot enumerate directory '.': PermissionError"
+    )
+    assert str(tmp_path) not in message
+    assert "private native reason" not in message
+
+
+def test_cli_rejects_config_link_to_directory(
+    tmp_path: Path,
+    capsys: CaptureFixture[str],
+    cli_commands: list[tuple[list[str], Path]],
+) -> None:
+    """A permitted regular config becomes an explicit link-target kind failure."""
+    write_file(tmp_path / "main.tf")
+    config = tmp_path / ".tflint.hcl"
+    write_file(config)
+    assert terraform_hooks.main(["tflint"]) == 0
+    assert len(cli_commands) == 2
+    cli_commands.clear()
+    capsys.readouterr()
+    config.unlink()
+    target = tmp_path / "config-directory"
+    target.mkdir()
+    make_symlink(config, target, is_directory=True)
+    assert terraform_hooks.main(["tflint"]) == 1
+    result = capsys.readouterr()
+    assert "inspect TFLint configuration link target" in result.err
+    assert "InvalidConfigurationError" in result.err
+    assert "expected a regular file" in result.err
+    assert cli_commands == []
+
+
+@pytest.mark.parametrize("hook", CLI_HOOKS)
+def test_cli_rejects_resolved_ancestor_recurrence(
+    hook: str,
+    tmp_path: Path,
+    monkeypatch: Any,
+    capsys: CaptureFixture[str],
+    cli_commands: list[tuple[list[str], Path]],
+) -> None:
+    """Model recurrence with a bounded physical directory, avoiding a hanging mutant."""
+    write_file(tmp_path / "main.tf")
+    write_file(tmp_path / ".tflint.hcl")
+    loop = tmp_path / "loop"
+    loop.mkdir()
+    assert terraform_hooks.main([hook]) == 0
+    assert cli_commands
+    cli_commands.clear()
+    capsys.readouterr()
+    original = Path.resolve
+
+    def recur(path: Path, *args: Any, **kwargs: Any) -> Path:
+        return original(tmp_path) if path == loop else original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", recur)
+    assert_cli_discovery_failure(
+        hook, capsys, cli_commands, "Cannot traverse directory cycle 'loop': DiscoveryError"
+    )
+
+
+def test_distinct_aliases_keep_lexical_module_paths(
+    tmp_path: Path,
+    monkeypatch: Any,
+    cli_commands: list[tuple[list[str], Path]],
+) -> None:
+    """Model an in-root alias without replacing its lexical cwd with the target."""
+    actual, alias = tmp_path / "actual", tmp_path / "in-root"
+    write_file(actual / "main.tf")
+    write_file(alias / "main.tf")
+    original = Path.resolve
+
+    def alias_target(path: Path, *args: Any, **kwargs: Any) -> Path:
+        if path == alias:
+            return original(actual, *args, **kwargs)
+        if path == alias / "main.tf":
+            return original(actual / "main.tf", *args, **kwargs)
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", alias_target)
+    assert terraform_hooks.main(["validate"]) == 0
+    assert [cwd for _, cwd in cli_commands] == [actual, actual, alias, alias]
+    assert terraform_hooks.find_terraform_directories(tmp_path) == [actual, alias]
+
+
+@pytest.mark.parametrize("hook", CLI_HOOKS)
+@pytest.mark.parametrize(
+    "cause_name,expected_no_entry",
+    (
+        ("missing", True),
+        ("nul-value", True),
+        ("unencodable", True),
+        ("too-long", True),
+        ("windows-invalid", True),
+        ("generic-einval", False),
+        ("permission", False),
+        ("content-decode", False),
+    ),
+)
+def test_root_diagnostic_retains_native_cause_and_no_entry_classification(
+    hook: str,
+    cause_name: str,
+    expected_no_entry: bool,
+    tmp_path: Path,
+    monkeypatch: Any,
+    capsys: CaptureFixture[str],
+    cli_commands: list[tuple[list[str], Path]],
+) -> None:
+    """Keep the same root absence category while preserving actual native facts."""
+    write_file(tmp_path / "main.tf")
+    write_file(tmp_path / ".tflint.hcl")
+    assert terraform_hooks.main([hook]) == 0
+    assert cli_commands
+    cli_commands.clear()
+    capsys.readouterr()
+    private = str(tmp_path / "private-path")
+    errors = {
+        "missing": FileNotFoundError(errno.ENOENT, "private native reason", private),
+        "nul-value": ValueError("private native reason"),
+        "unencodable": UnicodeEncodeError("ascii", "\ud800", 0, 1, "private native reason"),
+        "too-long": OSError(errno.ENAMETOOLONG, "private native reason", private),
+        "windows-invalid": OSError(errno.EINVAL, "private native reason", private),
+        "generic-einval": OSError(errno.EINVAL, "private native reason", private),
+        "permission": PermissionError(errno.EACCES, "private native reason", private),
+        "content-decode": UnicodeDecodeError("utf-8", b"\xff", 0, 1, "private native reason"),
+    }
+    failure = errors[cause_name]
+    if cause_name == "windows-invalid":
+        monkeypatch.setattr(failure, "winerror", 123, raising=False)
+    original = Path.resolve
+
+    def fail_root(path: Path, *args: Any, **kwargs: Any) -> Path:
+        if path == tmp_path:
+            raise failure
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", fail_root)
+    message = assert_cli_discovery_failure(
+        hook,
+        capsys,
+        cli_commands,
+        f"Cannot resolve repository root '.': {type(failure).__name__}",
+    )
+    assert ("no entry for supplied path" in message) is expected_no_entry
+    assert "private native reason" not in message and private not in message
+    if isinstance(failure, OSError) and failure.errno is not None:
+        assert os.strerror(failure.errno) in message
+    recorder = CommandRecorder()
+    wrapper = {
+        "fmt": terraform_hooks.run_terraform_format,
+        "validate": terraform_hooks.run_terraform_validate,
+        "tflint": terraform_hooks.run_tflint,
+    }[hook]
+    with pytest.raises(terraform_hooks.DiscoveryError) as caught:
+        wrapper(root=tmp_path, resolve=fake_binary, runner=recorder)
+    assert caught.value.__cause__ is failure
+    assert recorder.calls == []
+
+
+@pytest.mark.parametrize("name", ("module name", "módules", "模块", "module\n\x1b"))
+def test_validate_progress_is_one_ascii_line_and_preserves_cwd(
+    name: str,
+    tmp_path: Path,
+    capsys: CaptureFixture[str],
+) -> None:
+    """Escaping displayed names must not change actual validation selection."""
+    if os.name == "nt" and any(ord(char) < 32 for char in name):
+        pytest.skip("Windows does not permit control characters in these filenames")
+    module = tmp_path / name
+    write_file(module / "main.tf")
+    recorder = CommandRecorder()
+    assert (
+        terraform_hooks.run_terraform_validate(root=tmp_path, resolve=fake_binary, runner=recorder)
+        == 0
+    )
+    output = capsys.readouterr().out
+    displayed = {
+        "module name": "'module name'",
+        "módules": r"'m\xf3dules'",
+        "模块": r"'\u6a21\u5757'",
+        "module\n\x1b": r"'module\n\x1b'",
+    }[name]
+    assert output == f"=== Validating {displayed} ===\n"
+    assert output.isascii()
+    assert len(output.splitlines()) == 1
+    assert "\x1b" not in output
+    assert [cwd for _, cwd in recorder.calls] == [module, module]
+
+
+@pytest.mark.parametrize("hook", CLI_HOOKS)
+def test_cli_translates_native_execution_api_failure_without_phase_assumption(
+    hook: str,
+    tmp_path: Path,
+    monkeypatch: Any,
+    capsys: CaptureFixture[str],
+    cli_commands: list[tuple[list[str], Path]],
+) -> None:
+    """A reached native execution API may fail after simulated child creation."""
+    write_file(tmp_path / "main.tf")
+    write_file(tmp_path / ".tflint.hcl")
+    assert terraform_hooks.main([hook]) == 0
+    assert cli_commands
+    cli_commands.clear()
+    capsys.readouterr()
+    failure = PermissionError(errno.EACCES, "private native reason", str(tmp_path))
+
+    execution_calls: list[bool] = []
+
+    def fail_execution(*_args: Any, **_kwargs: Any) -> Any:
+        execution_calls.append(True)  # Model a call that may already have created its child.
+        raise failure
+
+    monkeypatch.setattr(subprocess, "run", fail_execution)
+    assert terraform_hooks.main([hook]) == 1
+    error = capsys.readouterr().err
+    assert "Native validation tool execution failed for" in error
+    assert "Cannot start" not in error
+    assert "PermissionError" in error
+    assert "private native reason" not in error and str(tmp_path) not in error
+    assert "Traceback" not in error and len(error.splitlines()) == 1
+    assert execution_calls == [True]
+    with pytest.raises(terraform_hooks.ToolExecutionError) as caught:
+        terraform_hooks.run_subprocess(["test-tool"], tmp_path)
+    assert caught.value.__cause__ is failure
+
+
+def test_injected_runner_errors_keep_their_existing_contract(tmp_path: Path) -> None:
+    """A callback's own OSError is not mislabeled as a native subprocess failure."""
+    write_file(tmp_path / "main.tf")
+    recorder = CommandRecorder()
+    assert (
+        terraform_hooks.run_terraform_format(root=tmp_path, resolve=fake_binary, runner=recorder)
+        == 0
+    )
+    assert recorder.calls
+    failure = OSError(errno.EIO, "callback-owned error")
+
+    def fail_callback(_command: Any, _cwd: Path) -> int:
+        raise failure
+
+    with pytest.raises(OSError) as caught:
+        terraform_hooks.run_terraform_format(
+            root=tmp_path, resolve=fake_binary, runner=fail_callback
+        )
+    assert caught.value is failure
+
+
+def test_cli_does_not_translate_unrelated_resolver_oserror(
+    tmp_path: Path,
+    monkeypatch: Any,
+    capsys: CaptureFixture[str],
+    cli_commands: list[tuple[list[str], Path]],
+) -> None:
+    """An OS error outside the native execution API keeps its own contract."""
+    write_file(tmp_path / "main.tf")
+    assert terraform_hooks.main(["fmt"]) == 0
+    assert cli_commands
+    cli_commands.clear()
+    capsys.readouterr()
+    failure = OSError(errno.EIO, "resolver-owned failure")
+
+    def fail_resolver(_name: str) -> str:
+        raise failure
+
+    monkeypatch.setattr(terraform_hooks.shutil, "which", fail_resolver)
+    with pytest.raises(OSError) as caught:
+        terraform_hooks.main(["fmt"])
+    assert caught.value is failure
+    assert cli_commands == []
+
+
+def test_cli_help_documents_failures_without_a_launcher(
+    capsys: CaptureFixture[str],
+    cli_commands: list[tuple[list[str], Path]],
+) -> None:
+    """Operator/developer help explains the changed validation outcomes."""
+    with pytest.raises(SystemExit) as caught:
+        terraform_hooks.main(["--help"])
+    assert caught.value.code == 0
+    help_text = capsys.readouterr().out
+    for concept in (
+        "partial discovery is never a skip",
+        "no entry",
+        "repair that cycle",
+        "permissions and link target",
+        "wrong-kind",
+        "tool has started",
+        "nonzero exit status is preserved",
+    ):
+        assert concept in help_text
+    assert cli_commands == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Models Windows path flavour case folding")
+def test_case_distinct_resolved_spelling_is_not_assumed_same_directory(
+    tmp_path: Path,
+    monkeypatch: Any,
+    cli_commands: list[tuple[list[str], Path]],
+) -> None:
+    """Model distinct canonical spellings, without claiming a native case-sensitive fixture."""
+    write_file(tmp_path / "main.tf")
+    candidate = tmp_path / "case-distinct"
+    candidate.mkdir()
+    original = Path.resolve
+    different_spelling = Path(str(tmp_path).swapcase())
+    assert different_spelling == tmp_path
+    assert str(different_spelling) != str(tmp_path)
+
+    def resolve_distinct(path: Path, *args: Any, **kwargs: Any) -> Path:
+        return different_spelling if path == candidate else original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", resolve_distinct)
+    assert terraform_hooks.main(["fmt"]) == 0
+    assert len(cli_commands) == 1
