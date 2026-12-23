@@ -1097,7 +1097,7 @@ The default line length is 100 characters for both Black and Ruff. In `.pre-comm
       args: [--line-length=100]
 
 - repo: https://github.com/astral-sh/ruff-pre-commit
-  rev: "v0.17.0"
+  rev: "v0.17.8"
   hooks:
     - id: ruff-check
       args:

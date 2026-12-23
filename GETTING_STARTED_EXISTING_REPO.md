@@ -1994,7 +1994,7 @@ If your project doesn't have a `.pre-commit-config.yaml`:
 
    # Remove this section if not using Python
    - repo: https://github.com/astral-sh/ruff-pre-commit
-     rev: "v0.17.0"
+     rev: "v0.17.8"
      hooks:
        - id: ruff-check
          args:
