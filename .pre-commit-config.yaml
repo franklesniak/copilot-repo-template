@@ -139,7 +139,7 @@ repos:
 
   # Python linting
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: "v0.17.0"
+    rev: "v0.17.8"
     hooks:
       - id: ruff-check
         # Ruff 0.16 enlarged its default rule set and removed the E4 and E7
@@ -422,8 +422,9 @@ repos:
         name: Check prohibited Markdown placeholders
         entry: python .github/scripts/check-prohibited-placeholders.py
         language: python
-        types: [markdown]
-        files: ^docs/.*\.md$
+        # The checker owns basename selection; identify's Markdown type skips ..md.
+        types: [file]
+        files: '^docs/'
       - id: lint-nested-markdown
         name: Lint nested Markdown
         entry: python .github/scripts/lint_nested_markdown_hook.py

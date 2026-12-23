@@ -26,6 +26,7 @@ import yaml  # type: ignore[import-untyped]
 from template_sync_materialization_helpers import (
     TemplateSyncMaterializationError,
     YamlMergeCompatibilityError,
+    has_file_extension,
     load_permissive_yaml,
     parse_yaml_mapping,
 )
@@ -107,7 +108,8 @@ CONFIG_SURFACES = frozenset(
         "pyproject.toml",
     )
 )
-WORKFLOW_SURFACE_PATTERNS = (".github/workflows/*.yml", ".github/workflows/*.yaml")
+WORKFLOW_DIRECTORY = PurePosixPath(".github/workflows")
+WORKFLOW_FILE_SUFFIXES = (".yml", ".yaml")
 # Generic report scan exclusions are intentionally separate from PowerShell
 # analyzer candidate policy, which is enforced by the PowerShell helper.
 IGNORED_SCAN_DIRECTORIES = frozenset(
@@ -783,14 +785,19 @@ def is_path_reference_surface(relative_path: str) -> bool:
     if is_excluded_scan_path(relative_path):
         return False
     path = PurePosixPath(relative_path)
-    suffix = path.suffix.lower()
-    if suffix in MARKDOWN_FILE_SUFFIXES:
+    if has_file_extension(path, MARKDOWN_FILE_SUFFIXES):
         return True
-    if relative_path.startswith(".github/ISSUE_TEMPLATE/") and suffix in ISSUE_TEMPLATE_SUFFIXES:
+    if relative_path.startswith(".github/ISSUE_TEMPLATE/") and has_file_extension(
+        path, ISSUE_TEMPLATE_SUFFIXES
+    ):
         return True
     if relative_path in CONFIG_SURFACES:
         return True
-    return any(fnmatch.fnmatchcase(relative_path, pattern) for pattern in WORKFLOW_SURFACE_PATTERNS)
+    return (
+        path.parent == WORKFLOW_DIRECTORY
+        and path.name.endswith(WORKFLOW_FILE_SUFFIXES)
+        and has_file_extension(path, WORKFLOW_FILE_SUFFIXES)
+    )
 
 
 def repo_directories(files: Sequence[str]) -> set[str]:
@@ -1324,7 +1331,7 @@ def powershell_executable() -> str | None:
 def is_powershell_analyzer_candidate_path(path: str) -> bool:
     """Return whether ``path`` has a PSScriptAnalyzer input suffix."""
     normalized_path = path.replace("\\", "/")
-    return PurePosixPath(normalized_path).suffix.casefold() in PSSCRIPTANALYZER_CANDIDATE_SUFFIXES
+    return has_file_extension(PurePosixPath(normalized_path), PSSCRIPTANALYZER_CANDIDATE_SUFFIXES)
 
 
 def powershell_files(files: Sequence[str]) -> tuple[str, ...]:
