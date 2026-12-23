@@ -17,7 +17,7 @@ from copy import deepcopy
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import MagicMock
 
@@ -34,6 +34,16 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 quality_reports = cast(Any, importlib.import_module("first_adoption_quality_reports"))
+
+
+@pytest.fixture(autouse=True)
+def _isolate_git_configuration(monkeypatch: Any) -> None:
+    """Exclude host Git settings from fixture and report subprocesses."""
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.delenv("GIT_CONFIG_PARAMETERS", raising=False)
+    monkeypatch.delenv("GIT_CONFIG_COUNT", raising=False)
+    monkeypatch.delenv("GIT_CONFIG", raising=False)
 
 
 def _checked_report_fixture(tmp_path: Path, host: str, mode: str) -> tuple[Path, str]:
@@ -525,6 +535,53 @@ def test_path_reference_report_scans_only_documented_surfaces(tmp_path: Path) ->
     assert report.findings == ()
 
 
+def test_path_reference_report_applies_basename_rules_to_each_surface(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Real scan entry point recognizes exact basenames and workflow parent."""
+    _init_repo(tmp_path)
+    accepted = {
+        "docs/..md",
+        "docs/GUIDE.MD",
+        ".cursor/rules/.local.Mdc",
+        ".github/ISSUE_TEMPLATE/..yml",
+        ".github/ISSUE_TEMPLATE/BUG.YAML",
+        ".github/ISSUE_TEMPLATE/help.MD",
+        ".github/workflows/..yml",
+        ".github/workflows/CI.yaml",
+        ".github/workflows/sub/guide.MD",
+        ".pre-commit-config.yaml",
+    }
+    rejected = {
+        "docs/.md",
+        "docs/a.md.bak",
+        ".github/ISSUE_TEMPLATE/.yml",
+        ".github/workflows/CI.YML",
+        ".github/workflows/.yml",
+        ".github/workflows/sub/ci.yml",
+        "other/config.yaml",
+        "node_modules/docs/..md",
+    }
+    for path in accepted | rejected:
+        _write_text(tmp_path, path)
+    _run_git(tmp_path, "add", ".")
+
+    calls: set[tuple[str, frozenset[str]]] = set()
+    original = quality_reports.has_file_extension
+
+    def capture(path: PurePosixPath, extensions: Sequence[str]) -> bool:
+        calls.add((path.as_posix(), frozenset(extensions)))
+        return bool(original(path, extensions))
+
+    monkeypatch.setattr(quality_reports, "has_file_extension", capture)
+    report = quality_reports.build_path_reference_report(tmp_path)
+
+    assert set(report.scanned_paths) == accepted
+    assert ("docs/..md", frozenset({".md", ".mdc"})) in calls
+    assert (".github/ISSUE_TEMPLATE/..yml", frozenset({".md", ".yml", ".yaml"})) in calls
+    assert (".github/workflows/..yml", frozenset({".yml", ".yaml"})) in calls
+
+
 def test_path_reference_suppression_can_match_rule_path_glob_and_literal_pattern(
     tmp_path: Path,
 ) -> None:
@@ -878,7 +935,7 @@ def test_decode_git_nul_paths_rejects_empty_record() -> None:
 
 
 def test_collect_powershell_candidate_paths_uses_analyzer_suffixes_case_insensitively(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: Any
 ) -> None:
     """PowerShell report discovery uses the same analyzer input suffix family."""
     _init_repo(tmp_path)
@@ -887,6 +944,17 @@ def test_collect_powershell_candidate_paths_uses_analyzer_suffixes_case_insensit
     _write_text(tmp_path, "src/Module.PSM1")
     _write_text(tmp_path, "src/Data.PSD1")
     _write_text(tmp_path, "src/readme.txt")
+    _write_text(tmp_path, "scripts/..ps1")
+    _write_text(tmp_path, "scripts/A.PSM1")
+    _write_text(tmp_path, "scripts/.psd1")
+    calls: set[str] = set()
+    original = quality_reports.has_file_extension
+
+    def capture(path: PurePosixPath, extensions: Sequence[str]) -> bool:
+        calls.add(path.as_posix())
+        return bool(original(path, extensions))
+
+    monkeypatch.setattr(quality_reports, "has_file_extension", capture)
 
     candidates = quality_reports.collect_powershell_candidate_paths(tmp_path)
 
@@ -895,7 +963,11 @@ def test_collect_powershell_candidate_paths_uses_analyzer_suffixes_case_insensit
         "src/Script.PS1",
         "src/Module.PSM1",
         "src/Data.PSD1",
+        "scripts/..ps1",
+        "scripts/A.PSM1",
     }
+    assert quality_reports.powershell_files((r"scripts\..ps1",)) == (r"scripts\..ps1",)
+    assert {"scripts/..ps1", "scripts/A.PSM1", "scripts/.psd1"} <= calls
 
 
 @pytest.mark.upstream_template_only

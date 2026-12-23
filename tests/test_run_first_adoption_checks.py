@@ -12,6 +12,7 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
+from unittest.mock import Mock
 
 from tests._pytest_compat import pytest
 
@@ -1240,6 +1241,38 @@ def test_powershell_quality_report_is_skipped_when_marker_excludes_powershell(
     ]
     assert quality_modes == ["line-endings", "path-references"]
     assert all("powershell" not in command.command for command in plan.commands)
+
+
+@pytest.mark.upstream_template_only
+@pytest.mark.parametrize(
+    ("files", "expected"),
+    [
+        (("docs/a.md", "scripts/..ps1"), True),
+        (("A.PSD1",), True),
+        (("scripts/.psm1", "scripts/.ps1", "a.ps1.bak"), False),
+    ],
+)
+def test_plan_powershell_report_uses_basename_rules(
+    tmp_path: Path, monkeypatch: Any, files: tuple[str, ...], expected: bool
+) -> None:
+    """A public runner plan uses complete selected PowerShell basenames."""
+    prefix = Mock(return_value=("pre-commit", "run", "--files"))
+    monkeypatch.setattr(first_adoption, "default_pre_commit_prefix", prefix)
+    _write_text(tmp_path, ".template-sync/scripts/first_adoption_quality_reports.py")
+    _write_text(tmp_path, ".template-sync/scripts/validate_marker.py")
+    _write_text(
+        tmp_path,
+        ".template-sync/marker.yml",
+        "template_sync:\n  included_modules:\n    - baseline\n    - template-sync-support\n",
+    )
+    plan = first_adoption.build_check_plan(tmp_path, files, run_mode=first_adoption.FIX_MODE)
+    quality_modes = [
+        command.command[-1]
+        for command in plan.commands
+        if command.group_label == first_adoption.QUALITY_REPORT_GROUP
+    ]
+    assert prefix.called
+    assert ("powershell" in quality_modes) is expected
 
 
 def test_unsafe_candidate_exit_code_takes_precedence(

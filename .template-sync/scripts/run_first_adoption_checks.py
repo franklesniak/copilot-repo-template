@@ -1494,10 +1494,13 @@ def marker_includes_markdown_module(repo_root: Path) -> bool:
 
 def has_powershell_files(files: Sequence[str]) -> bool:
     """Return whether collected files include PowerShell-owned extensions."""
-    return any(
-        Path(relative_path).suffix.casefold() in {".ps1", ".psd1", ".psm1"}
-        for relative_path in files
-    )
+    # Apply the shared materialization basename rule without importing its dependencies.
+    extensions = (".ps1", ".psd1", ".psm1")
+    for relative_path in files:
+        name = Path(relative_path).name.lower()
+        if any(len(name) > len(extension) and name.endswith(extension) for extension in extensions):
+            return True
+    return False
 
 
 def markdown_commands_and_notes(repo_root: Path) -> CheckPlan:
