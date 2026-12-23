@@ -4,6 +4,11 @@ The pre-commit hook calls this script with candidate Markdown paths. A named
 path that does not exist fails the run, so a mistyped path in a hand run
 cannot pass silently. The checker intentionally stays dependency-free so it
 can run in the repo-local hook environment on Windows, macOS, Linux, and WSL.
+
+The changelog exemption requires an uppercase ``CHANGELOG`` prefix and a
+lowercase ``.md`` suffix in the supplied basename. The text between them can
+use any case. The script applies the usual docs and Markdown selection before
+the exemption.
 """
 
 from __future__ import annotations
@@ -132,9 +137,9 @@ class FileReadError(RuntimeError):
 
 
 def is_changelog_file(path: Path) -> bool:
-    """Return whether the file name matches the hook's changelog exemption."""
-    name = path.name.lower()
-    return name.startswith("changelog") and name.endswith(".md")
+    """Return whether the supplied basename has the exact changelog prefix and suffix."""
+    name = path.name
+    return name.startswith("CHANGELOG") and name.endswith(".md")
 
 
 def is_scan_target(relative_path: Path) -> bool:
@@ -143,7 +148,6 @@ def is_scan_target(relative_path: Path) -> bool:
         len(relative_path.parts) >= 2
         and relative_path.parts[0] == "docs"
         and relative_path.suffix.lower() == ".md"
-        and not is_changelog_file(relative_path)
     )
 
 
@@ -169,7 +173,7 @@ def is_missing_path(path_argument: str | Path, root: Path) -> bool:
 
 
 def resolve_candidate_path(path_argument: str | Path, root: Path) -> tuple[Path, str] | None:
-    """Resolve a pre-commit path argument to a contained scan target."""
+    """Return the contained read path and the repository-relative checked name."""
     root = root.resolve()
     candidate = locate_path_argument(path_argument, root)
 
@@ -178,14 +182,20 @@ def resolve_candidate_path(path_argument: str | Path, root: Path) -> tuple[Path,
 
     resolved_candidate = candidate.resolve()
     try:
-        relative_path = resolved_candidate.relative_to(root)
+        resolved_relative_path = resolved_candidate.relative_to(root)
     except ValueError:
         return None
 
-    if not is_scan_target(relative_path):
+    if not is_scan_target(resolved_relative_path) or is_changelog_file(candidate):
         return None
 
-    return resolved_candidate, relative_path.as_posix()
+    try:
+        checked_relative_path = candidate.relative_to(root)
+    except ValueError:
+        # An absolute argument can name the repository through another root spelling.
+        checked_relative_path = resolved_relative_path.with_name(candidate.name)
+
+    return resolved_candidate, checked_relative_path.as_posix()
 
 
 def strip_html_comments(line: str, is_in_html_comment: bool) -> tuple[str, bool]:
