@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import errno
 import importlib.util
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from tests._pytest_compat import pytest
+
+if TYPE_CHECKING:
+    from pytest import CaptureFixture
 
 HOOK_PATH = Path(__file__).resolve().parents[1] / ".github" / "scripts" / "terraform_hooks.py"
 HOOK_SPEC = importlib.util.spec_from_file_location("terraform_hooks", HOOK_PATH)
@@ -16,6 +20,7 @@ if HOOK_SPEC is None or HOOK_SPEC.loader is None:
     raise RuntimeError(f"Unable to load Terraform hook module from {HOOK_PATH}")
 terraform_hooks = importlib.util.module_from_spec(HOOK_SPEC)
 HOOK_SPEC.loader.exec_module(terraform_hooks)
+CLI_HOOKS = ("fmt", "validate", "tflint")
 
 
 class CommandRecorder:
@@ -43,6 +48,49 @@ def fake_binary(name: str) -> str:
 def missing_binary(_name: str) -> None:
     """Pretend a requested executable is unavailable."""
     return
+
+
+@pytest.fixture
+def cli_commands(monkeypatch: Any, tmp_path: Path) -> list[tuple[list[str], Path]]:
+    """Run CLI dispatch against a fixture root and record every attempted process."""
+    script = tmp_path / ".github" / "scripts" / "terraform_hooks.py"
+    write_file(script)
+    commands: list[tuple[list[str], Path]] = []
+
+    def record(command: list[str], cwd: Path, **_options: Any) -> SimpleNamespace:
+        commands.append((command, cwd))
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(terraform_hooks, "__file__", str(script))
+    monkeypatch.setattr(terraform_hooks.shutil, "which", fake_binary)
+    monkeypatch.setattr(subprocess, "run", record)
+    return commands
+
+
+def make_symlink(link: Path, target: Path, *, is_directory: bool = False) -> None:
+    """Create a real fixture link, accounting for Windows symlink privileges."""
+    try:
+        link.symlink_to(target, target_is_directory=is_directory)
+    except OSError as error:
+        if getattr(error, "winerror", None) == 1314:
+            pytest.skip("Windows account lacks permission to create symbolic links")
+        raise
+
+
+def assert_cli_discovery_failure(
+    hook: str,
+    capsys: CaptureFixture[str],
+    commands: list[tuple[list[str], Path]],
+    diagnostic: str,
+) -> str:
+    """Verify CLI failures produce one safe diagnostic and attempt no process."""
+    assert terraform_hooks.main([hook]) == 1
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert diagnostic in output.err
+    assert "Traceback" not in output.err
+    assert commands == []
+    return output.err
 
 
 def test_terraform_format_uses_ci_command(tmp_path: Path) -> None:
@@ -213,3 +261,360 @@ def test_subprocess_runner_disables_shell(monkeypatch: Any, tmp_path: Path) -> N
         "shell": False,
         "check": False,
     }
+
+
+@pytest.mark.parametrize("hook", CLI_HOOKS)
+def test_cli_skips_when_only_excluded_directories_have_inputs(
+    hook: str, tmp_path: Path, capsys: Any, cli_commands: list[tuple[list[str], Path]]
+) -> None:
+    """A repository with no applicable inputs succeeds without invoking a tool."""
+    write_file(tmp_path / ".terraform" / "cache.tf")
+    write_file(tmp_path / "nested" / "node_modules" / "cache.tf")
+    write_file(tmp_path / "README.md")
+
+    assert terraform_hooks.main([hook]) == 0
+    output = capsys.readouterr()
+    assert "skipping" in output.out
+    assert output.err == ""
+    assert cli_commands == []
+
+
+def test_cli_validate_orders_modules_and_skips_symlinks(
+    tmp_path: Path, cli_commands: list[tuple[list[str], Path]]
+) -> None:
+    """Module selection and command order hold even with in-tree links."""
+    write_file(tmp_path / "zeta" / "main.tf")
+    write_file(tmp_path / "alpha" / "main.tf.json")
+    write_file(tmp_path / "tests" / "example.tftest.hcl")
+    make_symlink(tmp_path / "directory-link", tmp_path / "alpha", is_directory=True)
+    make_symlink(tmp_path / "file-link.tf", tmp_path / "zeta" / "main.tf")
+
+    assert terraform_hooks.main(["validate"]) == 0
+    assert cli_commands == [
+        (["terraform-bin", "init", "-backend=false"], tmp_path / "alpha"),
+        (["terraform-bin", "validate"], tmp_path / "alpha"),
+        (["terraform-bin", "init", "-backend=false"], tmp_path / "zeta"),
+        (["terraform-bin", "validate"], tmp_path / "zeta"),
+    ]
+
+
+@pytest.mark.parametrize("hook", CLI_HOOKS)
+def test_cli_reports_required_enumeration_failure_after_finding_input(
+    hook: str,
+    tmp_path: Path,
+    monkeypatch: Any,
+    capsys: Any,
+    cli_commands: list[tuple[list[str], Path]],
+) -> None:
+    """An interrupted directory iterator cannot turn partial discovery into success."""
+    write_file(tmp_path / "main.tf")
+    write_file(tmp_path / "blocked" / "module.tf")
+    write_file(tmp_path / ".tflint.hcl")
+    original_iterdir = Path.iterdir
+    private_path = tmp_path / "private-native-path"
+    failure = PermissionError(errno.EACCES, "private native reason", private_path)
+
+    def interrupted_iterdir(path: Path):
+        yield from original_iterdir(path)
+        if path == tmp_path / "blocked":
+            raise failure
+
+    monkeypatch.setattr(Path, "iterdir", interrupted_iterdir)
+
+    message = assert_cli_discovery_failure(
+        hook, capsys, cli_commands, "Cannot enumerate directory 'blocked': PermissionError"
+    )
+    assert "Permission denied" in message
+    assert "private native reason" not in message
+    assert str(private_path) not in message
+    with pytest.raises(terraform_hooks.DiscoveryError) as error:
+        terraform_hooks.find_terraform_directories(tmp_path)
+    assert error.value.__cause__ is failure
+
+
+@pytest.mark.parametrize("hook", CLI_HOOKS)
+@pytest.mark.parametrize(
+    ("method", "operation", "error_class", "error_code"),
+    [
+        ("lstat", "inspect entry", PermissionError, errno.EACCES),
+        ("lstat", "inspect entry", FileNotFoundError, errno.ENOENT),
+        ("resolve", "resolve candidate", PermissionError, errno.EACCES),
+        ("resolve", "resolve candidate", FileNotFoundError, errno.ENOENT),
+    ],
+)
+def test_cli_reports_candidate_status_and_resolution_failures(
+    hook: str,
+    method: str,
+    operation: str,
+    error_class: type[OSError],
+    error_code: int,
+    tmp_path: Path,
+    monkeypatch: Any,
+    capsys: Any,
+    cli_commands: list[tuple[list[str], Path]],
+) -> None:
+    """Candidate permission and disappearance errors are distinct from containment skips."""
+    candidate = tmp_path / "module.tf"
+    write_file(candidate)
+    write_file(tmp_path / ".tflint.hcl")
+    original = getattr(Path, method)
+
+    def fail_for_candidate(path: Path, **options: Any) -> Any:
+        if path == candidate:
+            if method == "resolve":
+                assert options["strict"] is True
+            raise error_class(error_code, "private native reason", candidate)
+        return original(path, **options)
+
+    monkeypatch.setattr(Path, method, fail_for_candidate)
+
+    message = assert_cli_discovery_failure(
+        hook, capsys, cli_commands, f"Cannot {operation} 'module.tf': {error_class.__name__}"
+    )
+    assert "private native reason" not in message
+    assert str(tmp_path) not in message
+
+
+@pytest.mark.parametrize("hook", CLI_HOOKS)
+def test_cli_reports_missing_default_script_during_root_resolution(
+    hook: str,
+    tmp_path: Path,
+    monkeypatch: Any,
+    capsys: Any,
+    cli_commands: list[tuple[list[str], Path]],
+) -> None:
+    """Default script resolution runs strictly inside the reporting boundary."""
+    script = tmp_path / "missing-root" / ".github" / "scripts" / "terraform_hooks.py"
+    monkeypatch.setattr(terraform_hooks, "__file__", str(script))
+
+    message = assert_cli_discovery_failure(
+        hook, capsys, cli_commands, "Cannot resolve repository root '.': FileNotFoundError"
+    )
+    assert str(tmp_path) not in message
+
+
+@pytest.mark.parametrize("hook", CLI_HOOKS)
+def test_cli_reports_requested_root_resolution_failure(
+    hook: str,
+    tmp_path: Path,
+    monkeypatch: Any,
+    capsys: Any,
+    cli_commands: list[tuple[list[str], Path]],
+) -> None:
+    """The repository root itself is resolved strictly after finding the real script."""
+    original_resolve = Path.resolve
+
+    def fail_for_root(path: Path, strict: bool = False) -> Path:
+        if path == tmp_path:
+            assert strict
+            raise PermissionError(errno.EACCES, "private native reason", path)
+        return original_resolve(path, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", fail_for_root)
+
+    message = assert_cli_discovery_failure(
+        hook, capsys, cli_commands, "Cannot resolve repository root '.': PermissionError"
+    )
+    assert str(tmp_path) not in message
+
+
+def test_cli_skips_a_candidate_resolved_outside_the_repository(
+    tmp_path: Path, monkeypatch: Any, capsys: Any, cli_commands: list[tuple[list[str], Path]]
+) -> None:
+    """An otherwise valid filename whose resolved path escapes is deliberately excluded."""
+    candidate = tmp_path / "escaped.tf"
+    write_file(candidate)
+    original_resolve = Path.resolve
+
+    def resolve_outside(path: Path, strict: bool = False) -> Path:
+        if path == candidate:
+            assert strict
+            return tmp_path.parent / "external" / candidate.name
+        return original_resolve(path, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", resolve_outside)
+
+    assert terraform_hooks.main(["fmt"]) == 0
+    assert "skipping" in capsys.readouterr().out
+    assert cli_commands == []
+
+
+def test_cli_escapes_diagnostic_paths(
+    tmp_path: Path, monkeypatch: Any, capsys: Any, cli_commands: list[tuple[list[str], Path]]
+) -> None:
+    """Reported filenames cannot inject their control characters into the CLI output."""
+    candidate = tmp_path / "broken\n\x1b.tf"
+    original_iterdir = Path.iterdir
+
+    def list_with_invalid_name(path: Path):
+        yield from original_iterdir(path)
+        if path == tmp_path:
+            yield candidate
+
+    def fail_for_candidate(path: Path):
+        if path == candidate:
+            raise OSError(errno.EIO, "private native reason", path)
+        return original_lstat(path)
+
+    original_lstat = Path.lstat
+    monkeypatch.setattr(Path, "iterdir", list_with_invalid_name)
+    monkeypatch.setattr(Path, "lstat", fail_for_candidate)
+
+    message = assert_cli_discovery_failure(
+        "fmt", capsys, cli_commands, r"Cannot inspect entry 'broken\n\x1b.tf': OSError"
+    )
+    assert "\x1b" not in message
+    assert len(message.splitlines()) == 1
+
+
+def test_cli_tflint_uses_link_to_regular_config(
+    tmp_path: Path, cli_commands: list[tuple[list[str], Path]]
+) -> None:
+    """A symlink to a regular config preserves the configured link path in TFLint arguments."""
+    write_file(tmp_path / "main.tf")
+    config_target = tmp_path / "tflint-config.hcl"
+    write_file(config_target)
+    config_link = tmp_path / ".tflint.hcl"
+    make_symlink(config_link, config_target)
+
+    assert terraform_hooks.main(["tflint"]) == 0
+    assert cli_commands == [
+        (["tflint-bin", "--init"], tmp_path),
+        (["tflint-bin", "--recursive", "--config", str(config_link)], tmp_path),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("entry_kind", "diagnostic"),
+    [
+        ("missing", "Cannot inspect TFLint configuration '.tflint.hcl': FileNotFoundError"),
+        (
+            "directory",
+            "Cannot inspect TFLint configuration '.tflint.hcl': InvalidConfigurationError",
+        ),
+        (
+            "dangling-link",
+            "Cannot inspect TFLint configuration link target '.tflint.hcl': FileNotFoundError",
+        ),
+    ],
+)
+def test_cli_tflint_distinguishes_config_failures(
+    entry_kind: str,
+    diagnostic: str,
+    tmp_path: Path,
+    capsys: Any,
+    cli_commands: list[tuple[list[str], Path]],
+) -> None:
+    """Only actual absence gets restore-or-remove guidance."""
+    write_file(tmp_path / "main.tf")
+    config_path = tmp_path / ".tflint.hcl"
+    if entry_kind == "directory":
+        config_path.mkdir()
+    elif entry_kind == "dangling-link":
+        make_symlink(config_path, tmp_path / "missing-config.hcl")
+
+    message = assert_cli_discovery_failure("tflint", capsys, cli_commands, diagnostic)
+    assert ("remove the `terraform-tflint` hook" in message) == (entry_kind == "missing")
+    assert str(tmp_path) not in message
+
+
+@pytest.mark.parametrize("is_link", (False, True))
+def test_cli_tflint_reports_config_status_failure(
+    is_link: bool,
+    tmp_path: Path,
+    monkeypatch: Any,
+    capsys: Any,
+    cli_commands: list[tuple[list[str], Path]],
+) -> None:
+    """A failed config status, including a following status, blocks init and lint."""
+    write_file(tmp_path / "main.tf")
+    config_path = tmp_path / ".tflint.hcl"
+    method = "lstat"
+    operation = "inspect TFLint configuration"
+    if is_link:
+        config_target = tmp_path / "tflint-config.hcl"
+        write_file(config_target)
+        make_symlink(config_path, config_target)
+        method = "stat"
+        operation = "inspect TFLint configuration link target"
+    else:
+        write_file(config_path)
+    original = getattr(Path, method)
+    checks_left = 0 if is_link else 1
+
+    def fail_config_check(path: Path, **options: Any) -> Any:
+        nonlocal checks_left
+        if path == config_path:
+            if not checks_left:
+                raise PermissionError(errno.EACCES, "private native reason", config_path)
+            checks_left -= 1
+        return original(path, **options)
+
+    monkeypatch.setattr(Path, method, fail_config_check)
+
+    message = assert_cli_discovery_failure(
+        "tflint", capsys, cli_commands, f"Cannot {operation} '.tflint.hcl': PermissionError"
+    )
+    assert "remove the `terraform-tflint` hook" not in message
+    assert str(tmp_path) not in message
+
+
+@pytest.mark.parametrize("hook", CLI_HOOKS)
+def test_cli_reports_native_malformed_root_without_starting_a_tool(
+    hook: str,
+    tmp_path: Path,
+    monkeypatch: Any,
+    capsys: Any,
+    cli_commands: list[tuple[list[str], Path]],
+) -> None:
+    """Translate the actual platform root error after an ordinary reached-runner control."""
+    write_file(tmp_path / "main.tf")
+    write_file(tmp_path / ".tflint.hcl")
+    assert terraform_hooks.main([hook]) == 0
+    assert len(cli_commands) == {"fmt": 1, "validate": 2, "tflint": 2}[hook]
+    capsys.readouterr()
+    cli_commands.clear()
+
+    malformed_root = tmp_path / "untrusted\0root-marker"
+    malformed_script = malformed_root / ".github" / "scripts" / "terraform_hooks.py"
+    with pytest.raises((OSError, ValueError)) as native_error:
+        malformed_script.resolve(strict=True)
+    monkeypatch.setattr(terraform_hooks, "__file__", str(malformed_script))
+    message = assert_cli_discovery_failure(
+        hook,
+        capsys,
+        cli_commands,
+        f"Cannot resolve repository root '.': {type(native_error.value).__name__}",
+    )
+    assert str(tmp_path) not in message
+    assert "root-marker" not in message
+    assert "\0" not in message
+    assert len(message.splitlines()) == 1
+
+    wrapper = {
+        "fmt": terraform_hooks.run_terraform_format,
+        "validate": terraform_hooks.run_terraform_validate,
+        "tflint": terraform_hooks.run_tflint,
+    }[hook]
+    recorder = CommandRecorder()
+    with pytest.raises(terraform_hooks.DiscoveryError) as failure:
+        wrapper(root=malformed_root, resolve=fake_binary, runner=recorder)
+    assert type(failure.value.__cause__) is type(native_error.value)
+    assert recorder.calls == []
+
+
+def test_cli_does_not_reclassify_an_unrelated_tool_lookup_value_error(
+    tmp_path: Path,
+    monkeypatch: Any,
+    cli_commands: list[tuple[list[str], Path]],
+) -> None:
+    """A tool lookup failure does not acquire the root-resolution diagnostic."""
+    write_file(tmp_path / "main.tf")
+
+    def unrelated_failure(_name: str) -> str:
+        raise ValueError("unrelated tool lookup")
+
+    monkeypatch.setattr(terraform_hooks.shutil, "which", unrelated_failure)
+    with pytest.raises(ValueError, match="unrelated tool lookup"):
+        terraform_hooks.main(["fmt"])
+    assert cli_commands == []

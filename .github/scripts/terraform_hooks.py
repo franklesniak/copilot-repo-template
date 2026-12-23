@@ -7,15 +7,16 @@ Windows / PowerShell, WSL/Linux, and macOS execute the same Python code path.
 from __future__ import annotations
 
 import argparse
+import errno
 import os
 import platform
 import shutil
+import stat
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
 TERRAFORM_INSTALL_URL = "https://developer.hashicorp.com/terraform/install"
 TFLINT_INSTALL_URL = "https://github.com/terraform-linters/tflint#installation"
 TFLINT_CONFIG_REFERENCE_URL = (
@@ -44,6 +45,14 @@ class MissingConfigurationError(RuntimeError):
     """Raised when a required Terraform validation configuration file is missing."""
 
 
+class InvalidConfigurationError(RuntimeError):
+    """Raised when the required TFLint configuration is not a regular file."""
+
+
+class DiscoveryError(RuntimeError):
+    """Raised when a filesystem error prevents complete hook input discovery."""
+
+
 def resolve_executable(name: str) -> str:
     """Resolve an executable from PATH or raise an actionable error."""
     executable = shutil.which(name)
@@ -64,7 +73,10 @@ def build_missing_tflint_config_message(config_path: Path) -> str:
     """Build actionable guidance for a missing TFLint configuration file."""
     return "\n".join(
         [
-            f"Required TFLint configuration file `{config_path.name}` was not found at {config_path}.",
+            (
+                f"Cannot inspect TFLint configuration {config_path.name!a}: "
+                "FileNotFoundError (required file was not found at the repository root)."
+            ),
             (
                 f"Either restore `{TFLINT_CONFIG_FILENAME}` at the repository root, or remove the "
                 "`terraform-tflint` hook from `.pre-commit-config.yaml` if TFLint is no longer needed."
@@ -119,31 +131,75 @@ def run_subprocess(command: Sequence[str], cwd: Path) -> int:
     return completed.returncode
 
 
-def find_files(root: Path, predicate: Callable[[Path], bool]) -> list[Path]:
-    """Find repo-contained, non-symlink files matching a predicate."""
-    root = root.resolve()
+def _discovery_error(operation: str, relative_path: Path, error: Exception) -> DiscoveryError:
+    # Use only the OS error code for the reason. Exception text may contain a local path.
+    error_number = error.errno if isinstance(error, OSError) else None
+    if error_number is not None and error_number in errno.errorcode:
+        reason = os.strerror(error_number)
+    else:
+        reason = "filesystem operation failed"
+
+    return DiscoveryError(
+        f"Cannot {operation} {relative_path.as_posix()!a}: {type(error).__name__} ({reason})."
+    )
+
+
+def _resolve_root(root: Path | None) -> Path:
+    try:
+        if root is None:
+            root = Path(__file__).resolve(strict=True).parents[2]
+        return root.resolve(strict=True)
+    except (OSError, RuntimeError, ValueError) as error:
+        raise _discovery_error("resolve repository root", Path("."), error) from error
+
+
+def _find_files(root: Path, predicate: Callable[[Path], bool]) -> list[Path]:
     matches: list[Path] = []
+    directories = [root]
+    while directories:
+        directory = directories.pop()
+        try:
+            entries = sorted(directory.iterdir(), key=lambda entry: entry.name)
+        except OSError as error:
+            raise _discovery_error(
+                "enumerate directory", directory.relative_to(root), error
+            ) from error
 
-    for directory_path, directory_names, file_names in os.walk(root, followlinks=False):
-        directory = Path(directory_path)
-        directory_names[:] = [
-            name
-            for name in directory_names
-            if name not in SKIPPED_DIRECTORY_NAMES and not (directory / name).is_symlink()
-        ]
-
-        for file_name in file_names:
-            candidate = directory / file_name
-            if candidate.is_symlink():
-                continue
+        subdirectories: list[Path] = []
+        for candidate in entries:
+            relative_path = candidate.relative_to(root)
             try:
-                candidate.resolve().relative_to(root)
-            except ValueError:
+                # A fresh status lookup also detects entries that vanished since enumeration.
+                mode = candidate.lstat().st_mode
+            except OSError as error:
+                raise _discovery_error("inspect entry", relative_path, error) from error
+
+            if stat.S_ISLNK(mode):
                 continue
-            if predicate(candidate):
+            is_directory = stat.S_ISDIR(mode)
+            if is_directory and candidate.name in SKIPPED_DIRECTORY_NAMES:
+                continue
+
+            try:
+                resolved_candidate = candidate.resolve(strict=True)
+            except (OSError, RuntimeError) as error:
+                raise _discovery_error("resolve candidate", relative_path, error) from error
+
+            # A Windows directory junction can resolve outside the root without being a symlink.
+            if not resolved_candidate.is_relative_to(root):
+                continue
+            if is_directory:
+                subdirectories.append(candidate)
+            elif predicate(candidate):
                 matches.append(candidate)
+        directories.extend(reversed(subdirectories))
 
     return sorted(matches)
+
+
+def find_files(root: Path, predicate: Callable[[Path], bool]) -> list[Path]:
+    """Find repo-contained, non-symlink files or fail if discovery is incomplete."""
+    return _find_files(_resolve_root(root), predicate)
 
 
 def is_terraform_format_target(path: Path, root: Path) -> bool:
@@ -160,12 +216,11 @@ def is_terraform_format_target(path: Path, root: Path) -> bool:
     )
 
 
-def find_terraform_directories(root: Path) -> list[Path]:
-    """Find directories containing Terraform `.tf` or `.tf.json` configuration files."""
+def _find_terraform_directories(root: Path) -> list[Path]:
     return sorted(
         {
             path.parent
-            for path in find_files(
+            for path in _find_files(
                 root,
                 lambda path: path.name.endswith(".tf") or path.name.endswith(".tf.json"),
             )
@@ -173,30 +228,37 @@ def find_terraform_directories(root: Path) -> list[Path]:
     )
 
 
+def find_terraform_directories(root: Path) -> list[Path]:
+    """Find directories containing Terraform `.tf` or `.tf.json` configuration files."""
+    return _find_terraform_directories(_resolve_root(root))
+
+
 def run_terraform_format(
-    root: Path = REPO_ROOT,
+    root: Path | None = None,
     resolve: ExecutableResolver = resolve_executable,
     runner: CommandRunner = run_subprocess,
 ) -> int:
     """Run `terraform fmt -check -recursive -diff` from the repository root."""
-    root = root.resolve()
-    format_targets = find_files(root, lambda path: is_terraform_format_target(path, root))
+    resolved_root = _resolve_root(root)
+    format_targets = _find_files(
+        resolved_root, lambda path: is_terraform_format_target(path, resolved_root)
+    )
     if not format_targets:
         print("No Terraform format targets found; skipping terraform fmt.")
         return 0
 
     terraform = require_executable("terraform", resolve)
-    return runner([terraform, "fmt", "-check", "-recursive", "-diff"], root)
+    return runner([terraform, "fmt", "-check", "-recursive", "-diff"], resolved_root)
 
 
 def run_terraform_validate(
-    root: Path = REPO_ROOT,
+    root: Path | None = None,
     resolve: ExecutableResolver = resolve_executable,
     runner: CommandRunner = run_subprocess,
 ) -> int:
     """Run `terraform init -backend=false` and `terraform validate` per `.tf` or `.tf.json` directory."""
-    root = root.resolve()
-    terraform_directories = find_terraform_directories(root)
+    resolved_root = _resolve_root(root)
+    terraform_directories = _find_terraform_directories(resolved_root)
     if not terraform_directories:
         print(
             "No Terraform directories containing .tf or .tf.json files found; "
@@ -206,7 +268,7 @@ def run_terraform_validate(
 
     terraform = require_executable("terraform", resolve)
     for terraform_directory in terraform_directories:
-        print(f"=== Validating {terraform_directory.relative_to(root)} ===")
+        print(f"=== Validating {terraform_directory.relative_to(resolved_root)} ===")
         init_result = runner([terraform, "init", "-backend=false"], terraform_directory)
         if init_result != 0:
             return init_result
@@ -216,29 +278,52 @@ def run_terraform_validate(
     return 0
 
 
+def _require_tflint_config(root: Path) -> Path:
+    relative_path = Path(TFLINT_CONFIG_FILENAME)
+    config_path = root / relative_path
+    operation = "inspect TFLint configuration"
+    try:
+        mode = config_path.lstat().st_mode
+    except FileNotFoundError as error:
+        raise MissingConfigurationError(build_missing_tflint_config_message(config_path)) from error
+    except OSError as error:
+        raise _discovery_error(operation, relative_path, error) from error
+
+    if stat.S_ISLNK(mode):
+        operation = "inspect TFLint configuration link target"
+        try:
+            mode = config_path.stat().st_mode
+        except OSError as error:
+            raise _discovery_error(operation, relative_path, error) from error
+
+    if not stat.S_ISREG(mode):
+        raise InvalidConfigurationError(
+            f"Cannot {operation} {relative_path.as_posix()!a}: "
+            "InvalidConfigurationError (expected a regular file)."
+        )
+    return config_path
+
+
 def run_tflint(
-    root: Path = REPO_ROOT,
+    root: Path | None = None,
     resolve: ExecutableResolver = resolve_executable,
     runner: CommandRunner = run_subprocess,
 ) -> int:
     """Run `tflint --init` and recursive linting with the repo root config."""
-    root = root.resolve()
-    terraform_directories = find_terraform_directories(root)
+    resolved_root = _resolve_root(root)
+    terraform_directories = _find_terraform_directories(resolved_root)
     if not terraform_directories:
         print("No Terraform directories containing .tf or .tf.json files found; skipping TFLint.")
         return 0
 
     tflint = require_executable("tflint", resolve)
+    config_path = _require_tflint_config(resolved_root)
 
-    config_path = root / TFLINT_CONFIG_FILENAME
-    if not config_path.is_file():
-        raise MissingConfigurationError(build_missing_tflint_config_message(config_path))
-
-    init_result = runner([tflint, "--init"], root)
+    init_result = runner([tflint, "--init"], resolved_root)
     if init_result != 0:
         return init_result
 
-    return runner([tflint, "--recursive", "--config", str(config_path)], root)
+    return runner([tflint, "--recursive", "--config", str(config_path)], resolved_root)
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -263,7 +348,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         return hook_functions[args.hook]()
-    except (MissingExecutableError, MissingConfigurationError) as error:
+    except (
+        DiscoveryError,
+        InvalidConfigurationError,
+        MissingExecutableError,
+        MissingConfigurationError,
+    ) as error:
         print(error, file=sys.stderr)
         return 1
 
