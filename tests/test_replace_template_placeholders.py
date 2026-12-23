@@ -4555,7 +4555,11 @@ def test_native_placeholder_duplicate_yaml_guard(tmp_path: Path, source: str, mu
     script = _copy_standalone_placeholder_tool(tmp_path / "installed")
     if mutate:
         text = read_file(script)
-        guard = "return _load_yaml_with_merge_compatibility(text, yaml_module, UniqueKeySafeLoader)"
+        guard = (
+            "return _load_yaml_with_merge_compatibility(\n"
+            "        text, yaml_module, UniqueKeySafeLoader, dependency_error=PlaceholderError\n"
+            "    )"
+        )
         assert text.count(guard) == 1
         write_file(script, text.replace(guard, "return yaml_module.safe_load(text)"))
     target = tmp_path / "target"

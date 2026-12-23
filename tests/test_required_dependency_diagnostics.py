@@ -583,6 +583,118 @@ def test_optional_hook_inspection_needs_no_yaml(
     assert "PyYAML" not in result.stderr
 
 
+@pytest.mark.parametrize(
+    "feature",
+    [
+        "loader",
+        "loader-class",
+        "registry",
+        "integer",
+        "integer-callable",
+        "registration",
+        "load",
+        "constructor",
+        "exception",
+        "exception-callable",
+        "exception-family",
+        "registration-runtime",
+    ],
+)
+def test_optional_hook_missing_yaml_feature_is_unavailable(
+    invalid_hook_tree: tuple[Path, dict[str, Any]], monkeypatch: Any, caplog: Any, feature: str
+) -> None:
+    """Missing optional features refuse advice; the same complete fake remains usable."""
+    import types
+
+    import yaml  # type: ignore[import-untyped]
+
+    root, namespace = invalid_hook_tree
+    inspect_hook = namespace["retains_invalid_examples_hook"]
+    caplog.set_level("DEBUG", logger=inspect_hook.__module__)
+    assert inspect_hook(root) is True
+    loads: list[str] = []
+
+    def observed_load(text: str, **kwargs: Any) -> Any:
+        loads.append(text)
+        return yaml.load(text, **kwargs)
+
+    constructors = yaml.SafeLoader.yaml_constructors.copy()
+    loader = type("ControlledLoader", (yaml.SafeLoader,), {"yaml_constructors": constructors})
+    fake = types.SimpleNamespace(
+        YAMLError=yaml.YAMLError,
+        safe_load=yaml.safe_load,
+        load=observed_load,
+        SafeLoader=loader,
+        constructor=types.SimpleNamespace(ConstructorError=yaml.constructor.ConstructorError),
+    )
+    with monkeypatch.context() as module_patch:
+        module_patch.setitem(sys.modules, "yaml", fake)
+        assert inspect_hook(root) is True
+        assert len(loads) == 1
+        with monkeypatch.context() as patch:
+            if feature == "loader":
+                patch.delattr(fake, "SafeLoader")
+            elif feature == "loader-class":
+                patch.setattr(fake, "SafeLoader", None)
+            elif feature == "registry":
+                patch.setattr(fake, "SafeLoader", type("UnavailableRegistryLoader", (), {}))
+            elif feature == "integer":
+                patch.delitem(constructors, "tag:yaml.org,2002:int")
+            elif feature == "integer-callable":
+                patch.setitem(constructors, "tag:yaml.org,2002:int", None)
+            elif feature == "registration":
+                patch.setattr(loader, "add_constructor", None)
+            elif feature == "load":
+                patch.setattr(fake, "load", None)
+            elif feature == "constructor":
+                patch.delattr(fake, "constructor")
+            elif feature == "exception":
+                patch.delattr(fake.constructor, "ConstructorError")
+            elif feature == "exception-callable":
+                patch.setattr(fake.constructor, "ConstructorError", None)
+            elif feature == "exception-family":
+                patch.setattr(fake.constructor, "ConstructorError", RuntimeError)
+            else:
+
+                def unexpected_registration(*_args: Any, **_kwargs: Any) -> None:
+                    raise RuntimeError("controlled unexpected registration failure")
+
+                patch.setattr(loader, "add_constructor", unexpected_registration)
+            if feature == "registration-runtime":
+                with pytest.raises(
+                    RuntimeError, match="controlled unexpected registration failure"
+                ):
+                    inspect_hook(root)
+            else:
+                assert inspect_hook(root) is False
+            assert len(loads) == 1
+            records = [
+                record
+                for record in caplog.records
+                if record.name == inspect_hook.__module__
+                and record.getMessage().startswith("Optional YAML features are unavailable")
+            ]
+            expected = feature not in {
+                "integer-callable",
+                "load",
+                "exception-family",
+                "registration-runtime",
+            }
+            assert len(records) == int(expected)
+            if expected:
+                record = records[0]
+                assert record.exc_info is not None and record.exc_info[1] is not None
+                cause = record.exc_info[1]
+                assert record.args[1] is cause
+                assert (
+                    type(cause).__name__ in record.getMessage()
+                    and str(cause) in record.getMessage()
+                )
+        assert inspect_hook(root) is True
+        assert len(loads) == 2
+    assert inspect_hook(root) is True
+
+
 def test_default_invalid_example_cli_offers_retained_hook(
     invalid_hook_tree: tuple[Path, dict[str, Any]],
 ) -> None:
@@ -2083,3 +2195,86 @@ def test_invalid_example_importer_preserves_validator_class_contract() -> None:
 
     namespace = runpy.run_path(str(script), run_name="validator_class_contract_control")
     assert namespace["import_jsonschema_validator"]() is jsonschema.Draft202012Validator
+
+
+def test_optional_hook_import_preserves_cause(
+    invalid_hook_tree: tuple[Path, dict[str, Any]], monkeypatch: Any, caplog: Any
+) -> None:
+    """A healthy optional predicate precedes a real caught import object."""
+    import builtins
+
+    root, namespace = invalid_hook_tree
+    inspect_hook = namespace["retains_invalid_examples_hook"]
+    caplog.set_level("DEBUG", logger=inspect_hook.__module__)
+    assert inspect_hook(root) is True
+    original = builtins.__import__
+    cause = ModuleNotFoundError("controlled optional YAML absence", name="yaml")
+
+    def unavailable(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name == "yaml":
+            raise cause
+        return original(name, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(builtins, "__import__", unavailable)
+        assert inspect_hook(root) is False
+    records = [r for r in caplog.records if r.name == inspect_hook.__module__]
+    assert len(records) == 1 and records[0].exc_info[1] is cause
+    assert "Optional YAML import failed" in records[0].getMessage()
+
+
+@pytest.mark.parametrize("state", ["numeric", "controlled", "unexpected"])
+def test_optional_hook_parser_preserves_cause(
+    invalid_hook_tree: tuple[Path, dict[str, Any]], monkeypatch: Any, caplog: Any, state: str
+) -> None:
+    """The same observed loader works before numeric/parser faults or RuntimeError."""
+    import yaml  # type: ignore[import-untyped]
+
+    root, namespace = invalid_hook_tree
+    inspect_hook = namespace["retains_invalid_examples_hook"]
+    caplog.set_level("DEBUG", logger=inspect_hook.__module__)
+    original = yaml.load
+    fault = False
+    causes = []
+
+    def observed_load(*args: Any, **kwargs: Any) -> Any:
+        if fault and state != "numeric":
+            error = (
+                RuntimeError("controlled parser runtime failure")
+                if state == "unexpected"
+                else yaml.YAMLError("controlled parser refusal")
+            )
+            causes.append(error)
+            raise error
+        try:
+            return original(*args, **kwargs)
+        except yaml.YAMLError as error:
+            causes.append(error)
+            raise
+
+    with monkeypatch.context() as patch:
+        patch.setattr(yaml, "load", observed_load)
+        assert inspect_hook(root) is True
+        if state == "numeric":
+            path = root / ".pre-commit-config.yaml"
+            config = json.loads(path.read_text(encoding="utf-8"))
+            prefix = yaml.safe_dump(config) + "value: 1"
+            path.write_text(prefix + ":00" * 999 + "\n", encoding="utf-8")
+            assert inspect_hook(root) is True
+            path.write_text(prefix + ":00" * 1000 + "\n", encoding="utf-8")
+        fault = True
+        if state == "unexpected":
+            with pytest.raises(RuntimeError, match="controlled parser runtime failure"):
+                inspect_hook(root)
+        else:
+            assert inspect_hook(root) is False
+    assert len(causes) == 1
+    if state == "numeric":
+        assert isinstance(causes[0], yaml.constructor.ConstructorError)
+        assert causes[0].problem == "exceeded maximum (1000) places"
+    records = [r for r in caplog.records if r.name == inspect_hook.__module__]
+    if state == "unexpected":
+        assert records == []
+    else:
+        assert len(records) == 1 and records[0].exc_info[1] is causes[0]
+        assert "Optional YAML configuration is unusable" in records[0].getMessage()

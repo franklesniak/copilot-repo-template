@@ -33,6 +33,7 @@ from instruction_contract_support import (
     RepositoryPathError,
     TemplateSyncMaterializationError,
     YamlMergeCompatibilityError,
+    _load_yaml_with_merge_compatibility,
     active_fence_content,
     consume_blockquote_prefix,
     expand_markdown_tabs,
@@ -513,7 +514,15 @@ def validate_marker_yaml_text(
     )
     marker_relative_path = repository_relative_path(marker_document_path, repo_root)
     try:
-        parsed = yaml.safe_load(marker_text)
+        parsed = _load_yaml_with_merge_compatibility(
+            marker_text,
+            yaml,
+            getattr(yaml, "SafeLoader", None),
+            dependency_error=TemplateSyncMaterializationError,
+            merge_compatibility=False,
+        )
+    except TemplateSyncMaterializationError:
+        raise
     except yaml.YAMLError as error:
         raise TemplateSyncMaterializationError(
             f"Invalid YAML in {marker_relative_path}: {error}"
