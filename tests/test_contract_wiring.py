@@ -313,11 +313,24 @@ def test_temporary_yaml_fix_and_selectors_move_together() -> None:
         "loader = InstructionProfileSafeLoader if instruction_profile else UniqueKeySafeLoader"
         in support
     )
-    assert "_load_yaml_with_merge_compatibility(text, yaml, loader)" in support
-    assert "_load_yaml_with_merge_compatibility(text, yaml, yaml.SafeLoader)" in support
     assert (
-        "_load_yaml_with_merge_compatibility(text, yaml_module, UniqueKeySafeLoader)" in standalone
-    )
+        "_load_yaml_with_merge_compatibility(\n"
+        "            text, yaml, loader, dependency_error=TemplateSyncMaterializationError\n"
+        "        )"
+    ) in support
+    assert (
+        "_load_yaml_with_merge_compatibility(\n"
+        "        text,\n"
+        "        yaml,\n"
+        '        getattr(yaml, "SafeLoader", None),\n'
+        "        dependency_error=TemplateSyncMaterializationError,\n"
+        "    )"
+    ) in support
+    assert (
+        "_load_yaml_with_merge_compatibility(\n"
+        "        text, yaml_module, UniqueKeySafeLoader, dependency_error=PlaceholderError\n"
+        "    )"
+    ) in standalone
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     dev = project["optional-dependencies"]["dev"]
     assert [dep for dep in dev if dep.lower().startswith("pyyaml")] == ["PyYAML==6.0.4"]
