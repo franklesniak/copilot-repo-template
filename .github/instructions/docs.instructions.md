@@ -7,7 +7,7 @@ description: "Documentation standards:  contract-first, traceable, drift-resista
 
 # Documentation Writing Style
 
-**Version:** 1.14.20261223.0
+**Version:** 1.15.20261223.0
 
 ## Metadata
 
@@ -454,6 +454,19 @@ These rules apply to specifications and to the documents that support them, such
 - **Guard every cause of a guarded effect.** When a requirement guards against an effect (for example, with a stop or a required operator request), the document MUST name each input and event that can cause the same effect, such as each field, mapping, and comparison rule that decides a guarded derived value. When the guard leaves out a cause, or another input that the guarded requirement uses, the document MUST state why and when a change to it takes effect. When the guard, or a warning or report entry that the document requires or recommends, decides from data that the system reads, such as the owner or the access of a file, or the reply of another service, the document MUST state the result when the system cannot read that data. For an operator request that overrides the guard for one run or action, the document MUST state the result when the guard would not act without the request, for example when a scheduled task repeats the request. For a migration that the guard offers, the document MUST state what happens when an input that the migration needs is gone. Example: a run that stops when the key fields change also stops when the key comparison rule changes or the stored state is missing.
 
   The specification's author chooses the outcomes. A stated read-failure outcome can continue, stop, retry, or define another result. This rule does not require a reason solely because a stated read-failure outcome permits continuation; separately applicable accepted-risk requirements still apply. Successful reads of uninterpretable values and failures of guarded operations remain governed by their input-validity and operation requirements.
+
+- **Calculations with variants.** A requirement for a calculation with multiple variants MUST specify every step and parameter, including when each optional step applies, or cite a definition that makes all those choices explicit for the exact applicable variant.
+
+  When a calculation rounds a result, the requirement MUST define the arithmetic before rounding, the unit or precision to round to, the rounding rule for ordinary values and ties, what happens when rounding carries into the next larger unit, and which later steps use the rounded value. Apply this to applicable rounded outputs as well as results used in comparisons. Any separately applicable numerical representation and comparison requirements still apply.
+
+  **Illustrative exact-decimal example.** For the listed inputs, first compute total seconds as `60 * minutes + seconds` using exact decimal arithmetic. Round to the nearest whole second. Half-even chooses the even integer at a tie; half-up chooses the higher integer for these nonnegative inputs. Format the rounded integer as a duration in `HH:MM:SS`, carrying 60 seconds into a minute and 60 minutes into an hour. In a later step, add one second to the rounded integer only when the Boolean parameter `add_offset` is `true`; when it is `false`, leave the rounded integer unchanged.
+
+  | Exact input (`minutes`, `seconds`) | Rule | Exact total seconds | Rounded duration | Final seconds, `add_offset = false` | Final seconds, `add_offset = true` |
+  | --- | --- | --- | --- | --- | --- |
+  | `16`, `52.5` | Half-even | `1012.5` | `00:16:52` | `1012` | `1013` |
+  | `16`, `52.5` | Half-up | `1012.5` | `00:16:53` | `1013` | `1014` |
+  | `16`, `52.4` | Half-even | `1012.4` | `00:16:52` | `1012` | `1013` |
+  | `59`, `59.6` | Half-even | `3599.6` | `01:00:00` | `3600` | `3601` |
 
 - **Derived statements.** If text, including an example or rationale, derives a result, guarantee or reason from rules, the claim **MUST** hold for every allowed step order, step failure, later step or run, and state-entry path within its stated scope. If it holds only under narrower conditions, the text **MUST** say when it holds or explicitly name the excluded cases. A limit on the claim does not change which operations are allowed. Where a reason for losing state depends on a property of that state, the property **MUST** hold on every allowed entry path to which the loss applies. If it does not, limit the loss to the cases that support the reason, guard against the adverse case, or establish that the adverse case cannot occur. Separately applicable rules for justifying or guarding state loss still apply. An independently accepted loss does not make an inaccurate reason true.
 
