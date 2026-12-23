@@ -1627,6 +1627,8 @@ def load_ci_yaml_mapping(
         return None, (
             f"{platform_name}: {relative_path}: {single_line_text(error)}; manual review is required.",
         )
+    except TemplateSyncMaterializationError as error:
+        raise FirstAdoptionQualityError(str(error)) from error
     except YamlMergeCompatibilityError as error:
         return None, (
             f"{platform_name}: {relative_path}: {single_line_text(error)}; manual review is required.",

@@ -5,7 +5,7 @@
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-20
+- **Last Updated:** 2026-12-22
 - **Scope:** Optional static instruction checks, applicability, local declarations, and migration.
 - **Related:** [Repository instructions](../.github/copilot-instructions.md)
 
@@ -37,6 +37,10 @@ The one-line required-dependency diagnostics give the version and recovery guida
 The shared loaders reject repeated explicit YAML mapping keys and JSON object names before schema validation, including nested mappings and objects. For example, two `modules` keys fail instead of silently retaining the second selection. Supported safe YAML aliases and merge overrides remain valid: an explicit key may override a value inherited from a merge. The same parsers check YAML and JSON argument files supplied to the materializer before adoption.
 
 During the temporary PyYAML 6.0.4 compatibility period, a mapping may inherit from other mappings through an acyclic chain of merge keys. The affected readers report a marked YAML error for a recursive merge dependency anywhere in the composed document. Ordinary aliases and quoted literal `<<` keys keep their meaning. With an unverified PyYAML version, use explicit mappings or run the reader in the verified runtime. Separately pinned 6.0.3 checks use their existing loader. See [the retirement issue](https://github.com/franklesniak/copilot-repo-template/issues/961).
+
+Repository-owned YAML readers limit colon-separated base-60 integers to 1000 places before numeric construction, matching the limit in [PyYAML 6.0.5](https://github.com/yaml/pyyaml/releases/tag/6.0.5). This covers shared strict, profile and permissive readers, standalone placeholder loading, workflow policy parsing, optional hook inspection and generated-marker validation. Each reader keeps its existing scalar, merge and error policy; optional hook inspection returns `False` for the new marked YAML refusal. The constructor registrations are loader-local and leave global PyYAML behavior unchanged. The two independent standalone copies have a parity check against shared support.
+
+This interim guard mitigates the identified integer operation in those readers. Installed PyYAML 6.0.3 and 6.0.4 distributions remain affected, and unrelated third-party loading is outside its coverage. It does not qualify the 6.0.5 dependency update or retire merge compatibility. Keep the guard until the owning supported dependency paths provide equivalent upstream hardening, with retained legacy-pin coverage verified before removal. [Issue #1213](https://github.com/franklesniak/copilot-repo-template/issues/1213) records the boundary, qualification and residual-risk requirements; [#951](https://github.com/franklesniak/copilot-repo-template/issues/951) and [#961](https://github.com/franklesniak/copilot-repo-template/issues/961) remain separate obligations.
 
 Instruction profile and catalog schemas permit fragment references within the supplied schema, such as `#/$defs/module`, and reject nonfragment `$ref` and `$dynamicRef` declarations even in unused schema branches. Schema resolution performs no file or network retrieval. Reference-looking keys inside annotation data remain data. An unresolved local fragment fails with a schema-resolution diagnostic rather than an uncaught traceback.
 
