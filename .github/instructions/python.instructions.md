@@ -7,13 +7,13 @@ description: "Python coding standards:  portability-first by default, modern-adv
 
 # Python Writing Style
 
-**Version:** 1.18.20261222.0
+**Version:** 1.19.20261223.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-22
+- **Last Updated:** 2026-12-23
 - **Scope:** Defines Python coding standards for all Python files in this repository, including modules, scripts, tests, and tooling. Covers style, structure, error handling, testing, and documentation requirements.
 - **Related:** [Repository Copilot Instructions](../copilot-instructions.md)
 
@@ -360,6 +360,10 @@ For options with enumerated values, boolean modes, or named modes, each non-defa
 A flag that only validates or echoes its own parsed value, such as printing `mode: check` while running the same plan for every mode, is a prohibited no-op unless it is a deliberately retained compatibility flag documented under the compatibility rule below.
 
 A flag's advertised help or usage text **MUST** accurately describe the flag's actual runtime effect and **MUST NOT** imply a different command plan, output, side effect, validation scope, or exit behavior than the code implements. This applies however the help or usage text is produced: an `argparse` `help=` string, the equivalent in `click` or `typer`, generated command help, or any other usage text the program presents.
+
+When a command accepts both command-line options and an arguments file, it **MUST** apply its documented precedence to determine the effective values, including any documented override of a group of related options. Before using those values, it **MUST** check the command’s applicable rules for effective types, choices, required inputs, and incompatible options, including combinations supplied across both sources. Interpret each source according to its documented representation. Retain the checks for command-line syntax and the arguments file’s structure as each source is parsed. A value replaced by a valid override does not take part in effective-value validation. Identify the supplying option or arguments-file field when a supplied value fails validation. Preserve the command’s documented diagnostics, exit status, and error ordering for missing or incompatible inputs.
+
+When an option or an arguments-file field has a default that code selects for a missing value, such as a repository root, code **MUST** test for a missing value with `is None`, not with truthiness, and **MUST** refuse an explicit empty value at the input boundary. Code **MUST** check supplied command-line values before any repository input is read or target file is written. An arguments file **MAY** first be read to obtain its fields; after the documented command-line precedence is applied, code **MUST** check each effective field before any other repository input is read or target file is written. This order does not prohibit ordinary interpreter or module loading. An omitted value keeps its existing not-set meaning. A null field keeps that meaning only where the command defines null as not set. A valid command-line override keeps its documented precedence. Do not trim a path value: a space-only path is not the empty string. The rule also covers an option that is not a path, such as a branch name whose default is `main`, and a list option whose default comes from another source, such as retained modules whose default is the list in a marker file. For such a list, an empty value, a comma-separated value that names no item, such as `","`, and an empty arguments-file list each name nothing, so code **MUST** refuse them too. An unset shell variable gives an empty argument, such as `--repo-root ""`, and `Path("")` names the current directory, so neither the default nor the empty path is the location that the operator meant. This rule covers every path option and path field of the program, including an option whose default is a repository-relative path, such as a marker path, and an output path. It also covers an input file option that has no default, such as `--args-file`: `Path("")` names the current directory, so the program reads a directory instead of the file that the operator meant, and the error does not say that the value is empty. A join such as `repo_root / ""` names the repository root itself, so a read fails with a message that does not name the option, and a presence check such as `path.is_file()` reports the file as absent. Refuse the empty value where the program parses or merges its values, and name the option or the arguments-file field. With `argparse`, code **MUST NOT** convert such an option with `type=Path` before the check, because `Path("")` equals `Path(".")` and the check can no longer find the empty value.
 
 When mutually exclusive modes, such as `--check` / `--fix` or planning versus writing modes, differ in user-facing meaning, that difference **MUST** be reachable in the runtime code path through output, side effects, exit code, or validation scope, whether produced immediately or through a command plan acted on later. Using `argparse`'s `add_mutually_exclusive_group()`, even when created with `required=True`, enforces only parse-time exclusivity and does not by itself satisfy this runtime-difference requirement. Mode-dependent guidance printed by the tool **SHOULD** reflect the active mode.
 
