@@ -1745,13 +1745,13 @@ Edit `.pre-commit-config.yaml` to remove Python-specific hooks. Delete or commen
 ```yaml
 # Remove or comment out these sections:
 #  - repo: https://github.com/psf/black
-#    rev: "26.12.0"
+#    rev: '26.12.0'
 #    hooks:
 #      - id: black
 #        args: [--line-length=100]
 #
 #  - repo: https://github.com/astral-sh/ruff-pre-commit
-#    rev: "v0.17.8"
+#    rev: 'v0.17.8'
 #    hooks:
 #      - id: ruff-check
 #        args:

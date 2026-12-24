@@ -48,7 +48,7 @@ After copying the starter schema into `schemas/<your-name>.schema.json` and the 
 
 ```yaml
 - repo: https://github.com/python-jsonschema/check-jsonschema
-  rev: 0.33.3
+  rev: '0.33.3'
   hooks:
     - id: check-jsonschema
       name: Validate <your-name> valid examples
