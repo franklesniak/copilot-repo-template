@@ -75,8 +75,8 @@ class ImportedGuide:
         )
 
 
-# An independent review confirmed this archived pin against upstream Git objects.
-# At runtime, the report checks this prior import against the candidate's local evidence.
+# Independent reviews confirmed both archived pins against upstream Git objects.
+# At runtime, PowerShell and Terraform histories each require scoped local evidence.
 PRIOR_POWERSHELL_IMPORT = ImportedGuide(
     "powershell",
     "franklesniak/PSStyleGuide",

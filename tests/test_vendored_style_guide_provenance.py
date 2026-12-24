@@ -588,7 +588,9 @@ def test_powershell_snapshot_rule_acceptance(rule: str) -> None:
 )
 def test_powershell_parser_document_controls_reject_regressions(old: str, new: str) -> None:
     """A separate parser-rule check must reject each deliberately weakened document."""
-    changed = _mutated_guide(_powershell_guide(), "parse-error", old, new)
+    document = _powershell_guide()
+    _check_parse_error_rule(document)
+    changed = _mutated_guide(document, "parse-error", old, new)
     with pytest.raises(AssertionError):
         _check_parse_error_rule(changed)
 
@@ -625,7 +627,9 @@ def test_powershell_configured_rule_document_controls_reject_regressions(
     old: str, new: str
 ) -> None:
     """Configured severity has its own removal, exception, label and Information controls."""
-    changed = _mutated_guide(_powershell_guide(), "configured-rule", old, new)
+    document = _powershell_guide()
+    _check_configured_severity_rule(document)
+    changed = _mutated_guide(document, "configured-rule", old, new)
     with pytest.raises(AssertionError):
         _check_configured_severity_rule(changed)
 
@@ -644,7 +648,9 @@ def test_powershell_configured_rule_document_controls_reject_regressions(
 )
 def test_powershell_analyzer_quick_reference_controls(old: str, new: str) -> None:
     """Quick-reference labels, links and strength remain independently protected."""
-    changed = _mutated_guide(_powershell_guide(), "placement", old, new)
+    document = _powershell_guide()
+    _check_analyzer_placement(document)
+    changed = _mutated_guide(document, "placement", old, new)
     with pytest.raises(AssertionError):
         _check_analyzer_placement(changed)
 
@@ -723,6 +729,9 @@ def test_powershell_pester_document_controls_reject_regressions(
     region: str, old: str, new: str
 ) -> None:
     """Local and CI version checks and truthful discovery each have removal controls."""
-    changed = _mutated_guide(_powershell_guide(), region, old, new)
+    document = _powershell_guide()
+    check_document = SNAPSHOT_CHECKS[region]
+    check_document(document)
+    changed = _mutated_guide(document, region, old, new)
     with pytest.raises(AssertionError):
-        SNAPSHOT_CHECKS[region](changed)
+        check_document(changed)
