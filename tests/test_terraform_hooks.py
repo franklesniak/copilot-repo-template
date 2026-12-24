@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import importlib.util
+import logging
 import os
 import subprocess
 from pathlib import Path
@@ -446,6 +447,7 @@ def test_cli_escapes_diagnostic_paths(
     """Reported filenames cannot inject their control characters into the CLI output."""
     candidate = tmp_path / "broken\n\x1b.tf"
     original_iterdir = Path.iterdir
+    candidate_visits: list[Path] = []
 
     def list_with_invalid_name(path: Path):
         yield from original_iterdir(path)
@@ -454,6 +456,7 @@ def test_cli_escapes_diagnostic_paths(
 
     def fail_for_candidate(path: Path):
         if path == candidate:
+            candidate_visits.append(path)
             raise OSError(errno.EIO, "private native reason", path)
         return original_lstat(path)
 
@@ -464,6 +467,7 @@ def test_cli_escapes_diagnostic_paths(
     message = assert_cli_discovery_failure(
         "fmt", capsys, cli_commands, r"Cannot inspect entry 'broken\n\x1b.tf': OSError"
     )
+    assert candidate_visits == [candidate]
     assert "\x1b" not in message
     assert len(message.splitlines()) == 1
 
@@ -1146,3 +1150,150 @@ def test_resolution_does_not_translate_unrelated_runtime_failures(
         wrapper(root=tmp_path, resolve=fake_binary, runner=recorder)
     assert direct.value is failure
     assert recorder.calls == []
+
+
+class ProgressOutput:
+    """Record writes and inject either write failure without allowing forced flush."""
+
+    def __init__(self, fail_at: int | None = None) -> None:
+        self.writes: list[str] = []
+        self.fail_at = fail_at
+        self.failure = OSError(errno.EIO, "injected stdout failure")
+
+    def write(self, message: str) -> int:
+        """Record this write or raise the exact configured exception."""
+        self.writes.append(message)
+        if len(self.writes) == self.fail_at:
+            raise self.failure
+        return len(message)
+
+    def flush(self) -> None:
+        """Reject a flush that ordinary print would not request."""
+        raise AssertionError("Progress must not force a stdout flush")
+
+
+def invoke_progress_hook(hook: str, dispatched: bool, root: Path) -> Any:
+    """Use the actual direct API or actual CLI dispatcher."""
+    if dispatched:
+        return terraform_hooks.main([hook])
+    functions = {
+        "fmt": terraform_hooks.run_terraform_format,
+        "validate": terraform_hooks.run_terraform_validate,
+        "tflint": terraform_hooks.run_tflint,
+    }
+    return functions[hook](root=root)
+
+
+@pytest.mark.parametrize("hook", CLI_HOOKS)
+@pytest.mark.parametrize("dispatched", (False, True))
+def test_progress_preserves_stdout_and_host_logging(
+    hook: str,
+    dispatched: bool,
+    tmp_path: Path,
+    monkeypatch: Any,
+    capsys: Any,
+    cli_commands: list[tuple[list[str], Path]],
+) -> None:
+    """Skips use logging with current stdout and preserve the host logger configuration."""
+    messages = {
+        "fmt": "No Terraform format targets found; skipping terraform fmt.",
+        "validate": (
+            "No Terraform directories containing .tf or .tf.json files found; "
+            "skipping terraform validate."
+        ),
+        "tflint": "No Terraform directories containing .tf or .tf.json files found; skipping TFLint.",
+    }
+    output = ProgressOutput()
+    records: list[logging.LogRecord] = []
+    original_handle = logging.Handler.handle
+    root_logger = logging.getLogger()
+    state = (
+        root_logger.level,
+        tuple(root_logger.handlers),
+        tuple(root_logger.filters),
+        root_logger.disabled,
+    )
+
+    def record_handle(handler: logging.Handler, record: logging.LogRecord) -> Any:
+        records.append(record)
+        return original_handle(handler, record)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(terraform_hooks.sys, "stdout", output)
+        patch.setattr(logging.Handler, "handle", record_handle)
+        previous_disable = root_logger.manager.disable
+        try:
+            logging.disable(logging.CRITICAL)
+            result = invoke_progress_hook(hook, dispatched, tmp_path)
+            assert root_logger.manager.disable == logging.CRITICAL
+        finally:
+            logging.disable(previous_disable)
+
+    assert result == 0
+    assert output.writes == [messages[hook], "\n"]
+    assert [(record.name, record.levelno, record.getMessage()) for record in records] == [
+        (terraform_hooks.__name__, logging.INFO, messages[hook])
+    ]
+    assert (
+        root_logger.level,
+        tuple(root_logger.handlers),
+        tuple(root_logger.filters),
+        root_logger.disabled,
+    ) == state
+    assert cli_commands == []
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("dispatched", (False, True))
+def test_validation_progress_precedes_runner_and_preserves_status(
+    dispatched: bool,
+    tmp_path: Path,
+    monkeypatch: Any,
+    capsys: Any,
+    cli_commands: list[tuple[list[str], Path]],
+) -> None:
+    """Safe relative progress precedes init and preserves its nonzero status."""
+    module = tmp_path / "mod"
+    write_file(module / "main.tf")
+    calls: list[tuple[list[str], Path]] = []
+
+    def stop_at_init(command: list[str], *, cwd: Path, **_options: Any) -> SimpleNamespace:
+        output = capsys.readouterr()
+        assert output.out == "=== Validating 'mod' ===\n"
+        assert output.err == ""
+        calls.append((command, cwd))
+        return SimpleNamespace(returncode=29)
+
+    monkeypatch.setattr(subprocess, "run", stop_at_init)
+    assert invoke_progress_hook("validate", dispatched, tmp_path) == 29
+    assert calls == [(["terraform-bin", "init", "-backend=false"], module)]
+    assert cli_commands == []
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize("hook", CLI_HOOKS)
+@pytest.mark.parametrize("dispatched", (False, True))
+@pytest.mark.parametrize("fail_at", (None, 1, 2))
+def test_progress_preserves_none_stdout_and_write_errors(
+    hook: str,
+    dispatched: bool,
+    fail_at: int | None,
+    tmp_path: Path,
+    monkeypatch: Any,
+    cli_commands: list[tuple[list[str], Path]],
+) -> None:
+    """Progress keeps silent None stdout and exact message/newline write-error identity."""
+    output = ProgressOutput(fail_at)
+    with monkeypatch.context() as patch:
+        patch.setattr(terraform_hooks.sys, "stdout", None if fail_at is None else output)
+        if fail_at is None:
+            assert invoke_progress_hook(hook, dispatched, tmp_path) == 0
+            assert output.writes == []
+        else:
+            with pytest.raises(OSError) as observed:
+                invoke_progress_hook(hook, dispatched, tmp_path)
+            assert observed.value is output.failure
+            assert len(output.writes) == fail_at
+            if fail_at == 2:
+                assert output.writes[1] == "\n"
+    assert cli_commands == []

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import errno
+import logging
 import os
 import platform
 import shutil
@@ -50,8 +51,8 @@ Use the exact filename .tflint.hcl, including its spelling and case.
 For a missing .tflint.hcl, restore it or remove the optional TFLint hook. Replace
 a wrong-kind configuration entry with a regular file, or repair its link target.
 A native execution call can fail after the tool has started. Check the cause,
-installation, working directory, permissions and process state before retrying. For a completed
-call, the nonzero exit status is preserved.
+installation, working directory, permissions and process state before retrying.
+For a completed call, the nonzero exit status is preserved.
 """
 SKIPPED_DIRECTORY_NAMES = {
     ".git",
@@ -76,7 +77,7 @@ class MissingConfigurationError(RuntimeError):
 
 
 class InvalidConfigurationError(RuntimeError):
-    """Raised when the required TFLint configuration is not a regular file."""
+    """Raised when the exact TFLint config name is unconfirmed or its target is not a regular file."""
 
 
 class DiscoveryError(RuntimeError):
@@ -315,6 +316,27 @@ def find_terraform_directories(root: Path) -> list[Path]:
     return _find_terraform_directories(_resolve_root(root))
 
 
+class _ProgressHandler(logging.Handler):
+    """Keep hook progress on current stdout without changing host logging."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        """Write one bare message without flushing or swallowing stream errors."""
+        stream = sys.stdout
+        if stream is None:
+            return
+        stream.write(self.format(record))
+        stream.write("\n")
+
+
+_PROGRESS_HANDLER = _ProgressHandler()
+
+
+def _report_progress(message: str) -> None:
+    """Send synchronous hook output through a private standard logging handler."""
+    record = logging.LogRecord(__name__, logging.INFO, __file__, 0, message, (), None)
+    _PROGRESS_HANDLER.handle(record)
+
+
 def run_terraform_format(
     root: Path | None = None,
     resolve: ExecutableResolver = resolve_executable,
@@ -332,7 +354,7 @@ def run_terraform_format(
         resolved_root, lambda path: is_terraform_format_target(path, resolved_root)
     )
     if not format_targets:
-        print("No Terraform format targets found; skipping terraform fmt.")
+        _report_progress("No Terraform format targets found; skipping terraform fmt.")
         return 0
 
     terraform = require_executable("terraform", resolve)
@@ -354,7 +376,7 @@ def run_terraform_validate(
     resolved_root = _resolve_root(root)
     terraform_directories = _find_terraform_directories(resolved_root)
     if not terraform_directories:
-        print(
+        _report_progress(
             "No Terraform directories containing .tf or .tf.json files found; "
             "skipping terraform validate."
         )
@@ -362,7 +384,9 @@ def run_terraform_validate(
 
     terraform = require_executable("terraform", resolve)
     for terraform_directory in terraform_directories:
-        print(f"=== Validating {terraform_directory.relative_to(resolved_root).as_posix()!a} ===")
+        _report_progress(
+            f"=== Validating {terraform_directory.relative_to(resolved_root).as_posix()!a} ==="
+        )
         init_result = runner([terraform, "init", "-backend=false"], terraform_directory)
         if init_result != 0:
             return init_result
@@ -442,7 +466,9 @@ def run_tflint(
     resolved_root = _resolve_root(root)
     terraform_directories = _find_terraform_directories(resolved_root)
     if not terraform_directories:
-        print("No Terraform directories containing .tf or .tf.json files found; skipping TFLint.")
+        _report_progress(
+            "No Terraform directories containing .tf or .tf.json files found; skipping TFLint."
+        )
         return 0
 
     tflint = require_executable("tflint", resolve)
