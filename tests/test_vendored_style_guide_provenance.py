@@ -485,13 +485,13 @@ def _check_pester_local(document: str) -> None:
 
 def _check_pester_ci(document: str) -> None:
     """Check exact owned inventory, truthful root decisions and CI failure propagation."""
-    ci = _guide_between(
+    continuous_integration_example = _guide_between(
         document,
         "**Compliant** (single env-var-driven test root for discovery and execution):",
         "**Non-compliant** (repository-root discovery and execution):",
     )
-    _check_pester_import(ci)
-    assert ci.count("$arrPesterTestFiles = @(") == 1
+    _check_pester_import(continuous_integration_example)
+    assert continuous_integration_example.count("$arrPesterTestFiles = @(") == 1
     for required in (
         "PESTER_TEST_ROOT: tests",
         "[System.IO.Path]::IsPathRooted($strConfiguredRoot)",
@@ -516,10 +516,11 @@ def _check_pester_ci(document: str) -> None:
         "$objPesterConfiguration.Run.Exit = $true",
         "Invoke-Pester -Configuration $objPesterConfiguration",
     ):
-        assert required in ci, required
-    assert ci.count("exit 0") == 2  # Only verified absence and the empty owned list skip.
+        assert required in continuous_integration_example, required
+    # Only verified absence and the empty owned list skip.
+    assert continuous_integration_example.count("exit 0") == 2
     assert (
-        ci.count(
+        continuous_integration_example.count(
             "if ($objPesterTestRoot -isnot [System.IO.DirectoryInfo] -or ($objPesterTestRoot.Attributes -band $objLinkAttribute))"
         )
         == 2
