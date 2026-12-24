@@ -77,7 +77,7 @@ class MissingConfigurationError(RuntimeError):
 
 
 class InvalidConfigurationError(RuntimeError):
-    """Raised when the exact TFLint config name is unconfirmed or its target is not a regular file."""
+    """Raised when TFLint's exact config name is unconfirmed or its target is not a regular file."""
 
 
 class DiscoveryError(RuntimeError):
@@ -459,9 +459,9 @@ def run_tflint(
     Resolve root=None at call time and skip genuine empty inputs. Raise
     DiscoveryError for incomplete discovery or config inspection failure,
     MissingConfigurationError for an absent config, InvalidConfigurationError
-    for a wrong-kind or incorrectly spelled config, MissingExecutableError for lookup failure, and
-    ToolExecutionError for native execution API failure. Preserve exceptions from
-    injected resolver/runner callbacks.
+    for an unconfirmed exact config name or nonregular target,
+    MissingExecutableError for lookup failure, and ToolExecutionError for native
+    execution API failure. Preserve exceptions from injected resolver/runner callbacks.
     """
     resolved_root = _resolve_root(root)
     terraform_directories = _find_terraform_directories(resolved_root)

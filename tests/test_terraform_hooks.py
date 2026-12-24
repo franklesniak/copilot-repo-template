@@ -1297,3 +1297,70 @@ def test_progress_preserves_none_stdout_and_write_errors(
             if fail_at == 2:
                 assert output.writes[1] == "\n"
     assert cli_commands == []
+
+
+def test_tflint_exact_name_wins_over_coexisting_alias(
+    tmp_path: Path,
+    monkeypatch: Any,
+    capsys: CaptureFixture[str],
+    cli_commands: list[tuple[list[str], Path]],
+) -> None:
+    """The observed literal file wins over a real alias regardless of enumeration order."""
+    write_file(tmp_path / "main.tf")
+    config = tmp_path / ".tflint.hcl"
+    alias = tmp_path / ".t\ufb02int.hcl"
+    write_file(config)
+    write_file(alias)
+    native_names = {entry.name for entry in tmp_path.iterdir()}
+    if not {config.name, alias.name}.issubset(native_names):
+        pytest.skip("Fixture filesystem does not retain both literal and Unicode config names")
+    assert config.is_file()
+    assert alias.is_file()
+
+    original_iterdir = Path.iterdir
+    original_which = terraform_hooks.shutil.which
+    lookup_calls: list[str] = []
+    observed_orders: list[tuple[str, ...]] = []
+    ranks: dict[str, int] = {}
+
+    def observe_lookup(name: str) -> Any:
+        lookup_calls.append(name)
+        return original_which(name)
+
+    def order_actual_entries(path: Path) -> Any:
+        entries = list(original_iterdir(path))
+        if path == tmp_path and lookup_calls:
+            entries.sort(key=lambda entry: ranks.get(entry.name, 2))
+            observed_orders.append(tuple(entry.name for entry in entries if entry.name in ranks))
+        yield from entries
+
+    root = tmp_path.resolve()
+    expected_commands = [
+        (["tflint-bin", "--init"], root),
+        (["tflint-bin", "--recursive", "--config", str(root / config.name)], root),
+    ]
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "iterdir", order_actual_entries)
+        patch.setattr(terraform_hooks.shutil, "which", observe_lookup)
+        for order in ((config.name, alias.name), (alias.name, config.name)):
+            ranks.clear()
+            ranks.update({name: index for index, name in enumerate(order)})
+            lookup_calls.clear()
+            observed_orders.clear()
+            cli_commands.clear()
+            capsys.readouterr()
+            assert terraform_hooks.main(["tflint"]) == 0, order
+            assert lookup_calls == ["tflint"]
+            assert observed_orders == [order]
+            assert cli_commands == expected_commands
+            assert capsys.readouterr().err == ""
+
+    # Native alias-only rejection is independent of the ordered-listing adapter.
+    config.unlink()
+    assert alias.name in {entry.name for entry in tmp_path.iterdir()}
+    cli_commands.clear()
+    capsys.readouterr()
+    message = assert_cli_discovery_failure(
+        "tflint", capsys, cli_commands, "expected exact spelling"
+    )
+    assert ascii(alias.name) in message
