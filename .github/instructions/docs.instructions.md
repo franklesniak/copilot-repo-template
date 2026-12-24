@@ -7,7 +7,7 @@ description: "Documentation standards:  contract-first, traceable, drift-resista
 
 # Documentation Writing Style
 
-**Version:** 1.15.20261224.0
+**Version:** 1.16.20261224.0
 
 ## Metadata
 
@@ -561,6 +561,7 @@ Before merging, verify:
   - A cross-reference to another requirement or section that defines the value.
   This rule applies to unresolved requirements/specification content only. It does not ban legitimate template-substitution placeholders, didactic examples, migration notes, or code-comment TODO examples elsewhere in the repository.
 - Markdown files under `docs/**` are additionally checked by the repo-local `check-prohibited-placeholders` pre-commit hook for case-insensitive `TBD`, `TODO:`, `FIXME`, `XXX`, `to be determined`, and `(default ... to be determined)` placeholder forms. Remediate flagged lines with a measurable value, an explicit `**Open Question:**` entry, an explicit `**Assumption:**` entry, or a cross-reference to another requirement. The hook intentionally allows fenced examples, HTML comments, `CHANGELOG*.md` files, and a same-line `<!-- ALLOW-TBD: <reason> -->` marker when a brief suppression justification is necessary.
+  A justified same-line `<!-- ALLOW-TBD: <reason> -->` marker qualifies for suppression only when parsed classification confirms that it opens its own real comment and closes on that original source line; a real comment inside link text may qualify. Marker text used as literal content, including code spans, indented code blocks, link titles, image descriptions, attribute values, or escaped text, does not qualify, and an unconfirmed comment leaves the finding subject to the normal check. When more than one Markdown reading shows the placeholder on that line, every applicable reading must confirm the same marker; follow the diagnostic's remedy when suppression cannot apply. Apply the existing exemptions for fenced examples, changelog files, and explicit Open Question and Assumption labels independently of this suppression-comment rule.
 - Contradictory statements between the spec and other docs
 - Vague guarantees without measurable definitions
 - Unowned open questions ("someone should figure out…")
