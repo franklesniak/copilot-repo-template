@@ -8,13 +8,13 @@ import os
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from contextlib import ExitStack
 from dataclasses import replace
 from importlib import import_module
 from io import BytesIO, TextIOWrapper
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import yaml  # type: ignore[import-untyped]
 
@@ -22,6 +22,17 @@ from tests._pytest_compat import pytest
 
 if TYPE_CHECKING:
     from pytest import CaptureFixture, MonkeyPatch
+
+
+@pytest.fixture(autouse=True)
+def _isolate_git_configuration(monkeypatch: Any) -> None:
+    """Exclude host Git settings from fixture and report subprocesses."""
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.delenv("GIT_CONFIG_PARAMETERS", raising=False)
+    monkeypatch.delenv("GIT_CONFIG_COUNT", raising=False)
+    monkeypatch.delenv("GIT_CONFIG", raising=False)
+
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT_PATH = REPO_ROOT / ".template-sync" / "scripts" / "validate_downstream_adoption.py"
@@ -1243,6 +1254,109 @@ def test_retained_markdown_relative_link_to_excluded_module_is_reported(
     assert "README.md:3: templates/json/example.json -> templates/json/example.json" in (
         result.stdout
     )
+
+
+def test_markdown_reference_filters_match_explicit_basename_rules(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    """Both validator branches select the specified names and preserve relation checks."""
+    _write_common_downstream_repo(tmp_path)
+    names = ("docs/..md", "docs/GUIDE.MD", "docs/.md", "docs/a.md.bak", "rules/..mdc")
+    local_path = "docs/local.MDC"
+    excluded_path = "docs/excluded.MD"
+    target = "templates/json/example.json"
+    manifest = _manifest()
+    manifest["template_manifest"]["path_mappings"].extend(
+        [
+            *({"pattern": name, "requires_all": ["baseline"]} for name in (*names, local_path)),
+            {"pattern": excluded_path, "requires_all": ["json"]},
+        ]
+    )
+    _write_yaml(tmp_path, ".template-sync/manifest.yml", manifest)
+    for name in (*names, local_path, excluded_path):
+        _write_text(tmp_path, name, f"[Excluded target](../{target})\n")
+
+    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
+    validator = import_module("validate_downstream_adoption")
+    _, mappings = validator.load_validated_manifest_context(
+        tmp_path, tmp_path / ".template-sync/manifest.yml", MANIFEST_SCHEMA_PATH
+    )
+    included = set(PARTIAL_MODULES)
+    overrides = (
+        validator.validate_marker.LocalOverride(
+            local_path, "Local review", "SKIP", is_directory=False
+        ),
+    )
+    seen: list[str] = []
+    matcher = validator.has_file_extension
+
+    def record_extension(name: str, endings: Collection[str]) -> bool:
+        seen.append(name)
+        return cast(bool, matcher(name, endings))
+
+    monkeypatch.setattr(validator, "has_file_extension", record_extension)
+    retained = validator.validate_retained_markdown_links(
+        tmp_path, (*names, local_path, excluded_path), mappings, included, overrides
+    )
+    assert seen == [*names, local_path, excluded_path]
+
+    def protected_paths(included_modules: set[str]) -> list[str]:
+        seen.clear()
+        matches: list[str] = []
+        for name in (*names, excluded_path):
+            obligation = validator.validate_instruction_contracts.ProtectedGuideReferenceObligation(
+                key="reference-" + name,
+                path=name,
+                reference_kind="markdown-relative-link",
+                target_modules=("json",),
+                target_path=target,
+                tokens=(),
+            )
+            findings = validator.protected_guide_markdown_reference_findings(
+                repo_root=tmp_path,
+                obligation=obligation,
+                mappings=mappings,
+                included_modules=included_modules,
+            )
+            matches.extend(finding.path for finding in findings)
+        assert seen == [*names, excluded_path]
+        return matches
+
+    expected = ["docs/..md", "docs/GUIDE.MD", "rules/..mdc"]
+    assert [failure.path for failure in retained] == expected
+    assert all(failure.target_path == target for failure in retained)
+    assert protected_paths(included) == expected
+    assert protected_paths(included | {"json"}) == []
+
+
+def test_aggregate_protected_reference_reads_admitted_uppercase_guide(tmp_path: Path) -> None:
+    """A retained catalog obligation reaches the actual uppercase Markdown guide."""
+    _write_common_downstream_repo(tmp_path)
+    path = ".github/instructions/GUIDE.MD"
+    target = "templates/json/example.json"
+    manifest = _manifest()
+    manifest["template_manifest"]["path_mappings"].append(
+        {"pattern": path, "requires_all": ["agent-instructions"]}
+    )
+    _write_yaml(tmp_path, ".template-sync/manifest.yml", manifest)
+    _write_text(tmp_path, path, f"[Excluded target](../../{target})\n")
+    contracts = _contracts()
+    contracts["protected_guide_reference_obligations"] = [
+        {
+            "key": "uppercase-guide-json-reference",
+            "path": path,
+            "reference_kind": "markdown-relative-link",
+            "target_path": target,
+            "target_modules": ["json"],
+        }
+    ]
+    _write_yaml(tmp_path, ".template-sync/instruction-contracts.yml", contracts)
+
+    result = _run_validator(tmp_path, "--require-marker")
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "Protected guide reference requires owner review" in result.stdout
+    assert f"{path}:1: uppercase-guide-json-reference" in result.stdout
 
 
 @pytest.mark.parametrize(

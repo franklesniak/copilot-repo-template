@@ -6,6 +6,7 @@ import argparse
 import importlib
 import inspect
 import json
+import logging
 import os
 import shlex
 import subprocess
@@ -152,8 +153,61 @@ def retains_invalid_examples_hook(repo_root: Path) -> bool:
         return False
 
     try:
-        from yaml import YAMLError, safe_load  # type: ignore[import-untyped]
-    except ImportError:
+        import yaml as yaml_module  # type: ignore[import-untyped]
+        from yaml import YAMLError  # type: ignore[import-untyped]
+    except ImportError as error:
+        logging.getLogger(__name__).debug(
+            "Optional YAML import failed; omit hook advice (%s: %s).",
+            type(error).__name__,
+            error,
+            exc_info=True,
+        )
+        return False
+
+    # Keep this local constructor aligned with the integer guard in
+    # instruction_contract_support.py; standalone copies have an AST parity test.
+    # The 1000-place bound follows PyYAML 6.0.5's SafeConstructor.
+    try:
+        loader_type = yaml_module.SafeLoader
+        _ORIGINAL_INTEGER_CONSTRUCTOR = loader_type.yaml_constructors["tag:yaml.org,2002:int"]
+        if not callable(_ORIGINAL_INTEGER_CONSTRUCTOR) or not callable(yaml_module.load):
+            return False
+        if not issubclass(yaml_module.constructor.ConstructorError, YAMLError):
+            return False
+
+        class BoundedIntegerSafeLoader(loader_type):
+            """Limit base-60 integers while retaining the installed integer constructor."""
+
+            def construct_bounded_yaml_int(self, node: Any) -> Any:
+                """Refuse more than 1000 base-60 places before numeric construction."""
+                value = self.construct_scalar(node).replace("_", "")
+                if value and value[0] in "+-":
+                    value = value[1:]
+                # Preserve the installed constructor's zero/binary/hex/octal priority.
+                if (
+                    value
+                    and value[0] != "0"
+                    and ":" in value
+                    and len(value.split(":", maxsplit=1000)) > 1000
+                ):
+                    raise yaml_module.constructor.ConstructorError(
+                        "while constructing a sexagesimal int",
+                        node.start_mark,
+                        "exceeded maximum (1000) places",
+                    )
+                return _ORIGINAL_INTEGER_CONSTRUCTOR(self, node)
+
+        BoundedIntegerSafeLoader.add_constructor(
+            "tag:yaml.org,2002:int", BoundedIntegerSafeLoader.construct_bounded_yaml_int
+        )
+    except (AttributeError, LookupError, TypeError) as error:
+        # Preserve the optional False policy and the actual unavailable-feature cause.
+        logging.getLogger(__name__).debug(
+            "Optional YAML features are unavailable; omit hook advice (%s: %s).",
+            type(error).__name__,
+            error,
+            exc_info=True,
+        )
         return False
 
     try:
@@ -164,9 +218,21 @@ def retains_invalid_examples_hook(repo_root: Path) -> bool:
     if len(content) > HOOK_CONFIG_LIMIT:
         return False
     try:
-        config = safe_load(content.decode("utf-8-sig"))
-    except AttributeError, LookupError, OverflowError, RecursionError, ValueError, YAMLError:
-        # These errors can arise in the safe parser's scalar constructors.
+        config = yaml_module.load(content.decode("utf-8-sig"), Loader=BoundedIntegerSafeLoader)
+    except (
+        AttributeError,
+        LookupError,
+        OverflowError,
+        RecursionError,
+        ValueError,
+        YAMLError,
+    ) as error:
+        logging.getLogger(__name__).debug(
+            "Optional YAML configuration is unusable; omit hook advice (%s: %s).",
+            type(error).__name__,
+            error,
+            exc_info=True,
+        )
         return False
 
     repositories = config.get("repos") if isinstance(config, dict) else None
