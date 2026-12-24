@@ -6,7 +6,7 @@
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-13
+- **Last Updated:** 2026-12-24
 - **Scope:** Conventions for JSON Schemas that describe load-bearing JSON and YAML files in this repository, the baseline placeholder manifest schema, the template sync manifest, marker, instruction-contract, and first-adoption quality suppression schemas, plus a clearly removable worked example (`example-config.schema.json` with valid and invalid example data) wired into pre-commit and data CI to demonstrate the schema-validation pipeline end to end.
 - **Related:**
   <!-- template-sync: begin agent-instructions-reference-only -->
@@ -159,7 +159,7 @@ Example hook pattern (illustrative — do not copy verbatim without re-verifying
 
 ```yaml
 - repo: https://github.com/python-jsonschema/check-jsonschema
-  rev: 0.33.3
+  rev: '0.33.3'
   hooks:
     - id: check-jsonschema
       name: Validate project JSON config

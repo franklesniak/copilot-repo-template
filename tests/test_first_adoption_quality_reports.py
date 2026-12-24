@@ -46,6 +46,240 @@ def _isolate_git_configuration(monkeypatch: Any) -> None:
     monkeypatch.delenv("GIT_CONFIG", raising=False)
 
 
+def _checked_report_fixture(tmp_path: Path, host: str, mode: str) -> tuple[Path, str]:
+    """Build an actual designated CI path and native junction where requested."""
+    root = tmp_path / "repo"
+    root.mkdir()
+    relative = (
+        ".github/workflows/powershell-ci.yml"
+        if host == "github"
+        else ".azuredevops/pipelines/powershell-ci.yml"
+    )
+    parts = Path(relative).parts
+    if mode == "ordinary":
+        data = root / parts[0]
+    else:
+        if sys.platform != "win32":
+            pytest.skip("Windows directory junction qualification")
+        data = (tmp_path if mode in {"outside", "dangling"} else root) / "data"
+    if mode != "dangling":
+        target = data.joinpath(*parts[1:])
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"\xef\xbb\xbfname: boundary\r\njobs: {}\r\n")
+    if mode != "ordinary":
+        result = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(root / parts[0]), str(data)],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if result.returncode:
+            pytest.skip(f"Directory junction unavailable: exit {result.returncode}")
+        assert (root / parts[0]).is_junction()
+    return root, relative
+
+
+def _invoke_designated_report(root: Path, host: str) -> tuple[str, ...]:
+    """Invoke the actual host-specific guidance route rather than a copied loader."""
+    function = (
+        quality_reports.github_actions_opt_in_guidance
+        if host == "github"
+        else quality_reports.azure_pipelines_opt_in_guidance
+    )
+    return cast(
+        tuple[str, ...], function(root, recommend_first_adoption=True, has_blocking_findings=False)
+    )
+
+
+@pytest.mark.parametrize("host", ["github", "azure"])
+@pytest.mark.parametrize("mode", ["ordinary", "contained", "outside", "dangling", "unverifiable"])
+def test_designated_report_input_boundary(
+    tmp_path: Path, monkeypatch: Any, host: str, mode: str
+) -> None:
+    """Both real production call sites enforce their own designated read boundary."""
+    root, relative = _checked_report_fixture(tmp_path, host, mode)
+    provider = quality_reports.installed_ci_input_provider()
+    original_target = provider._contained_input_target
+    original_loader = quality_reports.load_ci_yaml_mapping
+    reached: list[str] = []
+    observations: list[Any] = []
+
+    def unverifiable(trusted: Path, path: Path) -> Path:
+        if path.is_junction():
+            reached.append("junction-proof")
+            raise PermissionError("injected unverifiable target")
+        return cast(Path, original_target(trusted, path))
+
+    def observe(repo: Path, path: str, **kwargs: Any) -> Any:
+        assert path == relative and kwargs["checked_fixed_input"] is True
+        result = original_loader(repo, path, **kwargs)
+        observations.append(result)
+        return result
+
+    if mode == "unverifiable":
+        monkeypatch.setattr(provider, "_contained_input_target", unverifiable)
+    if mode not in {"ordinary", "contained"}:
+
+        def forbidden(*args: object, **kwargs: object) -> None:
+            reached.append("read")
+            raise AssertionError("Refused report input reached content acquisition")
+
+        monkeypatch.setattr(provider.os, "fdopen", forbidden)
+    monkeypatch.setattr(quality_reports, "load_ci_yaml_mapping", observe)
+    _invoke_designated_report(root, host)
+    assert len(observations) == 1
+    document, notes = observations[0]
+    if mode in {"ordinary", "contained"}:
+        assert document == {"name": "boundary", "jobs": {}} and notes == ()
+    else:
+        assert document is None and len(notes) == 1
+        assert relative in notes[0] and "manual review" in notes[0]
+        assert str(tmp_path) not in notes[0]
+        assert reached == (["junction-proof"] if mode == "unverifiable" else [])
+
+
+@pytest.mark.parametrize("host", ["github", "azure"])
+@pytest.mark.parametrize(
+    "format_case", ["invalid-utf8", "malformed", "merge", "unsupported-merge", "absent"]
+)
+def test_designated_report_format_compatibility(
+    tmp_path: Path, monkeypatch: Any, host: str, format_case: str
+) -> None:
+    """Both actual checked report routes preserve format and absence outcomes."""
+    root, relative = _checked_report_fixture(tmp_path, host, "ordinary")
+    path = root / relative
+    merge = (
+        "<<: {<<: [{jobs: {review: {runs-on: ubuntu-latest}}}, "
+        "{jobs: {build: {runs-on: windows-latest}}}]}\n"
+    )
+    if format_case == "absent":
+        path.unlink()
+    else:
+        data = {
+            "invalid-utf8": b"\xff\xfe not valid utf-8",
+            "malformed": b"[",
+            "merge": merge.encode("utf-8"),
+            "unsupported-merge": merge.encode("utf-8"),
+        }
+        path.write_bytes(data[format_case])
+    if format_case == "unsupported-merge":
+        monkeypatch.setattr(quality_reports.yaml, "__version__", "unverified")
+    original_loader = quality_reports.load_ci_yaml_mapping
+    observations: list[Any] = []
+
+    def observe(repo: Path, selected: str, **kwargs: Any) -> Any:
+        assert selected == relative and kwargs["checked_fixed_input"] is True
+        result = original_loader(repo, selected, **kwargs)
+        observations.append(result)
+        return result
+
+    monkeypatch.setattr(quality_reports, "load_ci_yaml_mapping", observe)
+    _invoke_designated_report(root, host)
+    assert len(observations) == 1
+    document, notes = observations[0]
+    if format_case == "absent":
+        assert document is None and notes == ()
+    elif format_case == "merge":
+        assert document == {"jobs": {"review": {"runs-on": "ubuntu-latest"}}}
+        assert notes == ()
+    else:
+        assert document is None and len(notes) == 1
+        platform = "GitHub Actions" if host == "github" else "Azure Pipelines"
+        if format_case == "unsupported-merge":
+            assert "unsupported PyYAML" in notes[0]
+            assert relative in notes[0] and "manual review" in notes[0]
+        else:
+            invalid_kind = "UTF-8" if format_case == "invalid-utf8" else "YAML"
+            assert notes == (
+                f"{platform}: {relative} is not valid {invalid_kind}; manual review is required.",
+            )
+        assert str(tmp_path) not in notes[0]
+
+
+@pytest.mark.parametrize("host", ["github", "azure"])
+def test_generic_report_loader_keeps_legacy_parent_junction_behavior(
+    tmp_path: Path, monkeypatch: Any, host: str
+) -> None:
+    """A fixed filename alone does not select a new policy for generic calls."""
+    root, relative = _checked_report_fixture(tmp_path, host, "contained")
+
+    def forbidden() -> None:
+        raise AssertionError("Legacy generic acquisition selected the checked provider")
+
+    monkeypatch.setattr(quality_reports, "installed_ci_input_provider", forbidden)
+    assert quality_reports.load_ci_yaml_mapping(root, relative, platform_name="Legacy") == (
+        {"name": "boundary", "jobs": {}},
+        (),
+    )
+
+
+def test_checked_report_route_refuses_undesignated_path(tmp_path: Path) -> None:
+    """The explicit selector cannot designate another existing file."""
+    (tmp_path / "other.yml").write_text("jobs: {}\n", encoding="utf-8")
+    document, notes = quality_reports.load_ci_yaml_mapping(
+        tmp_path, "other.yml", platform_name="Generic", checked_fixed_input=True
+    )
+    assert document is None and len(notes) == 1 and "Not a designated" in notes[0]
+    assert quality_reports.load_ci_yaml_mapping(
+        tmp_path, "absent.yml", platform_name="Generic"
+    ) == (None, ())
+
+
+@pytest.mark.parametrize("host", ["github", "azure"])
+@pytest.mark.parametrize(
+    "fault", ["identity", "unavailable-id", "outside-final", "unavailable-final"]
+)
+def test_designated_report_opened_proof_is_reached(
+    tmp_path: Path, monkeypatch: Any, host: str, fault: str
+) -> None:
+    """Each production report path refuses opened-proof failure before reading."""
+    root, relative = _checked_report_fixture(tmp_path, host, "ordinary")
+    outside = tmp_path / "same-object.yml"
+    os.link(root / relative, outside)
+    provider = quality_reports.installed_ci_input_provider()
+    native_fstat = os.fstat
+    original_loader = quality_reports.load_ci_yaml_mapping
+    observations: list[Any] = []
+    reached: list[str] = []
+
+    def changed_identity(descriptor: int) -> os.stat_result:
+        reached.append("identity")
+        values = list(native_fstat(descriptor))
+        values[1] = 0 if fault == "unavailable-id" else values[1] + 1
+        return os.stat_result(values)
+
+    def final_path(descriptor: int) -> Path:
+        reached.append("final")
+        if fault == "unavailable-final":
+            raise PermissionError("injected unavailable opened path")
+        return outside
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        reached.append("read")
+        raise AssertionError("Report content acquisition preceded opened proof")
+
+    def observe(repo: Path, path: str, **kwargs: Any) -> Any:
+        assert path == relative and kwargs["checked_fixed_input"] is True
+        result = original_loader(repo, path, **kwargs)
+        observations.append(result)
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(provider.os, "fdopen", forbidden)
+        patch.setattr(quality_reports, "load_ci_yaml_mapping", observe)
+        if fault in {"identity", "unavailable-id"}:
+            patch.setattr(provider.os, "fstat", changed_identity)
+        else:
+            patch.setattr(provider, "_opened_input_final_path", final_path)
+        _invoke_designated_report(root, host)
+    assert reached == (["identity"] if fault in {"identity", "unavailable-id"} else ["final"])
+    assert len(observations) == 1
+    document, notes = observations[0]
+    assert document is None and len(notes) == 1
+    assert relative in notes[0] and "manual review" in notes[0] and str(tmp_path) not in notes[0]
+
+
 def _patch_report_child(
     monkeypatch: Any,
     executable: str,
@@ -1967,11 +2201,12 @@ def test_host_report_preserves_marker_symlink_rejection(tmp_path: Path, escape: 
         quality_reports.build_host_setup_report(target)
 
 
+@pytest.mark.parametrize("route", ["generic", "github", "azure"])
 @pytest.mark.parametrize(
     "state", ["complete", "missing-int", "missing-loader", "missing-resolver", "unexpected"]
 )
 def test_ci_yaml_required_features_use_report_domain_errors(
-    tmp_path: Path, monkeypatch: Any, state: str
+    tmp_path: Path, monkeypatch: Any, state: str, route: str
 ) -> None:
     """Feature failures use the report boundary; unrelated failures still propagate."""
     support = cast(Any, importlib.import_module("instruction_contract_support"))
@@ -1993,15 +2228,39 @@ def test_ci_yaml_required_features_use_report_domain_errors(
 
     proxy = YamlProxy()
     monkeypatch.setattr(support, "yaml", proxy)
-    _write_text(tmp_path, "workflow.yml", "n: 61\n")
-    assert quality_reports.load_ci_yaml_mapping(
-        tmp_path, "workflow.yml", platform_name="GitHub"
-    ) == ({"n": 61}, ())
+    if route == "generic":
+        root, relative = tmp_path, "workflow.yml"
+    else:
+        root, relative = _checked_report_fixture(tmp_path, route, "ordinary")
+    _write_text(root, relative, "n: 61\n")
+
+    platform_names = {"generic": "GitHub", "github": "GitHub Actions", "azure": "Azure Pipelines"}
+    platform_name = platform_names[route]
+    observed_loader = MagicMock(wraps=quality_reports.load_ci_yaml_mapping)
+    monkeypatch.setattr(quality_reports, "load_ci_yaml_mapping", observed_loader)
+
+    def invoke() -> object:
+        if route == "generic":
+            return quality_reports.load_ci_yaml_mapping(root, relative, platform_name=platform_name)
+        return _invoke_designated_report(root, route)
+
+    def assert_loader_route() -> None:
+        if route == "generic":
+            observed_loader.assert_called_once_with(root, relative, platform_name=platform_name)
+        else:
+            observed_loader.assert_called_once_with(
+                root, relative, platform_name=platform_name, checked_fixed_input=True
+            )
+
+    expected = ({"n": 61}, ()) if route == "generic" else ()
+    assert invoke() == expected
+    assert_loader_route()
     constructor.assert_called_once()
     call = constructor.call_args
     assert call is not None and call.args[1].value == "61"
     if state == "complete":
         return
+    observed_loader.reset_mock()
     if state == "missing-int":
         del loader.yaml_constructors["tag:yaml.org,2002:int"]
     elif state == "missing-loader":
@@ -2016,7 +2275,7 @@ def test_ci_yaml_required_features_use_report_domain_errors(
         loader.add_constructor = classmethod(unexpected_registration)
     if state == "unexpected":
         with pytest.raises(RuntimeError, match="unexpected registration"):
-            quality_reports.load_ci_yaml_mapping(tmp_path, "workflow.yml", platform_name="GitHub")
+            invoke()
     else:
         feature = {
             "missing-int": "integer constructor table entry",
@@ -2024,7 +2283,7 @@ def test_ci_yaml_required_features_use_report_domain_errors(
             "missing-resolver": "implicit resolver table get",
         }[state]
         with pytest.raises(quality_reports.FirstAdoptionQualityError, match=feature) as error:
-            quality_reports.load_ci_yaml_mapping(tmp_path, "workflow.yml", platform_name="GitHub")
+            invoke()
         assert isinstance(error.value.__cause__, quality_reports.TemplateSyncMaterializationError)
         assert str(error.value) == str(error.value.__cause__)
         assert "running interpreter" in str(error.value)
@@ -2032,6 +2291,7 @@ def test_ci_yaml_required_features_use_report_domain_errors(
         assert "In a managed environment, restore the caller's retained PyYAML requirement." in str(
             error.value
         )
+    assert_loader_route()
     constructor.assert_called_once()
 
 
