@@ -7,6 +7,9 @@ Callers can pass root explicitly or use None for call-time repository resolution
 an import-time REPO_ROOT value is no longer exposed. Discovery APIs report missing
 or incomplete roots through DiscoveryError. The CLI translates documented hook
 errors to exit 1; injected callback exceptions retain their existing contract.
+Explicit roots are trusted capabilities: callers must independently allowlist
+externally supplied roots before calling. The CLI derives its trusted root from
+this installed script rather than the current working directory.
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from unicodedata import normalize
 
 TERRAFORM_INSTALL_URL = "https://developer.hashicorp.com/terraform/install"
 TFLINT_INSTALL_URL = "https://github.com/terraform-linters/tflint#installation"
@@ -37,14 +41,16 @@ A genuine empty input set skips successfully; partial discovery is never a skip.
 Discovery or configuration failures print a safe operation, relative path and
 actual cause, then exit 1 without starting Terraform or TFLint. Check the named
 path, its permissions and link target. A path classified as having no entry can
-also contain invalid or unrepresentable path text; correct the supplied path.
+also contain invalid or unrepresentable path text. Check the checkout location
+when inferred from this script, or correct the explicitly passed API path.
 If a resolved path repeats an ancestor, repair that cycle. Ordinary supported
 in-repository aliases keep their lexical paths and are inspected independently.
 
+Use the exact filename .tflint.hcl, including its spelling and case.
 For a missing .tflint.hcl, restore it or remove the optional TFLint hook. Replace
 a wrong-kind configuration entry with a regular file, or repair its link target.
 A native execution call can fail after the tool has started. Check the cause,
-installation, permissions and process state before retrying. For a completed
+installation, working directory, permissions and process state before retrying. For a completed
 call, the nonzero exit status is preserved.
 """
 SKIPPED_DIRECTORY_NAMES = {
@@ -182,7 +188,7 @@ def _discovery_error(
         reason = "filesystem operation failed"
 
     if no_entry:
-        reason = f"no entry for supplied path; {reason}"
+        reason = f"no entry for required path; {reason}"
 
     return DiscoveryError(
         f"Cannot {operation} {relative_path.as_posix()!a}: {type(error).__name__} ({reason})."
@@ -196,7 +202,7 @@ def _resolve_root(root: Path | None) -> Path:
             root = requested_path.resolve(strict=True).parents[2]
             requested_path = root
         return root.resolve(strict=True)
-    except (OSError, RuntimeError, ValueError) as error:
+    except (OSError, ValueError) as error:
         # Preserve actual classes/reasons; classify only identified path-text causes.
         no_entry = (
             isinstance(error, FileNotFoundError)
@@ -246,7 +252,7 @@ def _find_files(root: Path, predicate: Callable[[Path], bool]) -> list[Path]:
 
             try:
                 resolved_candidate = candidate.resolve(strict=True)
-            except (OSError, RuntimeError) as error:
+            except OSError as error:
                 raise _discovery_error("resolve candidate", relative_path, error) from error
 
             # A Windows directory junction can resolve outside the root without being a symlink.
@@ -272,7 +278,8 @@ def find_files(root: Path, predicate: Callable[[Path], bool]) -> list[Path]:
 
     Missing/malformed roots, failed inspections and repeated resolved path spellings
     are failures. Distinct supported in-root aliases retain their lexical paths.
-    The predicate runs only after containment; its own exceptions propagate.
+    The caller must supply an independently trusted root. The predicate runs only
+    after containment; its own exceptions propagate.
     """
     return _find_files(_resolve_root(root), predicate)
 
@@ -365,16 +372,43 @@ def run_terraform_validate(
     return 0
 
 
+def _has_exact_tflint_config_spelling(root: Path) -> bool:
+    """Check the literal fixed input name without changing its allowed link policy."""
+    try:
+        names = [entry.name for entry in root.iterdir()]
+    except OSError as error:
+        raise _discovery_error("inspect TFLint configuration spelling", Path("."), error) from error
+    if TFLINT_CONFIG_FILENAME in names:
+        return True
+    expected = normalize("NFD", normalize("NFD", TFLINT_CONFIG_FILENAME).casefold())
+    aliases = sorted(
+        name for name in names if normalize("NFD", normalize("NFD", name).casefold()) == expected
+    )
+    if aliases:
+        raise InvalidConfigurationError(
+            f"Cannot inspect TFLint configuration spelling {TFLINT_CONFIG_FILENAME!a}: "
+            f"InvalidConfigurationError (expected exact spelling; observed {aliases!a})."
+        )
+    return False
+
+
 def _require_tflint_config(root: Path) -> Path:
     relative_path = Path(TFLINT_CONFIG_FILENAME)
     config_path = root / relative_path
     operation = "inspect TFLint configuration"
+    exact_spelling = _has_exact_tflint_config_spelling(root)
     try:
         mode = config_path.lstat().st_mode
     except FileNotFoundError as error:
         raise MissingConfigurationError(build_missing_tflint_config_message(config_path)) from error
     except OSError as error:
         raise _discovery_error(operation, relative_path, error) from error
+
+    if not exact_spelling:
+        raise InvalidConfigurationError(
+            f"Cannot inspect TFLint configuration spelling {relative_path.as_posix()!a}: "
+            "InvalidConfigurationError (exact directory entry was not observed)."
+        )
 
     if stat.S_ISLNK(mode):
         operation = "inspect TFLint configuration link target"
@@ -401,7 +435,7 @@ def run_tflint(
     Resolve root=None at call time and skip genuine empty inputs. Raise
     DiscoveryError for incomplete discovery or config inspection failure,
     MissingConfigurationError for an absent config, InvalidConfigurationError
-    for a wrong-kind config, MissingExecutableError for lookup failure, and
+    for a wrong-kind or incorrectly spelled config, MissingExecutableError for lookup failure, and
     ToolExecutionError for native execution API failure. Preserve exceptions from
     injected resolver/runner callbacks.
     """

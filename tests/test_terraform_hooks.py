@@ -588,7 +588,7 @@ def test_cli_reports_native_malformed_root_without_starting_a_tool(
         f"Cannot resolve repository root '.': {type(native_error.value).__name__}",
     )
     assert str(tmp_path) not in message
-    assert "no entry for supplied path" in message
+    assert "no entry for required path" in message
     assert "root-marker" not in message
     assert "\0" not in message
     assert len(message.splitlines()) == 1
@@ -716,18 +716,24 @@ def test_distinct_aliases_keep_lexical_module_paths(
     write_file(actual / "main.tf")
     write_file(alias / "main.tf")
     original = Path.resolve
+    resolved_aliases: list[Path] = []
 
     def alias_target(path: Path, *args: Any, **kwargs: Any) -> Path:
         if path == alias:
+            resolved_aliases.append(path)
             return original(actual, *args, **kwargs)
         if path == alias / "main.tf":
+            resolved_aliases.append(path)
             return original(actual / "main.tf", *args, **kwargs)
         return original(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "resolve", alias_target)
     assert terraform_hooks.main(["validate"]) == 0
     assert [cwd for _, cwd in cli_commands] == [actual, actual, alias, alias]
+    assert {alias, alias / "main.tf"} <= set(resolved_aliases)
+    resolved_aliases.clear()
     assert terraform_hooks.find_terraform_directories(tmp_path) == [actual, alias]
+    assert {alias, alias / "main.tf"} <= set(resolved_aliases)
 
 
 @pytest.mark.parametrize("hook", CLI_HOOKS)
@@ -788,7 +794,7 @@ def test_root_diagnostic_retains_native_cause_and_no_entry_classification(
         cli_commands,
         f"Cannot resolve repository root '.': {type(failure).__name__}",
     )
-    assert ("no entry for supplied path" in message) is expected_no_entry
+    assert ("no entry for required path" in message) is expected_no_entry
     assert "private native reason" not in message and private not in message
     if isinstance(failure, OSError) and failure.errno is not None:
         assert os.strerror(failure.errno) in message
@@ -953,9 +959,190 @@ def test_case_distinct_resolved_spelling_is_not_assumed_same_directory(
     assert different_spelling == tmp_path
     assert str(different_spelling) != str(tmp_path)
 
+    resolved_candidates: list[Path] = []
+
     def resolve_distinct(path: Path, *args: Any, **kwargs: Any) -> Path:
-        return different_spelling if path == candidate else original(path, *args, **kwargs)
+        if path == candidate:
+            resolved_candidates.append(path)
+            return different_spelling
+        return original(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "resolve", resolve_distinct)
     assert terraform_hooks.main(["fmt"]) == 0
     assert len(cli_commands) == 1
+    assert candidate in resolved_candidates
+
+
+@pytest.mark.parametrize("name", (".TFLINT.HCL", ".t\ufb02int.hcl"))
+def test_tflint_requires_observed_exact_config_spelling(
+    name: str,
+    tmp_path: Path,
+    capsys: CaptureFixture[str],
+    cli_commands: list[tuple[list[str], Path]],
+) -> None:
+    """Native directory names distinguish wrong spelling from genuine absence."""
+    write_file(tmp_path / "main.tf")
+    config = tmp_path / ".tflint.hcl"
+    write_file(config)
+    assert terraform_hooks.main(["tflint"]) == 0
+    assert len(cli_commands) == 2
+    cli_commands.clear()
+    capsys.readouterr()
+    config.rename(tmp_path / name)
+    assert name in [entry.name for entry in tmp_path.iterdir()]
+    message = assert_cli_discovery_failure(
+        "tflint",
+        capsys,
+        cli_commands,
+        "Cannot inspect TFLint configuration spelling '.tflint.hcl': InvalidConfigurationError",
+    )
+    assert ascii(name) in message
+    assert "expected exact spelling" in message
+    assert "Restore" not in message
+
+
+@pytest.mark.parametrize(
+    "error_type,error_number",
+    (
+        (PermissionError, errno.EACCES),
+        (FileNotFoundError, errno.ENOENT),
+        (NotADirectoryError, errno.ENOTDIR),
+    ),
+)
+def test_tflint_config_spelling_listing_error_blocks_use(
+    error_type: type[OSError],
+    error_number: int,
+    tmp_path: Path,
+    monkeypatch: Any,
+    capsys: CaptureFixture[str],
+    cli_commands: list[tuple[list[str], Path]],
+) -> None:
+    """A second required listing must not turn permission failure into absence."""
+    write_file(tmp_path / "main.tf")
+    write_file(tmp_path / ".tflint.hcl")
+    assert terraform_hooks.main(["tflint"]) == 0
+    assert cli_commands
+    cli_commands.clear()
+    capsys.readouterr()
+    selected: list[str] = []
+    original_which = terraform_hooks.shutil.which
+    original_iterdir = Path.iterdir
+    failure = error_type(error_number, "private reason", str(tmp_path))
+
+    def lookup(name: str) -> str:
+        selected.append(name)
+        result = original_which(name)
+        assert isinstance(result, str)
+        return result
+
+    def deny_after_lookup(path: Path) -> Any:
+        if path == tmp_path and selected:
+            raise failure
+        return original_iterdir(path)
+
+    monkeypatch.setattr(terraform_hooks.shutil, "which", lookup)
+    monkeypatch.setattr(Path, "iterdir", deny_after_lookup)
+    message = assert_cli_discovery_failure(
+        "tflint",
+        capsys,
+        cli_commands,
+        f"Cannot inspect TFLint configuration spelling '.': {error_type.__name__}",
+    )
+    assert selected == ["tflint"]
+    assert str(tmp_path) not in message and "private reason" not in message
+    assert "Either restore" not in message
+    assert "remove the `terraform-tflint` hook" not in message
+    selected.clear()
+    recorder = CommandRecorder()
+    with pytest.raises(terraform_hooks.DiscoveryError) as caught:
+        terraform_hooks.run_tflint(root=tmp_path, resolve=lookup, runner=recorder)
+    assert caught.value.__cause__ is failure
+    assert selected == ["tflint"] and recorder.calls == []
+
+
+def test_tflint_does_not_use_config_without_observed_literal_entry(
+    tmp_path: Path,
+    monkeypatch: Any,
+    capsys: CaptureFixture[str],
+    cli_commands: list[tuple[list[str], Path]],
+) -> None:
+    """Successful metadata alone cannot override the missing spelling witness."""
+    write_file(tmp_path / "main.tf")
+    write_file(tmp_path / ".tflint.hcl")
+    assert terraform_hooks.main(["tflint"]) == 0
+    assert cli_commands
+    cli_commands.clear()
+    capsys.readouterr()
+    selected: list[str] = []
+    original_which = terraform_hooks.shutil.which
+    original_iterdir = Path.iterdir
+
+    def lookup(name: str) -> str:
+        selected.append(name)
+        result = original_which(name)
+        assert isinstance(result, str)
+        return result
+
+    def hide_after_lookup(path: Path) -> Any:
+        entries = original_iterdir(path)
+        if path == tmp_path and selected:
+            return (entry for entry in entries if entry.name != ".tflint.hcl")
+        return entries
+
+    monkeypatch.setattr(terraform_hooks.shutil, "which", lookup)
+    monkeypatch.setattr(Path, "iterdir", hide_after_lookup)
+    assert_cli_discovery_failure(
+        "tflint",
+        capsys,
+        cli_commands,
+        "InvalidConfigurationError (exact directory entry was not observed)",
+    )
+    assert selected == ["tflint"]
+
+
+@pytest.mark.parametrize("hook", CLI_HOOKS)
+@pytest.mark.parametrize("site", ("root", "candidate"))
+@pytest.mark.parametrize("error_type", (RuntimeError, RecursionError, NotImplementedError))
+def test_resolution_does_not_translate_unrelated_runtime_failures(
+    hook: str,
+    site: str,
+    error_type: type[RuntimeError],
+    tmp_path: Path,
+    monkeypatch: Any,
+    capsys: CaptureFixture[str],
+    cli_commands: list[tuple[list[str], Path]],
+) -> None:
+    """Current native resolvers use OS failures; user/program errors keep identity."""
+    write_file(tmp_path / "main.tf")
+    write_file(tmp_path / ".tflint.hcl")
+    candidate = tmp_path / "candidate"
+    candidate.mkdir()
+    assert terraform_hooks.main([hook]) == 0
+    assert cli_commands
+    cli_commands.clear()
+    capsys.readouterr()
+    target = tmp_path if site == "root" else candidate
+    original = Path.resolve
+    failure = error_type("program-owned failure")
+
+    def fail_target(path: Path, *args: Any, **kwargs: Any) -> Path:
+        if path == target:
+            raise failure
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", fail_target)
+    with pytest.raises(error_type) as caught:
+        terraform_hooks.main([hook])
+    assert caught.value is failure
+    assert cli_commands == []
+    assert capsys.readouterr().err == ""
+    recorder = CommandRecorder()
+    wrapper = {
+        "fmt": terraform_hooks.run_terraform_format,
+        "validate": terraform_hooks.run_terraform_validate,
+        "tflint": terraform_hooks.run_tflint,
+    }[hook]
+    with pytest.raises(error_type) as direct:
+        wrapper(root=tmp_path, resolve=fake_binary, runner=recorder)
+    assert direct.value is failure
+    assert recorder.calls == []
