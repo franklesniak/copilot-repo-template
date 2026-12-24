@@ -1091,13 +1091,13 @@ The default line length is 100 characters for both Black and Ruff. In `.pre-comm
 ```yaml
 # template-sync: begin python-only
 - repo: https://github.com/psf/black
-  rev: "26.12.0"
+  rev: '26.12.0'
   hooks:
     - id: black
       args: [--line-length=100]
 
 - repo: https://github.com/astral-sh/ruff-pre-commit
-  rev: "v0.17.8"
+  rev: 'v0.17.8'
   hooks:
     - id: ruff-check
       args:
@@ -1119,7 +1119,7 @@ The default line length is 100 characters for both Black and Ruff. In `.pre-comm
 
 ```yaml
 - repo: https://github.com/pre-commit/mirrors-prettier
-  rev: v3.1.0
+  rev: 'v3.1.0'
   hooks:
     - id: prettier
       types_or: [javascript, jsx, ts, tsx, css, markdown]
@@ -1131,7 +1131,7 @@ The default line length is 100 characters for both Black and Ruff. In `.pre-comm
 
 ```yaml
 - repo: https://github.com/pre-commit/mirrors-eslint
-  rev: v8.56.0
+  rev: 'v8.56.0'
   hooks:
     - id: eslint
       files: \.[jt]sx?$
@@ -1144,7 +1144,7 @@ The default line length is 100 characters for both Black and Ruff. In `.pre-comm
 
 ```yaml
 - repo: https://github.com/shellcheck-py/shellcheck-py
-  rev: v0.9.0.6
+  rev: 'v0.9.0.6'
   hooks:
     - id: shellcheck
 ```
@@ -1205,7 +1205,7 @@ Add one hook per `(schema, file family)` pair to `.pre-commit-config.yaml`:
 
 ```yaml
 - repo: https://github.com/python-jsonschema/check-jsonschema
-  rev: 0.33.3
+  rev: '0.33.3'
   hooks:
     - id: check-jsonschema
       name: Validate project JSON config
@@ -1342,7 +1342,7 @@ If the downstream repository does not already have a `yamllint` pre-commit hook 
 
 ```yaml
 - repo: https://github.com/adrienverge/yamllint
-  rev: v1.38.0
+  rev: 'v1.38.0'
   hooks:
     - id: yamllint
       args: [-c, .yamllint.yml]
@@ -1356,7 +1356,7 @@ If a downstream repository has a schema-backed YAML file family (for example, an
 
 ```yaml
 - repo: https://github.com/python-jsonschema/check-jsonschema
-  rev: 0.33.3
+  rev: '0.33.3'
   hooks:
     - id: check-jsonschema
       name: Validate <your-name> YAML config
@@ -2970,7 +2970,7 @@ The mypy step stays advisory in adopter repositories by default:
 
 ### Customizing Python Version Matrix
 
-The test matrix runs on the template's currently bugfix-supported Python lines by default:
+The example below shows matrix syntax. When you retain both the Python and GitHub Actions modules, check the `Test` matrix in `.github/workflows/python-ci.yml` for the template's default versions.
 
 ```yaml
 strategy:
@@ -2986,7 +2986,7 @@ strategy:
     python-version: ['3.14']
 ```
 
-> **Note:** Only test Python versions currently receiving bugfix updates unless your project has a separate long-term-support policy. Security-fix-only versions require building from source and are not recommended for this template's default CI.
+> **Note:** The template's default CI tests Python versions in bugfix status. A downstream project with its own long-term-support policy can choose a different window.
 
 ### Customizing Test Paths
 
@@ -3506,10 +3506,10 @@ python_version = "3.13"  # Lowest supported version, dotted string only
 
 **Always use a Python version that is currently receiving bugfixes.**
 
-- Python versions in "security fix only" phase are **not publicly installable** with security updates—they require building from source with manually applied patches.
+- In the security phase, the CPython core team normally stops building binaries and may publish source-only releases. Check whether your distributor offers binaries for the release and platform you need.
 - Check the [Python Developer's Guide - Versions](https://devguide.python.org/versions/) page for current version status.
 
-> **Template adopters:** The template currently defaults to Python 3.13 through 3.14. Customize the `requires-python` field in `pyproject.toml` based on your project's specific requirements.
+> **Template adopters:** When you retain the Python module, check the template's supported range in the root `pyproject.toml`. The examples illustrate configuration syntax. Set `requires-python` to the range your project supports.
 
 **When to update:**
 
