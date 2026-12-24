@@ -422,8 +422,9 @@ repos:
         name: Check prohibited Markdown placeholders
         entry: python .github/scripts/check-prohibited-placeholders.py
         language: python
-        types: [markdown]
-        files: ^docs/.*\.md$
+        # The checker owns basename selection; identify's Markdown type skips ..md.
+        types: [file]
+        files: '^docs/'
       - id: lint-nested-markdown
         name: Lint nested Markdown
         entry: python .github/scripts/lint_nested_markdown_hook.py
