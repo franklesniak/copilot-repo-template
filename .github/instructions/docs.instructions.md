@@ -7,13 +7,13 @@ description: "Documentation standards:  contract-first, traceable, drift-resista
 
 # Documentation Writing Style
 
-**Version:** 1.14.20261223.0
+**Version:** 1.15.20261224.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-23
+- **Last Updated:** 2026-12-24
 - **Scope:** Defines documentation standards for Markdown (`**/*.md`) and Cursor Markdown rule (`**/*.mdc`) files in this repository, including specs, design docs, runbooks, ADRs, instruction files, and developer documentation. Does not cover code comments or inline documentation in source files.
 - **Related:** [Repository Copilot Instructions](../copilot-instructions.md)
 
@@ -456,6 +456,24 @@ These rules apply to specifications and to the documents that support them, such
   The specification's author chooses the outcomes. A stated read-failure outcome can continue, stop, retry, or define another result. This rule does not require a reason solely because a stated read-failure outcome permits continuation; separately applicable accepted-risk requirements still apply. Successful reads of uninterpretable values and failures of guarded operations remain governed by their input-validity and operation requirements.
 
 - **Derived statements.** If text, including an example or rationale, derives a result, guarantee or reason from rules, the claim **MUST** hold for every allowed step order, step failure, later step or run, and state-entry path within its stated scope. If it holds only under narrower conditions, the text **MUST** say when it holds or explicitly name the excluded cases. A limit on the claim does not change which operations are allowed. Where a reason for losing state depends on a property of that state, the property **MUST** hold on every allowed entry path to which the loss applies. If it does not, limit the loss to the cases that support the reason, guard against the adverse case, or establish that the adverse case cannot occur. Separately applicable rules for justifying or guarding state loss still apply. An independently accepted loss does not make an inaccurate reason true.
+
+- **Validity rules for values.** When a requirement or supporting field description states or implies a validity, acceptance or format condition for values, it MUST give a testable acceptance rule: a pattern, character set, range or applicable grammar, or an explicit statement that no format check applies, leaving independently specified checks in force. This includes a vague validity label, type or format in a data-model Validation or Format entry. Using the word "valid" in ordinary runbook prose alone does not trigger this rule.
+
+  The rule MUST cover the whole applicable input domain, including empty values and cases where a value needed for the decision is unknown. Cases with the same judgment MAY be grouped if a reader can still decide every case. A citation of a general grammar MUST identify this field's restrictions and whether extensions are allowed. A partial check MUST identify the portions or characters left unchecked. The acceptance rule MUST preserve independently specified checks, such as type and length.
+
+  When examples of a value-validity rule are given, they MUST illustrate the rule rather than replace it. A syntax claim MUST identify what the check establishes. Claims about safety, trust, reachability or deliverability MUST have separate evidence; a syntax check alone does not establish them.
+
+  **Illustrative field rules.** Each field below rejects a non-string value; lengths count Unicode code points. These are local examples of acceptance judgments, not invalid-input responses or claims of safety or deliverability.
+
+  For `pair`, the general grammar is one or more ASCII digits (`0` through `9`); this field restricts it to exactly two digits and permits no extensions. For `mark`, the string must have exactly three code points and start with `A`; its other two code points have no format check. For `note`, there is no format check, but the string must have at most `N` code points. Here `N` is a nonnegative integer or unknown. If `N` is unknown, a string's acceptance judgment is undetermined until `N` is known, including for an empty string.
+
+  | Field and condition | Accepted string examples | Rejected string examples | Unknown dependency | Additional judged string |
+  | --- | --- | --- | --- | --- |
+  | `pair` | `07` | `7`, `0A`, empty | No dependent value | `42`: accepted |
+  | `mark` | `A!?` | `B!?`, empty | No dependent value | `A09`: accepted |
+  | `note`, `N = 2` | empty, `!?` | `abc` | If `N` is unknown, `!?` and empty are undetermined | `42`: accepted when `N = 2` |
+
+  Every field rejects the non-string integer `42`.
 
 ### Traceability to Implementation
 
