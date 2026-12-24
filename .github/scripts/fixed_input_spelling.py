@@ -1,4 +1,4 @@
-"""Check fixed repository inputs through the current directory view.
+"""Check fixed input spellings and acquire designated read-only repository data.
 
 This standard-library helper does not inspect Git or load target-repository
 code. Callers retain their own parsing, mode selection and error domains.
@@ -6,8 +6,10 @@ code. Callers retain their own parsing, mode selection and error domains.
 
 from __future__ import annotations
 
+import errno
 import os
 import stat
+import sys
 from pathlib import Path, PurePosixPath
 from unicodedata import normalize
 
@@ -340,6 +342,29 @@ def observed_input_spellings(
     return expected, observed, host_changes[-1]
 
 
+def _spelling_refusal(
+    expected: str, spelling: str | None, *, host_changed: bool = False
+) -> FixedInputSpellingError:
+    """Keep safe correction guidance shared by spelling checks and checked reads."""
+    if spelling is None:
+        return FixedInputSpellingError(
+            f"Incorrect spelling for {expected!r}: observed spelling cannot be established. "
+            "Preserve existing entries and inspect the input option or declaration."
+        )
+    remedy = (
+        "Correct the input option or declaration to use the observed spelling. "
+        "The host normalizes the requested spelling."
+        if host_changed
+        else "Do not overwrite an existing entry. For a tracked path, use git mv through "
+        "an unused temporary path, then rename to the expected spelling only when that "
+        "destination is unused. For an untracked path, use a filesystem rename through "
+        "an unused temporary path. Preserve distinct existing entries."
+    )
+    return FixedInputSpellingError(
+        f"Incorrect spelling for {expected!r}: found {spelling!r}. {remedy}"
+    )
+
+
 def refuse_misspelled_input(
     root: Path, raw_path: str | Path, *, allow_external: bool = False
 ) -> None:
@@ -365,15 +390,219 @@ def refuse_misspelled_input(
         return
     expected, observed, host_changed = observation
     for spelling in sorted(observed - {expected}):
-        remedy = (
-            "Correct the input option or declaration to use the observed spelling. "
-            "The host normalizes the requested spelling."
-            if host_changed
-            else "Do not overwrite an existing entry. For a tracked path, use git mv through "
-            "an unused temporary path, then rename to the expected spelling only when that "
-            "destination is unused. For an untracked path, use a filesystem rename through "
-            "an unused temporary path. Preserve distinct existing entries."
+        raise _spelling_refusal(expected, spelling, host_changed=host_changed)
+
+
+def _checked_input_parts(relative_path: str) -> tuple[str, ...]:
+    """Accept exact, traversal-free repository-relative input spellings."""
+    value = checked_input_value(relative_path)
+    parts = tuple(value.split("/"))
+    if "\\" in value or ":" in value or any(part in {"", ".", ".."} for part in parts):
+        raise FixedInputSpellingError("Expected an exact repository-relative input path.")
+    return parts
+
+
+def _contained_input_target(root: Path, path: Path) -> Path:
+    """Resolve a separately checked spelling without changing acquisition spelling."""
+    target = path.resolve(strict=True)
+    if not target.is_relative_to(root):
+        raise FixedInputSpellingError("The checked input target escapes the repository root.")
+    return target
+
+
+def _checked_input_entry(
+    root: Path, parts: tuple[str, ...], *, allow_contained_junctions: bool
+) -> tuple[Path, os.stat_result] | None:
+    """Inspect reached lexical entries before following any permitted junction."""
+    current = root
+    for index, part in enumerate(parts):
+        try:
+            entries = list(current.iterdir())
+        except OSError as error:
+            location = relative_location(root, current)
+            raise FixedInputSpellingError(
+                f"Cannot list input directory {location}: {safe_os_reason(error)}."
+            ) from error
+        names = {entry.name for entry in entries}
+        current = current / part
+        if part not in names:
+            expected = PurePosixPath(*parts[: index + 1]).as_posix()
+            matches = sorted(name for name in names if spelling_key(name) == spelling_key(part))
+            if matches:
+                observed: str | None = relative_location(root, current.parent / matches[0])
+                raise _spelling_refusal(expected, observed)
+            try:
+                current.lstat()
+            except FileNotFoundError, ValueError:
+                return None
+            except OSError as error:
+                too_long = os.name == "posix" and error.errno == errno.ENAMETOOLONG
+                invalid_name = os.name == "nt" and getattr(error, "winerror", None) == 123
+                if too_long or invalid_name:
+                    return None
+                raise
+            aliases = windows_alias_entry(
+                root, current, entries, intermediate=index < len(parts) - 1
+            )
+            observed = relative_location(root, aliases[0]) if aliases else None
+            raise _spelling_refusal(expected, observed, host_changed=bool(aliases))
+        try:
+            info = current.lstat()
+        except ValueError as error:
+            location = relative_location(root, current)
+            raise FixedInputSpellingError(
+                f"Cannot inspect checked input {location} ({type(error).__name__})."
+            ) from error
+        if stat.S_ISLNK(info.st_mode):
+            raise FixedInputSpellingError("The checked input contains a symbolic link.")
+        junction = current.is_junction()
+        reparse = bool(
+            getattr(info, "st_file_attributes", 0)
+            & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
         )
+        if junction:
+            if not allow_contained_junctions or index == len(parts) - 1:
+                raise FixedInputSpellingError("The checked input contains a refused junction.")
+            _contained_input_target(root, current)
+        elif reparse:
+            raise FixedInputSpellingError("The checked input contains an unknown reparse point.")
+        if index < len(parts) - 1:
+            if not stat.S_ISDIR(info.st_mode):
+                raise FixedInputSpellingError("The checked input has a non-directory parent.")
+            _contained_input_target(root, current)
+        elif not stat.S_ISREG(info.st_mode):
+            raise FixedInputSpellingError("The checked input is not a regular file.")
+        else:
+            return current, info
+    raise FixedInputSpellingError("Expected a nonempty checked input path.")
+
+
+def _checked_input_identity(info: os.stat_result) -> tuple[int, int]:
+    """Require the native file identifier rather than size/timestamp similarity."""
+    if info.st_ino == 0:
+        raise FixedInputSpellingError("The checked input's native identity is unavailable.")
+    return info.st_dev, info.st_ino
+
+
+def _opened_input_final_path(descriptor: int) -> Path:
+    """Query the opened object, never substitute resolution of its requested name."""
+    if sys.platform == "win32":
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+
+        query = ctypes.WinDLL("kernel32", use_last_error=True).GetFinalPathNameByHandleW
+        query.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD]
+        query.restype = wintypes.DWORD
+        handle = msvcrt.get_osfhandle(descriptor)
+        capacity = 512
+        for _ in range(3):
+            buffer = ctypes.create_unicode_buffer(capacity)
+            length = query(handle, buffer, capacity, 0)
+            if length == 0:
+                raise ctypes.WinError(ctypes.get_last_error())
+            if length < capacity:
+                return ordinary_external_target(Path(buffer.value))
+            if length > 32768:
+                break
+            capacity = length
+        raise FixedInputSpellingError("The opened input's final path cannot be established.")
+    if sys.platform.startswith("linux"):
+        return Path(os.readlink(f"/proc/self/fd/{descriptor}"))
+    if sys.platform == "darwin":
+        import fcntl
+
+        # Apple's F_GETPATH uses a MAXPATHLEN (1024-byte) output buffer.
+        result = fcntl.fcntl(descriptor, 50, bytes(1024))
+        return Path(os.fsdecode(result.split(b"\0", 1)[0]))
+    raise FixedInputSpellingError("Opened input final-path verification is unavailable.")
+
+
+def read_checked_input_text(
+    root: Path, relative_path: str, *, allow_contained_junctions: bool = False
+) -> str | None:
+    """Read a verified original spelling, or return None for a no-entry outcome.
+
+    An unlisted lookup returns None when its status check raises FileNotFoundError
+    or ValueError, reports ENAMETOOLONG on POSIX, or reports Windows error 123.
+    A failed status or access check for a listed entry is a refusal.
+
+    A path value error from strict repository-root resolution is a refusal.
+
+    This separate acquisition API leaves the existing spelling-only policy intact.
+    Contained Windows junctions need explicit caller designation. Every opened
+    object must prove native identity and final-path containment before any read.
+
+    Raises:
+        FixedInputSpellingError: Acquisition is unsafe or unverifiable, or a
+            handled filesystem or resolution operation fails.
+        UnicodeDecodeError: Acquired content is not UTF-8.
+    """
+    descriptor = -1
+    try:
+        parts = _checked_input_parts(relative_path)
+        try:
+            trusted_root = root.resolve(strict=True)
+        except (OSError, ValueError) as error:
+            if isinstance(error, OSError):
+                raise
+            raise FixedInputSpellingError(
+                f"Cannot resolve the repository root ({type(error).__name__})."
+            ) from error
+        checked = _checked_input_entry(
+            trusted_root, parts, allow_contained_junctions=allow_contained_junctions
+        )
+        if checked is None:
+            return None
+        lexical, before = checked
+        target = _contained_input_target(trusted_root, lexical)
+        identity = _checked_input_identity(before)
+        if _checked_input_identity(target.stat()) != identity:
+            raise FixedInputSpellingError("The checked input's target identity changed.")
+        flags = (
+            os.O_RDONLY
+            | getattr(os, "O_BINARY", 0)
+            | getattr(os, "O_NOINHERIT", 0)
+            | getattr(os, "O_CLOEXEC", 0)
+        )
+        if os.name == "posix":
+            nonblocking = getattr(os, "O_NONBLOCK", None)
+            no_follow = getattr(os, "O_NOFOLLOW", None)
+            if not isinstance(nonblocking, int) or not isinstance(no_follow, int):
+                raise FixedInputSpellingError("Safe checked-input open flags are unavailable.")
+            flags |= nonblocking | no_follow
+        descriptor = os.open(lexical, flags)
+        opened = os.fstat(descriptor)
+        if not stat.S_ISREG(opened.st_mode):
+            raise FixedInputSpellingError("The opened input is not a regular file.")
+        if _checked_input_identity(opened) != identity:
+            raise FixedInputSpellingError("The opened input's native identity changed.")
+        final_path = _opened_input_final_path(descriptor)
+        if not final_path.is_absolute():
+            raise FixedInputSpellingError("The opened input has no absolute final path.")
+        final_target = _contained_input_target(trusted_root, final_path)
+        if _checked_input_identity(final_target.stat()) != identity:
+            raise FixedInputSpellingError("The opened input's final-path identity changed.")
+        rechecked = _checked_input_entry(
+            trusted_root, parts, allow_contained_junctions=allow_contained_junctions
+        )
+        if rechecked is None or _checked_input_identity(rechecked[1]) != identity:
+            raise FixedInputSpellingError("The checked original input identity changed.")
+        if _checked_input_identity(lexical.stat()) != identity:
+            raise FixedInputSpellingError("The checked original input identity changed.")
+        with os.fdopen(descriptor, "r", encoding="utf-8-sig") as stream:
+            descriptor = -1
+            return stream.read()
+    except FixedInputSpellingError as error:
+        raise FixedInputSpellingError(f"Cannot read {relative_path!r}: {error}") from error
+    except OSError as error:
         raise FixedInputSpellingError(
-            f"Incorrect spelling for {expected!r}: found {spelling!r}. {remedy}"
-        )
+            f"Cannot read {relative_path!r}: {safe_os_reason(error)}."
+        ) from error
+    except RuntimeError as error:
+        raise FixedInputSpellingError(
+            f"Cannot resolve checked input {relative_path!r} (RuntimeError)."
+        ) from error
+    finally:
+        if descriptor >= 0:
+            os.close(descriptor)
