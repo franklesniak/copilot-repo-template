@@ -3,15 +3,28 @@
 from __future__ import annotations
 
 import importlib
+import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Collection
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import yaml  # type: ignore[import-untyped]
 
 from tests._pytest_compat import pytest
+
+
+@pytest.fixture(autouse=True)
+def _isolate_git_configuration(monkeypatch: Any) -> None:
+    """Exclude host Git settings from fixture and report subprocesses."""
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.delenv("GIT_CONFIG_PARAMETERS", raising=False)
+    monkeypatch.delenv("GIT_CONFIG_COUNT", raising=False)
+    monkeypatch.delenv("GIT_CONFIG", raising=False)
+
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT_PATH = REPO_ROOT / ".template-sync" / "scripts" / "report_excluded_module_references.py"
@@ -531,6 +544,84 @@ def test_explicit_included_modules_without_marker_matches_marker_findings(
     assert explicit_result.returncode == 0, explicit_result.stderr
     assert "State source: explicit --included-module input" in explicit_result.stdout
     assert _finding_lines(explicit_result.stdout) == _finding_lines(marker_result.stdout)
+
+
+def test_reference_findings_read_admitted_names_in_their_fence_modes(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """The filename filter reaches the real reader and its file-specific fence parser."""
+    _write_common_repo(tmp_path, include_reference_content=False)
+    sources = ("docs/..md", "docs/GUIDE.MD", ".github/..yml", "docs/.md", "a.yml.bak")
+    cursor = ".cursor/rules/GUIDE.MDC"
+    override = "docs/local.MD"
+    excluded = "docs/excluded.MD"
+    candidates = (*sources, cursor, override, excluded)
+    manifest = _manifest()
+    manifest["template_manifest"]["path_mappings"].extend(
+        [
+            *(
+                {"pattern": path, "requires_all": ["baseline"]}
+                for path in (*sources, cursor, override)
+            ),
+            {"pattern": excluded, "requires_all": ["json"]},
+        ]
+    )
+    _write_yaml(tmp_path, ".template-sync/manifest.yml", manifest)
+    _write_yaml(
+        tmp_path,
+        ".template-sync/marker.yml",
+        _marker(
+            local_overrides=[
+                {"path": override, "reason": "Local review", "default_decision": "SKIP"}
+            ]
+        ),
+    )
+    for path in candidates:
+        parent_count = path.count("/")
+        target = "../" * parent_count + "templates/json/example.json"
+        _write_text(tmp_path, path, f"# {path}\n\n[Excluded target]({target})\n")
+    _run_git(tmp_path, "add", ".")
+    monkeypatch.syspath_prepend(str(SCRIPT_PATH.parent))
+    reporter = importlib.import_module("report_excluded_module_references")
+    state = reporter.build_state(
+        repo_root=tmp_path,
+        marker_path=tmp_path / ".template-sync/marker.yml",
+        marker_schema_path=MARKER_SCHEMA_PATH,
+        manifest_path=tmp_path / ".template-sync/manifest.yml",
+        manifest_schema_path=MANIFEST_SCHEMA_PATH,
+        explicit_included_modules=None,
+    )
+    core = reporter.instruction_contract_core
+    contexts = importlib.import_module("template_sync_materialization_helpers")
+    extract = core.markdown_link_targets_from_text
+    observed: dict[str, str] = {}
+    selected: set[str] = set()
+    matcher = reporter.has_file_extension
+
+    def record_extension(name: str, endings: Collection[str]) -> bool:
+        if name in candidates:
+            selected.add(name)
+        return cast(bool, matcher(name, endings))
+
+    def record_context(text: str, *, fence_context: str) -> tuple[tuple[int, str], ...]:
+        title = text.splitlines()[0].removeprefix("# ")
+        if title in candidates:
+            observed[title] = fence_context
+        return cast(tuple[tuple[int, str], ...], extract(text, fence_context=fence_context))
+
+    monkeypatch.setattr(reporter, "has_file_extension", record_extension)
+    monkeypatch.setattr(core, "markdown_link_targets_from_text", record_context)
+    findings = reporter.reference_link_findings(tmp_path, state)
+
+    assert selected == set(candidates)
+    expected = {sources[0], sources[1], sources[2], cursor}
+    assert {finding.path for finding in findings if finding.path in candidates} == expected
+    assert observed == {
+        sources[0]: core.MARKDOWN_FENCE_CONTEXT,
+        sources[1]: core.MARKDOWN_FENCE_CONTEXT,
+        sources[2]: contexts.EMBEDDED_MARKDOWN_FENCE_CONTEXT,
+        cursor: core.MARKDOWN_FENCE_CONTEXT,
+    }
 
 
 def test_pre_adoption_catalog_is_protected_data_not_stale_prose(tmp_path: Path) -> None:

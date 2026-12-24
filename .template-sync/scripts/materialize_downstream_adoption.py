@@ -124,6 +124,7 @@ from template_sync_materialization_helpers import (  # noqa: E402
     classify_repository_file,
     ensure_regular_repository_file_target,
     format_marker_yaml,
+    has_file_extension,
     inline_block_families_to_prune,
     is_protected_instruction_path,
     is_string_list,
@@ -609,14 +610,14 @@ def args_file_format_for_path(path: Path, args_format: str | None) -> str:
     """Return the parser format selected by override or recognized file extension."""
     if args_format is not None:
         return args_format
-    inferred_format = ARGS_FILE_EXTENSION_FORMATS.get(path.suffix.lower())
-    if inferred_format is None:
-        raise MaterializationError(
-            "Unable to determine --args-file format from extension; use "
-            "--args-format json or --args-format yaml, or name the file with "
-            "a .json, .yaml, or .yml extension."
-        )
-    return inferred_format
+    for extension, inferred_format in ARGS_FILE_EXTENSION_FORMATS.items():
+        if has_file_extension(path, (extension,)):
+            return inferred_format
+    raise MaterializationError(
+        "Unable to determine --args-file format from extension; use "
+        "--args-format json or --args-format yaml, or name the file with "
+        "a .json, .yaml, or .yml extension."
+    )
 
 
 def read_args_file_text(path: Path) -> str:
@@ -2699,7 +2700,7 @@ def render_workflow_contract(
             )
         expected_examples: set[str] = set()
         for path in template_paths:
-            if PurePosixPath(path).suffix not in {".md", ".mdc"}:
+            if not has_file_extension(PurePosixPath(path), (".md", ".mdc")):
                 continue
             relation = selected_relation_for_path(path, mappings)
             if relation is None or not relation.is_retained_by(included_modules):

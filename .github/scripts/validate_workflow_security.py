@@ -27,6 +27,7 @@ from instruction_contract_support import (  # noqa: E402
     LIST_MARKER_RE,
     MARKDOWN_FENCE_CONTEXT,
     MarkdownFence,
+    _load_yaml_with_merge_compatibility,
     active_fence_content,
     consume_blockquote_prefix,
     expand_markdown_tabs,
@@ -81,51 +82,71 @@ class PolicyError(ValueError):
     """A policy input is unsafe, invalid, or inconsistent with the contract."""
 
 
-class WorkflowLoader(yaml.SafeLoader):
-    """Use YAML 1.2 booleans, unique keys, and bounded non-aliased trees."""
+_YAML_POLICY_SETUP_ERROR: Exception | None = None
+try:
 
-    yaml_implicit_resolvers = copy.deepcopy(yaml.SafeLoader.yaml_implicit_resolvers)
-    for _key, _resolvers in yaml_implicit_resolvers.items():
-        yaml_implicit_resolvers[_key] = [
-            pair for pair in _resolvers if pair[0] != "tag:yaml.org,2002:bool"
-        ]
+    class WorkflowLoader(yaml.SafeLoader):
+        """Use YAML 1.2 booleans, unique keys, and bounded non-aliased trees."""
 
-    def compose_node(self, parent: Any, index: Any) -> Any:
-        """Reject aliases, anchors, and excessive nesting before constructing values."""
-        event = self.peek_event()
-        if isinstance(event, yaml.AliasEvent) or getattr(event, "anchor", None):
-            raise PolicyError("YAML anchors and aliases are not supported")
-        depth = getattr(self, "policy_depth", 0)
-        if depth >= 64:
-            raise PolicyError("YAML nesting exceeds 64 levels")
-        self.policy_depth = depth + 1
-        try:
-            return super().compose_node(parent, index)
-        finally:
-            self.policy_depth = depth
+        yaml_implicit_resolvers = copy.deepcopy(yaml.SafeLoader.yaml_implicit_resolvers)
+        for _key, _resolvers in yaml_implicit_resolvers.items():
+            yaml_implicit_resolvers[_key] = [
+                pair for pair in _resolvers if pair[0] != "tag:yaml.org,2002:bool"
+            ]
 
-    def construct_mapping(self, node: Any, deep: bool = False) -> dict[Any, Any]:
-        """Reject duplicate and non-string mapping keys, including merge keys."""
-        result: dict[Any, Any] = {}
-        for key_node, value_node in node.value:
-            key = self.construct_object(key_node, deep=deep)
-            if not isinstance(key, str) or key in result:
-                raise PolicyError(f"Duplicate or non-string YAML key: {key!r}")
-            result[key] = self.construct_object(value_node, deep=deep)
-        return result
+        def compose_node(self, parent: Any, index: Any) -> Any:
+            """Reject aliases, anchors, and excessive nesting before constructing values."""
+            event = self.peek_event()
+            if isinstance(event, yaml.AliasEvent) or getattr(event, "anchor", None):
+                raise PolicyError("YAML anchors and aliases are not supported")
+            depth = getattr(self, "policy_depth", 0)
+            if depth >= 64:
+                raise PolicyError("YAML nesting exceeds 64 levels")
+            self.policy_depth = depth + 1
+            try:
+                return super().compose_node(parent, index)
+            finally:
+                self.policy_depth = depth
 
+        def construct_mapping(self, node: Any, deep: bool = False) -> dict[Any, Any]:
+            """Reject duplicate and non-string mapping keys, including merge keys."""
+            result: dict[Any, Any] = {}
+            for key_node, value_node in node.value:
+                key = self.construct_object(key_node, deep=deep)
+                if not isinstance(key, str) or key in result:
+                    raise PolicyError(f"Duplicate or non-string YAML key: {key!r}")
+                result[key] = self.construct_object(value_node, deep=deep)
+            return result
 
-WorkflowLoader.add_implicit_resolver(
-    "tag:yaml.org,2002:bool", re.compile(r"^(?:true|false|True|False|TRUE|FALSE)$"), list("tTfF")
-)
+    WorkflowLoader.add_implicit_resolver(
+        "tag:yaml.org,2002:bool",
+        re.compile(r"^(?:true|false|True|False|TRUE|FALSE)$"),
+        list("tTfF"),
+    )
+
+except (AttributeError, LookupError, TypeError) as error:
+    _YAML_POLICY_SETUP_ERROR = error
 
 
 def parse_yaml(text: str) -> dict[str, Any]:
     """Parse one bounded mapping without executing custom YAML tags."""
     if len(text.encode("utf-8")) > LIMIT:
         raise PolicyError("Input exceeds 1 MiB")
+    if _YAML_POLICY_SETUP_ERROR is not None:
+        feature = "SafeLoader workflow policy construction"
+        raise PolicyError(
+            f"PyYAML feature {feature} is unavailable. This reader requires the retained "
+            f"PyYAML 6.0.3/6.0.4 feature set. In a managed environment, restore "
+            f"the caller's retained PyYAML requirement. Otherwise use the running interpreter "
+            f"{sys.executable!r} with argument list "
+            f"['-m', 'pip', 'install', 'PyYAML==6.0.4']."
+        ) from _YAML_POLICY_SETUP_ERROR
     try:
-        document = yaml.load(text, Loader=WorkflowLoader)
+        document = _load_yaml_with_merge_compatibility(
+            text, yaml, WorkflowLoader, dependency_error=PolicyError, merge_compatibility=False
+        )
+    except PolicyError:
+        raise
     except yaml.YAMLError as error:
         raise PolicyError(f"Invalid YAML: {error}") from error
     if not isinstance(document, dict):
@@ -386,6 +407,15 @@ def describe_workflow(document: dict[str, Any]) -> dict[str, Any]:
 
 def check_executable_annotations(text: str, resolver: Callable[[str, str], str] | None) -> Any:
     """Bind executable references to source lines and return the checked composition."""
+    if _YAML_POLICY_SETUP_ERROR is not None:
+        feature = "SafeLoader workflow policy construction"
+        raise PolicyError(
+            f"PyYAML feature {feature} is unavailable. This reader requires the retained "
+            f"PyYAML 6.0.3/6.0.4 feature set. In a managed environment, restore "
+            f"the caller's retained PyYAML requirement. Otherwise use the running interpreter "
+            f"{sys.executable!r} with argument list "
+            f"['-m', 'pip', 'install', 'PyYAML==6.0.4']."
+        ) from _YAML_POLICY_SETUP_ERROR
     tree = yaml.compose(text, Loader=WorkflowLoader)
     lines = text.splitlines()
 

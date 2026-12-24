@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sys
-from pathlib import Path
+from pathlib import Path, PurePath, PurePosixPath
 from typing import Any, cast
 
 import yaml  # type: ignore[import-untyped]
@@ -35,9 +35,12 @@ from template_sync_materialization_helpers import (  # noqa: E402
     UnclosedInlineBlockError,
     UnmatchedInlineBlockEndError,
     apply_blank_line_hygiene,
+    blank_line_limit_for_path,
     classify_repository_file,
     ensure_regular_repository_file_target,
+    fence_context_for_path,
     format_marker_yaml,
+    has_file_extension,
     inline_block_families_to_prune,
     is_excluded_template_path,
     is_protected_instruction_path,
@@ -48,6 +51,7 @@ from template_sync_materialization_helpers import (  # noqa: E402
     lines_outside_markdown_fences,
     load_validated_manifest,
     load_validated_marker_decision_data,
+    markdown_fence_context_for_path,
     markdown_lines,
     parse_manifest_compatibility_groups,
     parse_manifest_mappings,
@@ -64,6 +68,70 @@ from template_sync_materialization_helpers import (  # noqa: E402
 
 SOURCE_REPO = "https://github.com/franklesniak/copilot-repo-template.git"
 FULL_SHA = "0123456789abcdef0123456789abcdef01234567"
+
+
+class _LeadingPeriodsSuffixPath(PurePosixPath):
+    """Apply the suffix selection that strips leading periods before searching."""
+
+    @property
+    def suffix(self) -> str:
+        return PurePosixPath(self.name.lstrip(".")).suffix
+
+
+def test_leading_periods_suffix_fixture_matches_controls() -> None:
+    """Confirm that the fixture reproduces the suffix-selection difference."""
+    assert _LeadingPeriodsSuffixPath("..md").suffix == ""
+    assert _LeadingPeriodsSuffixPath("a.md").suffix == ".md"
+
+
+@pytest.mark.parametrize("path_type", [str, Path, _LeadingPeriodsSuffixPath])
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("a.md", True),
+        ("..md", True),
+        ("GUIDE.MD", True),
+        (".a.Mdc", True),
+        (".md", False),
+        ("md", False),
+        ("a.md.bak", False),
+        ("a.mdx", False),
+        ("docs.v2/.md", False),
+        ("docs.v2/..md", True),
+        ("docs.v2/README", False),
+    ],
+)
+def test_has_file_extension_uses_only_the_basename(
+    path_type: type[str | PurePath],
+    name: str,
+    expected: bool,
+) -> None:
+    """Match a named file and ignore periods that only appear in its directory."""
+    assert has_file_extension(path_type(name), (".md", ".mdc")) is expected
+
+
+@pytest.mark.parametrize(
+    ("name", "is_markdown"),
+    [
+        ("docs/..md", True),
+        ("docs/GUIDE.MD", True),
+        ("docs/.md", False),
+        (".cursor/rules/..mdc", True),
+        ("a.md.bak", False),
+    ],
+)
+def test_basename_extension_selects_shared_fence_contexts(name: str, is_markdown: bool) -> None:
+    """Apply the correct live-marker context and the embedded fallback."""
+    expected_marker = MARKDOWN_FENCE_CONTEXT if is_markdown else None
+    expected_opaque = MARKDOWN_FENCE_CONTEXT if is_markdown else EMBEDDED_MARKDOWN_FENCE_CONTEXT
+    assert markdown_fence_context_for_path(name) == expected_marker
+    assert fence_context_for_path(name) == expected_opaque
+
+
+@pytest.mark.parametrize(("name", "expected"), [("..yml", 1), ("A.YAML", 1), (".yml", 2)])
+def test_basename_extension_selects_yaml_blank_line_limit(name: str, expected: int) -> None:
+    """Use the YAML limit only when the basename contains a name."""
+    assert blank_line_limit_for_path(name) == expected
 
 
 def _manifest(path_mappings: list[dict[str, Any]]) -> dict[str, Any]:

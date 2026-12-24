@@ -1091,13 +1091,13 @@ The default line length is 100 characters for both Black and Ruff. In `.pre-comm
 ```yaml
 # template-sync: begin python-only
 - repo: https://github.com/psf/black
-  rev: 26.10.1
+  rev: '26.12.0'
   hooks:
     - id: black
       args: [--line-length=100]
 
 - repo: https://github.com/astral-sh/ruff-pre-commit
-  rev: v0.17.0
+  rev: 'v0.17.8'
   hooks:
     - id: ruff-check
       args:
@@ -1119,7 +1119,7 @@ The default line length is 100 characters for both Black and Ruff. In `.pre-comm
 
 ```yaml
 - repo: https://github.com/pre-commit/mirrors-prettier
-  rev: v3.1.0
+  rev: 'v3.1.0'
   hooks:
     - id: prettier
       types_or: [javascript, jsx, ts, tsx, css, markdown]
@@ -1131,7 +1131,7 @@ The default line length is 100 characters for both Black and Ruff. In `.pre-comm
 
 ```yaml
 - repo: https://github.com/pre-commit/mirrors-eslint
-  rev: v8.56.0
+  rev: 'v8.56.0'
   hooks:
     - id: eslint
       files: \.[jt]sx?$
@@ -1144,7 +1144,7 @@ The default line length is 100 characters for both Black and Ruff. In `.pre-comm
 
 ```yaml
 - repo: https://github.com/shellcheck-py/shellcheck-py
-  rev: v0.9.0.6
+  rev: 'v0.9.0.6'
   hooks:
     - id: shellcheck
 ```
@@ -1205,7 +1205,7 @@ Add one hook per `(schema, file family)` pair to `.pre-commit-config.yaml`:
 
 ```yaml
 - repo: https://github.com/python-jsonschema/check-jsonschema
-  rev: 0.33.3
+  rev: '0.33.3'
   hooks:
     - id: check-jsonschema
       name: Validate project JSON config
@@ -1342,7 +1342,7 @@ If the downstream repository does not already have a `yamllint` pre-commit hook 
 
 ```yaml
 - repo: https://github.com/adrienverge/yamllint
-  rev: v1.38.0
+  rev: 'v1.38.0'
   hooks:
     - id: yamllint
       args: [-c, .yamllint.yml]
@@ -1356,7 +1356,7 @@ If a downstream repository has a schema-backed YAML file family (for example, an
 
 ```yaml
 - repo: https://github.com/python-jsonschema/check-jsonschema
-  rev: 0.33.3
+  rev: '0.33.3'
   hooks:
     - id: check-jsonschema
       name: Validate <your-name> YAML config

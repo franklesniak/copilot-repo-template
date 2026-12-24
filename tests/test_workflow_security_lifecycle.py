@@ -75,7 +75,7 @@ def test_cursor_example_discovery_and_old_suffix_mutant(
     code = (ROOT / ".template-sync/scripts/materialize_downstream_adoption.py").read_text(
         encoding="utf-8"
     )
-    guard = 'if PurePosixPath(path).suffix not in {".md", ".mdc"}:'
+    guard = 'if not has_file_extension(PurePosixPath(path), (".md", ".mdc")):'
     assert code.count(guard) == 1
     mutant_path = tmp_path / "cursor_discovery_mutant.py"
     mutant_path.write_text(
