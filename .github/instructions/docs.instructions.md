@@ -7,13 +7,13 @@ description: "Documentation standards:  contract-first, traceable, drift-resista
 
 # Documentation Writing Style
 
-**Version:** 1.16.20261224.0
+**Version:** 1.18.20261225.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-24
+- **Last Updated:** 2026-12-25
 - **Scope:** Defines documentation standards for Markdown (`**/*.md`) and Cursor Markdown rule (`**/*.mdc`) files in this repository, including specs, design docs, runbooks, ADRs, instruction files, and developer documentation. Does not cover code comments or inline documentation in source files.
 - **Related:** [Repository Copilot Instructions](../copilot-instructions.md)
 
@@ -455,6 +455,19 @@ These rules apply to specifications and to the documents that support them, such
 
   The specification's author chooses the outcomes. A stated read-failure outcome can continue, stop, retry, or define another result. This rule does not require a reason solely because a stated read-failure outcome permits continuation; separately applicable accepted-risk requirements still apply. Successful reads of uninterpretable values and failures of guarded operations remain governed by their input-validity and operation requirements.
 
+- **Calculations with variants.** A requirement for a calculation with multiple variants MUST specify every step and parameter, including when each optional step applies, or cite a definition that makes all those choices explicit for the exact applicable variant.
+
+  When a calculation rounds a result, the requirement MUST define the arithmetic before rounding, the unit or precision to round to, the rounding rule for ordinary values and ties, what happens when rounding carries into the next larger unit, and which later steps use the rounded value. Apply this to applicable rounded outputs as well as results used in comparisons. Any separately applicable numerical representation and comparison requirements still apply.
+
+  **Illustrative exact-decimal example.** For the listed inputs, first compute total seconds as `60 * minutes + seconds` using exact decimal arithmetic. Round to the nearest whole second. Half-even chooses the even integer at a tie; half-up chooses the higher integer for these nonnegative inputs. Format the rounded integer as a duration in `HH:MM:SS`, carrying 60 seconds into a minute and 60 minutes into an hour. In a later step, add one second to the rounded integer only when the Boolean parameter `add_offset` is `true`; when it is `false`, leave the rounded integer unchanged.
+
+  | Exact input (`minutes`, `seconds`) | Rule | Exact total seconds | Rounded duration | Final seconds, `add_offset = false` | Final seconds, `add_offset = true` |
+  | --- | --- | --- | --- | --- | --- |
+  | `16`, `52.5` | Half-even | `1012.5` | `00:16:52` | `1012` | `1013` |
+  | `16`, `52.5` | Half-up | `1012.5` | `00:16:53` | `1013` | `1014` |
+  | `16`, `52.4` | Half-even | `1012.4` | `00:16:52` | `1012` | `1013` |
+  | `59`, `59.6` | Half-even | `3599.6` | `01:00:00` | `3600` | `3601` |
+
 - **Derived statements.** If text, including an example or rationale, derives a result, guarantee or reason from rules, the claim **MUST** hold for every allowed step order, step failure, later step or run, and state-entry path within its stated scope. If it holds only under narrower conditions, the text **MUST** say when it holds or explicitly name the excluded cases. A limit on the claim does not change which operations are allowed. Where a reason for losing state depends on a property of that state, the property **MUST** hold on every allowed entry path to which the loss applies. If it does not, limit the loss to the cases that support the reason, guard against the adverse case, or establish that the adverse case cannot occur. Separately applicable rules for justifying or guarding state loss still apply. An independently accepted loss does not make an inaccurate reason true.
 
 - **Recommended components and methods.** When a specification or supporting document recommends a library, tool, runtime function or optimization for work whose result a requirement defines, the document MUST state each input class for which the recommendation gives a different result or fails to give the required result, or explicitly state that there are none. This check MUST cover each declared requirement case, every item of a standard cited to define the required result or its allowed inputs or limits, every documented limit, and the lower and upper ends of every stated range.
@@ -567,6 +580,7 @@ Before merging, verify:
   - A cross-reference to another requirement or section that defines the value.
   This rule applies to unresolved requirements/specification content only. It does not ban legitimate template-substitution placeholders, didactic examples, migration notes, or code-comment TODO examples elsewhere in the repository.
 - Markdown files under `docs/**` are additionally checked by the repo-local `check-prohibited-placeholders` pre-commit hook for case-insensitive `TBD`, `TODO:`, `FIXME`, `XXX`, `to be determined`, and `(default ... to be determined)` placeholder forms. Remediate flagged lines with a measurable value, an explicit `**Open Question:**` entry, an explicit `**Assumption:**` entry, or a cross-reference to another requirement. The hook intentionally allows fenced examples, HTML comments, `CHANGELOG*.md` files, and a same-line `<!-- ALLOW-TBD: <reason> -->` marker when a brief suppression justification is necessary.
+  A justified same-line `<!-- ALLOW-TBD: <reason> -->` marker qualifies for suppression only when parsed classification confirms that it opens its own real comment and closes on that original source line; a real comment inside link text may qualify. Marker text used as literal content, including code spans, indented code blocks, link titles, image descriptions, attribute values, or escaped text, does not qualify, and an unconfirmed comment leaves the finding subject to the normal check. When more than one Markdown reading shows the placeholder on that line, every applicable reading must confirm the same marker; follow the diagnostic's remedy when suppression cannot apply. Apply the existing exemptions for fenced examples, changelog files, and explicit Open Question and Assumption labels independently of this suppression-comment rule.
 - Contradictory statements between the spec and other docs
 - Vague guarantees without measurable definitions
 - Unowned open questions ("someone should figure out…")
