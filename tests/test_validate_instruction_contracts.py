@@ -6786,7 +6786,7 @@ def test_node_version_file_contract_follows_yaml_module_selection(
         for section in yaml_contract["required_sections"]
         if section["heading"] == "### Exact Node.js version-file exception"
     )
-    assert node_section["next_heading"] == "## GitHub Actions Documentation Comment URLs"
+    assert node_section["next_heading"] == "## CI cache keys"
 
     _copy_schemas(tmp_path)
     (tmp_path / ".template-sync").mkdir(parents=True, exist_ok=True)

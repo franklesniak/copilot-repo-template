@@ -7,13 +7,13 @@ description: "Python coding standards:  portability-first by default, modern-adv
 
 # Python Writing Style
 
-**Version:** 1.18.20261222.0
+**Version:** 1.19.20261225.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-22
+- **Last Updated:** 2026-12-25
 - **Scope:** Defines Python coding standards for all Python files in this repository, including modules, scripts, tests, and tooling. Covers style, structure, error handling, testing, and documentation requirements.
 - **Related:** [Repository Copilot Instructions](../copilot-instructions.md)
 
@@ -410,6 +410,22 @@ run_checks(paths)  # Identical work regardless of --mode; no fixes are ever appl
 ```
 
 When a command-line option or arguments-file field supplies text the command can write to a file, the command **MUST** apply the documented precedence and reject every effective writable text value containing a code point from U+D800 to U+DFFF. Name the supplying option or field without reproducing the value. Perform this validation before reading or writing application file content. The arguments file needed to obtain the effective values may be read first, and every write, including a write to that file, must follow validation. The surrogate check permits valid Unicode scalar values. Keep the command’s other input validation, encoding, and BOM rules. Apply the surrogate check to writable text. The command **MUST NOT** reject a POSIX filesystem path in its path role solely for containing a surrogate-escaped code point. Apply the normal safety checks to paths and path metadata. [Python filesystem encoding and error handling](https://docs.python.org/3.14/library/os.html#file-names-command-line-arguments-and-environment-variables)
+
+When CLI options supply text for generated files, code **MUST** apply the documented precedence between command-line and arguments-file values. Code **MUST** validate every effective value used in a single generated Markdown list item, a generated sentence, a generated YAML scalar, or text that a later run locates with a one-line pattern. Reject any line feed (`\n`) or carriage return (`\r`) in these values, including at the end. Name the option and the failed line-break condition in the diagnostic without reproducing the value. Include a concrete locator that unambiguously identifies the first rejected LF or CR in the effective text. The caller may choose the locator’s format, but state its position convention, including units and origin when applicable. Read an arguments file before this validation only when its contents are needed to determine effective values. Complete this validation before reading any other file contents or writing any file contents. If validation refuses an input, the only permitted file-content read is that necessary arguments-file read. If validation refuses an input, the command **MUST NOT** write any file contents, including to the arguments file. This validation checks only for LF and CR; other code points and input requirements remain unchecked by it. Keep the command’s other input validation. Passing this check does not select, authorize or trigger a read or write. Read or write target contents only when the selected operation calls for it. Validate the parsed effective value, including the final line break retained by a YAML literal block scalar (`|`). A YAML block scalar supplies text to an option. Validate that parsed text for each role where the command uses it. For JSON string fields, follow the JSON serializer’s escaping contract and judge physical lines at the destination. An escaped line break in a serialized JSON string does not split a physical line in the JSON file. If code reads that JSON value and later inserts it into a single-line destination, validate the decoded value for that destination. For a use that permits multiple lines, code **MAY** accept line breaks when the option is explicitly documented as multiline. An effective value used in both single-line and multiline roles **MUST** satisfy the single-line check. For an option documented as multiline, the help **MUST** state that its value can span lines. When the selected operation writes the value, use the target file’s line ending. Follow the applicable local line-ending rule in [Text Encoding](#text-encoding). Preserve the value’s wrapping, blank lines, and final line break.
+
+Compliant examples:
+
+- An illustrative `--label "Release notes"` supplies one Markdown list item, `- Release notes`. The same effective value from an arguments file is valid.
+- An illustrative option has the help text `Replace the whole release notes section. The value can span lines.` A value represented by `"First line\nSecond line\n"` keeps those two lines and the final line break when written to an LF file. The same value is written using CRLF in a CRLF file.
+
+Refusal example:
+
+```yaml
+label: |
+  Release notes
+```
+
+The parsed value for `--label` ends with a line feed. If it is the effective value, the command refuses it, names `--label`, and performs no file-content I/O beyond reading the arguments file. If the documented precedence allows `--label "Release notes"` to override the file value, validate the override and follow the selected operation’s file-access behavior.
 
 Use documented precedence and any existing null-as-unset handling to identify which configuration or arguments-file values enter the merge. A file value replaced by a command-line option is outside this file-merge check, as it is for the file value's type check. JSON escapes can supply NUL. [JSON string escapes](https://www.rfc-editor.org/rfc/rfc8259#section-7) For each contributing field, the command **MUST** check the established type first and then reject a NUL (U+0000) in each accepted string. Apply the check to every string-list element and to paths, writable text, and non-path values such as Git refs. Name the supplying field without reproducing its value. Read the supplying file as needed to obtain its values. Perform the check before passing an in-scope value to a filesystem or process operation, including a path metadata lookup. Finish the checks before reading any other application file content and before every write, including a write to the supplying file. The filesystem-path rule for surrogate-escaped bytes does not permit NUL. Keep existing documented line-break policies unchanged. Tests **SHOULD** cover a NUL in each applicable string field and string-list element in each supported file format. [CPython path handling](https://github.com/python/cpython/blob/v3.14.0/Objects/unicodeobject.c#L4160-L4240)
 
