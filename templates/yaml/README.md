@@ -51,7 +51,7 @@ If your downstream repository does not already have a `yamllint` pre-commit hook
 
 ```yaml
 - repo: https://github.com/adrienverge/yamllint
-  rev: v1.38.0
+  rev: 'v1.38.0'
   hooks:
     - id: yamllint
       args: [-c, .yamllint.yml]
@@ -65,7 +65,7 @@ This snippet is **optional** and is intended for downstream projects that have a
 
 ```yaml
 - repo: https://github.com/python-jsonschema/check-jsonschema
-  rev: 0.33.3
+  rev: '0.33.3'
   hooks:
     - id: check-jsonschema
       name: Validate <your-name> YAML config

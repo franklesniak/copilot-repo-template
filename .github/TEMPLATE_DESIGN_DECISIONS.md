@@ -6,7 +6,7 @@
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-16
+- **Last Updated:** 2026-12-24
 - **Scope:** Durable design-decision record for this repository template, including rationale for GitHub configuration, instruction files, validation policy, template structure, maintenance conventions, and the documentation-tier inventory below.
 - **Related:**
   <!-- template-sync: begin agent-instructions-reference-only -->
@@ -1431,7 +1431,7 @@ Set to `true` for flexibility (allows any issue format), or `false` to enforce t
 
 #### contact_links URL Requirement
 
-**Critical:** Unlike issue-form markdown blocks (where relative links work), `contact_links` URLs MUST be absolute URLs. There is no way to use relative links here.
+**Critical:** `contact_links` URLs MUST be absolute `http://` or `https://` URLs. GitHub rejects relative values in these fields. Markdown links in issue-form `value:` blocks that point to repo-internal targets (files or non-file pages such as the Security tab) MUST also use absolute GitHub URLs, because relative paths there resolve against the issue form's rendering URL and can lead to missing pages.
 
 - You MUST replace `OWNER/REPO` with your actual org/repo
 - Use `blob/HEAD` instead of `blob/main` to support non-main default branches

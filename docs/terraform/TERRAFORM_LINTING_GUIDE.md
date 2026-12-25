@@ -1,12 +1,12 @@
 # Terraform Linting Implementation Guide
 
-**Version:** 1.0.20261213.0
+**Version:** 1.0.20261224.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-13
+- **Last Updated:** 2026-12-24
 - **Scope:** This document provides comprehensive guidance for implementing Terraform linting in CI for the `franklesniak/copilot-repo-template` repository. It covers tool selection, workflow design, configuration, pre-commit integration, and best practices. This is a **guidance-only** document—it does not modify workflows or configurations directly.
 <!-- template-sync: begin agent-instructions-reference-only -->
 - **Related:** [Repository Copilot Instructions](../../.github/copilot-instructions.md), [Terraform Instructions](../../.github/instructions/terraform.instructions.md)
@@ -1181,6 +1181,8 @@ git diff .pre-commit-config.yaml
 ### Troubleshooting Pre-commit Hooks
 
 #### Common Issues
+
+For wrapper discovery, configuration, or execution errors, read the recovery help. Run `python .github/scripts/terraform_hooks.py --help` from the repository root.
 
 | Issue | Cause | Solution |
 | --- | --- | --- |

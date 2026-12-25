@@ -7,6 +7,7 @@ import hashlib
 import importlib
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -16,7 +17,7 @@ from copy import deepcopy
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import MagicMock
 
@@ -33,6 +34,250 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 quality_reports = cast(Any, importlib.import_module("first_adoption_quality_reports"))
+
+
+@pytest.fixture(autouse=True)
+def _isolate_git_configuration(monkeypatch: Any) -> None:
+    """Exclude host Git settings from fixture and report subprocesses."""
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.delenv("GIT_CONFIG_PARAMETERS", raising=False)
+    monkeypatch.delenv("GIT_CONFIG_COUNT", raising=False)
+    monkeypatch.delenv("GIT_CONFIG", raising=False)
+
+
+def _checked_report_fixture(tmp_path: Path, host: str, mode: str) -> tuple[Path, str]:
+    """Build an actual designated CI path and native junction where requested."""
+    root = tmp_path / "repo"
+    root.mkdir()
+    relative = (
+        ".github/workflows/powershell-ci.yml"
+        if host == "github"
+        else ".azuredevops/pipelines/powershell-ci.yml"
+    )
+    parts = Path(relative).parts
+    if mode == "ordinary":
+        data = root / parts[0]
+    else:
+        if sys.platform != "win32":
+            pytest.skip("Windows directory junction qualification")
+        data = (tmp_path if mode in {"outside", "dangling"} else root) / "data"
+    if mode != "dangling":
+        target = data.joinpath(*parts[1:])
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"\xef\xbb\xbfname: boundary\r\njobs: {}\r\n")
+    if mode != "ordinary":
+        result = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(root / parts[0]), str(data)],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if result.returncode:
+            pytest.skip(f"Directory junction unavailable: exit {result.returncode}")
+        assert (root / parts[0]).is_junction()
+    return root, relative
+
+
+def _invoke_designated_report(root: Path, host: str) -> tuple[str, ...]:
+    """Invoke the actual host-specific guidance route rather than a copied loader."""
+    function = (
+        quality_reports.github_actions_opt_in_guidance
+        if host == "github"
+        else quality_reports.azure_pipelines_opt_in_guidance
+    )
+    return cast(
+        tuple[str, ...], function(root, recommend_first_adoption=True, has_blocking_findings=False)
+    )
+
+
+@pytest.mark.parametrize("host", ["github", "azure"])
+@pytest.mark.parametrize("mode", ["ordinary", "contained", "outside", "dangling", "unverifiable"])
+def test_designated_report_input_boundary(
+    tmp_path: Path, monkeypatch: Any, host: str, mode: str
+) -> None:
+    """Both real production call sites enforce their own designated read boundary."""
+    root, relative = _checked_report_fixture(tmp_path, host, mode)
+    provider = quality_reports.installed_ci_input_provider()
+    original_target = provider._contained_input_target
+    original_loader = quality_reports.load_ci_yaml_mapping
+    reached: list[str] = []
+    observations: list[Any] = []
+
+    def unverifiable(trusted: Path, path: Path) -> Path:
+        if path.is_junction():
+            reached.append("junction-proof")
+            raise PermissionError("injected unverifiable target")
+        return cast(Path, original_target(trusted, path))
+
+    def observe(repo: Path, path: str, **kwargs: Any) -> Any:
+        assert path == relative and kwargs["checked_fixed_input"] is True
+        result = original_loader(repo, path, **kwargs)
+        observations.append(result)
+        return result
+
+    if mode == "unverifiable":
+        monkeypatch.setattr(provider, "_contained_input_target", unverifiable)
+    if mode not in {"ordinary", "contained"}:
+
+        def forbidden(*args: object, **kwargs: object) -> None:
+            reached.append("read")
+            raise AssertionError("Refused report input reached content acquisition")
+
+        monkeypatch.setattr(provider.os, "fdopen", forbidden)
+    monkeypatch.setattr(quality_reports, "load_ci_yaml_mapping", observe)
+    _invoke_designated_report(root, host)
+    assert len(observations) == 1
+    document, notes = observations[0]
+    if mode in {"ordinary", "contained"}:
+        assert document == {"name": "boundary", "jobs": {}} and notes == ()
+    else:
+        assert document is None and len(notes) == 1
+        assert relative in notes[0] and "manual review" in notes[0]
+        assert str(tmp_path) not in notes[0]
+        assert reached == (["junction-proof"] if mode == "unverifiable" else [])
+
+
+@pytest.mark.parametrize("host", ["github", "azure"])
+@pytest.mark.parametrize(
+    "format_case", ["invalid-utf8", "malformed", "merge", "unsupported-merge", "absent"]
+)
+def test_designated_report_format_compatibility(
+    tmp_path: Path, monkeypatch: Any, host: str, format_case: str
+) -> None:
+    """Both actual checked report routes preserve format and absence outcomes."""
+    root, relative = _checked_report_fixture(tmp_path, host, "ordinary")
+    path = root / relative
+    merge = (
+        "<<: {<<: [{jobs: {review: {runs-on: ubuntu-latest}}}, "
+        "{jobs: {build: {runs-on: windows-latest}}}]}\n"
+    )
+    if format_case == "absent":
+        path.unlink()
+    else:
+        data = {
+            "invalid-utf8": b"\xff\xfe not valid utf-8",
+            "malformed": b"[",
+            "merge": merge.encode("utf-8"),
+            "unsupported-merge": merge.encode("utf-8"),
+        }
+        path.write_bytes(data[format_case])
+    if format_case == "unsupported-merge":
+        monkeypatch.setattr(quality_reports.yaml, "__version__", "unverified")
+    original_loader = quality_reports.load_ci_yaml_mapping
+    observations: list[Any] = []
+
+    def observe(repo: Path, selected: str, **kwargs: Any) -> Any:
+        assert selected == relative and kwargs["checked_fixed_input"] is True
+        result = original_loader(repo, selected, **kwargs)
+        observations.append(result)
+        return result
+
+    monkeypatch.setattr(quality_reports, "load_ci_yaml_mapping", observe)
+    _invoke_designated_report(root, host)
+    assert len(observations) == 1
+    document, notes = observations[0]
+    if format_case == "absent":
+        assert document is None and notes == ()
+    elif format_case == "merge":
+        assert document == {"jobs": {"review": {"runs-on": "ubuntu-latest"}}}
+        assert notes == ()
+    else:
+        assert document is None and len(notes) == 1
+        platform = "GitHub Actions" if host == "github" else "Azure Pipelines"
+        if format_case == "unsupported-merge":
+            assert "unsupported PyYAML" in notes[0]
+            assert relative in notes[0] and "manual review" in notes[0]
+        else:
+            invalid_kind = "UTF-8" if format_case == "invalid-utf8" else "YAML"
+            assert notes == (
+                f"{platform}: {relative} is not valid {invalid_kind}; manual review is required.",
+            )
+        assert str(tmp_path) not in notes[0]
+
+
+@pytest.mark.parametrize("host", ["github", "azure"])
+def test_generic_report_loader_keeps_legacy_parent_junction_behavior(
+    tmp_path: Path, monkeypatch: Any, host: str
+) -> None:
+    """A fixed filename alone does not select a new policy for generic calls."""
+    root, relative = _checked_report_fixture(tmp_path, host, "contained")
+
+    def forbidden() -> None:
+        raise AssertionError("Legacy generic acquisition selected the checked provider")
+
+    monkeypatch.setattr(quality_reports, "installed_ci_input_provider", forbidden)
+    assert quality_reports.load_ci_yaml_mapping(root, relative, platform_name="Legacy") == (
+        {"name": "boundary", "jobs": {}},
+        (),
+    )
+
+
+def test_checked_report_route_refuses_undesignated_path(tmp_path: Path) -> None:
+    """The explicit selector cannot designate another existing file."""
+    (tmp_path / "other.yml").write_text("jobs: {}\n", encoding="utf-8")
+    document, notes = quality_reports.load_ci_yaml_mapping(
+        tmp_path, "other.yml", platform_name="Generic", checked_fixed_input=True
+    )
+    assert document is None and len(notes) == 1 and "Not a designated" in notes[0]
+    assert quality_reports.load_ci_yaml_mapping(
+        tmp_path, "absent.yml", platform_name="Generic"
+    ) == (None, ())
+
+
+@pytest.mark.parametrize("host", ["github", "azure"])
+@pytest.mark.parametrize(
+    "fault", ["identity", "unavailable-id", "outside-final", "unavailable-final"]
+)
+def test_designated_report_opened_proof_is_reached(
+    tmp_path: Path, monkeypatch: Any, host: str, fault: str
+) -> None:
+    """Each production report path refuses opened-proof failure before reading."""
+    root, relative = _checked_report_fixture(tmp_path, host, "ordinary")
+    outside = tmp_path / "same-object.yml"
+    os.link(root / relative, outside)
+    provider = quality_reports.installed_ci_input_provider()
+    native_fstat = os.fstat
+    original_loader = quality_reports.load_ci_yaml_mapping
+    observations: list[Any] = []
+    reached: list[str] = []
+
+    def changed_identity(descriptor: int) -> os.stat_result:
+        reached.append("identity")
+        values = list(native_fstat(descriptor))
+        values[1] = 0 if fault == "unavailable-id" else values[1] + 1
+        return os.stat_result(values)
+
+    def final_path(descriptor: int) -> Path:
+        reached.append("final")
+        if fault == "unavailable-final":
+            raise PermissionError("injected unavailable opened path")
+        return outside
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        reached.append("read")
+        raise AssertionError("Report content acquisition preceded opened proof")
+
+    def observe(repo: Path, path: str, **kwargs: Any) -> Any:
+        assert path == relative and kwargs["checked_fixed_input"] is True
+        result = original_loader(repo, path, **kwargs)
+        observations.append(result)
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(provider.os, "fdopen", forbidden)
+        patch.setattr(quality_reports, "load_ci_yaml_mapping", observe)
+        if fault in {"identity", "unavailable-id"}:
+            patch.setattr(provider.os, "fstat", changed_identity)
+        else:
+            patch.setattr(provider, "_opened_input_final_path", final_path)
+        _invoke_designated_report(root, host)
+    assert reached == (["identity"] if fault in {"identity", "unavailable-id"} else ["final"])
+    assert len(observations) == 1
+    document, notes = observations[0]
+    assert document is None and len(notes) == 1
+    assert relative in notes[0] and "manual review" in notes[0] and str(tmp_path) not in notes[0]
 
 
 def _patch_report_child(
@@ -288,6 +533,53 @@ def test_path_reference_report_scans_only_documented_surfaces(tmp_path: Path) ->
 
     assert report.scanned_paths == ()
     assert report.findings == ()
+
+
+def test_path_reference_report_applies_basename_rules_to_each_surface(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Real scan entry point recognizes exact basenames and workflow parent."""
+    _init_repo(tmp_path)
+    accepted = {
+        "docs/..md",
+        "docs/GUIDE.MD",
+        ".cursor/rules/.local.Mdc",
+        ".github/ISSUE_TEMPLATE/..yml",
+        ".github/ISSUE_TEMPLATE/BUG.YAML",
+        ".github/ISSUE_TEMPLATE/help.MD",
+        ".github/workflows/..yml",
+        ".github/workflows/CI.yaml",
+        ".github/workflows/sub/guide.MD",
+        ".pre-commit-config.yaml",
+    }
+    rejected = {
+        "docs/.md",
+        "docs/a.md.bak",
+        ".github/ISSUE_TEMPLATE/.yml",
+        ".github/workflows/CI.YML",
+        ".github/workflows/.yml",
+        ".github/workflows/sub/ci.yml",
+        "other/config.yaml",
+        "node_modules/docs/..md",
+    }
+    for path in accepted | rejected:
+        _write_text(tmp_path, path)
+    _run_git(tmp_path, "add", ".")
+
+    calls: set[tuple[str, frozenset[str]]] = set()
+    original = quality_reports.has_file_extension
+
+    def capture(path: PurePosixPath, extensions: Sequence[str]) -> bool:
+        calls.add((path.as_posix(), frozenset(extensions)))
+        return bool(original(path, extensions))
+
+    monkeypatch.setattr(quality_reports, "has_file_extension", capture)
+    report = quality_reports.build_path_reference_report(tmp_path)
+
+    assert set(report.scanned_paths) == accepted
+    assert ("docs/..md", frozenset({".md", ".mdc"})) in calls
+    assert (".github/ISSUE_TEMPLATE/..yml", frozenset({".md", ".yml", ".yaml"})) in calls
+    assert (".github/workflows/..yml", frozenset({".yml", ".yaml"})) in calls
 
 
 def test_path_reference_suppression_can_match_rule_path_glob_and_literal_pattern(
@@ -643,7 +935,7 @@ def test_decode_git_nul_paths_rejects_empty_record() -> None:
 
 
 def test_collect_powershell_candidate_paths_uses_analyzer_suffixes_case_insensitively(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: Any
 ) -> None:
     """PowerShell report discovery uses the same analyzer input suffix family."""
     _init_repo(tmp_path)
@@ -652,6 +944,17 @@ def test_collect_powershell_candidate_paths_uses_analyzer_suffixes_case_insensit
     _write_text(tmp_path, "src/Module.PSM1")
     _write_text(tmp_path, "src/Data.PSD1")
     _write_text(tmp_path, "src/readme.txt")
+    _write_text(tmp_path, "scripts/..ps1")
+    _write_text(tmp_path, "scripts/A.PSM1")
+    _write_text(tmp_path, "scripts/.psd1")
+    calls: set[str] = set()
+    original = quality_reports.has_file_extension
+
+    def capture(path: PurePosixPath, extensions: Sequence[str]) -> bool:
+        calls.add(path.as_posix())
+        return bool(original(path, extensions))
+
+    monkeypatch.setattr(quality_reports, "has_file_extension", capture)
 
     candidates = quality_reports.collect_powershell_candidate_paths(tmp_path)
 
@@ -660,7 +963,11 @@ def test_collect_powershell_candidate_paths_uses_analyzer_suffixes_case_insensit
         "src/Script.PS1",
         "src/Module.PSM1",
         "src/Data.PSD1",
+        "scripts/..ps1",
+        "scripts/A.PSM1",
     }
+    assert quality_reports.powershell_files((r"scripts\..ps1",)) == (r"scripts\..ps1",)
+    assert {"scripts/..ps1", "scripts/A.PSM1", "scripts/.psd1"} <= calls
 
 
 @pytest.mark.upstream_template_only
@@ -1817,12 +2124,17 @@ def test_host_report_old_wrapper_fails_exact_shape_diagnostic(tmp_path: Path) ->
     """A fixed diagnostic oracle catches restoration of the misleading wrapper."""
     script = _copy_installed_quality_report(tmp_path / "installed")
     source = script.read_text(encoding="utf-8")
-    translation = "raise FirstAdoptionQualityError(str(error)) from error"
+    translation = (
+        "raise FirstAdoptionQualityError(str(error)) from error\n    except OSError as error:"
+    )
     assert source.count(translation) == 1
     script.write_text(
         source.replace(
             translation,
-            'raise FirstAdoptionQualityError(f"{MARKER_PATH} is not valid YAML: {error}") from error',
+            (
+                'raise FirstAdoptionQualityError(f"{MARKER_PATH} is not valid YAML: {error}") from error\n'
+                "    except OSError as error:"
+            ),
         ),
         encoding="utf-8",
     )
@@ -1887,6 +2199,100 @@ def test_host_report_preserves_marker_symlink_rejection(tmp_path: Path, escape: 
     (target / ".template-sync/marker.yml").symlink_to(destination)
     with pytest.raises(quality_reports.FirstAdoptionQualityError, match="escapes|regular file"):
         quality_reports.build_host_setup_report(target)
+
+
+@pytest.mark.parametrize("route", ["generic", "github", "azure"])
+@pytest.mark.parametrize(
+    "state", ["complete", "missing-int", "missing-loader", "missing-resolver", "unexpected"]
+)
+def test_ci_yaml_required_features_use_report_domain_errors(
+    tmp_path: Path, monkeypatch: Any, state: str, route: str
+) -> None:
+    """Feature failures use the report boundary; unrelated failures still propagate."""
+    support = cast(Any, importlib.import_module("instruction_contract_support"))
+    loader: Any = type(
+        "FeatureLoader",
+        (quality_reports.yaml.SafeLoader,),
+        {"yaml_constructors": dict(quality_reports.yaml.SafeLoader.yaml_constructors)},
+    )
+    constructor = MagicMock(wraps=loader.yaml_constructors["tag:yaml.org,2002:int"])
+    loader.yaml_constructors["tag:yaml.org,2002:int"] = constructor
+
+    class YamlProxy:
+        """Supply a local loader without changing the installed YAML registries."""
+
+        SafeLoader = loader
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(quality_reports.yaml, name)
+
+    proxy = YamlProxy()
+    monkeypatch.setattr(support, "yaml", proxy)
+    if route == "generic":
+        root, relative = tmp_path, "workflow.yml"
+    else:
+        root, relative = _checked_report_fixture(tmp_path, route, "ordinary")
+    _write_text(root, relative, "n: 61\n")
+
+    platform_names = {"generic": "GitHub", "github": "GitHub Actions", "azure": "Azure Pipelines"}
+    platform_name = platform_names[route]
+    observed_loader = MagicMock(wraps=quality_reports.load_ci_yaml_mapping)
+    monkeypatch.setattr(quality_reports, "load_ci_yaml_mapping", observed_loader)
+
+    def invoke() -> object:
+        if route == "generic":
+            return quality_reports.load_ci_yaml_mapping(root, relative, platform_name=platform_name)
+        return _invoke_designated_report(root, route)
+
+    def assert_loader_route() -> None:
+        if route == "generic":
+            observed_loader.assert_called_once_with(root, relative, platform_name=platform_name)
+        else:
+            observed_loader.assert_called_once_with(
+                root, relative, platform_name=platform_name, checked_fixed_input=True
+            )
+
+    expected = ({"n": 61}, ()) if route == "generic" else ()
+    assert invoke() == expected
+    assert_loader_route()
+    constructor.assert_called_once()
+    call = constructor.call_args
+    assert call is not None and call.args[1].value == "61"
+    if state == "complete":
+        return
+    observed_loader.reset_mock()
+    if state == "missing-int":
+        del loader.yaml_constructors["tag:yaml.org,2002:int"]
+    elif state == "missing-loader":
+        monkeypatch.setattr(proxy, "SafeLoader", None)
+    elif state == "missing-resolver":
+        loader.yaml_implicit_resolvers = None
+    else:
+
+        def unexpected_registration(*args: Any) -> None:
+            raise RuntimeError("unexpected registration")
+
+        loader.add_constructor = classmethod(unexpected_registration)
+    if state == "unexpected":
+        with pytest.raises(RuntimeError, match="unexpected registration"):
+            invoke()
+    else:
+        feature = {
+            "missing-int": "integer constructor table entry",
+            "missing-loader": "SafeLoader class",
+            "missing-resolver": "implicit resolver table get",
+        }[state]
+        with pytest.raises(quality_reports.FirstAdoptionQualityError, match=feature) as error:
+            invoke()
+        assert isinstance(error.value.__cause__, quality_reports.TemplateSyncMaterializationError)
+        assert str(error.value) == str(error.value.__cause__)
+        assert "running interpreter" in str(error.value)
+        assert "PyYAML==6.0.4" in str(error.value)
+        assert "In a managed environment, restore the caller's retained PyYAML requirement." in str(
+            error.value
+        )
+    assert_loader_route()
+    constructor.assert_called_once()
 
 
 def test_ci_yaml_preserves_merges_and_reports_compatibility_errors(
@@ -1973,13 +2379,13 @@ def test_vendored_report_observes_local_candidate_independently_of_head(tmp_path
     unverified = report(*flags)
     assert "Retained, origin unverified" in unverified
     assert "Candidate origin differs from the reviewed pin." in unverified
-    assert "Observed Git storage blob: fa120ff47fdfd92064bbfe23f04511c6d4ae3fef" in unverified
+    assert "Observed Git storage blob: c608f7036ad031b93434b41716f8f49eae062bb5" in unverified
     assert "Verified unchanged retention" not in unverified
     assert (tmp_path / record).read_bytes() == changed_origin
     assert _run_git(tmp_path, "rev-parse", "HEAD") == head
 
     missing_blob = origins.replace(
-        b"- **Imported consumer Git blob:** `fa120ff47fdfd92064bbfe23f04511c6d4ae3fef`.\n",
+        b"- **Imported consumer Git blob:** `c608f7036ad031b93434b41716f8f49eae062bb5`.\n",
         b"",
         1,
     )
@@ -1990,7 +2396,7 @@ def test_vendored_report_observes_local_candidate_independently_of_head(tmp_path
     assert (
         "The origin must have one valid Imported consumer Git blob field." in without_expected_blob
     )
-    assert "Observed Git storage blob: fa120ff47fdfd92064bbfe23f04511c6d4ae3fef" in (
+    assert "Observed Git storage blob: c608f7036ad031b93434b41716f8f49eae062bb5" in (
         without_expected_blob
     )
     assert "Verified unchanged retention" not in without_expected_blob
@@ -2003,13 +2409,13 @@ def test_vendored_report_observes_local_candidate_independently_of_head(tmp_path
     (tmp_path / record).unlink()
     without_origin = report(*flags)
     assert "Retained, origin unverified" in without_origin
-    assert "Observed Git storage blob: fa120ff47fdfd92064bbfe23f04511c6d4ae3fef" in without_origin
+    assert "Observed Git storage blob: c608f7036ad031b93434b41716f8f49eae062bb5" in without_origin
     assert "Verified unchanged retention" not in without_origin
 
 
 VENDORED_GUIDE_PATH = ".github/instructions/powershell.instructions.md"
 VENDORED_ORIGIN_PATH = "docs/upstream-style-guides.md"
-VENDORED_IMPORT = "fa120ff47fdfd92064bbfe23f04511c6d4ae3fef"
+VENDORED_IMPORT = "c608f7036ad031b93434b41716f8f49eae062bb5"
 POWERSHELL_PRIOR_IMPORT = "534762988c0634d34c01059c9acb310e14c24371"
 POWERSHELL_ARCHIVED_IMPORTS = (
     (
@@ -2622,8 +3028,8 @@ def test_vendored_evidence_refuses_external_symlink_before_open(
 def test_vendored_metadata_failure_preserves_independently_documented_fork(tmp_path: Path) -> None:
     """Validate exact metadata reconstruction and report a subsequent authorized body fork."""
     root, evidence, source, origin = _vendored_checkout(tmp_path)
-    derivative = source.replace(b"2.30.20261128.0", b"2.30.20261130.0", 1).replace(
-        b"- **Last Updated:** 2026-11-28", b"- **Last Updated:** 2026-11-30", 1
+    derivative = source.replace(b"2.47.20261206.0", b"2.47.20261208.0", 1).replace(
+        b"- **Last Updated:** 2026-12-06", b"- **Last Updated:** 2026-12-08", 1
     )
     assert derivative != source
     first = _vendored_action(root, "metadata-only", VENDORED_IMPORT, _vendored_blob(derivative))
@@ -2798,8 +3204,8 @@ def test_vendored_refresh_binds_new_pin_origin_and_worktree(tmp_path: Path) -> N
     origin_url = "https://github.com/franklesniak/PSStyleGuide.git"
     _run_git(upstream, "remote", "add", "origin", origin_url)
     _write_bytes(upstream, ".gitattributes", b"*.md text eol=lf\n")
-    fresh_source = source.replace(b"2.30.20261128.0", b"2.31.20261129.0", 1).replace(
-        b"2026-11-28", b"2026-11-29", 1
+    fresh_source = source.replace(b"2.47.20261206.0", b"2.48.20261207.0", 1).replace(
+        b"2026-12-06", b"2026-12-07", 1
     )
     _write_bytes(upstream, upstream_path, fresh_source)
     _run_git(upstream, "add", "--", ".")
@@ -2807,10 +3213,10 @@ def test_vendored_refresh_binds_new_pin_origin_and_worktree(tmp_path: Path) -> N
     new_commit = _run_git(upstream, "rev-parse", "HEAD")
     fresh_blob = _vendored_blob(fresh_source)
     new_origin = (
-        origin.replace(b"b4c20703956eab5ebb335767fb22005dd08fd4ed", new_commit.encode())
+        origin.replace(b"5de80f8d52028efa666042ffa9733dd63ef19534", new_commit.encode())
         .replace(VENDORED_IMPORT.encode(), fresh_blob.encode(), 1)
-        .replace(b"2.30.20261128.0", b"2.31.20261129.0", 1)
-        .replace(b"2026-11-28", b"2026-11-29", 1)
+        .replace(b"2.47.20261206.0", b"2.48.20261207.0", 1)
+        .replace(b"2026-12-06", b"2026-12-07", 1)
     )
     local_note = b"\nPreviously authorized local difference.\n"
     before, after = source + local_note, fresh_source + local_note
@@ -2830,8 +3236,8 @@ def test_vendored_refresh_binds_new_pin_origin_and_worktree(tmp_path: Path) -> N
         "destination": VENDORED_GUIDE_PATH,
         "checkout": upstream.as_posix(),
         "blob": fresh_blob,
-        "imported_version": "2.31.20261129.0",
-        "imported_date": "2026-11-29",
+        "imported_version": "2.48.20261207.0",
+        "imported_date": "2026-12-07",
     }
     action["decision"]["reviewed_source_id"] = "external-source"
     action["grant"]["reviewed_source_id"] = "external-source"
@@ -2968,7 +3374,7 @@ def test_vendored_refresh_history_establishes_later_import(tmp_path: Path) -> No
     _run_git(upstream, "add", "--", ".gitattributes")
     note = b"\nLocal policy to preserve.\n"
     difference = "Keep the separately authorized local policy."
-    original_revision = b"b4c20703956eab5ebb335767fb22005dd08fd4ed"
+    original_revision = b"5de80f8d52028efa666042ffa9733dd63ef19534"
     before = initial + note
 
     def store(content: bytes) -> str:
@@ -2988,8 +3394,8 @@ def test_vendored_refresh_history_establishes_later_import(tmp_path: Path) -> No
         version: str, date: str, prior: str, before: bytes
     ) -> tuple[dict[str, Any], bytes, str]:
         """Give the selected upstream a real commit and write the exact working result."""
-        imported = initial.replace(b"2.30.20261128.0", version.encode(), 1).replace(
-            b"2026-11-28", date.encode(), 1
+        imported = initial.replace(b"2.47.20261206.0", version.encode(), 1).replace(
+            b"2026-12-06", date.encode(), 1
         )
         _write_bytes(upstream, source_path, imported)
         _run_git(upstream, "add", "--", source_path)
@@ -3000,8 +3406,8 @@ def test_vendored_refresh_history_establishes_later_import(tmp_path: Path) -> No
         origin = (
             initial_origin.replace(original_revision, revision.encode())
             .replace(VENDORED_IMPORT.encode(), pinned_blob.encode(), 1)
-            .replace(b"2.30.20261128.0", version.encode(), 1)
-            .replace(b"2026-11-28", date.encode(), 1)
+            .replace(b"2.47.20261206.0", version.encode(), 1)
+            .replace(b"2026-12-06", date.encode(), 1)
         )
         origin = _vendored_difference(origin, difference)
         _write_bytes(root, VENDORED_GUIDE_PATH, installed)
@@ -3032,7 +3438,7 @@ def test_vendored_refresh_history_establishes_later_import(tmp_path: Path) -> No
     for record in (old_fork["grant"], old_fork["receipt"]):
         record.update(task="fork-adoption", effective_difference=difference)
     first, first_result, first_import = install_refresh(
-        "2.31.20261129.0", "2026-11-29", VENDORED_IMPORT, before
+        "2.48.20261207.0", "2026-12-07", VENDORED_IMPORT, before
     )
     fresh = _vendored_report(root, evidence, [first], history=(old_fork,))
     assert "Verified authorized refresh" in fresh
@@ -3081,7 +3487,7 @@ def test_vendored_refresh_history_establishes_later_import(tmp_path: Path) -> No
     assert "Verified historical refresh" not in archive_without_metadata
     _write_bytes(root, VENDORED_ORIGIN_PATH, recorded_origin)
     second, second_result, second_import = install_refresh(
-        "2.32.20261130.0", "2026-11-30", first_import, first_result
+        "2.49.20261208.0", "2026-12-08", first_import, first_result
     )
     latest = _vendored_report(root, evidence, [second], history=(old_fork, first))
     assert f"Verified authorized refresh, prior import {first_import}" in latest
@@ -3166,10 +3572,10 @@ def _prior_powershell_origin(
     entry, ending, suffix = rest.partition(b"<!-- template-sync: end powershell-reference-only -->")
     assert ending
     for current, previous in (
-        (b"b4c20703956eab5ebb335767fb22005dd08fd4ed", archived[1].encode()),
+        (b"5de80f8d52028efa666042ffa9733dd63ef19534", archived[1].encode()),
         (VENDORED_IMPORT.encode(), archived[2].encode()),
-        (b"2.30.20261128.0", archived[3].encode()),
-        (b"2026-11-28", archived[4].encode()),
+        (b"2.47.20261206.0", archived[3].encode()),
+        (b"2026-12-06", archived[4].encode()),
     ):
         assert current in entry
         entry = entry.replace(current, previous)
@@ -3569,7 +3975,7 @@ def test_vendored_powershell_prior_refresh_requires_an_exact_archived_transition
     assert f"Expected imported Git blob: {VENDORED_IMPORT}" in old_pristine
     assert f"Observed Git storage blob: {old_blob}" in old_pristine
 
-    result_origin = origin.replace(b"b4c20703956eab5ebb335767fb22005dd08fd4ed", revision.encode())
+    result_origin = origin.replace(b"5de80f8d52028efa666042ffa9733dd63ef19534", revision.encode())
     _write_bytes(root, VENDORED_GUIDE_PATH, source)
     _write_bytes(root, VENDORED_ORIGIN_PATH, result_origin)
     action = _vendored_action(
@@ -3591,8 +3997,8 @@ def test_vendored_powershell_prior_refresh_requires_an_exact_archived_transition
         "destination": VENDORED_GUIDE_PATH,
         "checkout": upstream.as_posix(),
         "blob": VENDORED_IMPORT,
-        "imported_version": "2.30.20261128.0",
-        "imported_date": "2026-11-28",
+        "imported_version": "2.47.20261206.0",
+        "imported_date": "2026-12-06",
     }
     for record in (action["decision"], action["grant"]):
         record["reviewed_source_id"] = "reviewed-powershell-source"

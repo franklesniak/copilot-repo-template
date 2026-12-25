@@ -2374,8 +2374,8 @@ def test_upstream_style_guide_provenance_relation_and_pruning(
     expected_tokens = {
         "powershell": (
             "franklesniak/PSStyleGuide",
-            "b4c20703956eab5ebb335767fb22005dd08fd4ed",
-            "fa120ff47fdfd92064bbfe23f04511c6d4ae3fef",
+            "5de80f8d52028efa666042ffa9733dd63ef19534",
+            "c608f7036ad031b93434b41716f8f49eae062bb5",
         ),
         "terraform": (
             "franklesniak/TerraformStyleGuide",

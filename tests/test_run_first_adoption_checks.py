@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import io
+import os
 import shutil
 import subprocess
 import sys
@@ -11,6 +12,7 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
+from unittest.mock import Mock
 
 from tests._pytest_compat import pytest
 
@@ -22,6 +24,265 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 first_adoption = cast(Any, importlib.import_module("run_first_adoption_checks"))
+
+
+def _runner_input_fixture(tmp_path: Path, mode: str) -> Path:
+    """Build the real manifest/marker route with an explicitly selected topology."""
+    root = tmp_path / "repo"
+    root.mkdir()
+    if mode == "ordinary":
+        data = root / ".template-sync"
+    else:
+        if sys.platform != "win32":
+            pytest.skip("Windows directory junction qualification")
+        data = (tmp_path if mode in {"outside", "dangling"} else root) / "data"
+    if mode != "dangling":
+        data.mkdir(parents=True)
+        (data / "marker.yml").write_text(
+            "template_sync:\n  included_modules:\n    - markdown\n", encoding="utf-8"
+        )
+        (data / "manifest.yml").write_text(
+            "path_mappings:\n  - pattern: README.md\n    requires_all:\n      - markdown\n",
+            encoding="utf-8",
+        )
+    if mode != "ordinary":
+        result = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(root / ".template-sync"), str(data)],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if result.returncode:
+            pytest.skip(f"Directory junction unavailable: exit {result.returncode}")
+        assert (root / ".template-sync").is_junction()
+    return root
+
+
+@pytest.mark.parametrize(
+    "reader",
+    ["load_manifest_path_mappings", "marker_included_modules", "marker_includes_markdown_module"],
+)
+@pytest.mark.parametrize("mode", ["ordinary", "contained", "outside", "dangling", "unverifiable"])
+def test_designated_runner_input_boundary(
+    tmp_path: Path, monkeypatch: Any, reader: str, mode: str
+) -> None:
+    """Each real reader independently qualifies its positively designated path."""
+    root = _runner_input_fixture(tmp_path, mode)
+    provider = first_adoption.installed_spelling_provider()
+    reached: list[str] = []
+    original = provider._contained_input_target
+
+    def unverifiable(trusted: Path, path: Path) -> Path:
+        if path.is_junction():
+            reached.append("junction-proof")
+            raise PermissionError("injected unverifiable target")
+        return cast(Path, original(trusted, path))
+
+    if mode == "unverifiable":
+        monkeypatch.setattr(provider, "_contained_input_target", unverifiable)
+    if mode in {"ordinary", "contained"}:
+        result = getattr(first_adoption, reader)(root)
+        if reader == "load_manifest_path_mappings":
+            assert result == (
+                first_adoption.ManifestPathMapping(
+                    "README.md", frozenset({"markdown"}), frozenset()
+                ),
+            )
+        elif reader == "marker_included_modules":
+            assert result == frozenset({"markdown"})
+        else:
+            assert result is True
+    else:
+
+        def forbidden(*args: object, **kwargs: object) -> None:
+            raise AssertionError("Refused runner input reached content acquisition")
+
+        monkeypatch.setattr(provider.os, "fdopen", forbidden)
+        with pytest.raises(first_adoption.FirstAdoptionCheckError) as caught:
+            getattr(first_adoption, reader)(root)
+        expected_path = (
+            ".template-sync/manifest.yml"
+            if reader == "load_manifest_path_mappings"
+            else ".template-sync/marker.yml"
+        )
+        assert expected_path in str(caught.value)
+        assert str(tmp_path) not in str(caught.value)
+        if mode == "unverifiable":
+            assert reached == ["junction-proof"]
+
+
+@pytest.mark.parametrize("helper_present", [False, True], ids=["helper-absent", "helper-present"])
+def test_designated_runner_reads_precede_unchanged_helper_refusal(
+    tmp_path: Path, monkeypatch: Any, helper_present: bool
+) -> None:
+    """Real data reads succeed before the separate strict helper policy refuses."""
+    root = _runner_input_fixture(tmp_path, "contained")
+    if helper_present:
+        _write_text(root, first_adoption.QUALITY_REPORT_SCRIPT, "not executed\n")
+    completed: list[str] = []
+
+    def observe(name: str) -> Callable[..., Any]:
+        original = getattr(first_adoption, name)
+
+        def reader(*args: Any, **kwargs: Any) -> Any:
+            result = original(*args, **kwargs)
+            completed.append(name)
+            return result
+
+        return reader
+
+    names = [
+        "marker_included_modules",
+        "load_manifest_path_mappings",
+        "marker_includes_markdown_module",
+    ]
+    for name in names:
+        monkeypatch.setattr(first_adoption, name, observe(name))
+    with pytest.raises(first_adoption.FirstAdoptionCheckError, match="junction|Symlinked"):
+        first_adoption.build_check_plan(root, ())
+    assert completed == names
+
+
+@pytest.mark.parametrize(
+    "reader",
+    ["load_manifest_path_mappings", "marker_included_modules", "marker_includes_markdown_module"],
+)
+@pytest.mark.parametrize(
+    "fault", ["identity", "unavailable-id", "outside-final", "unavailable-final"]
+)
+def test_designated_runner_opened_proof_is_reached(
+    tmp_path: Path, monkeypatch: Any, reader: str, fault: str
+) -> None:
+    """Every actual runner read independently refuses failed opened-object proof."""
+    root = _runner_input_fixture(tmp_path, "ordinary")
+    relative = (
+        ".template-sync/manifest.yml"
+        if reader == "load_manifest_path_mappings"
+        else ".template-sync/marker.yml"
+    )
+    outside = tmp_path / "same-object.yml"
+    os.link(root / relative, outside)
+    provider = first_adoption.installed_spelling_provider()
+    native_fstat = os.fstat
+    reached: list[str] = []
+
+    def changed_identity(descriptor: int) -> os.stat_result:
+        reached.append("identity")
+        values = list(native_fstat(descriptor))
+        values[1] = 0 if fault == "unavailable-id" else values[1] + 1
+        return os.stat_result(values)
+
+    def final_path(descriptor: int) -> Path:
+        reached.append("final")
+        if fault == "unavailable-final":
+            raise PermissionError("injected unavailable opened path")
+        return outside
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        reached.append("read")
+        raise AssertionError("Runner content acquisition preceded opened proof")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(provider.os, "fdopen", forbidden)
+        if fault in {"identity", "unavailable-id"}:
+            patch.setattr(provider.os, "fstat", changed_identity)
+        else:
+            patch.setattr(provider, "_opened_input_final_path", final_path)
+        with pytest.raises(first_adoption.FirstAdoptionCheckError) as caught:
+            getattr(first_adoption, reader)(root)
+        assert relative in str(caught.value) and str(tmp_path) not in str(caught.value)
+    assert reached == (["identity"] if fault in {"identity", "unavailable-id"} else ["final"])
+
+
+@pytest.mark.parametrize(
+    ("marker", "explicit", "expected", "manifest_reads"),
+    [
+        (None, None, None, 0),
+        (None, [], frozenset(), 1),
+        ("template_sync:\n  included_modules: []\n", ["python"], frozenset(), 1),
+        (
+            "template_sync:\n  included_modules:\n    - markdown\n",
+            ["python"],
+            frozenset({"markdown"}),
+            1,
+        ),
+    ],
+    ids=["no-selection", "explicit-empty", "marker-empty-wins", "marker-wins"],
+)
+def test_designated_data_preflight_preserves_module_precedence(
+    tmp_path: Path,
+    monkeypatch: Any,
+    marker: str | None,
+    explicit: list[str] | None,
+    expected: frozenset[str] | None,
+    manifest_reads: int,
+) -> None:
+    """Precomputation preserves None, empty selections and marker precedence."""
+    if marker is not None:
+        _write_marker(tmp_path, marker)
+        _write_text(tmp_path, first_adoption.MARKER_VALIDATOR_SCRIPT)
+    _write_manifest(tmp_path, "path_mappings: []\n")
+    observed: list[str] = []
+    original = first_adoption.load_manifest_path_mappings
+
+    def manifest(root: Path) -> Any:
+        observed.append("manifest")
+        return original(root)
+
+    monkeypatch.setattr(first_adoption, "load_manifest_path_mappings", manifest)
+    decision = first_adoption.retained_module_decision(tmp_path, explicit)
+    assert (None if decision is None else decision.modules) == expected
+    first_adoption.build_check_plan(tmp_path, (), retained_modules=explicit)
+    assert len(observed) == manifest_reads
+
+
+@pytest.mark.parametrize("supported_script", [False, True])
+def test_designated_markdown_preflight_keeps_existing_condition(
+    tmp_path: Path, monkeypatch: Any, supported_script: bool
+) -> None:
+    """A supported npm route still avoids the unnecessary Markdown marker read."""
+    if supported_script:
+        _write_text(tmp_path, "package.json", '{"scripts":{"lint:md":"tool"}}\n')
+    reached: list[str] = []
+    original = first_adoption.marker_includes_markdown_module
+
+    def marker(root: Path) -> bool:
+        reached.append("marker")
+        return cast(bool, original(root))
+
+    monkeypatch.setattr(first_adoption, "marker_includes_markdown_module", marker)
+    first_adoption.build_check_plan(tmp_path, ())
+    assert reached == ([] if supported_script else ["marker"])
+
+
+@pytest.mark.parametrize("unsafe", ["marker", "manifest"])
+@pytest.mark.parametrize("helper_present", [False, True])
+def test_designated_data_refusal_precedes_helper_planning(
+    tmp_path: Path, monkeypatch: Any, unsafe: str, helper_present: bool
+) -> None:
+    """Omitted helpers cannot mask a reached bad marker or selected manifest."""
+    data = tmp_path / ".template-sync"
+    data.mkdir()
+    if unsafe == "marker":
+        (data / "marker.yml").mkdir()
+    else:
+        _write_marker(tmp_path, "template_sync:\n  included_modules: []\n")
+        (data / "manifest.yml").mkdir()
+    if helper_present:
+        _write_text(tmp_path, first_adoption.QUALITY_REPORT_SCRIPT)
+    original = first_adoption.quality_report_commands
+    helpers: list[str] = []
+
+    def helper(*args: Any, **kwargs: Any) -> Any:
+        helpers.append("helper")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(first_adoption, "quality_report_commands", helper)
+    with pytest.raises(first_adoption.FirstAdoptionCheckError) as caught:
+        first_adoption.build_check_plan(tmp_path, ())
+    assert f".template-sync/{unsafe}.yml" in str(caught.value)
+    assert helpers == []
 
 
 def test_decode_timeout_stream_handles_text_and_bytes_like_values() -> None:
@@ -980,6 +1241,38 @@ def test_powershell_quality_report_is_skipped_when_marker_excludes_powershell(
     ]
     assert quality_modes == ["line-endings", "path-references"]
     assert all("powershell" not in command.command for command in plan.commands)
+
+
+@pytest.mark.upstream_template_only
+@pytest.mark.parametrize(
+    ("files", "expected"),
+    [
+        (("docs/a.md", "scripts/..ps1"), True),
+        (("A.PSD1",), True),
+        (("scripts/.psm1", "scripts/.ps1", "a.ps1.bak"), False),
+    ],
+)
+def test_plan_powershell_report_uses_basename_rules(
+    tmp_path: Path, monkeypatch: Any, files: tuple[str, ...], expected: bool
+) -> None:
+    """A public runner plan uses complete selected PowerShell basenames."""
+    prefix = Mock(return_value=("pre-commit", "run", "--files"))
+    monkeypatch.setattr(first_adoption, "default_pre_commit_prefix", prefix)
+    _write_text(tmp_path, ".template-sync/scripts/first_adoption_quality_reports.py")
+    _write_text(tmp_path, ".template-sync/scripts/validate_marker.py")
+    _write_text(
+        tmp_path,
+        ".template-sync/marker.yml",
+        "template_sync:\n  included_modules:\n    - baseline\n    - template-sync-support\n",
+    )
+    plan = first_adoption.build_check_plan(tmp_path, files, run_mode=first_adoption.FIX_MODE)
+    quality_modes = [
+        command.command[-1]
+        for command in plan.commands
+        if command.group_label == first_adoption.QUALITY_REPORT_GROUP
+    ]
+    assert prefix.called
+    assert ("powershell" in quality_modes) is expected
 
 
 def test_unsafe_candidate_exit_code_takes_precedence(
@@ -2382,11 +2675,22 @@ def test_direct_fixed_readers_check_spelling_before_read(
         return original(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "read_text", forbid_target_read)
+    if relative in {first_adoption.MARKER_PATH, first_adoption.MANIFEST_PATH}:
+        provider = first_adoption.installed_spelling_provider()
+
+        def forbid_checked_open(*args: object, **kwargs: object) -> None:
+            pytest.fail("Target acquisition preceded fixed-input spelling check.")
+
+        monkeypatch.setattr(provider.os, "open", forbid_checked_open)
     with pytest.raises(
         first_adoption.FirstAdoptionCheckError, match="Incorrect spelling"
     ) as caught:
         getattr(first_adoption, reader)(tmp_path)
     assert type(caught.value.__cause__).__name__ == "FixedInputSpellingError"
+    message = str(caught.value)
+    assert path.with_name(path.name.upper()).as_posix() in message
+    assert "git mv" in message
+    assert str(tmp_path) not in message
 
 
 @pytest.mark.parametrize("required", [False, True], ids=["optional", "required"])

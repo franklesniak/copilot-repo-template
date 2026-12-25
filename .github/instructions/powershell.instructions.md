@@ -7,26 +7,28 @@ description: "PowerShell coding standards"
 
 # PowerShell Writing Style
 
-**Version:** 2.30.20261128.0
+**Version:** 2.47.20261206.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-11-28
+- **Last Updated:** 2026-12-06
 - **Scope:** PowerShell coding standards for all `.ps1` files in this repository — style, formatting, naming, error handling, documentation, and compatibility patterns for both legacy (v1.0) and modern (v2.0+) codebases.
 
 ## Applicability and Portability
 
 - This guide is self-contained and intended for standalone use or vendoring into another repository.
-- Apply each requirement according to its scope tag and any explicit conditions.
+- Use each item's scope tag and any explicit conditions to determine when it applies.
 - Requirements tied to an optional toolchain, file type, or repository feature apply when the adopting project uses or intentionally adopts that surface.
-- Additional repository-wide instructions in the adopting repository continue to apply; this guide creates no exception to them.
+- Applicable repository-wide instructions remain in force. This guide grants no exception to those instructions.
 - Resolve actual conflicts through the adopting repository's documented precedence rules.
 
 ## Keywords
 
-Per [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119): **MUST** / **SHALL** / **REQUIRED** = absolute requirement; **MUST NOT** / **SHALL NOT** = absolute prohibition; **SHOULD** / **RECOMMENDED** = strong recommendation (deviations require justification); **SHOULD NOT** / **NOT RECOMMENDED** = strong discouragement; **MAY** / **OPTIONAL** = truly optional.
+Use the meanings in [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119). **MUST**, **SHALL**, and **REQUIRED** express an absolute requirement. **MUST NOT** and **SHALL NOT** express an absolute prohibition. **SHOULD** and **RECOMMENDED** express a strong recommendation. **SHOULD NOT** and **NOT RECOMMENDED** express strong discouragement. **MAY** and **OPTIONAL** leave the choice open.
+
+Departures from a **SHOULD** or **RECOMMENDED** practice require justification.
 
 <!-- rationale-anchor: keywords-extended-explanation -->
 
@@ -37,13 +39,16 @@ Scope tags: **[All]** = all PowerShell versions, **[Modern]** = PowerShell v2.0+
 ### Code Layout and Formatting (Quick Reference)
 
 - **[All]** Code **MUST** use 4 spaces for indentation, never tabs → [Indentation Rules](#indentation-rules)
-- **[All]** Opening braces **MUST** be placed on same line (OTBS) → [Brace Placement (OTBS)](#brace-placement-otbs)
+- **[All]** Opening braces **MUST** be placed on the statement line. Empty blocks **MAY** use `{ }` on that line → [Brace Placement (OTBS)](#brace-placement-otbs)
+- **[All]** Projects using PSScriptAnalyzer to check this brace style **SHOULD** enable both brace rules and review reports on empty blocks → [Brace Enforcement with PSScriptAnalyzer](#brace-enforcement-with-psscriptanalyzer)
 - **[All]** `catch`, `finally`, `else` **MUST** be on same line as closing brace → [Exception: catch, finally, and else Keywords](#exception-catch-finally-and-else-keywords)
 - **[All]** Code **MUST** use single space around operators, no extra alignment → [Operator Spacing and Alignment](#operator-spacing-and-alignment)
 - **[All]** Operators **MUST NOT** be vertically aligned across multiple lines → [Operator Spacing and Alignment](#operator-spacing-and-alignment)
+- **[All]** Lines **SHOULD NOT** exceed 114 characters, including indentation → [Line Length and Wrapping](#line-length-and-wrapping)
 - **[All]** Multi-line method parameters **MUST** have extra indentation → [Multi-line Method Indentation](#multi-line-method-indentation)
 - **[All]** Blank lines **SHOULD** be used sparingly: two around functions, one within → [Blank Line Usage](#blank-line-usage)
 - **[All]** Blank lines **MUST NOT** contain any whitespace (spaces or tabs) → [Blank Line Usage](#blank-line-usage)
+- **[All]** Unless a byte-exact artifact contract applies, nonempty text files **MUST** end with exactly one line terminator. If a repository selects LF or CRLF for `.ps1` files, scripts **SHOULD** follow that convention consistently → [Final Newline and Script Line Endings](#final-newline-and-script-line-endings)
 - **[All]** Lines **MUST NOT** end with trailing whitespace → [Trailing Whitespace](#trailing-whitespace)
 - **[All]** Variables in strings **SHOULD** be delimited with `${}` or `-f` operator → [Variable Delimiting in Strings](#variable-delimiting-in-strings)
 - **[All]** Source `.ps1` files **MUST** be UTF-8 without BOM by default; see [File Encoding](#file-encoding) for the Windows PowerShell/non-ASCII exception
@@ -79,8 +84,9 @@ Scope tags: **[All]** = all PowerShell versions, **[Modern]** = PowerShell v2.0+
 
 ### Documentation and Comments (Quick Reference)
 
-- **[All]** All functions **MUST** have full comment-based help → [Comment-Based Help: Structure and Format](#comment-based-help-structure-and-format)
-- **[All]** Comment-based help **MUST** be placed inside function body, above param block → [Comment-Based Help: Structure and Format](#comment-based-help-structure-and-format)
+- **[All]** Functions, script entry points, and distributable scripts **MUST** have full comment-based help with all applicable sections → [Comment-Based Help: Structure and Format](#comment-based-help-structure-and-format)
+- **[All]** Function help **MUST** be placed inside the function body, immediately above the `param` block → [Comment-Based Help: Structure and Format](#comment-based-help-structure-and-format)
+- **[All]** Script-level help **MUST** appear at the top of the file before any `using` statements or parameter declarations. Separate a following `#requires` directive from the help with at least one physically empty line → [Script-Level Help Placement](#script-level-help-placement)
 - **[All]** Comment-based help **MUST** use single-line comments (#) with dotted keywords (.SYNOPSIS, .DESCRIPTION, etc.) → [Comment-Based Help: Structure and Format](#comment-based-help-structure-and-format)
 - **[v1.0]** Block comments (`<# ... #>`) **MUST NOT** be used — they cause parser errors in PowerShell v1.0; use single-line comments (`#`) instead → [Help Format Options: Comparison](#help-format-options-comparison)
 - **[All]** Comment-based help **MUST** include sections: .SYNOPSIS, .DESCRIPTION, .PARAMETER (one per parameter, if any), .EXAMPLE, .INPUTS, .OUTPUTS, .NOTES → [Comment-Based Help: Structure and Format](#comment-based-help-structure-and-format)
@@ -95,8 +101,9 @@ Scope tags: **[All]** = all PowerShell versions, **[Modern]** = PowerShell v2.0+
 - **[All]** Version number **MUST** be included in .NOTES (format: Major.Minor.YYYYMMDD.Revision) → [Function and Script Versioning](#function-and-script-versioning)
 - **[All]** Version build component **MUST** be current date in YYYYMMDD format → [Function and Script Versioning](#function-and-script-versioning)
 - **[All]** `.NOTES` `Revision` **MUST** reset to `0` when `Major`, `Minor`, or `Build` changes; otherwise increment (`N + 1`) for same-day updates → [Function and Script Versioning](#function-and-script-versioning)
+- **[All]** For a direct release versioned without a repository target branch, you **MUST** record which version you supplied for consumer use → [Function and Script Versioning](#function-and-script-versioning)
 - **[All]** Inline comments **SHOULD** focus on "why" not "what" → [Inline Comments: Purpose and Placement](#inline-comments-purpose-and-placement)
-- **[All]** Code **SHOULD** use #region / #endregion for logical code folding → [Structural Documentation: Regions and Licensing](#structural-documentation-regions-and-licensing)
+- **[All]** Code **SHOULD** use `#region` / `#endregion` where logical folding improves navigation in larger files, for example for license blocks or cohesive helper sections → [Structural Documentation: Regions and Licensing](#structural-documentation-regions-and-licensing)
 - **[All]** The param() block **MUST** be placed before license region (if applicable) → [Structural Documentation: Regions and Licensing](#structural-documentation-regions-and-licensing)
 - **[All]** Distributable helpers **SHOULD** use per-function licensing (#region License after param block) → [Structural Documentation: Regions and Licensing](#structural-documentation-regions-and-licensing)
 - **[All]** Parameter documentation **SHOULD** be centralized in help block, not above individual parameters → [Parameter Documentation Placement: Strategic Choice](#parameter-documentation-placement-strategic-choice)
@@ -131,16 +138,22 @@ Scope tags: **[All]** = all PowerShell versions, **[Modern]** = PowerShell v2.0+
 - **[All]** Polymorphic parameters (multiple incompatible types) **SHOULD** be left un-typed or [object] → [Parameter Block Design: Detailed Analysis](#parameter-block-design-detailed-analysis)
 - **[All]** [ref] **MUST** be used exclusively for output requiring write-back to caller scope → [Input/Output Contract: Reference Parameters](#inputoutput-contract-reference-parameters)
 - **[All]** [ref] **MUST NOT** be used for complex objects that don't need modification → [Input/Output Contract: Reference Parameters](#inputoutput-contract-reference-parameters)
+- **[All]** Functions **SHOULD NOT** change caller-owned objects unless mutation is their documented purpose. Keep incidental metadata in an owned result or working structure → [Caller-Owned Objects and Derived Metadata](#caller-owned-objects-and-derived-metadata)
+- **[All]** A function that performs documented in-place mutation **MUST** state in its comment-based help what it changes, how it handles collisions, and what happens on repeated calls → [Caller-Owned Objects and Derived Metadata](#caller-owned-objects-and-derived-metadata)
+- **[Modern]** When code creates a long-lived closure, it **SHOULD** do so in a narrow child scope that contains only the application state the closure needs. Code **SHOULD** avoid a closure per item in a large collection when a parameterized operation or shared immutable capture preserves behavior and lifetime → [Captured State in Long-Lived Closures](#captured-state-in-long-lived-closures)
+- **[Modern]** Code **MUST NOT** share a mutable capture when each item needs independent state. Code **MUST NOT** parse or evaluate PowerShell source text in place of a closure solely to reduce the number of closures → [Captured State in Long-Lived Closures](#captured-state-in-long-lived-closures)
 
 ### Error Handling (Quick Reference)
 
-- **[v1.0]** v1.0-targeted functions **MUST** use trap {} for error suppression → [Core Error Suppression Mechanism](#core-error-suppression-mechanism)
+- **[v1.0]** v1.0-targeted functions **MUST** use an empty `trap` for error suppression → [Core Error Suppression Mechanism](#core-error-suppression-mechanism)
 - **[Modern]** catch blocks **MUST NOT** be empty; default pattern is `Write-Debug` + `throw` → [Modern catch Block Requirements](#modern-catch-block-requirements)
 - **[Modern]** Non-throwing catch (no `throw`) **MUST** have a documented non-throwing contract; any cause it reports **MUST** match the caught error → [Modern catch Block Requirements](#modern-catch-block-requirements)
 - **[Modern]** A cmdlet failure handled by `try/catch` **MUST** use `-ErrorAction Stop` inside `try`; a failed read in a validation or security gate **MUST** fail closed → [Modern catch Block Requirements](#modern-catch-block-requirements)
 - **[Modern]** `throw "message"` and `throw ("fmt" -f $args)` **MUST NOT** be used in catch blocks intended to rethrow → [Rethrow Anti-Pattern](#rethrow-anti-pattern)
 - **[Modern]** Exception wrapping **SHOULD** use `$PSCmdlet.ThrowTerminatingError()` with the original as `InnerException` → [Wrapping Exceptions with `$PSCmdlet.ThrowTerminatingError()`](#wrapping-exceptions-with-pscmdletthrowterminatingerror)
 - **[Modern]** Variables referenced in `finally` that are assigned in `try` **MUST** be initialized before the `try` block → [Set-StrictMode Considerations for finally Blocks](#set-strictmode-considerations-for-finally-blocks)
+- **[Modern]** In standalone scripts intended only for independent execution, `Set-StrictMode -Version Latest` **MUST** be the first executable statement at script scope after the header and parameter constructs. With named blocks, place it first in `begin` and add `begin` if needed → [Set-StrictMode Placement for Standalone Scripts](#set-strictmode-placement-for-standalone-scripts)
+- **[Modern]** Nonbundled files that support both independent execution and direct dot-sourcing **MUST** follow the dot-sourced-file rule → [Set-StrictMode Placement for Dot-Sourced Files](#set-strictmode-placement-for-dot-sourced-files)
 - **[Modern]** In files bundled into a module or other aggregate script artifact, `Set-StrictMode -Version Latest` **MUST** be placed at script scope as the first executable statement in the file, after any `#requires` comments, `using` statements, and any script-level `[CmdletBinding()]`/`param` block → [Set-StrictMode Placement for Dot-Sourced Files](#set-strictmode-placement-for-dot-sourced-files)
 - **[Modern]** In files intended to be dot-sourced directly into the caller's scope (test fixtures, ad-hoc scripts, build tooling), `Set-StrictMode -Version Latest` **MUST NOT** be placed at script scope; it **MUST** be placed inside the function body (as the first statement in `begin {}` when using a `begin/process/end` layout, or otherwise as the first statement in the function body) → [Set-StrictMode Placement for Dot-Sourced Files](#set-strictmode-placement-for-dot-sourced-files)
 
@@ -174,9 +187,12 @@ Scope tags: **[All]** = all PowerShell versions, **[Modern]** = PowerShell v2.0+
 - **[All]** Generic collections **MUST** provide specific type T (List[PSCustomObject], not List[object]) → [.NET Interop Patterns: Safe and Documented](#net-interop-patterns-safe-and-documented)
 - **[All]** Code **MUST NOT** grow PowerShell arrays with `+=` inside accumulation loops; use `System.Collections.Generic.List[T]` when an in-memory collection is required → [.NET Interop Patterns: Safe and Documented](#net-interop-patterns-safe-and-documented)
 - **[All]** String comparisons for identity, deduplication, or lookup **MUST** use an explicit comparison when the comparison rule affects results; **MUST NOT** rely on PowerShell defaults. Preserve the intended-case-insensitivity exemption and use the exact-comparison examples and target-version conditions in [String Comparison for Keys and Identity](#string-comparison-for-keys-and-identity).
+- **[All]** Sorted output from distinct string keys **MUST** use a total order consistent with the consumer's comparison contract. Use a deterministic tie-breaker for distinct keys the primary comparison treats as equal. See [Ordering Distinct String Keys](#ordering-distinct-string-keys).
+- **[All]** Code **MUST** use literal matching for a single non-path member or property name. Prefer a literal API or a validated expression. For pattern-only consumers, verify that escaping preserves the intended comparison. → [Literal Non-Path Names](#literal-non-path-names)
 
 ### Testing (Quick Reference)
 
+- **[All]** Tests **SHOULD** assert observable behavior. Tests **MAY** inspect internal state when necessary and **SHOULD** explain the observation and accept correct alternatives. → [Behavioral and Structural Assertions](#behavioral-and-structural-assertions)
 - **[All]** New functions **SHOULD** have corresponding Pester tests when testability is a project requirement → [Testing with Pester](#testing-with-pester)
 - **[All]** Test files **MUST** use `*.Tests.ps1` naming convention → [Test File Naming and Location](#test-file-naming-and-location)
 - **[All]** Tests **MUST** use Pester 6.2.0 syntax (BeforeAll, Describe, Context, It) on Windows PowerShell 5.1 with .NET Framework 4.6.2+ or PowerShell 7.4+ → [Testing with Pester](#testing-with-pester)
@@ -186,13 +202,16 @@ Scope tags: **[All]** = all PowerShell versions, **[Modern]** = PowerShell v2.0+
 - **[All]** Tests asserting property names on `[pscustomobject]` **MUST** use order-insensitive comparisons → [Testing Property Names on PSCustomObject](#testing-property-names-on-pscustomobject)
 - **[All]** Tests asserting strongly-typed array properties **MUST** check non-emptiness first, then assert the exact array type with `-is`; **MUST NOT** permit `[object[]]` fallback → [Testing Strongly-Typed Array Properties](#testing-strongly-typed-array-properties)
 - **[All]** Test `BeforeAll` dot-sourcing **MUST** use the `Split-Path` + `Join-Path` two-step pattern; multi-segment `Join-Path` forms **MUST NOT** be used → [Test File Dot-Sourcing Pattern](#test-file-dot-sourcing-pattern)
+- **[All]** Module tests **SHOULD** load the intended artifact by an explicit path and verify its identity. Name-based internal scope **MUST NOT** silently select another copy → [Module Identity in Tests](#module-identity-in-tests)
 - **[All]** Tests iterating a returned collection with `foreach` **MUST** assert non-emptiness before the loop → [Defensive Assertions Before Iteration and Indexing](#defensive-assertions-before-iteration-and-indexing)
 - **[All]** Tests accessing specific indices of a returned collection **MUST** assert count before any indexed access → [Defensive Assertions Before Iteration and Indexing](#defensive-assertions-before-iteration-and-indexing)
+- **[All]** Tests for bug fixes or outside-input handling **SHOULD** reject relevant deliberate mistakes and accept meaningful correct alternatives where available. Review the contract before using a finite set of results to remove test cases → [Checking Tests Against Deliberate Changes](#checking-tests-against-deliberate-changes)
 - **[All]** Tests asserting that a call does not throw **MUST** use `{ ... } | Should -Not -Throw` and **MUST NOT** rely on `try/catch` plus negated assertions on exception text → [Asserting Successful Execution With Should -Not -Throw](#asserting-successful-execution-with-should--not--throw)
 - **[All]** Tests verifying mock invocations **MUST** use `Should -Invoke` or `Should -InvokeVerifiable`; `Assert-MockCalled` and `Assert-VerifiableMock` **MUST NOT** be used → [Mocking External Dependencies](#mocking-external-dependencies)
 - **[All]** For mock invocation counts, `-Times <N>` without `-Exactly` checks for at least N calls when N is positive. `-Times 0` checks for exactly zero. Use `-Exactly` when the contract requires an exact count → [Mocking External Dependencies](#mocking-external-dependencies)
+- **[All]** When code under test passes a composed query, command, or request string to a mock, at least one test **SHOULD** assert the string's required structure; negated checks **MUST NOT** be the only contract assertion → [Asserting Query and Command Strings Sent to Mocks](#asserting-query-and-command-strings-sent-to-mocks)
 - **[All]** PSScriptAnalyzer CI integrations that emit host-native diagnostics **MUST** use the active CI host's command format → [PSScriptAnalyzer CI Diagnostic Output](#psscriptanalyzer-ci-diagnostic-output)
-- **[All]** Host-neutral, local, and interactive PSScriptAnalyzer runs **SHOULD** use plain output; ambiguous, missing, or contradictory host detection **MUST** fall back to plain output → [PSScriptAnalyzer CI Diagnostic Output](#psscriptanalyzer-ci-diagnostic-output)
+- **[All]** Host-neutral, local, and interactive PSScriptAnalyzer runs **SHOULD** use plain output. Ambiguous, missing, or contradictory host detection **MUST** fall back to plain output. Plain diagnostics in CI logs **MUST** follow the plain diagnostic requirements → [PSScriptAnalyzer CI Diagnostic Output](#psscriptanalyzer-ci-diagnostic-output)
 - **[All]** A PSScriptAnalyzer severity filter that feeds a CI gate **MUST** include `ParseError`, unless the gate separately parses every input and fails on parse errors → [PSScriptAnalyzer Severity Filters and Parse Errors](#psscriptanalyzer-severity-filters-and-parse-errors)
 - **[All]** A PSScriptAnalyzer settings file **MUST NOT** enable or configure a rule whose severity its `Severity` filter leaves out → [PSScriptAnalyzer Severity Filters and Parse Errors](#psscriptanalyzer-severity-filters-and-parse-errors)
 - **[All]** CI Pester discovery and execution **MUST** be scoped to the project-owned `tests/` tree or documented test root, not the repository root → [Running Pester Tests](#running-pester-tests)
@@ -208,11 +227,22 @@ Indentation **MUST** use four spaces for all logical blocks, including param dec
 
 ### Brace Placement (OTBS)
 
-Bracing **MUST** strictly adhere to the "One True Brace Style" (OTBS): opening braces **MUST** be placed at the end of the statement line, and closing braces **MUST** start on a new line, aligned with the opening statement. This applies universally to functions, conditionals, and most script blocks.
+Bracing **MUST** follow the "One True Brace Style" (OTBS). Opening braces **MUST** be placed at the end of the statement line. The body **MUST** begin on the next line. The closing brace **MUST** start on a new line, aligned with the opening statement. This applies to functions, conditionals, and most script blocks, including `switch` clause bodies.
+
+An empty code block **MAY** use `{ }` on the statement line. This exception applies when the braces enclose only whitespace. A block with a comment inside the braces follows the multiline layout. To explain a compact empty block, put the comment on the preceding line or after the closing brace.
+
+```powershell
+$strMode = 'Text'
+switch ($strMode) {
+    'Text' {
+        'Text mode'
+    }
+}
+```
 
 ### Exception: catch, finally, and else Keywords
 
-> **Exception for `catch`, `finally`, and `else`:** These keywords are the major exception to this rule. To be syntactically valid, the `catch`, `finally`, and `else` (or `elseif`) keywords **MUST** follow the closing brace (`}`) of the preceding block on the **same line**.
+> The `catch`, `finally`, `else` and `elseif` keywords **MUST** follow the preceding block’s closing brace (`}`) on the **same line**. This gives connected clauses a consistent layout and keeps an `else` or `elseif` attached to its `if` when code is entered or pasted one line at a time at an interactive prompt. A complete script permits a newline before each of these keywords.
 >
 > **Compliant `if/else`:**
 >
@@ -238,13 +268,102 @@ Bracing **MUST** strictly adhere to the "One True Brace Style" (OTBS): opening b
 
 ### Operator Spacing and Alignment
 
-Whitespace **MUST** be used precisely to enhance clarity: a single space **MUST** surround operators (e.g., -gt, =, -and, -eq) and **MUST** follow commas in parameter lists or arrays, with no unnecessary spaces inside parentheses, brackets, or subexpressions. Line terminators **SHOULD** avoid semicolons entirely, as they are unnecessary and can complicate edits. Line continuation **SHOULD** eschew backticks, preferring natural breaks at operators, pipes, or commas where possible—though in v1.0-focused code, long lines (e.g., in comments or regex patterns) **MAY** be tolerated for completeness. Line lengths **SHOULD** aim for under 115 characters where practical, but verbose comments **MAY** exceed this; this is acceptable per flexible guidelines, as it prioritizes detailed explanations without sacrificing core code readability.
+Whitespace **MUST** be used precisely to enhance clarity: a single space **MUST** surround operators (e.g., -gt, =, -and, -eq) and **MUST** follow commas in parameter lists or arrays, with no unnecessary spaces inside parentheses, brackets, or subexpressions. Line terminators **SHOULD** avoid semicolons entirely, as they are unnecessary and can complicate edits.
 
-Code **MUST** use **exactly one space** on either side of an operator (e.g., `=`, `-eq`). Code **MUST NOT** add extra whitespace to vertically align operators across multiple lines. This ensures compliance with standard PSScriptAnalyzer rules.
+Code **MUST** use **exactly one space** on either side of an operator (e.g., `=`, `-eq`). Code **MUST NOT** add extra whitespace to vertically align operators across multiple lines. An analyzer or formatter configured to align assignments can request extra spaces in a multiline hashtable.
+
+### Editor and Analyzer Settings
+
+PowerShell editor formatting and PSScriptAnalyzer are optional. Verify the effective settings and the resulting layout with the versions the project supports.
+
+#### Brace Enforcement with PSScriptAnalyzer
+
+**[All]** Projects using PSScriptAnalyzer to check this brace style **SHOULD** enable both `PSPlaceOpenBrace` and `PSPlaceCloseBrace` with `IgnoreOneLineBlock = $false` to detect common nonempty one-line blocks. The analyzer can report allowed empty blocks. The formatter can expand them. Review diagnostics and formatter changes against the [empty-block exception](#brace-placement-otbs). Keep connected `else`, `elseif`, `catch` and `finally` on the preceding closing-brace line.
+
+Use the multiline form for an empty block if the project requires zero brace diagnostics.
+
+Merge the entries below into the project's existing `Rules` table. Verify that the effective `IncludeRules` and `ExcludeRules` select both brace rules. Keep unrelated diagnostics, and follow [PSScriptAnalyzer Severity Filters and Parse Errors](#psscriptanalyzer-severity-filters-and-parse-errors). Check representative code for brace placement and alignment in addition to running the rules.
+
+For [operator spacing](#operator-spacing-and-alignment), disable `PSAlignAssignmentStatement` as shown or exclude it from the effective selection. Review existing assignments for extra spaces separately. Disabling the rule can leave existing padding in place.
+
+```powershell
+@{
+    Rules = @{
+        PSPlaceOpenBrace = @{
+            Enable = $true
+            OnSameLine = $true
+            NewLineAfter = $true
+            IgnoreOneLineBlock = $false
+        }
+        PSPlaceCloseBrace = @{
+            Enable = $true
+            NewLineAfter = $false
+            IgnoreOneLineBlock = $false
+        }
+        PSAlignAssignmentStatement = @{
+            Enable = $false
+        }
+    }
+}
+```
+
+<!-- rationale-anchor: brace-and-assignment-alignment-checks -->
+
+### Line Length and Wrapping
+
+Lines **SHOULD NOT** exceed 114 characters, including indentation. The recommendation counts source characters. A line of 115 characters is the first beyond the recommendation. Terminal display width can vary. Projects that use the optional PSScriptAnalyzer long-line check **SHOULD** enable and select `PSAvoidLongLines` with `MaximumLineLength = 114`.
+
+Keep a statement on one line when it fits and remains clear. Split a fitting statement when separate lines make a collection, pipeline, or logical grouping easier to read. Wrap ordinary comments and help text where practical. A line **MAY** exceed 114 characters when splitting one item would impair its use, such as a URL, a necessary literal or regular expression, or a copyable example command. Apply the exception to that item. The optional check can report a line that qualifies for the exception.
+
+Prefer a syntactically valid break after a binary operator, pipe, comma, assignment operator, or opening delimiter such as `(`, `@(`, or `@{`. A break after an operator or comma takes the place of the following space. Line continuation **SHOULD NOT** use backticks. Keep each token intact and preserve the expression's meaning. Use syntax supported by the declared PowerShell target.
+
+Use four spaces per indentation level and retain the rules for arrays, hashtables, and nested blocks.
+
+- After a binary operator or bare assignment, keep the continuation at the statement's indentation. Inside an open parenthesis, keep the indentation set by that parenthesis.
+- After an opening parenthesis, indent the contents one level.
+- After the first pipeline break, indent one level and keep successive stages at that level.
+- For multiline method calls, follow [Multi-line Method Indentation](#multi-line-method-indentation), including the additional level for a script block.
+
+The continuation examples target Windows PowerShell 5.1 and PowerShell 7. The assignments below capture `12`, `'example'`, `12`, and `'a'`, in order.
+
+```powershell
+$intTotal = 10 +
+2
+
+$strName =
+'example'
+
+$intGrouped = (
+    10 + 2
+)
+
+$strFirst = @('b', 'a') |
+    Sort-Object |
+    Select-Object -First 1
+```
+
+This array fits on one line. Separate lines make the elements easier to scan.
+
+```powershell
+$arrLabels = @(
+    'source'
+    'target'
+)
+```
+
+Wrap ordinary prose at a word boundary. Keep an indivisible URL on one line so readers can copy it.
+
+```powershell
+# This ordinary help comment explains how to validate source layout.
+# It can be split at a word boundary without changing meaning.
+# https://github.com/franklesniak/PSStyleGuide/blob/89f6073b58dce99099c81ce103ed0620aba5b36c/docs/dependency-maintenance.md
+```
+
+<!-- rationale-anchor: line-length-and-wrapping-rationale -->
 
 ### Multi-line Method Indentation
 
-When a method call (like `.Add()`) is wrapped (e.g., in a `[void]` cast) and its parameter is a multi-line script block (like a hashtable or `[pscustomobject]`), an **additional** level of indentation **MUST** be used for the contents of that script block.
+Indent wrapped method arguments one level inside the call. The contents of a multiline script block or hashtable passed as an argument **MUST** use one additional indentation level. In the following examples, the cast's parentheses and the method call each add one level. The hashtable entries and the script-block body add a third level.
 
 ```powershell
 [void]($list.Add(
@@ -258,9 +377,17 @@ When a method call (like `.Add()`) is wrapped (e.g., in a `[void]` cast) and its
     ))
 ```
 
+```powershell
+[void]($objList.Add(
+        {
+            'block-result'
+        }
+    ))
+```
+
 ### Blank Line Usage
 
-Blank lines **SHOULD** be used sparingly but effectively: two **SHOULD** surround function definitions for visual separation, and single blanks **SHOULD** group related logic within functions (e.g., before a block comment or between setup and main logic). Files **MUST** end with a single blank line. Regions (#region ... #endregion) **SHOULD** logically group elements like licenses or helper sections, improving navigability in larger scripts.
+Blank lines **SHOULD** be used sparingly but effectively: two **SHOULD** surround function definitions for visual separation, and single blanks **SHOULD** group related logic within functions (e.g., before a block comment or between setup and main logic). Regions (#region ... #endregion) **SHOULD** logically group elements like licenses or helper sections, improving navigability in larger scripts.
 
 Blank lines **MUST** be completely empty—they **MUST NOT** contain any whitespace characters (spaces or tabs).
 
@@ -289,6 +416,20 @@ The `␠` marker below illustrates a space on an otherwise blank line; it is not
 ### Trailing Whitespace
 
 **Lines MUST NOT end with trailing whitespace** (spaces or tabs). Most modern editors can be configured to automatically remove trailing whitespace on save, which is **RECOMMENDED**.
+
+### Final Newline and Script Line Endings
+
+A nonempty text file **MUST** end with exactly one line terminator after its last line of content. Use one LF for LF text or one CRLF pair for CRLF text. Do not add empty or whitespace-only lines at the end. Apply the adopting repository’s empty-file policy to intentionally empty files.
+
+An adopting repository **MAY** select LF or CRLF for `.ps1` source files. It **SHOULD** apply the selected convention consistently. A separate byte-exact artifact contract governs that artifact’s final bytes. Preserve its line-ending, encoding, and BOM requirements.
+
+| Ending after the last content character | LF text | CRLF text |
+| --- | --- | --- |
+| No terminator | Fail | Fail |
+| One LF (`0A` in an ASCII-compatible encoding) | Pass | Fail |
+| One CRLF pair (`0D 0A` in an ASCII-compatible encoding) | Fail | Pass |
+| Two LF terminators or two CRLF pairs | Fail | Fail |
+| A trailing whitespace-only line | Fail | Fail |
 
 ### Variable Delimiting in Strings
 
@@ -728,43 +869,85 @@ $strOutputPath = '.\output.txt'
 
 ### Comment-Based Help: Structure and Format
 
-All functions **MUST** include **full comment-based help** using **single-line comments** (`#`) with **dotted keywords** placed **inside the function**, **immediately above the `param` block**.
+All functions, script entry points, and distributable scripts **MUST** include **full comment-based help** using **single-line comments** (`#`) with **dotted keywords**. Illustrative fragments, non-entry-point library source, and disposable fixtures are outside the script-level requirement unless they also serve as script entry points or distributable scripts.
 
-**Required sections**: `.SYNOPSIS`, `.DESCRIPTION`, `.PARAMETER` (one per declared parameter, if any), `.EXAMPLE` (multiple with input, output, and explanation), `.INPUTS`, `.OUTPUTS` (document all outputs; when integer status codes are used, include full mapping of codes to meanings), `.NOTES` (positional parameters, versioning).
+Function help **MUST** appear **inside the function**, **immediately above the `param` block**. For scripts, follow [Script-Level Help Placement](#script-level-help-placement).
 
-> **Note:** If a function declares no parameters in its `param()` block (excluding implicit common parameters), the `.PARAMETER` section is omitted entirely.
+**Required sections**: `.SYNOPSIS`, `.DESCRIPTION`, `.PARAMETER` (one per declared parameter, if any), `.EXAMPLE` (multiple with input, output, and explanation), `.INPUTS`, `.OUTPUTS` (document all outputs; when integer status codes are used, include full mapping of codes to meanings), `.NOTES` (positional parameters, [versioning](#function-and-script-versioning)).
 
-**Example of complete help block** (from a generic parsing function):
+> **Note:** If a function or script declares no parameters (excluding implicit common parameters), omit the `.PARAMETER` section.
+
+**Example of complete help block** (from [`ConvertFrom-ExampleText`](#positional-parameter-support)):
 
 ```powershell
 # .SYNOPSIS
-# Processes a string input with flexible handling of non-standard formats.
+# Converts delimited example text to a result object and extra strings.
 #
 # .DESCRIPTION
-# Attempts direct processing. On failure, iteratively handles problematic segments...
+# Splits text on the pipe character. Writes the first field and the selected
+# PowerShell version to the result object. Writes later fields to the extra
+# strings. Pass references to separate variables that can accept these types.
+# Rejected text leaves both caller variables unchanged. Unexpected errors throw.
 #
 # .PARAMETER ReferenceToResultObject
-# Reference to store the resulting object.
+# Reference to the variable that receives the result object.
+#
+# .PARAMETER ReferenceToExtraStrings
+# Reference to the variable that receives the string array of extra fields.
+#
+# .PARAMETER StringToProcess
+# Pipe-delimited text with a nonempty first field and up to five extra fields.
+#
+# .PARAMETER PSVersion
+# Version to store in the result. Defaults to 0.0 when omitted.
 #
 # .EXAMPLE
-# $result = $null; $extras = @('','','','',''); $status = Process-String ([ref]$result) ([ref]$extras) 'input-string'
+# $objResult = $null
+# $arrExtraStrings = @()
+# $hashtableArguments = @{
+#     ReferenceToResultObject = [ref]$objResult
+#     ReferenceToExtraStrings = [ref]$arrExtraStrings
+#     StringToProcess = 'sample|first|second|third|leftover'
+# }
+# $intReturnCode = ConvertFrom-ExampleText @hashtableArguments
 #
-# # $status = 4, $result = processed value, $extras[3] = 'leftover'
+# # $intReturnCode is 4, $objResult.Text is 'sample', and $objResult.PSVersion
+# # is 0.0. $arrExtraStrings[3] is 'leftover'. The four extras account for
+# # the partial-success code.
+#
+# .EXAMPLE
+# $objResult = $null
+# $arrExtraStrings = @()
+# $hashtableArguments = @{
+#     ReferenceToResultObject = [ref]$objResult
+#     ReferenceToExtraStrings = [ref]$arrExtraStrings
+#     StringToProcess = 'sample'
+#     PSVersion = [version]'5.1'
+# }
+# $intReturnCode = ConvertFrom-ExampleText @hashtableArguments
+#
+# # $intReturnCode is 0, $objResult.Text is 'sample', $objResult.PSVersion
+# # is 5.1, and $arrExtraStrings is an empty string array.
 #
 # .INPUTS
-# None. You can't pipe objects to this function.
+# None. This function does not accept pipeline input.
 #
 # .OUTPUTS
-# [int] Status code: 0=success, 1-5=partial success with extras, -1=failure
+# System.Int32. 0 means success with no extras. 1 through 5 mean partial
+# success with that many extras. -1 means the text was rejected.
+# The result object and extras array are written through their references.
 #
 # .NOTES
 # This function/script supports positional parameters:
 #
 #   Position 0: ReferenceToResultObject
-#   Position 1: ReferenceArrayOfExtraStrings
-#   Position 2: InputString
+#   Position 1: ReferenceToExtraStrings
+#   Position 2: StringToProcess
+#   Position 3: PSVersion
 #
-# Version: 1.0.20250218.0
+# Requires PowerShell 3.0 or later.
+#
+# Version: 1.0.20261129.0
 ```
 
 > **Note:** The terse form is acceptable where brevity is preferred, for
@@ -774,6 +957,35 @@ All functions **MUST** include **full comment-based help** using **single-line c
 > positional and at which positions. See
 > [Positional Parameter Support](#positional-parameter-support) for full
 > guidance.
+
+### Script-Level Help Placement
+
+Script-level help **MUST** appear at the top of the file. Only comments and empty lines **MAY** precede it. If a non-help comment precedes the help, including a `#requires` directive, there **MUST** be at least one empty line between that comment and the help. A `#requires` directive that follows the help in the header **MUST** be separated from the help by at least one physically empty line. Top-of-file placement keeps the help in place when a signature block occupies the end of the file.
+
+Any `using` statements supported by the target runtime **MUST** follow the help and precede the script's parameter attributes and `param` block. If a function declaration immediately follows the help, there **MUST** be at least two empty lines between the help and the declaration so PowerShell attaches the help to the script. Count only empty lines. A line containing `#` is a comment.
+
+This fragment shows header order with `using namespace` on a host that supports it. The last line illustrates [Set-StrictMode Placement for Standalone Scripts](#set-strictmode-placement-for-standalone-scripts).
+
+```powershell
+#requires -Version 5.1
+
+# .SYNOPSIS
+# Reads example data.
+#
+# .DESCRIPTION
+# Reads records from the example source.
+#
+# .NOTES
+# Version: 1.0.20000115.0
+
+using namespace System.Text
+
+[CmdletBinding()]
+[OutputType([string])]
+param ()
+
+Set-StrictMode -Version Latest
+```
 
 ### Comment-Based Help Spacing
 
@@ -1029,7 +1241,7 @@ Inline comments **SHOULD** focus on **"why"** rather than **"what"**, be used on
 
 ### Structural Documentation: Regions and Licensing
 
-The script uses **`#region` / `#endregion`** blocks to create **logical code folding**:
+Use `#region` and `#endregion` where logical folding helps readers navigate. In a larger script, the license and a cohesive group of error-handling helpers can fold independently.
 
 ```powershell
 #region License ########################################################
@@ -1040,6 +1252,12 @@ The script uses **`#region` / `#endregion`** blocks to create **logical code fol
 # Get-ReferenceToLastError
 # Test-ErrorOccurred
 #endregion FunctionsToSupportErrorHandling ############################
+```
+
+A short, single-purpose script can stay unfolded when its whole body is easy to scan.
+
+```powershell
+Get-Date -Format 'yyyy-MM-dd'
 ```
 
 For distributable helper functions, the structure **MUST** be: function declaration, comment-based help, `param()` block, then `#region License` block.
@@ -1076,7 +1294,13 @@ function Get-Example {
 
 All distributable functions and scripts **MUST** include a version number in the `.NOTES` section of their comment-based help. This version number provides critical change tracking and **MUST** follow a strict, `[System.Version]`-compatible format: `Major.Minor.Build.Revision`.
 
-For this section, the **previously published version** means the most recent `.NOTES` version published for the same distributable function or script before this change. In repository work, this is the version already on the branch the change lands on, not an in-progress value produced earlier in the same change. For a brand-new function or script, there is no previously published version.
+Use the **previously published version** of the same distributable function or script as the baseline for this change.
+
+- For a change that lands on a repository branch, use the `.NOTES` version on that branch. Work-in-progress versions from the current change leave this baseline unchanged.
+- For a direct release that you version without a repository target branch, deliberate supply of an identified version for consumer use establishes publication. A private attachment sent for use, a posted download or gist, and a file-share release all count. Use the most recent `.NOTES` version published this way before this change. When you supply a version for use, you **MUST** record which version you supplied so you can determine the baseline for a later update. If you report that the supplied version ran or that consumers adopted it, verify the specific outcome separately.
+- For a brand-new function or script, there is no previously published version.
+
+Saving or backing up a draft or circulating a copy explicitly labeled as work in progress for review leaves the baseline unchanged and consumes no revision. For a release versioned without a repository target branch, evaluate any later supply of that identified copy for use as a separate publication event.
 
 - **`Major`**: Increment the **Major** version (e.g., `1.0.20251103.0` to `2.0.20251230.0`) **any time a breaking change is introduced**. Breaking changes include:
   - Removing or renaming a function, parameter, or public interface
@@ -1094,11 +1318,16 @@ For this section, the **previously published version** means the most recent `.N
   - Bug fixes that do not require a `Major` or `Minor` version bump
   - Documentation-only updates
 
-| Case | Previously published version | This change | Reason |
+| Event | Previously published version | Version for this change | Result |
 | --- | --- | --- | --- |
-| Same-day update | `1.2.20260619.0` | `1.2.20260619.1` | Same `Major.Minor.Build`, so `N + 1`. |
-| Same-day breaking change | `1.2.20260619.1` | `2.0.20260619.0` | `Major` changed, so reset to `0`. |
-| Next-day update | `1.2.20260619.1` | `1.2.20260620.0` | `Build` date changed, so reset to `0`. |
+| Repeatedly edit a new unsent draft on January 15, 2000 | None | `1.0.20000115.0` | The first intended version stays at revision `0`. |
+| Send the identified file privately as an attachment for use | None | `1.0.20000115.0` | This delivery establishes the baseline. |
+| Supply a same-day formatting-only replacement for use | `1.0.20000115.0` | `1.0.20000115.1` | The same `Major.Minor.Build` requires `N + 1`. |
+| Edit and supply a replacement the next day | `1.0.20000115.1` | `1.0.20000116.0` | The new `Build` resets `Revision` to `0`. |
+| Save, back up, or circulate an explicitly labeled work-in-progress review copy of a same-day update | `1.0.20000116.0` | `1.0.20000116.1` (draft) | The baseline stays at `1.0.20000116.0`. |
+| Make several work-in-progress edits for one same-day repository update | `1.2.20260619.2` on the target branch | `1.2.20260619.3` | Each iteration uses the same target-branch baseline. |
+| Publish a same-day breaking change | `1.2.20260619.3` | `2.0.20260619.0` | The new `Major` resets `Revision` to `0`. |
+| Publish a same-day non-breaking feature | `1.2.20260619.3` | `1.3.20260619.0` | The new `Minor` resets `Revision` to `0`. |
 
 **Compliant Example:**
 
@@ -1202,9 +1431,9 @@ In this scenario, the parameter **SHOULD** be left **un-typed** (or explicitly t
 | Parameter | Type | Purpose |
 | --- | --- | --- |
 | `$ReferenceToResultObject` | `[ref]` | Output: stores processed result (used only when modification in caller scope is needed) |
-| `$ReferenceArrayOfExtraStrings` | `[ref]` | Output: array for additional data (used only for write-back) |
+| `$ReferenceToExtraStrings` | `[ref]` | Output: array for additional data (used only for write-back) |
 | `$StringToProcess` | `[string]` | Input: string to handle |
-| `$PSVersion` | `[version]` | Optional: runtime version for optimization |
+| `$PSVersion` | `[version]` | Optional: stores the selected version in the example result |
 
 **Reference parameters (`[ref]`)** are used **exclusively for output** where data **MUST** be written back to the caller's scope—a deliberate pattern to:
 
@@ -1293,11 +1522,44 @@ For `Test-*` functions that might encounter meaningful errors (e.g., access deni
 Functions **MUST** use **`[ref]` parameters** to return complex data only when write-back is required:
 
 ```powershell
-[ref]$ReferenceToResultObject     → [object]
-[ref]$ReferenceArrayOfExtraStrings → [string[]]
+[ref]$ReferenceToResultObject → [object]
+[ref]$ReferenceToExtraStrings → [string[]]
 ```
 
 [ref] **SHOULD NOT** be used for passing complex objects that do not require modification, as PowerShell passes object references by default.
+
+---
+
+### Caller-Owned Objects and Derived Metadata
+
+**[All]** A function **SHOULD NOT** change state the caller can see in a caller-owned input unless that mutation is part of its documented purpose. This includes adding, replacing, changing, or removing members or collection entries and changing shared objects reached through the input. The rule applies to ordinary object parameters and to pipeline input on targets that support it. A function **SHOULD** keep incidental metadata in a result or working structure it owns, or use a copy appropriate to the operation. A wrapper owns its new members and can still hold a reference to the caller's object. A shallow copy can share nested objects with the input. Edits through a shared reference can reach caller data. Copy the fields the function needs to change. A deep copy is optional.
+
+A function whose purpose includes in-place mutation **MUST** state in its comment-based help what it changes, how it handles collisions, and what happens on repeated calls. Repeated calls **SHOULD** behave predictably. The contract can preserve an existing member, deliberately replace it, or report a clear error. Use `Add-Member -Force` only when the contract authorizes replacement. For inputs that `Add-Member` extends in place, `-PassThru` emits the extended object and the caller's reference still sees the change.
+
+Choose how to associate metadata with the input. One wrapper per input occurrence preserves duplicates and stream order. A reference-identity map keeps one entry per distinct instance. A value-keyed map can share one entry across equal values. An ordinary hashtable with object keys can combine distinct instances whose equality and hash codes agree. When the contract requires reference identity, use a reference-aware mechanism on the declared runtime target. On targets that support `[object]::ReferenceEquals`, a small index can scan reference-type keys with that method when PowerShell passes the references you intend to compare. PowerShell can unwrap distinct `PSObject` wrappers to the same underlying object when it calls this method. If wrapper identity is part of the contract, use a comparison that receives the wrapper references. Follow [String Comparison for Keys and Identity](#string-comparison-for-keys-and-identity) when using string keys.
+
+**Compliant example.** This PowerShell 3 or later fragment streams one new result for each input occurrence. For an item with `Name = 'Ada'` and `Key = 'caller-value'`, the result has `DerivedKey = 'Ada'` and its `InputObject` field refers to the item, which keeps its original `Key`.
+
+```powershell
+foreach ($objItem in $arrInput) {
+    [pscustomobject]@{
+        InputObject = $objItem
+        DerivedKey = $objItem.Name
+    }
+}
+```
+
+**Non-compliant example.** This PowerShell 3 or later fragment puts the helper `Key` on the caller's custom object. A second call with the same object reports a duplicate if the first call added the property. With `-Force`, the first call can replace a caller's existing `Key`.
+
+```powershell
+foreach ($objItem in $arrInput) {
+    $objItem | Add-Member -NotePropertyName Key -NotePropertyValue $objItem.Name
+}
+```
+
+For older targets, construct the owned object with syntax and APIs the target supports and retain its existing output conventions. PowerShell v1.0 functions retain their [status-code](#return-semantics-explicit-status-codes) and [reference-output](#inputoutput-contract-reference-parameters) conventions.
+
+<!-- rationale-anchor: caller-owned-objects-and-derived-metadata-rationale -->
 
 ---
 
@@ -1317,12 +1579,145 @@ In scripts requiring modern PowerShell, pipeline support is added as needed.
 
 Functions **SHOULD** support **positional parameter binding** for v1.0 usability:
 
-```powershell
-# Named parameters
-Process-String ([ref]$r) ([ref]$e) $str
+In a basic PowerShell v1.0 function, positional arguments bind in the order of the parameters in the `param` block. This PowerShell 3.0 or later example gives each argument an explicit position. The receiver writes a result object and a string array to separate variables owned by the caller.
 
-# Positional parameters (documented in .NOTES)
-Process-String ([ref]$r) ([ref]$e) $str $psver
+```powershell
+function ConvertFrom-ExampleText {
+    # .SYNOPSIS
+    # Converts delimited example text to a result object and extra strings.
+    #
+    # .DESCRIPTION
+    # Splits text on the pipe character. Writes the first field and the selected
+    # PowerShell version to the result object. Writes later fields to the extra
+    # strings. Pass references to separate variables that can accept these types.
+    # Rejected text leaves both caller variables unchanged. Unexpected errors throw.
+    #
+    # .PARAMETER ReferenceToResultObject
+    # Reference to the variable that receives the result object.
+    #
+    # .PARAMETER ReferenceToExtraStrings
+    # Reference to the variable that receives the string array of extra fields.
+    #
+    # .PARAMETER StringToProcess
+    # Pipe-delimited text with a nonempty first field and up to five extra fields.
+    #
+    # .PARAMETER PSVersion
+    # Version to store in the result. Defaults to 0.0 when omitted.
+    #
+    # .EXAMPLE
+    # $objResult = $null
+    # $arrExtraStrings = @()
+    # $hashtableArguments = @{
+    #     ReferenceToResultObject = [ref]$objResult
+    #     ReferenceToExtraStrings = [ref]$arrExtraStrings
+    #     StringToProcess = 'sample|first|second|third|leftover'
+    # }
+    # $intReturnCode = ConvertFrom-ExampleText @hashtableArguments
+    #
+    # # $intReturnCode is 4, $objResult.Text is 'sample', and $objResult.PSVersion
+    # # is 0.0. $arrExtraStrings[3] is 'leftover'. The four extras account for
+    # # the partial-success code.
+    #
+    # .EXAMPLE
+    # $objResult = $null
+    # $arrExtraStrings = @()
+    # $hashtableArguments = @{
+    #     ReferenceToResultObject = [ref]$objResult
+    #     ReferenceToExtraStrings = [ref]$arrExtraStrings
+    #     StringToProcess = 'sample'
+    #     PSVersion = [version]'5.1'
+    # }
+    # $intReturnCode = ConvertFrom-ExampleText @hashtableArguments
+    #
+    # # $intReturnCode is 0, $objResult.Text is 'sample', $objResult.PSVersion
+    # # is 5.1, and $arrExtraStrings is an empty string array.
+    #
+    # .INPUTS
+    # None. This function does not accept pipeline input.
+    #
+    # .OUTPUTS
+    # System.Int32. 0 means success with no extras. 1 through 5 mean partial
+    # success with that many extras. -1 means the text was rejected.
+    # The result object and extras array are written through their references.
+    #
+    # .NOTES
+    # This function/script supports positional parameters:
+    #
+    #   Position 0: ReferenceToResultObject
+    #   Position 1: ReferenceToExtraStrings
+    #   Position 2: StringToProcess
+    #   Position 3: PSVersion
+    #
+    # Requires PowerShell 3.0 or later.
+    #
+    # Version: 1.0.20261129.0
+    [CmdletBinding(PositionalBinding = $false)]
+    [OutputType([int])]
+    param(
+        [Parameter(Mandatory = $true, Position = 0)]
+        [ref]$ReferenceToResultObject,
+        [Parameter(Mandatory = $true, Position = 1)]
+        [ref]$ReferenceToExtraStrings,
+        [Parameter(Position = 2)]
+        [string]$StringToProcess = '',
+        [Parameter(Position = 3)]
+        [version]$PSVersion = ([version]'0.0')
+    )
+    Set-StrictMode -Version Latest
+
+    try {
+        $arrFields = $StringToProcess.Split([char]'|')
+        if ($arrFields[0].Length -eq 0 -or $arrFields.Count -gt 6) {
+            return -1
+        }
+
+        $arrExtraStrings = [string[]]@()
+        if ($arrFields.Count -gt 1) {
+            $arrExtraStrings = [string[]]$arrFields[1..($arrFields.Count - 1)]
+        }
+
+        $ReferenceToResultObject.Value = [pscustomobject]@{
+            Text = $arrFields[0]
+            PSVersion = $PSVersion
+        }
+        $ReferenceToExtraStrings.Value = $arrExtraStrings
+        return $arrExtraStrings.Count
+    } catch {
+        try {
+            Write-Debug ("Example text conversion failed with exception type '{0}'." -f $_.Exception.GetType().FullName)
+        } finally {
+            throw
+        }
+    }
+}
+```
+
+The named calls use the parameter names as splat keys. The positional calls use the order declared in the function. Each pair returns 4, writes `'sample'` to the result object's `Text`, and writes `'leftover'` to index 3 of the extras array. The result object's `PSVersion` is 0.0 in the first pair and 5.1 in the second pair.
+
+```powershell
+$strExampleText = 'sample|first|second|third|leftover'
+
+# Omit PSVersion in both calls.
+$objNamedResult = $null
+$arrNamedExtraStrings = @()
+$hashtableNamedArguments = @{
+    ReferenceToResultObject = [ref]$objNamedResult
+    ReferenceToExtraStrings = [ref]$arrNamedExtraStrings
+    StringToProcess = $strExampleText
+}
+$intNamedReturnCode = ConvertFrom-ExampleText @hashtableNamedArguments
+
+$objPositionalResult = $null
+$arrPositionalExtraStrings = @()
+# Positions: result reference, extras reference, input text.
+$intPositionalReturnCode = ConvertFrom-ExampleText ([ref]$objPositionalResult) ([ref]$arrPositionalExtraStrings) $strExampleText
+
+# Supply PSVersion in both calls. Write to the same caller variables as the first pair.
+$hashtableNamedArguments['PSVersion'] = [version]'5.1'
+$intNamedReturnCode = ConvertFrom-ExampleText @hashtableNamedArguments
+
+# Position 3 is PSVersion.
+$intPositionalReturnCode = ConvertFrom-ExampleText ([ref]$objPositionalResult) ([ref]$arrPositionalExtraStrings) $strExampleText ([version]'5.1')
 ```
 
 **Important distinction:** While functions **SHOULD** support positional parameters in their declarations (for flexibility and v1.0 usability), function **calls** throughout the codebase **SHOULD** use named parameters for clarity and maintainability. PSScriptAnalyzer's `PSAvoidUsingPositionalParameters` rule is documented as flagging commands called with three or more positional parameters.
@@ -1449,34 +1844,65 @@ Functions and scripts written in this "Modern Advanced" style **MUST** adhere to
 
 <!-- RATIONALE: diagnostic-purpose-and-operational-progress -->
 
-**Operational diagnostics excerpt:**
-
-Apply the [comment-based help requirements](#comment-based-help-structure-and-format) when you implement this pattern.
+This operational diagnostics example includes [comment-based help](#comment-based-help-structure-and-format).
 
 ```powershell
 function Get-ModernData {
+    # .SYNOPSIS
+    # Reads text records.
+    #
+    # .DESCRIPTION
+    # Returns a line and its length for each input record. Read failures propagate.
+    #
+    # .PARAMETER InputPath
+    # File-system path of the text input.
+    #
+    # .EXAMPLE
+    # Get-ModernData -InputPath 'C:\Data\example.txt'
+    #
+    # # Returns one object per text line.
+    # # With one line containing Alpha, the object has Length 5 and
+    # # Line 'Alpha'. This call names InputPath.
+    #
+    # .EXAMPLE
+    # Get-ModernData 'C:\Data\empty.txt'
+    #
+    # # If the file is empty, the function emits no objects. This call
+    # # passes InputPath by position.
+    #
+    # .INPUTS
+    # None.
+    #
+    # .OUTPUTS
+    # System.Management.Automation.PSCustomObject.
+    #
+    # .NOTES
+    # This function supports positional parameters:
+    #
+    #   Position 0: InputPath
+    #
+    # Version: 1.0.20260101.0
     [CmdletBinding()]
     [OutputType([pscustomobject])]
     param (
         [Parameter(Mandatory = $true)]
+        [ValidateNotNullOrEmpty()]
         [string]$InputPath
     )
 
     process {
-        Write-Verbose 'Processing the input file.'
-
+        Write-Verbose -Message 'Reading the requested text input.'
         try {
-            $data = Get-Content -LiteralPath $InputPath -ErrorAction Stop
-            foreach ($line in $data) {
-                # This is streaming output.
+            $arrLines = @(Get-Content -LiteralPath $InputPath -ErrorAction Stop)
+            foreach ($strLine in $arrLines) {
                 [pscustomobject]@{
-                    Length = $line.Length
-                    Line = $line
+                    Length = $strLine.Length
+                    Line = $strLine
                 }
             }
         } catch {
             try {
-                Write-Debug ("Input processing failed with exception type '{0}'." -f $_.Exception.GetType().FullName)
+                Write-Debug -Message 'Text acquisition failed; propagating the original error.'
             } finally {
                 throw
             }
@@ -1485,7 +1911,7 @@ function Get-ModernData {
 }
 ```
 
-The operational example uses Verbose to report progress. On failure, Debug reports the exception type and a bare `throw` passes the original error to the caller. The Verbose and Debug messages omit the input path and respect the caller's preferences.
+The example reports progress on the Verbose stream. On a read failure it sends a fixed Debug message according to the caller's preference. Both diagnostics omit the input path and error text. The bare `throw` in `finally` passes the original read error to the caller even if `Write-Debug` terminates.
 
 **Silent pure validation helper:**
 
@@ -1549,23 +1975,26 @@ An exception to this rule **MAY** be made when you **MUST** *surgically suppress
 In this specific scenario, you **MUST** use the following pattern to temporarily set `$VerbosePreference` and guarantee it is restored, even if the command fails:
 
 ```powershell
+# Pass a sample string as the nested command's Parameter input.
+$strInput = 'sample'
+
 # Save the user's current preference
-$VerbosePreferenceAtStartOfBlock = $VerbosePreference
+$objVerbosePreferenceAtStartOfBlock = $VerbosePreference
 
 try {
     # Temporarily silence the verbose stream for the nested command
     $VerbosePreference = [System.Management.Automation.ActionPreference]::SilentlyContinue
 
     # Call the noisy command.
-    $result = Get-NoisyCommand -Parameter $foo -ErrorAction Stop
+    $objNoisyCommandResult = Get-NoisyCommand -Parameter $strInput -ErrorAction Stop
 
     # Restore the preference *immediately* after the call
-    $VerbosePreference = $VerbosePreferenceAtStartOfBlock
+    $VerbosePreference = $objVerbosePreferenceAtStartOfBlock
 
-    # All logic that depends on $result's success MUST
+    # All logic that depends on $objNoisyCommandResult's success MUST
     # also be inside the 'try' block.
     Write-Verbose "Successfully processed result from noisy command."
-    # ... (other code that uses $result) ...
+    # ... (other code that uses $objNoisyCommandResult) ...
 } catch {
     # If Get-NoisyCommand fails, this block will run and
     # the dependent logic above will be skipped.
@@ -1574,7 +2003,7 @@ try {
 } finally {
     # This 'finally' block ensures the preference is restored,
     # even if the 'catch' block runs and throws an error.
-    $VerbosePreference = $VerbosePreferenceAtStartOfBlock
+    $VerbosePreference = $objVerbosePreferenceAtStartOfBlock
 }
 ```
 
@@ -1639,7 +2068,7 @@ To ensure the result is **always** an array (even if empty or with a single item
 
 ```powershell
 # .EXAMPLE
-# $arrPrincipals = @(Expand-TrustPrincipal -PrincipalNode $statement.Principal)
+# $arrPrincipals = @(Expand-TrustPrincipal -PrincipalNode $objStatement.Principal)
 #
 # # This example shows how to safely call the function and guarantee the
 # # result is an array, even if only one principal is returned.
@@ -1681,10 +2110,10 @@ v1.0-targeted functions **MUST** use **two complementary v1.0-native suppression
 
 ```powershell
 trap { }  # Intentional error suppression
-$originalPref = $global:ErrorActionPreference
+$objOriginalErrorActionPreference = $global:ErrorActionPreference
 $global:ErrorActionPreference = [System.Management.Automation.ActionPreference]::SilentlyContinue
 # Risky operation here
-$global:ErrorActionPreference = $originalPref  # State restoration
+$global:ErrorActionPreference = $objOriginalErrorActionPreference  # State restoration
 ```
 
 **Key characteristics**:
@@ -1702,13 +2131,15 @@ The author **rejects unreliable heuristics** (`$?`, `$Error[0].Exception`, null 
 1. **`Get-ReferenceToLastError`:** Returns `[ref]$Error[0]` if errors exist, `[ref]$null` otherwise
 2. **`Test-ErrorOccurred`:** Compares two `[ref]` objects to determine if a **new error** appeared
 
+The examples use the [Get-ReferenceToLastError](https://github.com/franklesniak/PowerShell_Resources/blob/95f9348295ae04eae033b53598c53d2347d89f49/Get-ReferenceToLastError.ps1) and [Test-ErrorOccurred](https://github.com/franklesniak/PowerShell_Resources/blob/95f9348295ae04eae033b53598c53d2347d89f49/Test-ErrorOccurred.ps1) helpers. Load the two definitions before running the examples.
+
 **Detection workflow**:
 
 ```powershell
 $refBefore = Get-ReferenceToLastError    # Snapshot pre-operation
 # ... perform risky operation ...
 $refAfter = Get-ReferenceToLastError     # Snapshot post-operation
-$errorOccurred = Test-ErrorOccurred $refBefore $refAfter
+$boolErrorOccurred = Test-ErrorOccurred -ReferenceToEarlierError $refBefore -ReferenceToLaterError $refAfter
 ```
 
 **Reference comparison logic**:
@@ -1727,29 +2158,33 @@ This eliminates false positives from `$error` array clearing and ensures **100% 
 Every type conversion or risky operation **MUST** follow this **exact atomic pattern**:
 
 ```powershell
-function Convert-Safely {
-    param([ref]$refOutput, [string]$input)
+function ConvertTo-ExampleType {
+    param([ref]$ReferenceToOutput, [string]$InputTypeName)
 
     trap { }  # Suppress termination
-    $refBefore = Get-ReferenceToLastError
-    $originalPref = $global:ErrorActionPreference
+    $refErrorBeforeOperation = Get-ReferenceToLastError
+    $objOriginalErrorActionPreference = $global:ErrorActionPreference
     $global:ErrorActionPreference = 'SilentlyContinue'
 
-    $refOutput.Value = [type]$input  # Risky cast
+    $ReferenceToOutput.Value = [type]$InputTypeName  # Risky cast
 
-    $global:ErrorActionPreference = $originalPref
-    $refAfter = Get-ReferenceToLastError
+    $global:ErrorActionPreference = $objOriginalErrorActionPreference
+    $refErrorAfterOperation = Get-ReferenceToLastError
 
-    return (-not (Test-ErrorOccurred $refBefore $refAfter))
+    $boolErrorOccurred = Test-ErrorOccurred -ReferenceToEarlierError $refErrorBeforeOperation -ReferenceToLaterError $refErrorAfterOperation
+    if ($boolErrorOccurred) {
+        return -1
+    }
+    return 0
 }
 ```
 
 **Key guarantees**:
 
-- Operation is **isolated** — error cannot affect caller
+- **A failed cast does not stop the caller.** PowerShell records the cast error in `$Error`.
 - **State is restored** — preference reset
-- **Result is boolean** — `$true` = success, `$false` = failure
-- **No side effects** — even on failure
+- **Result is an integer status code.** `0` reports full success and `-1` reports complete conversion failure.
+- **Caller output is preserved on failure.** A failed conversion leaves the value in the caller's output reference unchanged.
 
 ---
 
@@ -2040,8 +2475,8 @@ The not-found result describes the command's reported category. It is not indepe
 ```powershell
 Describe 'Get-ItemStatus' {
     BeforeAll {
-        $strSrcPath = Join-Path -Path (Split-Path -Path $PSScriptRoot -Parent) -ChildPath 'src'
-        . (Join-Path -Path $strSrcPath -ChildPath 'Get-ItemStatus.ps1')
+        $strSourcePath = Join-Path -Path (Split-Path -Path $PSScriptRoot -Parent) -ChildPath 'src'
+        . (Join-Path -Path $strSourcePath -ChildPath 'Get-ItemStatus.ps1')
     }
 
     It 'Returns MissingItem for a reported not-found error' {
@@ -2113,6 +2548,15 @@ try {
 In this example, `$objResource` is initialized to `$null` before the `try` block. If `[SomeDisposable]::Create()` throws before the assignment completes, the `finally` block can safely check `$null -ne $objResource` without triggering a `Set-StrictMode` violation.
 
 ---
+
+### Set-StrictMode Placement for Standalone Scripts
+
+**[Modern]** A standalone `.ps1` script intended only for execution in its own scope, such as by path (`.\Example.ps1`) or with the call operator (`& .\Example.ps1`), **MUST** place `Set-StrictMode -Version Latest` as follows.
+
+- In a script without named blocks, put the call at script scope as its first executable statement after the file header, including any `#requires` directives, help, supported `using` statements, parameter attributes, and `param` block. See the [script header example](#script-level-help-placement).
+- In a script with named blocks, put the call first in `begin`. Add a `begin` block if the script has none. This placement applies to script processing after parameter binding.
+
+**[Modern]** A nonbundled file that supports both independent execution and direct dot-sourcing **MUST** follow the [dot-sourced-file rule](#set-strictmode-placement-for-dot-sourced-files).
 
 ### Set-StrictMode Placement for Dot-Sourced Files
 
@@ -2230,10 +2674,10 @@ Prefer `.NET` for mission-critical/unattended scripts, or where v1.0 parseabilit
 Bundle `Test-FileWriteability` from the [reference implementation](#reference-implementation):
 
 ```powershell
-$errRecord = $null
-$boolIsWritable = Test-FileWriteability -Path 'Z:\InvalidPath\file.log' -ReferenceToErrorRecord ([ref]$errRecord)
+$objErrorRecord = $null
+$boolIsWritable = Test-FileWriteability -Path 'Z:\InvalidPath\file.log' -ReferenceToErrorRecord ([ref]$objErrorRecord)
 if (-not $boolIsWritable) {
-    Write-Warning ('Failed to write to path. Error: ' + $errRecord.Exception.Message)
+    Write-Warning ('Failed to write to path. Error: ' + $objErrorRecord.Exception.Message)
     return # replace with an appropriate exiting action
 }
 ```
@@ -2351,10 +2795,10 @@ if ($versionPowerShell.Major -ge 3) {
 
 ```powershell
 # Compliant
-$list = New-Object System.Collections.Generic.List[PSCustomObject]
+$listOutput = New-Object -TypeName System.Collections.Generic.List[PSCustomObject]
 
 # Non-Compliant (Deprecated)
-$list = New-Object System.Collections.ArrayList
+$listOutput = New-Object -TypeName System.Collections.ArrayList
 ```
 
 **Typed Generic Collections:** The specific type `T` **MUST** be provided if known (e.g., `[PSCustomObject]`, `[string]`), not `[object]`.
@@ -2363,7 +2807,7 @@ $list = New-Object System.Collections.ArrayList
 
 ```powershell
 # Compliant
-$listOutput = New-Object System.Collections.Generic.List[PSCustomObject]
+$listOutput = New-Object -TypeName System.Collections.Generic.List[PSCustomObject]
 foreach ($objItem in $InputObject) {
     [void]($listOutput.Add($objItem))
 }
@@ -2403,6 +2847,40 @@ $boolSame = ($strLeft -ceq $strRight)
 ```
 
 The example uses `object` because it leaves the value schema open. Use the specific value type when it is known.
+
+---
+
+### Ordering Distinct String Keys
+
+When code emits sorted output from string keys that its identity contract treats as distinct, the sort **MUST** define a total order over those keys. State the comparison contract. If the primary comparison can treat distinct keys as equal, use a deterministic tie-breaker.
+
+When the consumer requires ordinal order, use an explicit ordinal comparer. When the consumer requires linguistic order, preserve the primary comparison and resolve ties deterministically. An ordinal comparison of the original keys preserves each exact key's spelling. If the primary comparison ties U+00E9 and U+0065 U+0301, the ordinal tie-breaker puts U+0065 U+0301 first. Use syntax and APIs supported by the declared PowerShell target.
+
+This example targets Windows PowerShell 5.1 and PowerShell 7. It sorts separate copies of the same exact keys. `$arrOrdinalKeys` contains `ABC`, `B`, `Z`, `abc`, U+0065 U+0301, and U+00E9 in that order. `$arrLinguisticKeys` follows the case-sensitive `en-US` comparison for keys it distinguishes and uses ordinal order within each tie.
+
+```powershell
+$strComposed = [string][char]0x00E9
+$strDecomposed = 'e' + [char]0x0301
+$arrKeys = [string[]]@('Z', $strComposed, 'ABC', 'abc', $strDecomposed, 'B')
+
+$objOrdinalComparer = [System.StringComparer]::Ordinal
+$arrOrdinalKeys = [string[]]$arrKeys.Clone()
+[System.Array]::Sort($arrOrdinalKeys, $objOrdinalComparer)
+
+$objCulture = [System.Globalization.CultureInfo]::GetCultureInfo('en-US')
+$objLinguisticComparer = [System.StringComparer]::Create($objCulture, $false)
+$objComparison = [System.Comparison[string]]{
+    param([string]$Left, [string]$Right)
+
+    $intOrder = $objLinguisticComparer.Compare($Left, $Right)
+    if ($intOrder -eq 0) {
+        return $objOrdinalComparer.Compare($Left, $Right)
+    }
+    return $intOrder
+}
+$arrLinguisticKeys = [string[]]$arrKeys.Clone()
+[System.Array]::Sort($arrLinguisticKeys, $objComparison)
+```
 
 ---
 
@@ -2473,7 +2951,7 @@ foreach ($objItem in $SourceData) {
 [OutputType([pscustomobject[]])] # Unnecessary plural
 param(...)
 
-$listOutput = New-Object System.Collections.Generic.List[PSCustomObject]
+$listOutput = New-Object -TypeName System.Collections.Generic.List[PSCustomObject]
 foreach ($objItem in $SourceData) {
     # ... logic ...
     [void]($listOutput.Add($objResult))
@@ -2522,10 +3000,10 @@ When calling .NET methods that return a value (like `System.Collections.ArrayLis
 
 ```powershell
 # Compliant (Preferred for performance)
-[void]($list.Add($item))
+[void]($listOutput.Add($objItem))
 
 # Non-Compliant (Typically slower than casting to void)
-$list.Add($item) | Out-Null
+$listOutput.Add($objItem) | Out-Null
 ```
 
 ### Sensitive Data in Verbose and Debug Streams
@@ -2539,6 +3017,32 @@ Write-Verbose -Message ('PrincipalKey: ' + $PrincipalKey)
 # Compliant - logs whether the value is present (boolean)
 Write-Verbose -Message ('PrincipalKey present: {0}' -f ($null -ne $PrincipalKey))
 ```
+
+Code **MUST NOT** emit file-path components that expose these values. The same rule applies to local paths and opt-in diagnostics. For example, the temporary directory returned by `[System.IO.Path]::GetTempPath()` can include a user account name. Code **MAY** display a full path when all displayed components satisfy this rule.
+
+For routine messages, code **SHOULD** use a verified non-sensitive root-relative label, a stable non-sensitive task identifier, a placeholder for a sensitive root such as `<UserProfile>`, or other non-sensitive metadata. Check every component that remains after shortening a path or replacing its root. Use a generic message about the operation when no suitable label is available.
+
+Select or redact the displayed value when constructing the diagnostic. Keep the exact original path for file access and path identity. Preserve the operation's result and error classification. Use safe error context, such as the operation and a non-sensitive error category. Keep omitted data out of error records, command text, generated command lines, and their properties when including them in diagnostics. Apply required terminal or host-control escaping separately. Literal encoding and control-character escaping leave the sensitivity of the underlying value unchanged.
+
+**Non-Compliant** when the temporary root contains an account name:
+
+```powershell
+Write-Verbose -Message ('Working folder: {0}' -f $strTemporaryRootPath)
+```
+
+**Compliant** with a work-item label already verified as non-sensitive:
+
+```powershell
+Write-Verbose -Message ('Preparing work item: {0}' -f $strNonSensitiveWorkItemLabel)
+```
+
+**Compliant** when no suitable label is available:
+
+```powershell
+Write-Debug -Message 'Preparing the temporary workspace.'
+```
+
+In both compliant cases, pass the original `$strTemporaryRootPath` to the filesystem operation. See [Prefer `-LiteralPath` Over `-Path` for Concrete Paths](#prefer--literalpath-over--path-for-concrete-paths).
 
 ### Performance-Sensitive `Write-Verbose` / `Write-Debug` in Hot Paths
 
@@ -2564,7 +3068,7 @@ if ($DebugPreference -ne 'SilentlyContinue') {
 
 ## Testing with Pester
 
-Tests **MUST** use Pester **6.2.0** as the documented and validated baseline. The test host **MUST** be Windows PowerShell **5.1 with .NET Framework 4.6.2 or later**, or PowerShell **7.4 or later**. Install and import Pester 6.2.0 explicitly before running tests. A different loaded Pester version **MUST** cause a clear failure. Scripts under test retain their own declared runtime targets. Later baseline changes require a reviewed guide and example update. See [pester.dev](https://pester.dev/).
+Tests **MUST** use Pester **6.2.0** as the documented and validated baseline. The test host **MUST** be Windows PowerShell **5.1 with .NET Framework 4.6.2 or later**, or PowerShell **7.4 or later**. Install the stable release of Pester 6.2.0 and verify the loaded copy before running tests. A loaded prerelease or a different Pester version **MUST** cause a clear failure. Scripts under test retain their own declared runtime targets. Later baseline changes require a reviewed guide and example update. See [pester.dev](https://pester.dev/).
 
 ---
 
@@ -2594,7 +3098,7 @@ The test host **MUST** be Windows PowerShell 5.1 with .NET Framework 4.6.2 or la
 
 Install Pester 6.2.0 with `Install-Module Pester -RequiredVersion 6.2.0 -Scope CurrentUser`. On Windows hosts affected by the documented Microsoft-to-community Pester publisher-certificate transition, use the Gallery's documented side-by-side installation with `-Force -SkipPublisherCheck -RequiredVersion 6.2.0 -Scope CurrentUser`. Limit this exception to that known transition. Do not suppress arbitrary certificate failures, remove the built-in module, or change machine-wide execution policy. Unaffected hosts need no publisher-check exception.
 
-Before running tests, import Pester with `Import-Module Pester -RequiredVersion 6.2.0 -ErrorAction Stop` and verify the loaded module identity and version. If a different Pester version is already loaded or the exact version cannot be imported, fail clearly; do not silently run another version. Verify installed and loaded module identities. A clean host, a preloaded Pester 5 module, a wrong version, and a fresh-process import are distinct compatibility cases.
+Before running tests, verify the installed and loaded release identities as shown in [Running Pester Tests](#running-pester-tests). Require numeric version `6.2.0` and a missing or empty `PrivateData.PSData.Prerelease` label. When Pester is absent from the session, import the selected stable manifest by path. Fail clearly if a different release is already loaded or the verified stable module cannot be loaded.
 
 For Pester 6.2.0, each test file has its own runtime state. Put data needed during discovery in `BeforeDiscovery`; do not depend on another file's top-level discovery side effects. Null or empty `-ForEach`/`-TestCases` data fails by default. Use `AllowNullOrEmptyForEach` only for a justified test of an intentional empty case. Replace removed `Set-ItResult -Pending` uses with the intended Skip or Inconclusive result. Where relevant, `<...>` test names can contain expressions; escape literal delimiters according to the selected test-name form.
 
@@ -2614,8 +3118,8 @@ Pester test files that dot-source scripts under test in `BeforeAll` **MUST** use
 
 ```powershell
 BeforeAll {
-    $strSrcPath = Join-Path -Path (Split-Path -Path $PSScriptRoot -Parent) -ChildPath 'src'
-    . (Join-Path -Path $strSrcPath -ChildPath 'FunctionName.ps1')
+    $strSourcePath = Join-Path -Path (Split-Path -Path $PSScriptRoot -Parent) -ChildPath 'src'
+    . (Join-Path -Path $strSourcePath -ChildPath 'FunctionName.ps1')
 }
 ```
 
@@ -2623,6 +3127,109 @@ BeforeAll {
 
 - Multi-segment `Join-Path` forms such as `Join-Path $PSScriptRoot '..' 'src' 'FunctionName.ps1'` rely on the `-AdditionalChildPath` parameter, which was introduced in PowerShell 6.0 and is **not available** in Windows PowerShell 5.1. Test files **MUST NOT** use this form.
 - For consistency and canonical style in test files, `$PSScriptRoot`-anchored `..` path forms such as `$PSScriptRoot/../src/...` or `Join-Path -Path $PSScriptRoot -ChildPath '../src/...'` **MUST NOT** be used; use the explicit parent-resolution pattern instead.
+
+---
+
+### Module Identity in Tests
+
+**[All]** A module test **SHOULD** import its intended source, build output, or installed artifact by explicit path. State which artifact the suite targets. For source and build output, use `$PSScriptRoot`, `Split-Path`, and two-argument `Join-Path` to derive paths from the documented test layout. Establish the expected artifact independently of the import candidate and the module it returns. Check the returned `PSModuleInfo` against the expected module base and file. Compare normalized absolute filesystem paths using the fixture filesystem's case rules. A directory match alone is insufficient.
+
+When the intended artifact is a manifest, import the expected `.psd1` by path. If the suite accepts a separate import candidate, compare its normalized path with the expected manifest path before import. A manifest that loads a root `.psm1` can report that root file in `Path`. Check the manifest's declared root against the known layout and verify the loaded module's root file, GUID, and version against the expected artifact.
+
+Prefer a fresh test process if another copy may already be loaded. In a reusable session the suite deliberately owns, remove only the conflicting module objects and account for suite-owned state. Repeat the identity checks after import. Refuse an uncontrolled conflict and preserve unrelated modules and caller-owned state. Removing module commands can leave assemblies and PowerShell class definitions loaded. Start a fresh process if the intended artifact needs different definitions. A reusable session **MUST NOT** proceed while the intended type identity remains uncertain.
+
+When entering a module by name with `InModuleScope`, the test **MUST NOT** proceed unless exactly one compatible script or manifest module resolves to the intended artifact. Nested-module notation selects a module hierarchy and still resolves the root by name. Use internal scope for a justified private check and retain tests of exported behavior. Supply external values using `-Parameters` or `-ArgumentList` because ordinary surrounding variables do not automatically enter module scope. Verify the exported command's `Module` in the scope that calls it. Keep module state stable between setup and use, or repeat the checks at the call site.
+
+This Pester 6.2.0 example uses a fresh, dedicated process. The test is in `tests/`. Its static fixture `source/MyModule.psd1` declares `RootModule = 'MyModule.psm1'`, `GUID = '4d44cd2a-c988-43c4-9ea3-ecf5801e7dca'`, and `ModuleVersion = '1.2.3'`. The root file is in the same directory. The fixture's export `Get-MyModuleValue` returns `source-public` and its private `Get-MyModulePrivateValue` returns `source-private`. The private result distinguishes the scope of this fixture from another copy. The comparison assumes ordinary case-insensitive Windows or case-sensitive Unix fixture directories with no links. Use the actual filesystem's case rules and account for links if the fixture permits them.
+
+```powershell
+Describe 'MyModule source artifact' {
+    BeforeAll {
+        $strFixtureRoot = Split-Path -Path $PSScriptRoot -Parent
+        $strSourceDirectory = Join-Path -Path $strFixtureRoot -ChildPath 'source'
+        $strExpectedModuleBase = (Resolve-Path -LiteralPath $strSourceDirectory -ErrorAction Stop).ProviderPath
+        $strExpectedRootName = 'MyModule.psm1'
+        $strExpectedRootPath = (Resolve-Path -LiteralPath (Join-Path -Path $strExpectedModuleBase -ChildPath $strExpectedRootName) -ErrorAction Stop).ProviderPath
+        $strExpectedManifestPath = (Resolve-Path -LiteralPath (Join-Path -Path $strExpectedModuleBase -ChildPath 'MyModule.psd1') -ErrorAction Stop).ProviderPath
+        $objPathComparison = if ([System.IO.Path]::DirectorySeparatorChar -eq '\') {
+            [System.StringComparison]::OrdinalIgnoreCase
+        } else {
+            [System.StringComparison]::Ordinal
+        }
+
+        $hashtableExpectedManifest = Import-PowerShellDataFile -LiteralPath $strExpectedManifestPath -ErrorAction Stop
+        if (-not [string]::Equals($hashtableExpectedManifest.RootModule, $strExpectedRootName, $objPathComparison)) {
+            throw 'The source manifest must declare MyModule.psm1 as its root.'
+        }
+        $guidExpectedModule = [guid]::Empty
+        $versionExpectedModule = $null
+        if (-not [guid]::TryParse($hashtableExpectedManifest.GUID, [ref] $guidExpectedModule) -or
+            $guidExpectedModule -eq [guid]::Empty -or
+            -not [version]::TryParse($hashtableExpectedManifest.ModuleVersion, [ref] $versionExpectedModule) -or
+            $versionExpectedModule -eq [version]'0.0') {
+            throw 'The source manifest must declare a nonempty GUID and a nondefault module version.'
+        }
+
+        $arrConflicts = @(Get-Module -Name 'MyModule' -All -ErrorAction Stop)
+        if ($arrConflicts.Count -ne 0) {
+            throw 'Start this module suite in a fresh test process.'
+        }
+        $arrImportedModules = @(Import-Module -Name $strExpectedManifestPath -PassThru -ErrorAction Stop)
+        $arrCompatibleModules = @(Get-Module -Name 'MyModule' -All -ErrorAction Stop | Where-Object { $_.ModuleType -in 'Script', 'Manifest' })
+        if ($arrCompatibleModules.Count -ne 1) {
+            throw 'Expected one compatible loaded MyModule copy.'
+        }
+        if ($arrImportedModules.Count -ne 1) {
+            throw 'Expected one module object from Import-Module.'
+        }
+        $objUnderTest = $arrImportedModules[0]
+        $objLoadedModule = $arrCompatibleModules[0]
+        if (-not [object]::ReferenceEquals($objUnderTest, $objLoadedModule)) {
+            throw 'The compatible loaded copy is not the returned module.'
+        }
+        $strLoadedRootPath = (Resolve-Path -LiteralPath $objLoadedModule.Path -ErrorAction Stop).ProviderPath
+        $strLoadedModuleBase = (Resolve-Path -LiteralPath $objLoadedModule.ModuleBase -ErrorAction Stop).ProviderPath
+        if (-not [string]::Equals($strLoadedRootPath, $strExpectedRootPath, $objPathComparison) -or
+            -not [string]::Equals($strLoadedModuleBase, $strExpectedModuleBase, $objPathComparison)) {
+            throw 'The loaded MyModule copy is not the expected source artifact.'
+        }
+        if ($objLoadedModule.Guid -ne $guidExpectedModule -or $objLoadedModule.Version -ne $versionExpectedModule) {
+            throw 'The loaded MyModule GUID or version differs from the source manifest.'
+        }
+    }
+
+    It 'Gets the source value through the exported command' {
+        # Arrange
+        $objExportedCommand = Get-Command -Name 'Get-MyModuleValue' -ErrorAction Stop
+        if (-not [object]::ReferenceEquals($objExportedCommand.Module, $objUnderTest)) {
+            throw 'The exported command is not from the intended MyModule copy.'
+        }
+
+        # Act
+        $strActualValue = & $objExportedCommand
+
+        # Assert
+        $strActualValue | Should -BeExactly 'source-public'
+    }
+
+    It 'Gets the private source value with explicit test data' {
+        # Arrange
+        $strSuffix = 'probe'
+
+        # Act
+        $strActualValue = InModuleScope -ModuleName 'MyModule' -Parameters @{ Suffix = $strSuffix } -ScriptBlock {
+            param([string] $Suffix)
+
+            '{0}-{1}' -f (Get-MyModulePrivateValue), $Suffix
+        }
+
+        # Assert
+        $strActualValue | Should -BeExactly 'source-private-probe'
+    }
+}
+```
+
+<!-- RATIONALE: why-module-tests-verify-the-intended-copy -->
 
 ---
 
@@ -2641,16 +3248,78 @@ Each `It` block **SHOULD** test **one specific behavior**. Use comments to delin
 ```powershell
 It "Returns success code 0 when given valid input" {
     # Arrange
-    $refResult = $null
+    $objResult = $null
     $strInput = "valid-input"
 
     # Act
-    $intReturnCode = Get-ProcessedData -ReferenceToResult ([ref]$refResult) -InputString $strInput
+    $intReturnCode = Get-ProcessedData -ReferenceToResult ([ref]$objResult) -InputString $strInput
 
     # Assert
     $intReturnCode | Should -Be 0
 }
 ```
+
+---
+
+### Behavioral and Structural Assertions
+
+**[All]** Tests **SHOULD** verify observable behavior, including returned values, documented errors and streams, intended changes to objects or files, public object shape and required mock interactions. Use order-insensitive checks for property-name sets. Correct changes to private names, helper layout or algorithms should continue to pass.
+
+A test **MAY** inspect internal state when the requirement cannot reliably or practically be checked through behavior. It **SHOULD** explain what the observation proves and why it is needed. Keep a separate relevant behavior check. The structural assertion **SHOULD** test the required property and accept valid implementations with different names, containers or construction methods.
+
+Establish that the subject, property and getter exist before interpreting an empty observation as success. A valid getter with a null module has no closure-module variables to inspect. Other objects, static state, arguments or other roots can still retain references. State the depth and kinds of captures inspected. An assertion about bounded captured values establishes neither whole-graph reachability nor heap size.
+
+#### Focused Pester Examples
+
+Set up two known, distinct input row objects and an owned result with a `Key` ScriptProperty that returns the names `alpha` and `beta` in order. The behavior test checks the result, including the documented order. Use the guide’s existing count guard before indexing.
+
+```powershell
+$objRow | Should -Not -BeNullOrEmpty
+$objKeyProperty = $objRow.PSObject.Properties['Key']
+$objKeyProperty | Should -Not -BeNullOrEmpty
+$arrNames = @($objRow.Key)
+$arrNames.Count | Should -Be 2
+$arrNames[0] | Should -BeExactly 'alpha'
+$arrNames[1] | Should -BeExactly 'beta'
+```
+
+In a separate test with the same setup, check the subject again so the example can run independently. A collection-time or elapsed-time assertion would depend on the host. For these fixtures, first establish during setup that the getter either has no associated module or was created with `GetNewClosure()` in the scope being tested. For the latter, compare the known row identities with values in that dynamic module. A getter defined in an ordinary shared module needs a separate observation because that module can hold the rows independently of the getter.
+
+```powershell
+$objRow | Should -Not -BeNullOrEmpty
+$objKeyProperty = $objRow.PSObject.Properties['Key']
+$objKeyProperty | Should -Not -BeNullOrEmpty
+($objKeyProperty -is [System.Management.Automation.PSScriptProperty]) | Should -BeTrue
+$objGetter = $objKeyProperty.GetterScript
+$objGetter | Should -Not -BeNullOrEmpty
+$arrInput.Count | Should -Be 2
+
+$intHeldRows = 0
+$objGetterModule = $objGetter.Module
+if ($null -ne $objGetterModule) {
+    $arrVariables = @(& $objGetterModule { Get-Variable -Scope Script })
+    $arrVariables.Count | Should -BeGreaterThan 0
+    foreach ($objVariable in $arrVariables) {
+        $objValue = $objVariable.Value
+        $arrCandidates = ,$objValue
+        if ($objValue -is [System.Collections.IList]) {
+            $arrCandidates = $objValue
+        }
+        foreach ($objCandidate in $arrCandidates) {
+            foreach ($objInputRow in $arrInput) {
+                if ([object]::ReferenceEquals($objCandidate, $objInputRow)) {
+                    $intHeldRows++
+                }
+            }
+        }
+    }
+}
+$intHeldRows | Should -Be 0
+```
+
+Use scalar row objects and captured arrays or lists of those rows in the fixture. Check scalar values directly and inspect one level of elements in arrays or lists implementing `System.Collections.IList`. Add a separate, specific observation if the requirement includes a different retention path. Allow other valid getter shapes to use a justified observation that preserves the same behavior and lifetime requirement. Keep demonstrations deterministic without forcing garbage collection or claiming a universal failure frequency.
+
+<!-- rationale-anchor: behavioral-and-structural-assertions-rationale -->
 
 ---
 
@@ -2719,11 +3388,43 @@ $arrResult[0].Principals[0] | Should -Be 'userA'
 
 ---
 
+### Checking Tests Against Deliberate Changes
+
+**[All]** Tests for a bug fix or for code that handles outside input **SHOULD** be checked against small deliberate mistakes. Run the relevant tests on unchanged code first and record the result. They **SHOULD** pass. Record any preexisting failure separately. Count only new failures attributable to the deliberate change as detection evidence.
+
+In an isolated copy or disposable workspace, make one wrong change at a time and rerun the relevant tests. Choose mistakes that matter to the contract. Examples include removing escaping, selecting the wrong variable, skipping a first, middle, or last item, repeating an item, reversing the result, using each row's order instead of the requested order, looking up by position instead of name, and returning the requested spelling instead of the stored spelling. Include a real end-to-end chained call when the fix affects one.
+
+At least one test **SHOULD** fail for each behavior-breaking change. If a change produces no new attributable failure, add a test that distinguishes the incorrect behavior or explain how the change preserves the contract. Also try a meaningful correct alternative where available, such as a private-variable rename, a different container, or another implementation the contract permits. The relevant tests **SHOULD** pass for these alternatives. Disposable copies containing deliberate mistakes **MUST NOT** be committed. Keep the approved regression tests and the record of the checks.
+
+Record which cases detect each attempted change. A case with no unique detection is a removal candidate only for that finite sample. Review its role in documented examples, boundaries, platform behavior, and error paths, including mistakes the sample omitted. Keep a case with a short reason when it protects a distinct contract or explains a named input. Remove eligible cases one at a time. After each removal, rerun the tests, verify that every previously detected behavior-breaking change still fails a test, and recheck the correct alternatives. Review any copied `-ForEach` or `-TestCases` list for the coverage its new test needs.
+
+A test that checks whether input executes **SHOULD** assert an independent execution marker before dependent value comparisons. Establish any precondition needed to read the marker and restore its prior state even if an assertion fails. Preserve applicable [defensive assertions](#defensive-assertions-before-iteration-and-indexing) for count, non-emptiness, and property presence.
+
+In this Pester 6.2.0 fragment, the illustrative `Get-DisplayName` is the function under test. It must return the supplied name as literal text. Run the fragment in a disposable session with `$global:objGuideMarker` absent at entry. The fragment owns that marker name and removes it in `finally`. If adapting the fragment to a session with existing state, preserve and restore that state. A literal result leaves the marker at `0` and matches the supplied name exactly. A change to the marker fails the first assertion, even if the returned text is correct.
+
+```powershell
+It 'Keeps a subexpression name as text' {
+    $global:objGuideMarker = [pscustomobject]@{ Value = 0 }
+    try {
+        $strName = '$($global:objGuideMarker.Value = 1)'
+        $strResult = Get-DisplayName -Name $strName
+        $global:objGuideMarker.Value | Should -Be 0
+        $strResult | Should -BeExactly $strName
+    } finally {
+        Remove-Variable -Name objGuideMarker -Scope Global -ErrorAction SilentlyContinue
+    }
+}
+```
+
+<!-- rationale-anchor: why-check-tests-against-deliberate-changes -->
+
+---
+
 ### Asserting Successful Execution With Should -Not -Throw
 
-When a Pester test's purpose is to assert that a call **succeeds** — that is, completes without throwing — the test **MUST** wrap the invocation in a script block and assert it with `Should -Not -Throw`. Such tests **MUST NOT** use `try { ... } catch { $e = $_ }` followed only by negated assertions against exception text (for example, `Should -Not -Match`) as the mechanism for proving success. Negated assertions on exception text silently pass when an unrelated exception is thrown whose message does not happen to match the negated pattern, producing a green result for fundamentally broken code.
+When a Pester test's purpose is to assert that a call **succeeds** — that is, completes without throwing — the test **MUST** wrap the invocation in a script block and assert it with `Should -Not -Throw`. Such tests **MUST NOT** use `try { ... } catch { $objErrorRecord = $_ }` followed only by negated assertions against exception text (for example, `Should -Not -Match`) as the mechanism for proving success. Negated assertions on exception text silently pass when an unrelated exception is thrown whose message does not happen to match the negated pattern, producing a green result for fundamentally broken code.
 
-Tests whose purpose is to assert a **specific expected failure** **MAY** inspect exception details, but follow-up assertions on the captured exception **MUST** fail when the expected exception is absent or different — for example, `Should -Throw -ExpectedMessage '<pattern>'`, or `Should -Throw -PassThru` (which returns the thrown `ErrorRecord`) or an explicit `try { ... } catch { $e = $_ }` to capture the exception, followed by assertions such as `Should -Match` or `Should -Be` against the captured object. A presence guard that fails when no exception was captured — specifically `$e | Should -Not -BeNullOrEmpty` immediately after a `try/catch` capture — **IS** permitted (and **SHOULD** be used before dereferencing `$e.Exception`) because it fails when `$e` is `$null`, which is the "expected exception absent" case. `Should -Throw` without `-PassThru` does **not** implicitly expose the thrown exception; a capture mechanism is required before any follow-up assertion. Negated assertions against exception **text** (for example, `$e.Exception.Message | Should -Not -Match '<pattern>'`) **MUST NOT** be used as the sole mechanism for validating either success or expected failure, because any exception whose message does not match the negated pattern — including an unrelated exception — will silently satisfy the assertion.
+Tests whose purpose is to assert a **specific expected failure** **MAY** inspect exception details, but follow-up assertions on the captured exception **MUST** fail when the expected exception is absent or different — for example, `Should -Throw -ExpectedMessage '<pattern>'`, or `Should -Throw -PassThru` (which returns the thrown `ErrorRecord`) or an explicit `try { ... } catch { $objErrorRecord = $_ }` to capture the exception, followed by assertions such as `Should -Match` or `Should -Be` against the captured object. A presence guard that fails when no exception was captured — specifically `$objErrorRecord | Should -Not -BeNullOrEmpty` immediately after a `try/catch` capture — **IS** permitted (and **SHOULD** be used before dereferencing `$objErrorRecord.Exception`) because it fails when `$objErrorRecord` is `$null`, which is the "expected exception absent" case. `Should -Throw` without `-PassThru` does **not** implicitly expose the thrown exception; a capture mechanism is required before any follow-up assertion. Negated assertions against exception **text** (for example, `$objErrorRecord.Exception.Message | Should -Not -Match '<pattern>'`) **MUST NOT** be used as the sole mechanism for validating either success or expected failure, because any exception whose message does not match the negated pattern — including an unrelated exception — will silently satisfy the assertion.
 
 **Compliant** (success assertion — `Should -Not -Throw` fails on any exception):
 
@@ -2746,17 +3447,17 @@ It "Completes without throwing for valid input" {
 It "Completes without throwing for valid input" {
     # Arrange
     $strInput = 'valid-data'
-    $e = $null
+    $objErrorRecord = $null
 
     # Act
     try {
         Convert-StringToObject -StringToConvert $strInput
     } catch {
-        $e = $_
+        $objErrorRecord = $_
     }
 
     # Assert
-    $e.Exception.Message | Should -Not -Match 'invalid'
+    $objErrorRecord.Exception.Message | Should -Not -Match 'invalid'
 }
 ```
 
@@ -2768,11 +3469,12 @@ It "Throws a specific error for invalid input" {
     $strInput = 'bad-data'
 
     # Act
-    $errorRecord = { Convert-StringToObject -StringToConvert $strInput } |
+    $objErrorRecord = { Convert-StringToObject -StringToConvert $strInput } |
         Should -Throw -PassThru
 
     # Assert
-    $errorRecord.Exception.Message | Should -Match 'invalid'
+    $objErrorRecord | Should -Not -BeNullOrEmpty -ErrorAction Stop
+    $objErrorRecord.Exception.Message | Should -Match 'invalid'
 }
 ```
 
@@ -2782,18 +3484,18 @@ It "Throws a specific error for invalid input" {
 It "Throws a specific error for invalid input" {
     # Arrange
     $strInput = 'bad-data'
-    $e = $null
+    $objErrorRecord = $null
 
     # Act
     try {
         Convert-StringToObject -StringToConvert $strInput
     } catch {
-        $e = $_
+        $objErrorRecord = $_
     }
 
-    # Assert — positive assertion fails when $e is $null (no exception thrown)
-    $e | Should -Not -BeNullOrEmpty
-    $e.Exception.Message | Should -Match 'invalid'
+    # Assert — positive assertion fails when $objErrorRecord is $null (no exception thrown)
+    $objErrorRecord | Should -Not -BeNullOrEmpty
+    $objErrorRecord.Exception.Message | Should -Match 'invalid'
 }
 ```
 
@@ -2825,18 +3527,18 @@ Additionally, if the function uses `[ref]` parameters for output:
 ```powershell
 Describe "Convert-StringToObject" {
     BeforeAll {
-        $strSrcPath = Join-Path -Path (Split-Path -Path $PSScriptRoot -Parent) -ChildPath 'src'
-        . (Join-Path -Path $strSrcPath -ChildPath 'Convert-StringToObject.ps1')
+        $strSourcePath = Join-Path -Path (Split-Path -Path $PSScriptRoot -Parent) -ChildPath 'src'
+        . (Join-Path -Path $strSourcePath -ChildPath 'Convert-StringToObject.ps1')
     }
 
     Context "When given valid input" {
         It "Returns 0 for success" {
             # Arrange
-            $refResult = $null
+            $objResult = $null
             $strInput = "valid-data"
 
             # Act
-            $intReturnCode = Convert-StringToObject -ReferenceToResult ([ref]$refResult) -StringToConvert $strInput
+            $intReturnCode = Convert-StringToObject -ReferenceToResult ([ref]$objResult) -StringToConvert $strInput
 
             # Assert
             $intReturnCode | Should -Be 0
@@ -2844,25 +3546,25 @@ Describe "Convert-StringToObject" {
 
         It "Populates the reference parameter with the converted object" {
             # Arrange
-            $refResult = $null
+            $objResult = $null
             $strInput = "valid-data"
 
             # Act
-            [void](Convert-StringToObject -ReferenceToResult ([ref]$refResult) -StringToConvert $strInput)
+            [void](Convert-StringToObject -ReferenceToResult ([ref]$objResult) -StringToConvert $strInput)
 
             # Assert
-            $refResult | Should -Not -BeNullOrEmpty
+            $objResult | Should -Not -BeNullOrEmpty
         }
     }
 
     Context "When given invalid input" {
         It "Returns -1 for failure" {
             # Arrange
-            $refResult = $null
+            $objResult = $null
             $strInput = ""
 
             # Act
-            $intReturnCode = Convert-StringToObject -ReferenceToResult ([ref]$refResult) -StringToConvert $strInput
+            $intReturnCode = Convert-StringToObject -ReferenceToResult ([ref]$objResult) -StringToConvert $strInput
 
             # Assert
             $intReturnCode | Should -Be -1
@@ -2883,8 +3585,8 @@ For `Test-*` functions that return Boolean values (as documented in the exceptio
 ```powershell
 Describe "Test-PathExists" {
     BeforeAll {
-        $strSrcPath = Join-Path -Path (Split-Path -Path $PSScriptRoot -Parent) -ChildPath 'src'
-        . (Join-Path -Path $strSrcPath -ChildPath 'Test-PathExists.ps1')
+        $strSourcePath = Join-Path -Path (Split-Path -Path $PSScriptRoot -Parent) -ChildPath 'src'
+        . (Join-Path -Path $strSourcePath -ChildPath 'Test-PathExists.ps1')
     }
 
     Context "When the path exists" {
@@ -3002,7 +3704,7 @@ $objCluster.Principals | Should -BeOfType [string[]]
 
 ### Mocking External Dependencies
 
-Use Pester's `Mock` command to isolate the function under test from external dependencies:
+Use Pester's `Mock` command to isolate the function under test from external dependencies. In this example, `ConvertFrom-ExternalData` is the function under test and `Get-ExternalData` is its dependency.
 
 ```powershell
 Context "When external service is unavailable" {
@@ -3012,10 +3714,10 @@ Context "When external service is unavailable" {
 
     It "Returns failure code -1 and does not throw" {
         # Arrange
-        $refResult = $null
+        $objResult = $null
 
         # Act
-        $intReturnCode = Process-ExternalData -ReferenceToResult ([ref]$refResult)
+        $intReturnCode = ConvertFrom-ExternalData -ReferenceToResult ([ref]$objResult)
 
         # Assert
         $intReturnCode | Should -Be -1
@@ -3085,13 +3787,88 @@ Should -InvokeVerifiable
 
 ---
 
+### Asserting Query and Command Strings Sent to Mocks
+
+Apply this guidance when code under test composes a string that an external system parses or validates, then sends that string to a mocked command. Examples include KQL, SQL, an OData `$filter`, an HTTP or JSON request body, and a native command line.
+
+At least one test **SHOULD** assert the emitted string's contract. Tests **SHOULD** cover each code path that changes the emitted structure, such as terminal and non-terminal pages or chunks. A shared assertion about one common clause does not establish branch-specific structure.
+
+Contract assertions **MUST** include at least one positive assertion that a required structural element is present. When a known-invalid construct has caused a defect, tests **SHOULD** also assert that it is absent. Negated checks **MUST NOT** be the only contract assertion; they can pass when required elements are missing.
+
+Patterns **SHOULD** target structural elements and tolerate insignificant whitespace. Tests **SHOULD NOT** compare the whole string for equality unless exact text is the contract. Where the target language is case-sensitive, such as KQL, positive checks **SHOULD** be case-sensitive; use `Should -MatchExactly` or `-cmatch` in a filter.
+
+Tests **SHOULD** use either capture of each emitted string in a `$script:`-scoped `System.Collections.Generic.List[string]` initialized in the same `It` block or `BeforeEach`, or a pair of `Should -Invoke` assertions with the same `-Times <N> -Exactly`: one unfiltered total and one `-ParameterFilter` count that accepts only valid strings. A filtered count alone ignores invalid extra calls. Use capture when several assertions need distinct failure messages. Initialize and use the same script-qualified collection for capture and assertions; an unqualified variable can resolve to a same-named caller-local variable.
+
+Before iterating captured strings, tests **MUST** assert that the capture list is not empty. Tests **SHOULD** also assert the exact count before examining values when the call count is part of the contract. This applies to a mock's capture list; [Defensive Assertions Before Iteration and Indexing](#defensive-assertions-before-iteration-and-indexing) continues to govern returned collections.
+
+The compliant examples use two example-only commands. `Get-AuditSummary` accepts a `-ReferenceToResult` argument of type `[ref]` and returns an integer status. `Invoke-LogQuery` accepts a `-Query` argument of type `[string]` and returns an object with a `Results` property.
+
+For both examples, `Get-AuditSummary` emits a query that starts with this source and pipeline stage.
+
+```kusto
+AuditEvents
+| summarize arg_min(TimeGenerated, *) by AccountId
+```
+
+The pattern `\A\s*AuditEvents\s*\|\s*summarize\s+arg_min\s*\(\s*TimeGenerated\s*,\s*\*\s*\)\s+by\s+AccountId(?=\s*(?:\||\z))` anchors the check at the start of the query. It checks the complete first stage, allows whitespace in the positions shown, and permits later pipeline stages. The examples also disallow the text `min_TimeGenerated` in this fixture.
+
+**Compliant: capture each emitted string:**
+
+```powershell
+It 'Emits the required summarize stage and omits the disallowed text' {
+    # Arrange
+    $objResult = $null
+    $script:listCapturedQuery = New-Object -TypeName System.Collections.Generic.List[string]
+    Mock Invoke-LogQuery {
+        [void]($script:listCapturedQuery.Add([string]$Query))
+        [pscustomobject]@{ Results = @() }
+    }
+
+    # Act
+    $intReturnCode = Get-AuditSummary -ReferenceToResult ([ref]$objResult)
+
+    # Assert
+    $intReturnCode | Should -Be 0
+    $script:listCapturedQuery | Should -Not -BeNullOrEmpty
+    $script:listCapturedQuery.Count | Should -Be 1
+    foreach ($strCapturedQuery in $script:listCapturedQuery) {
+        $strCapturedQuery | Should -MatchExactly '\A\s*AuditEvents\s*\|\s*summarize\s+arg_min\s*\(\s*TimeGenerated\s*,\s*\*\s*\)\s+by\s+AccountId(?=\s*(?:\||\z))'
+        $strCapturedQuery | Should -Not -Match 'min_TimeGenerated'
+    }
+}
+```
+
+**Compliant: assert total and filtered valid-call counts:**
+
+```powershell
+Should -Invoke Invoke-LogQuery -Times 1 -Exactly
+Should -Invoke Invoke-LogQuery -Times 1 -Exactly -ParameterFilter {
+    $Query -cmatch '\A\s*AuditEvents\s*\|\s*summarize\s+arg_min\s*\(\s*TimeGenerated\s*,\s*\*\s*\)\s+by\s+AccountId(?=\s*(?:\||\z))' -and $Query -notmatch 'min_TimeGenerated'
+}
+```
+
+**Non-Compliant: only a negated contract check:**
+
+```powershell
+# Non-Compliant: the only contract check is negated. It passes when the
+# query is truncated or is missing the required summarize step.
+$script:listCapturedQuery | Should -Not -BeNullOrEmpty
+foreach ($strCapturedQuery in $script:listCapturedQuery) {
+    $strCapturedQuery | Should -Not -Match 'min_TimeGenerated'
+}
+```
+
+---
+
 ### PSScriptAnalyzer CI Diagnostic Output
 
 When a PSScriptAnalyzer CI integration emits host-native diagnostics in addition to or instead of plain analyzer output, it **MUST** use the command format for the active CI host. GitHub Actions annotations **MUST** use GitHub Actions workflow commands such as `::warning file=...,line=...::...` or `::error file=...,line=...::...`. Azure Pipelines issues **MUST** use Azure Pipelines logging commands such as `##vso[task.logissue type=warning;sourcepath=...;linenumber=...]...` or `##vso[task.logissue type=error;sourcepath=...;linenumber=...]...`. These command syntaxes **MUST NOT** be interchanged.
 
 When a command string includes dynamic values such as file paths, line numbers, rule names, messages, or titles, those values **MUST** be formatted, escaped, or encoded according to the active host's command syntax before they are written to the log. File paths **SHOULD** be emitted in the form the active host expects so that diagnostics resolve to the correct file.
 
-Host-neutral, local, and interactive runs **SHOULD** use plain PSScriptAnalyzer output unless the active CI host is explicitly known. If host detection is ambiguous, missing, or contradictory, the integration **MUST** use plain PSScriptAnalyzer output and **MUST NOT** emit host-native diagnostic commands.
+When a PSScriptAnalyzer integration writes a plain diagnostic to a CI log, it **MUST** keep each dynamic value on one physical log line, encode every number sign in the displayed value, and put fixed, non-whitespace diagnostic text before each dynamic value on that line. For example, double each literal backslash before writing each number sign as `\x23`. Apply these requirements to plain diagnostics alongside native annotations and to plain fallback output. Preserve the original diagnostic record, the exact path used for file access, and the existing severity and exit behavior.
+
+Host-neutral, local, and interactive runs **SHOULD** use plain diagnostic output unless the active CI host is explicitly known. If host detection is ambiguous, missing, or contradictory, the integration **MUST** use plain diagnostic output and **MUST NOT** emit host-native diagnostic commands. When the fallback is written to a CI log, it **MUST** meet the plain diagnostic requirements above and be safe for both GitHub Actions and Azure Pipelines.
 
 ---
 
@@ -3147,28 +3924,58 @@ Keep each settings file consistent even when a command-line severity value makes
 
 ### Running Pester Tests
 
-Before running tests, ensure a different Pester version is not already loaded, then import and verify Pester 6.2.0 explicitly:
+Before running tests, require stable Pester 6.2.0 and verify that the loaded module matches an installed stable copy.
 
 ```powershell
-$objConflictingPester = Get-Module -Name Pester |
-    Where-Object { $_.Version -ne [version]'6.2.0' } |
+$objTestStablePester = {
+    param([System.Management.Automation.PSModuleInfo]$PesterModule)
+    if ($PesterModule.Version -ne [version]'6.2.0') {
+        return $false
+    }
+    $objPrivateData = $PesterModule.PrivateData
+    if ($null -eq $objPrivateData) {
+        return $true
+    }
+    if ($objPrivateData -isnot [System.Collections.IDictionary]) {
+        return $false
+    }
+    $objGalleryData = $objPrivateData['PSData']
+    if ($null -eq $objGalleryData) {
+        return $true
+    }
+    if ($objGalleryData -isnot [System.Collections.IDictionary]) {
+        return $false
+    }
+    $objPrerelease = $objGalleryData['Prerelease']
+    return ($null -eq $objPrerelease -or ($objPrerelease -is [string] -and $objPrerelease.Length -eq 0))
+}
+
+$arrLoadedPesterModules = @(Get-Module -Name Pester)
+$boolPesterWasLoaded = $arrLoadedPesterModules.Count -gt 0
+$objConflictingPester = $arrLoadedPesterModules |
+    Where-Object { -not (& $objTestStablePester $_) } |
     Select-Object -First 1
 if ($null -ne $objConflictingPester) {
-    throw ("Pester 6.2.0 is required; version {0} is already loaded." -f $objConflictingPester.Version)
+    throw (
+        'Stable Pester 6.2.0 is required. The loaded copy reports {0} and does not match.' -f
+        $objConflictingPester.Version
+    )
 }
 
 $arrInstalledPesterModules = @(
     Get-Module -Name Pester -ListAvailable |
-        Where-Object { $_.Version -eq [version]'6.2.0' }
+        Where-Object { & $objTestStablePester $_ }
 )
 if ($arrInstalledPesterModules.Count -eq 0) {
-    throw 'Pester 6.2.0 is not installed.'
+    throw 'No installed Pester module has the stable 6.2.0 release identity.'
 }
 
-Import-Module Pester -RequiredVersion 6.2.0 -ErrorAction Stop
+if (-not $boolPesterWasLoaded) {
+    Import-Module -Name $arrInstalledPesterModules[0].Path -RequiredVersion 6.2.0 -ErrorAction Stop
+}
 $arrLoadedPesterModules = @(Get-Module -Name Pester)
-if ($arrLoadedPesterModules.Count -ne 1 -or $arrLoadedPesterModules[0].Version -ne [version]'6.2.0') {
-    throw 'Pester 6.2.0 did not load.'
+if ($arrLoadedPesterModules.Count -ne 1 -or -not (& $objTestStablePester $arrLoadedPesterModules[0])) {
+    throw 'Expected exactly one loaded module with the stable Pester 6.2.0 release identity.'
 }
 $objLoadedPester = $arrLoadedPesterModules[0]
 $objInstalledPester = $arrInstalledPesterModules |
@@ -3178,7 +3985,10 @@ $objInstalledPester = $arrInstalledPesterModules |
     } |
     Select-Object -First 1
 if ($null -eq $objInstalledPester) {
-    throw 'The loaded Pester 6.2.0 did not match an installed Pester 6.2.0 module.'
+    throw 'The loaded Pester did not match an installed stable Pester 6.2.0 module.'
+}
+if ($boolPesterWasLoaded) {
+    Import-Module -ModuleInfo $objLoadedPester -ErrorAction Stop
 }
 
 Invoke-Pester -Path tests/ -Output Detailed
@@ -3200,25 +4010,55 @@ Set `Run.RepoRoot` deliberately when coverage paths depend on it. Preserve suppo
   env:
     PESTER_TEST_ROOT: tests
   run: |
-    $objConflictingPester = Get-Module -Name Pester |
-        Where-Object { $_.Version -ne [version]'6.2.0' } |
+    $objTestStablePester = {
+        param([System.Management.Automation.PSModuleInfo]$PesterModule)
+        if ($PesterModule.Version -ne [version]'6.2.0') {
+            return $false
+        }
+        $objPrivateData = $PesterModule.PrivateData
+        if ($null -eq $objPrivateData) {
+            return $true
+        }
+        if ($objPrivateData -isnot [System.Collections.IDictionary]) {
+            return $false
+        }
+        $objGalleryData = $objPrivateData['PSData']
+        if ($null -eq $objGalleryData) {
+            return $true
+        }
+        if ($objGalleryData -isnot [System.Collections.IDictionary]) {
+            return $false
+        }
+        $objPrerelease = $objGalleryData['Prerelease']
+        return ($null -eq $objPrerelease -or ($objPrerelease -is [string] -and $objPrerelease.Length -eq 0))
+    }
+
+    $arrLoadedPesterModules = @(Get-Module -Name Pester)
+    $boolPesterWasLoaded = $arrLoadedPesterModules.Count -gt 0
+    $objConflictingPester = $arrLoadedPesterModules |
+        Where-Object { -not (& $objTestStablePester $_) } |
         Select-Object -First 1
     if ($null -ne $objConflictingPester) {
-        throw ("Pester 6.2.0 is required; version {0} is already loaded." -f $objConflictingPester.Version)
+        throw (
+            'Stable Pester 6.2.0 is required. The loaded copy reports {0} and does not match.' -f
+            $objConflictingPester.Version
+        )
     }
 
     $arrInstalledPesterModules = @(
         Get-Module -Name Pester -ListAvailable |
-            Where-Object { $_.Version -eq [version]'6.2.0' }
+            Where-Object { & $objTestStablePester $_ }
     )
     if ($arrInstalledPesterModules.Count -eq 0) {
-        throw 'Pester 6.2.0 is not installed.'
+        throw 'No installed Pester module has the stable 6.2.0 release identity.'
     }
 
-    Import-Module Pester -RequiredVersion 6.2.0 -ErrorAction Stop
+    if (-not $boolPesterWasLoaded) {
+        Import-Module -Name $arrInstalledPesterModules[0].Path -RequiredVersion 6.2.0 -ErrorAction Stop
+    }
     $arrLoadedPesterModules = @(Get-Module -Name Pester)
-    if ($arrLoadedPesterModules.Count -ne 1 -or $arrLoadedPesterModules[0].Version -ne [version]'6.2.0') {
-        throw 'Pester 6.2.0 did not load.'
+    if ($arrLoadedPesterModules.Count -ne 1 -or -not (& $objTestStablePester $arrLoadedPesterModules[0])) {
+        throw 'Expected exactly one loaded module with the stable Pester 6.2.0 release identity.'
     }
     $objLoadedPester = $arrLoadedPesterModules[0]
     $objInstalledPester = $arrInstalledPesterModules |
@@ -3228,7 +4068,10 @@ Set `Run.RepoRoot` deliberately when coverage paths depend on it. Preserve suppo
         } |
         Select-Object -First 1
     if ($null -eq $objInstalledPester) {
-        throw 'The loaded Pester 6.2.0 did not match an installed Pester 6.2.0 module.'
+        throw 'The loaded Pester did not match an installed stable Pester 6.2.0 module.'
+    }
+    if ($boolPesterWasLoaded) {
+        Import-Module -ModuleInfo $objLoadedPester -ErrorAction Stop
     }
 
     $strConfiguredRoot = $env:PESTER_TEST_ROOT
@@ -3444,6 +4287,43 @@ Set `Run.RepoRoot` deliberately when coverage paths depend on it. Preserve suppo
 <!-- rationale-anchor: other-maintainability-extensibility-and-modernization -->
 <!-- rationale-anchor: summary-performance-security-and-holistic-design -->
 
+### Captured State in Long-Lived Closures
+
+**[Modern]** When a scriptblock created with `GetNewClosure()` can outlive its creator, code **SHOULD** create it in a narrow child scope containing only the application state the scriptblock needs. This applies to returned scriptblocks, `ScriptProperty` getters, and retained event callbacks. Code **SHOULD** assign the required values to local variables in that child scope or pass them as child-scope parameters.
+
+Code **SHOULD** avoid creating a closure for every item in a large collection when a parameterized operation or shared immutable capture preserves the behavior and lifetime contract. Code **MUST NOT** share a mutable capture when each item needs independent state. Code **MUST NOT** replace a closure with PowerShell source text that it parses or evaluates solely to reduce the number of closures. Examples include creating a scriptblock from a string with `[scriptblock]::Create()` and evaluating a string with `Invoke-Expression`.
+
+The following PowerShell 2 or later fragments belong inside a function that receives `$PropertyNames`. When `$objGetter` is installed as a `ScriptProperty` getter, `$this` is the object that owns the property. Both fragments read the selected properties in order.
+
+**Compliant** (the child scope contains the needed application values):
+
+```powershell
+# Model unrelated function state for the capture comparison.
+$arrLargeInput = 1 .. 100000
+$objGetter = & {
+    $arrPropertyNames = $PropertyNames
+    {
+        foreach ($strPropertyName in $arrPropertyNames) {
+            $this.$strPropertyName
+        }
+    }.GetNewClosure()
+}
+```
+
+**Non-Compliant** (the closure also captures the unrelated local array):
+
+```powershell
+# Model unrelated function state for the capture comparison.
+$arrLargeInput = 1 .. 100000
+$objGetter = {
+    foreach ($strPropertyName in $PropertyNames) {
+        $this.$strPropertyName
+    }
+}.GetNewClosure()
+```
+
+In the narrow example, the child scope assigns a reference to the array held in `$PropertyNames`. The getter sees later changes to that array's elements and keeps the same reference if the caller reassigns its variable. When parameter binding converts the caller's argument, it can produce a separate array. The getter then uses the bound array. Automatic variables, bound arguments, nested references, and other roots can also keep objects reachable. The examples compare capture of the named unrelated array.
+
 ### Prefer `-LiteralPath` Over `-Path` for Concrete Paths
 
 When a cmdlet supports both `-Path` and `-LiteralPath`, and the code is operating on a **single concrete path value**—not an intentionally wildcarded pattern—`-LiteralPath` **SHOULD** be used instead of `-Path`. This especially applies when the path is derived from variables, `Join-Path`, or string construction, because `-Path` interprets wildcard characters (`[`, `]`, `*`, `?`) and can silently match the wrong files or match nothing at all.
@@ -3509,6 +4389,83 @@ Remove-Item -Path 'C:\Temp\*.tmp' -Force
 ```
 
 **[All] On Windows, `GetFullPath` and FileSystem provider path operations can normalize trailing periods or spaces; for example, `dir.` can address `dir`.** Code that walks a directory tree **MUST** build each relative path from the original listed entry names. Before passing the joined path to a provider cmdlet or a .NET file API, code **MUST** apply the [Windows component checks](#path-and-scope-handling) to each listed name in its original form, including the check for a trailing period or space. Report an unsafe listed name using its original spelling.
+
+### Literal Non-Path Names
+
+**[All]** Code **MUST** use literal matching when a non-path name identifies one member or property. Code **SHOULD** use an exact-name API such as `$objRow.PSObject.Members[$strName]`. A replacement lookup **MUST** cover the member kinds the contract requires. Use `Properties` when the contract is limited to properties. For a contract that also covers methods, use `Members`. Preserve the intended comparison behavior when replacing pattern matching. See [String Comparison for Keys and Identity](#string-comparison-for-keys-and-identity).
+
+For the `-Property` forms below, code **SHOULD** read the named property in an expression and **MUST NOT** rely on `WildcardPattern.Escape()`. With `Select-Object`, code **SHOULD** preserve the output property name and **MUST** supply a `[string]` when it uses the `Name` entry. A `Compare-Object` or `Group-Object` calculated-property hashtable **MUST** contain only `Expression`. `Measure-Object` does not accept a calculated-property hashtable. For Windows PowerShell 5.1, measure the selected values with `Measure-Object`. On PowerShell 7 with scriptblock-property support, `Measure-Object` can also take a scriptblock. Use the scriptblock directly for that form.
+
+Each retained expression **MUST** keep its own intended name. Capture it in a narrow child scope as described in [Captured State in Long-Lived Closures](#captured-state-in-long-lived-closures). Cast a `Select-Object` calculated property's `Name` to `[string]` when it comes from wrapped metadata.
+
+For literal names passed to `Get-Variable -Name`, `Get-Command -Name` or `-like`, code **SHOULD** use a supported literal lookup or equality comparison that fits the contract. When a consumer requires a wildcard pattern, code **SHOULD** use `[System.Management.Automation.WildcardPattern]::Escape()` only after verifying that the consumer and runtime preserve the intended literal characters and comparison. Include backticks in that verification when names can contain them. Keep intentional wildcard patterns and any applicable filesystem-specific rules.
+
+The **[All]** rule applies on every target. Use only APIs available on the declared target runtime.
+
+**Compliant examples for Windows PowerShell 5.1 and PowerShell 7.** A row with `Price[USD] = 1` and `PriceU = 2` has a literal `Price[USD]` property with value `1`.
+
+```powershell
+$strName = 'Price[USD]'
+$objMember = $objRow.PSObject.Members[$strName]
+$arrSelected = @(
+    $arrRows | Select-Object -Property @{
+        Name = [string]$strName
+        Expression = {
+            $_.$strName
+        }
+    }
+)
+$arrDifferences = @(
+    Compare-Object -ReferenceObject $arrLeft -DifferenceObject $arrRight -Property @{
+        Expression = {
+            $_.$strName
+        }
+    }
+)
+$arrGroups = @(
+    $arrRows | Group-Object -Property @{
+        Expression = {
+            $_.$strName
+        }
+    }
+)
+$objSum = $arrRows | ForEach-Object {
+    $_.$strName
+} | Measure-Object -Sum
+```
+
+**PowerShell 7 scriptblock-property example.**
+
+```powershell
+$objSum = $arrRows | Measure-Object -Property {
+    $_.$strName
+} -Sum
+```
+
+**Non-compliant example.** When the name is literal, `Get-Member -Name` can match the decoy `PriceU`.
+
+```powershell
+$objMember = $objRow | Get-Member -Name $strName
+```
+
+**Compliant retained selectors for Windows PowerShell 5.1 and PowerShell 7.** The two expressions keep their own names even when selection happens after the loop.
+
+```powershell
+$arrSelectors = foreach ($strPropertyName in @('Price[USD]', 'PriceU')) {
+    & {
+        $strCapturedName = [string]$strPropertyName
+        @{
+            Name = $strCapturedName
+            Expression = {
+                $_.$strCapturedName
+            }.GetNewClosure()
+        }
+    }
+}
+$objSelected = $objRow | Select-Object -Property $arrSelectors
+```
+
+<!-- rationale-anchor: literal-non-path-names-rationale -->
 
 ### Symlink Targets and Repository Containment
 
