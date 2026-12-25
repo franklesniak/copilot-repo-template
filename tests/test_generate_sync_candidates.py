@@ -1510,15 +1510,17 @@ def test_preflight_without_marker_reports_questionnaire_and_reused_ledger(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
     """The read-only preflight mode works before a marker is created."""
-    # Exclude host Git settings before setup and in the generated report process.
+    # Exclude ambient Git routing and settings before setup and child execution.
+    for name in tuple(os.environ):
+        if name.startswith("GIT_"):
+            monkeypatch.delenv(name)
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
-    monkeypatch.delenv("GIT_CONFIG_PARAMETERS", raising=False)
-    monkeypatch.delenv("GIT_CONFIG_COUNT", raising=False)
-    monkeypatch.delenv("GIT_CONFIG", raising=False)
     _init_repo(tmp_path)
     _write_text(tmp_path, ".github/workflows/..yml", "name: hidden\n")
+    _write_text(tmp_path, ".github/workflows/..yaml", "name: hidden yaml\n")
     _write_text(tmp_path, ".github/workflows/UPPER.YML", "name: upper\n")
+    _write_text(tmp_path, ".github/workflows/MIXED.YmL", "name: mixed\n")
 
     result = _run_generator(tmp_path, "--preflight")
 
@@ -1526,7 +1528,7 @@ def test_preflight_without_marker_reports_questionnaire_and_reused_ledger(
     assert "# First-Adoption Preflight Report" in result.stdout
     assert "Read-only planning artifact." in result.stdout
     assert (
-        "- Workflows: `.github/workflows/..yml`, `.github/workflows/UPPER.YML`"
+        "- Workflows: `.github/workflows/..yaml`, `.github/workflows/..yml`"
         in result.stdout.splitlines()
     )
     assert "Confirm retained workflow files under `.github/workflows/`" in result.stdout
@@ -4335,9 +4337,10 @@ def test_github_metadata_handles_non_object_json(tmp_path: Path) -> None:
 
 
 def test_discover_workflows_selects_direct_observed_names(tmp_path: Path) -> None:
-    """Report direct YAML workflow filenames, preserving observed case variants."""
+    """Report direct workflow files with lowercase YAML extensions."""
     for name in (
         "a.yml",
+        "CAPS.yaml",
         ".ci.yaml",
         "..yml",
         "..yaml",
@@ -4345,6 +4348,8 @@ def test_discover_workflows_selects_direct_observed_names(tmp_path: Path) -> Non
         ".yaml",
         "UPPER.YML",
         "OTHER.YAML",
+        "mixed.YmL",
+        "another.yAmL",
         "archive.yml.bak",
         "fixtures/nested.yml",
     ):
@@ -4355,24 +4360,33 @@ def test_discover_workflows_selects_direct_observed_names(tmp_path: Path) -> Non
         ".github/workflows/..yaml",
         ".github/workflows/..yml",
         ".github/workflows/.ci.yaml",
-        ".github/workflows/OTHER.YAML",
-        ".github/workflows/UPPER.YML",
+        ".github/workflows/CAPS.yaml",
         ".github/workflows/a.yml",
     }
     shared_helpers = importlib.import_module("template_sync_materialization_helpers")
     assert sync_candidates.has_file_extension is shared_helpers.has_file_extension
 
 
-@pytest.mark.parametrize("name", ["..yml", "UPPER.YML"])
-def test_observed_workflow_informs_stack_discovery(tmp_path: Path, name: str) -> None:
-    """Infer a stack from an observed file without asserting executable status."""
-    relative_path = f".github/workflows/{name}"
+def test_observed_workflow_informs_stack_discovery(tmp_path: Path) -> None:
+    """Infer a GitHub Actions stack from a hidden lowercase workflow alone."""
+    relative_path = ".github/workflows/..yml"
     _write_text(tmp_path, relative_path, "name: fixture\n")
 
     workflows = sync_candidates.discover_workflows(tmp_path)
 
     assert workflows == (relative_path,)
     assert "GitHub Actions" in sync_candidates.discover_tooling_stacks(tmp_path, workflows)
+
+
+@pytest.mark.parametrize("name", ["UPPER.YML", "mixed.yAmL"])
+def test_non_lowercase_workflow_does_not_inform_stack_discovery(tmp_path: Path, name: str) -> None:
+    """Keep uppercase and mixed-case extensions out of workflow-derived stacks."""
+    _write_text(tmp_path, f".github/workflows/{name}", "name: fixture\n")
+
+    workflows = sync_candidates.discover_workflows(tmp_path)
+
+    assert workflows == ()
+    assert "GitHub Actions" not in sync_candidates.discover_tooling_stacks(tmp_path, workflows)
 
 
 def test_list_directory_files_skips_symlinked_ancestor(tmp_path: Path, monkeypatch: Any) -> None:

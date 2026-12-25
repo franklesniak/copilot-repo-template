@@ -3444,12 +3444,16 @@ def working_tree_entries(repo_root: Path) -> tuple[str, ...]:
 
 
 def discover_workflows(repo_root: Path) -> tuple[str, ...]:
-    """Return direct workflow paths observed during preflight."""
+    """Return observed workflow paths relative to the repository root.
+
+    Include hidden names among direct files in ``.github/workflows``.
+    Require a basename character before a lowercase ``.yml`` or ``.yaml`` ending.
+    """
     workflow_extensions = (".yml", ".yaml")
     return tuple(
         path
         for path in list_directory_files(repo_root, ".github/workflows", ())
-        if has_file_extension(path, workflow_extensions)
+        if has_file_extension(path, workflow_extensions) and path.endswith(workflow_extensions)
     )
 
 
