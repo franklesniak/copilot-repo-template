@@ -75,7 +75,7 @@ class ImportedGuide:
         )
 
 
-# Independent reviews confirmed both archived pins against upstream Git objects.
+# Two PowerShell imports and one Terraform import can identify historical records.
 # At runtime, PowerShell and Terraform histories each require scoped local evidence.
 PRIOR_POWERSHELL_IMPORT = ImportedGuide(
     "powershell",
@@ -85,6 +85,16 @@ PRIOR_POWERSHELL_IMPORT = ImportedGuide(
     "534762988c0634d34c01059c9acb310e14c24371",
     "2.23.20260726.0",
     "2026-07-26",
+)
+
+PREVIOUS_POWERSHELL_IMPORT = ImportedGuide(
+    "powershell",
+    "franklesniak/PSStyleGuide",
+    "c2299be7a84c42b1217b84f2a326cad910a87cc5",
+    "powershell.instructions.md",
+    "ced1d71e702b7d41a906a7afb16fecf673ffdba9",
+    "2.28.20261127.0",
+    "2026-11-27",
 )
 
 PRIOR_TERRAFORM_IMPORT = ImportedGuide(
@@ -101,11 +111,11 @@ IMPORTED_GUIDES = (
     ImportedGuide(
         "powershell",
         "franklesniak/PSStyleGuide",
-        "c2299be7a84c42b1217b84f2a326cad910a87cc5",
+        "5de80f8d52028efa666042ffa9733dd63ef19534",
         "powershell.instructions.md",
-        "ced1d71e702b7d41a906a7afb16fecf673ffdba9",
-        "2.28.20261127.0",
-        "2026-11-27",
+        "c608f7036ad031b93434b41716f8f49eae062bb5",
+        "2.47.20261206.0",
+        "2026-12-06",
     ),
     ImportedGuide(
         "terraform",
@@ -424,7 +434,11 @@ def guide_histories(evidence: GuideEvidence) -> dict[str, GuideHistory]:
                 continue
             prior = guide
             if last_snapshot is None:
-                for archived_import in (PRIOR_POWERSHELL_IMPORT, PRIOR_TERRAFORM_IMPORT):
+                for archived_import in (
+                    PRIOR_POWERSHELL_IMPORT,
+                    PREVIOUS_POWERSHELL_IMPORT,
+                    PRIOR_TERRAFORM_IMPORT,
+                ):
                     if (
                         action.path == archived_import.destination
                         and action.grant.get("prior_import") == archived_import.imported_blob
@@ -576,7 +590,11 @@ def historical_fork(
         observed.origin_trust == "verified"
         or (not has_refresh and observed.origin_trust == "legacy-match")
     )
-    if not has_refresh and fork_import in (PRIOR_POWERSHELL_IMPORT, PRIOR_TERRAFORM_IMPORT):
+    if not has_refresh and fork_import in (
+        PRIOR_POWERSHELL_IMPORT,
+        PREVIOUS_POWERSHELL_IMPORT,
+        PRIOR_TERRAFORM_IMPORT,
+    ):
         # This match describes the archived fork only. The current import is separate.
         matching_origin = observed.history_problem is None and fork_import.matches_legacy_origin(
             observed.recorded_origin
