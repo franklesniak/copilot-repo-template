@@ -4,7 +4,7 @@
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-22
+- **Last Updated:** 2026-12-25
 - **Scope:** Ready-to-use prompts for responding to PR comments, code review
   feedback, branch management, and common false positives during code review.
 - **Related:** [Copilot Chat Prompts for Template Adoption](../COPILOT_CHAT_PROMPTS.md)
@@ -20,7 +20,7 @@ To refine a proposed issue without filing it, use the [Issue Evaluation Prompt](
 <!-- template-sync: begin github-actions-reference-only -->
 ## Requesting Copilot Review and Recording Effort
 
-Use this GitHub recipe with the local canonical Shared Review Governance and the retained agent's platform protocol. Prefer the GitHub plugin for capabilities it exposes; use a documented CLI/API fallback only for a missing capability. Before requesting, reconcile the current head and material PR description with existing requests and results. An accepted pending or unchanged clean request must not be duplicated. Before any recipe request, apply the qualified service hold in [Review inputs and attribution](../.github/copilot-instructions.md#review-inputs-and-attribution).
+Use this GitHub recipe with the local canonical Shared Review Governance and the retained agent's platform protocol. Prefer the GitHub plugin for capabilities it exposes; use a documented CLI/API fallback only for a missing capability. Before requesting, reconcile the current head and material PR description with existing requests and results. An accepted pending or unchanged clean request must not be duplicated. Before any recipe request, apply the qualified service hold in [Review recovery decisions](../.github/copilot-instructions.md#review-recovery-decisions).
 
 1. When a supported interface exposes effort selection, choose **Balanced** before requesting review. GitHub's web UI places this selector under **Reviewers**, next to Copilot. If the available interface cannot select effort, send one supported request and accept Lite. Do not resend an accepted Lite request merely to change effort. See [GitHub's effort selection instructions](https://docs.github.com/en/copilot/how-tos/use-copilot-agents/request-a-code-review/use-code-review#choosing-a-review-effort-level).
 2. For an authenticated GitHub CLI fallback, use `gh pr edit PR-NUMBER --repo OWNER/REPO --add-reviewer '@copilot'`, replacing the PR number and repository. Quote `'@copilot'` in PowerShell so it remains a literal argument rather than a splatting expression. This is a reviewer request, not an assignee change. The [CLI manual](https://cli.github.com/manual/gh_pr_edit) documents this special reviewer value; it is not supported on GitHub Enterprise Server.
