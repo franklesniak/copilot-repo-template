@@ -168,15 +168,27 @@ Describe "Resolve-PSScriptAnalyzerGate" {
     Context "When resolving annotation formats" {
         It "Falls back to plain output in Auto mode outside supported CI hosts" {
             # Arrange
-            $objFinding = Get-SyntheticAnalyzerFinding -Severity 'Warning'
+            $objFinding = Get-SyntheticAnalyzerFinding -Severity 'Warning' -ScriptPath 'src/Guide#1.ps1' -RuleName 'PSChapter#1' -Message "Chapter #1`nliteral %23"
 
             # Act
             $objResult = Resolve-PSScriptAnalyzerGate -Mode 'strict' -AnalyzerFinding @($objFinding)
+            $objAdoption = Resolve-PSScriptAnalyzerGate -Mode 'first-adoption' -AnalyzerFinding @($objFinding)
 
             # Assert
             $objResult.AnnotationFormat | Should -Be 'Plain'
-            $objResult.AnnotationCommands | Should -HaveCount 1
-            $objResult.AnnotationCommands[0] | Should -Match '^PSScriptAnalyzer Warning:'
+            $objAdoption.AnnotationFormat | Should -Be 'Plain'
+            $objResult.Summary.WarningCount | Should -Be 1
+            $objAdoption.Summary.WarningCount | Should -Be 1
+            $objResult.ShouldFail | Should -BeTrue
+            $objAdoption.ShouldFail | Should -BeFalse
+            $objAdoption.AnnotationCommands | Should -Not -BeNullOrEmpty
+            ($objAdoption.AnnotationCommands -is [string[]]) | Should -BeTrue
+            $objAdoption.AnnotationCommands.Count | Should -Be 1
+            $objAdoption.AnnotationCommands[0] | Should -Be 'PSScriptAnalyzer Warning: src/Guide%231.ps1:5:9 [PSChapter%231] Chapter %231 literal %2523'
+            $objResult.AnnotationCommands | Should -Not -BeNullOrEmpty
+            ($objResult.AnnotationCommands -is [string[]]) | Should -BeTrue
+            $objResult.AnnotationCommands.Count | Should -Be 1
+            $objResult.AnnotationCommands[0] | Should -Be 'PSScriptAnalyzer Warning: src/Guide%231.ps1:5:9 [PSChapter%231] Chapter %231 literal %2523'
         }
 
         It "Detects GitHub Actions in Auto mode" {
@@ -189,7 +201,9 @@ Describe "Resolve-PSScriptAnalyzerGate" {
 
             # Assert
             $objResult.AnnotationFormat | Should -Be 'GitHubActions'
-            $objResult.AnnotationCommands | Should -HaveCount 1
+            $objResult.AnnotationCommands | Should -Not -BeNullOrEmpty
+            ($objResult.AnnotationCommands -is [string[]]) | Should -BeTrue
+            $objResult.AnnotationCommands.Count | Should -Be 1
             $objResult.AnnotationCommands[0] | Should -Match '^::warning '
         }
 
@@ -203,7 +217,9 @@ Describe "Resolve-PSScriptAnalyzerGate" {
 
             # Assert
             $objResult.AnnotationFormat | Should -Be 'AzurePipelines'
-            $objResult.AnnotationCommands | Should -HaveCount 1
+            $objResult.AnnotationCommands | Should -Not -BeNullOrEmpty
+            ($objResult.AnnotationCommands -is [string[]]) | Should -BeTrue
+            $objResult.AnnotationCommands.Count | Should -Be 1
             $objResult.AnnotationCommands[0] | Should -Match '^##vso\[task\.logissue type=warning;'
         }
 
@@ -220,7 +236,9 @@ Describe "Resolve-PSScriptAnalyzerGate" {
 
             # Assert
             $objResult.AnnotationFormat | Should -Be 'GitHubActions'
-            $objResult.AnnotationCommands | Should -HaveCount 1
+            $objResult.AnnotationCommands | Should -Not -BeNullOrEmpty
+            ($objResult.AnnotationCommands -is [string[]]) | Should -BeTrue
+            $objResult.AnnotationCommands.Count | Should -Be 1
             $objResult.AnnotationCommands[0] | Should -Match '^::warning '
         }
 
@@ -237,7 +255,9 @@ Describe "Resolve-PSScriptAnalyzerGate" {
 
             # Assert
             $objResult.AnnotationFormat | Should -Be 'AzurePipelines'
-            $objResult.AnnotationCommands | Should -HaveCount 1
+            $objResult.AnnotationCommands | Should -Not -BeNullOrEmpty
+            ($objResult.AnnotationCommands -is [string[]]) | Should -BeTrue
+            $objResult.AnnotationCommands.Count | Should -Be 1
             $objResult.AnnotationCommands[0] | Should -Match '^##vso\[task\.logissue type=warning;'
         }
 
@@ -245,7 +265,7 @@ Describe "Resolve-PSScriptAnalyzerGate" {
             # Arrange
             $env:GITHUB_ACTIONS = 'true'
             $env:TF_BUILD = 'True'
-            $objFinding = Get-SyntheticAnalyzerFinding -Severity 'Warning'
+            $objFinding = Get-SyntheticAnalyzerFinding -Severity 'Warning' -ScriptPath 'src/Guide#1.ps1' -RuleName 'PSChapter#1' -Message "Chapter #1`nliteral %23"
 
             # Act
             $objStrict = Resolve-PSScriptAnalyzerGate -Mode 'strict' -AnalyzerFinding @($objFinding)
@@ -257,9 +277,15 @@ Describe "Resolve-PSScriptAnalyzerGate" {
             $objStrict.Summary.WarningCount | Should -Be 1
             $objAdoption.Summary.WarningCount | Should -Be 1
             $objStrict.ShouldFail | Should -BeTrue
+            $objAdoption.AnnotationCommands | Should -Not -BeNullOrEmpty
+            ($objAdoption.AnnotationCommands -is [string[]]) | Should -BeTrue
+            $objAdoption.AnnotationCommands.Count | Should -Be 1
+            $objAdoption.AnnotationCommands[0] | Should -Be 'PSScriptAnalyzer Warning: src/Guide%231.ps1:5:9 [PSChapter%231] Chapter %231 literal %2523'
             $objAdoption.ShouldFail | Should -BeFalse
-            $objStrict.AnnotationCommands | Should -HaveCount 1
-            $objStrict.AnnotationCommands[0] | Should -Match '^PSScriptAnalyzer Warning:'
+            $objStrict.AnnotationCommands | Should -Not -BeNullOrEmpty
+            ($objStrict.AnnotationCommands -is [string[]]) | Should -BeTrue
+            $objStrict.AnnotationCommands.Count | Should -Be 1
+            $objStrict.AnnotationCommands[0] | Should -Be 'PSScriptAnalyzer Warning: src/Guide%231.ps1:5:9 [PSChapter%231] Chapter %231 literal %2523'
         }
     }
 
@@ -427,7 +453,9 @@ Describe "Resolve-PSScriptAnalyzerGate" {
 
             # Assert
             $objResult.AnnotationFormat | Should -Be 'GitHubActions'
-            $objResult.AnnotationCommands | Should -HaveCount 4
+            $objResult.AnnotationCommands | Should -Not -BeNullOrEmpty
+            ($objResult.AnnotationCommands -is [string[]]) | Should -BeTrue
+            $objResult.AnnotationCommands.Count | Should -Be 4
             $objResult.AnnotationCommands[0] | Should -Match '^::error '
             $objResult.AnnotationCommands[1] | Should -Match '^::warning '
             $objResult.AnnotationCommands[2] | Should -Match '^::notice '
@@ -448,6 +476,8 @@ Describe "Resolve-PSScriptAnalyzerGate" {
             # Assert
             $objResult.ShouldFail | Should -BeFalse
             $objResult.Summary.DebtCount | Should -Be 3
+            $objResult.SummaryLines | Should -Not -BeNullOrEmpty
+            ($objResult.SummaryLines -is [string[]]) | Should -BeTrue
             ($objResult.SummaryLines -join "`n") | Should -Match 'Warning debt: 2 Warning and 1 Information'
             ($objResult.SummaryLines -join "`n") | Should -Match '_TODO-repo-init\.md or a post-adoption issue'
         }
@@ -461,6 +491,8 @@ Describe "Resolve-PSScriptAnalyzerGate" {
 
             # Assert
             $objResult.ShouldFail | Should -BeTrue
+            $objResult.SummaryLines | Should -Not -BeNullOrEmpty
+            ($objResult.SummaryLines -is [string[]]) | Should -BeTrue
             ($objResult.SummaryLines -join "`n") | Should -Match 'Strict gate'
             ($objResult.SummaryLines -join "`n") | Should -Match 'Result: fail'
         }
@@ -478,12 +510,16 @@ Describe "Resolve-PSScriptAnalyzerGate" {
 
             # Assert
             $objResult.TopRules | Should -Not -BeNullOrEmpty
+            $objResult.TopRules.Count | Should -Be 2
             $objResult.TopFiles | Should -Not -BeNullOrEmpty
+            $objResult.TopFiles.Count | Should -Be 2
             $objResult.TopRules[0].RuleName | Should -Be 'PSRuleB'
             $objResult.TopRules[0].Count | Should -Be 2
             $objResult.TopRules[1].RuleName | Should -Be 'PSRuleA'
             $objResult.TopFiles[0].ScriptPath | Should -Be 'src/tools/B.ps1'
             $objResult.TopFiles[0].Count | Should -Be 2
+            $objResult.SummaryLines | Should -Not -BeNullOrEmpty
+            ($objResult.SummaryLines -is [string[]]) | Should -BeTrue
             ($objResult.SummaryLines -join "`n") | Should -Match 'Top rule findings: PSRuleB \(2\); PSRuleA \(1\)'
             ($objResult.SummaryLines -join "`n") | Should -Match 'Top files by findings: src/tools/B\.ps1 \(2\); src/tools/A\.ps1 \(1\)'
         }
@@ -502,6 +538,7 @@ Describe "Resolve-PSScriptAnalyzerGate" {
             $objResult.RecommendedMode | Should -Be 'first-adoption'
             $objResult.Summary.RecommendedMode | Should -Be 'first-adoption'
             $objResult.IssueReadyMarkdown | Should -Not -BeNullOrEmpty
+            ($objResult.IssueReadyMarkdown -is [string[]]) | Should -BeTrue
             ($objResult.IssueReadyMarkdown -join "`n") | Should -Match 'PSScriptAnalyzer First-Adoption Debt Cleanup'
             ($objResult.IssueReadyMarkdown -join "`n") | Should -Match 'PSSCRIPTANALYZER_GATE_MODE'
         }
@@ -553,7 +590,9 @@ Describe "Resolve-PSScriptAnalyzerGate" {
 
             # Assert
             $objResult.AnnotationFormat | Should -Be 'AzurePipelines'
-            $objResult.AnnotationCommands | Should -HaveCount 4
+            $objResult.AnnotationCommands | Should -Not -BeNullOrEmpty
+            ($objResult.AnnotationCommands -is [string[]]) | Should -BeTrue
+            $objResult.AnnotationCommands.Count | Should -Be 4
             $objResult.AnnotationCommands[0] | Should -Match '^##vso\[task\.logissue type=error;'
             $objResult.AnnotationCommands[0] | Should -Match 'code=PSErrorRule;'
             $objResult.AnnotationCommands[1] | Should -Match '^##vso\[task\.logissue type=warning;'
@@ -588,7 +627,9 @@ Describe "Resolve-PSScriptAnalyzerGate" {
                 -AnnotationFormat 'AzurePipelines'
 
             # Assert
-            $objResult.AnnotationCommands | Should -HaveCount 1
+            $objResult.AnnotationCommands | Should -Not -BeNullOrEmpty
+            ($objResult.AnnotationCommands -is [string[]]) | Should -BeTrue
+            $objResult.AnnotationCommands.Count | Should -Be 1
             $objResult.AnnotationCommands[0] | Should -Be $strExpected
             $objResult.AnnotationCommands[0].Contains("`r") | Should -BeFalse
             $objResult.AnnotationCommands[0].Contains("`n") | Should -BeFalse
@@ -615,7 +656,9 @@ Describe "Resolve-PSScriptAnalyzerGate" {
             $objResult.Findings.Count | Should -Be 1
             $objResult.Findings[0].ScriptPath | Should -Be 'src/tools/Demo.ps1'
             $objResult.Findings[0].AzureSourcePath | Should -Be '/agent/_work/1/s/src/tools/Demo.ps1'
-            $objResult.AnnotationCommands | Should -HaveCount 1
+            $objResult.AnnotationCommands | Should -Not -BeNullOrEmpty
+            ($objResult.AnnotationCommands -is [string[]]) | Should -BeTrue
+            $objResult.AnnotationCommands.Count | Should -Be 1
             $objResult.AnnotationCommands[0] | Should -Match 'sourcepath=/agent/_work/1/s/src/tools/Demo\.ps1;'
         }
 
@@ -634,6 +677,9 @@ Describe "Resolve-PSScriptAnalyzerGate" {
             $objResult.AnnotationFormat | Should -Be 'AzurePipelines'
             $objResult.Findings.Count | Should -Be 1
             $objResult.Findings[0].AzureSourcePath | Should -Be '/agent/_work/1/s/src/tools/Demo.ps1'
+            $objResult.AnnotationCommands | Should -Not -BeNullOrEmpty
+            ($objResult.AnnotationCommands -is [string[]]) | Should -BeTrue
+            $objResult.AnnotationCommands.Count | Should -Be 1
             $objResult.AnnotationCommands[0] | Should -Match 'sourcepath=/agent/_work/1/s/src/tools/Demo\.ps1;'
         }
 
@@ -651,7 +697,9 @@ Describe "Resolve-PSScriptAnalyzerGate" {
 
             # Assert
             $objResult.AnnotationFormat | Should -Be 'Plain'
-            $objResult.AnnotationCommands | Should -HaveCount 1
+            $objResult.AnnotationCommands | Should -Not -BeNullOrEmpty
+            ($objResult.AnnotationCommands -is [string[]]) | Should -BeTrue
+            $objResult.AnnotationCommands.Count | Should -Be 1
             $objResult.AnnotationCommands[0] | Should -Be 'PSScriptAnalyzer Warning: src/tools/TestScript.ps1:5:9 [PSExampleRule] Line one. Line two.'
             $objResult.AnnotationCommands[0] | Should -Not -Match '^::|^##vso'
             $objResult.AnnotationCommands[0].Contains("`r") | Should -BeFalse
@@ -660,6 +708,22 @@ Describe "Resolve-PSScriptAnalyzerGate" {
     }
 
     Context "When rendering display-only diagnostics" {
+        It "Flattens <SeparatorName> without changing literal escape-text distinction" -ForEach @(
+            @{ SeparatorName = 'lone carriage return'; Separator = [char]0x0D }
+            @{ SeparatorName = 'vertical tab'; Separator = [char]0x0B }
+            @{ SeparatorName = 'form feed'; Separator = [char]0x0C }
+            @{ SeparatorName = 'paragraph separator'; Separator = [char]0x2029 }
+        ) {
+            # Arrange
+            $strValue = 'Chapter' + [string]$Separator + '1#%23'
+
+            # Act
+            $strDisplayValue = ConvertTo-PSScriptAnalyzerSingleLineText -Value $strValue
+
+            # Assert
+            $strDisplayValue | Should -BeExactly 'Chapter 1%23%2523'
+        }
+
         It "Keeps every plain finding value on one line and preserves original fields" {
             # Arrange
             $strSeverity = "Unknown#tier`n%23"
@@ -673,9 +737,12 @@ Describe "Resolve-PSScriptAnalyzerGate" {
             $objResult = Resolve-PSScriptAnalyzerGate -Mode 'strict' -AnalyzerFinding @($objFinding) -AnnotationFormat 'Plain'
 
             # Assert
-            $objResult.AnnotationCommands | Should -HaveCount 1
+            $objResult.AnnotationCommands | Should -Not -BeNullOrEmpty
+            ($objResult.AnnotationCommands -is [string[]]) | Should -BeTrue
+            $objResult.AnnotationCommands.Count | Should -Be 1
             $objResult.AnnotationCommands[0] | Should -Be 'PSScriptAnalyzer Unknown (Unknown%23tier %2523): src/Guide%231 %2523.ps1:5:9 [PSRule%231 %2523] Chapter %231 literal %2523'
-            $objResult.Findings | Should -HaveCount 1
+            $objResult.Findings | Should -Not -BeNullOrEmpty
+            $objResult.Findings.Count | Should -Be 1
             $objResult.Findings[0].OriginalSeverity | Should -BeExactly $strSeverity
             $objResult.Findings[0].ScriptPath | Should -BeExactly $strPath
             $objResult.Findings[0].RuleName | Should -BeExactly $strRule
@@ -695,14 +762,22 @@ Describe "Resolve-PSScriptAnalyzerGate" {
             # Assert
             $objResult.ShouldFail | Should -BeFalse
             $objResult.Summary.InformationCount | Should -Be 1
-            $objResult.AnnotationCommands | Should -HaveCount 1
+            $objResult.AnnotationCommands | Should -Not -BeNullOrEmpty
+            ($objResult.AnnotationCommands -is [string[]]) | Should -BeTrue
+            $objResult.AnnotationCommands.Count | Should -Be 1
             $objResult.AnnotationCommands[0] | Should -Be 'PSScriptAnalyzer Information: /agent/project/src/Guide%231.ps1:5:9 [PSChapter%231 %2523] Synthetic analyzer finding.'
+            $objResult.SummaryLines | Should -Not -BeNullOrEmpty
+            ($objResult.SummaryLines -is [string[]]) | Should -BeTrue
             $objResult.SummaryLines | Should -Contain ('Top rule findings: {0} (1).' -f $strRule)
+            $objResult.ConsoleSummaryLines | Should -Not -BeNullOrEmpty
             $objResult.ConsoleSummaryLines | Should -Contain 'Top rule findings: PSChapter%231 %2523 (1).'
             $objResult.ConsoleSummaryLines | Should -Contain 'Top files by findings: src/Guide%231.ps1 (1).'
             ($objResult.ConsoleSummaryLines -is [string[]]) | Should -BeTrue
             $strMarkdownRow = '- `{0}`: 1' -f $strRule
+            $objResult.IssueReadyMarkdown | Should -Not -BeNullOrEmpty
+            ($objResult.IssueReadyMarkdown -is [string[]]) | Should -BeTrue
             $objResult.IssueReadyMarkdown | Should -Contain $strMarkdownRow
+            $objResult.ConsoleIssueReadyMarkdown | Should -Not -BeNullOrEmpty
             $objResult.ConsoleIssueReadyMarkdown | Should -Contain '## PSScriptAnalyzer First-Adoption Debt Cleanup'
             $objResult.ConsoleIssueReadyMarkdown | Should -Contain '- `PSChapter%231 %2523`: 1'
             $objResult.ConsoleIssueReadyMarkdown | Should -Contain '- `src/Guide%231.ps1`: 1'
@@ -726,6 +801,8 @@ Describe "Resolve-PSScriptAnalyzerGate" {
             # Assert
             $objResult.Findings.Count | Should -Be 1
             $objResult.Findings[0].ScriptPath | Should -Be 'src/tools/Demo.ps1'
+            $objResult.AnnotationCommands | Should -Not -BeNullOrEmpty
+            ($objResult.AnnotationCommands -is [string[]]) | Should -BeTrue
             ($objResult.AnnotationCommands -join "`n") | Should -Match 'file=src/tools/Demo\.ps1'
         }
 
