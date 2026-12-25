@@ -187,7 +187,17 @@ jobs:
       PESTER_VERSION: '6.2.0'
     strategy:
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # PRs and main retain macOS coverage. Other repositories keep the full matrix.
+        # The push payload names the original ref even when a deletion uses main.
+        os: >-
+          ${{ fromJSON(
+          github.repository_id == '1132324336'
+          && github.event_name == 'push'
+          && startsWith(github.event.ref, 'refs/heads/')
+          && github.event.ref != 'refs/heads/main'
+          && '["ubuntu-latest","windows-latest"]'
+          || '["ubuntu-latest","windows-latest","macos-latest"]'
+          ) }}
 
     steps:
       - name: Checkout repository

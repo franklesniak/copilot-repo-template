@@ -17,12 +17,97 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, cast
 
+
+def _dependency_install_command(requirement: str) -> str:
+    """Render recovery text for the invoking Python and named shell; do not run it."""
+    arguments = ["-m", "pip", "install", "--upgrade", requirement]
+
+    def quote_powershell(part: str) -> str:
+        """Preserve printable ASCII or construct exact UTF-16 units in one line."""
+        pieces: list[str] = []
+        needs_expression = False
+        for character in part:
+            if not character.isascii() or not character.isprintable():
+                needs_expression = True
+                units = character.encode("utf-16-le", errors="surrogatepass")
+                for offset in range(0, len(units), 2):
+                    value = int.from_bytes(units[offset : offset + 2], "little")
+                    pieces.append(f"' + [char]{value} + '")
+            else:
+                pieces.append("''" if character == "'" else character)
+        token = "'" + "".join(pieces) + "'"
+        return f"({token})" if needs_expression else token
+
+    if not sys.executable:
+        if sys.platform == "win32":
+            shell = "PowerShell"
+            suffix = " ".join(quote_powershell(part) for part in arguments)
+        else:
+            shell = "POSIX shell"
+            suffix = shlex.join(arguments)
+        return (
+            f"this environment's Python. Python did not report its executable path "
+            f"(sys.executable is unavailable). Select its verified absolute Python path. "
+            f"Use that path to relaunch validation and obtain a complete shell command. "
+            f"Alternatively, pass these {shell} arguments to it: {suffix}"
+        )
+    if sys.platform == "win32":
+        executable = quote_powershell(sys.executable)
+        if any(character in "*?[]`" for character in sys.executable):
+            native_arguments = quote_powershell(subprocess.list2cmdline(arguments))
+            return (
+                (
+                    "PowerShell (FullLanguage): & { param($process) try { "
+                    "$process.WaitForExit(); $global:LASTEXITCODE = $process.ExitCode; "
+                    "if ($process.ExitCode -ne 0) { throw 'Python dependency installation failed.' } "
+                    "} finally { $process.Dispose() } } "
+                    "([System.Diagnostics.Process]::Start([System.Diagnostics.ProcessStartInfo]@{"
+                )
+                + f"FileName={executable}; Arguments={native_arguments}; UseShellExecute=$false}}))"
+            )
+        return "PowerShell: & " + " ".join(
+            [executable, *(quote_powershell(part) for part in arguments)]
+        )
+    if any(not character.isascii() or not character.isprintable() for character in sys.executable):
+        encoded = "".join(f"\\0{byte:03o}" for byte in os.fsencode(sys.executable))
+        # The sentinel preserves trailing newlines; subshell positionals do not alter the caller.
+        return (
+            f"POSIX shell: ( set -- \"$(printf '%b_' '{encoded}')\"; "
+            f'"${{1%_}}" {shlex.join(arguments)} )'
+        )
+    return "POSIX shell: " + shlex.join([sys.executable, *arguments])
+
+
+try:
+    import yaml  # type: ignore[import-untyped]  # noqa: F401
+except ImportError as error:
+    if __name__ != "__main__":
+        raise
+    if not isinstance(error, ModuleNotFoundError) or error.name != "yaml":
+        error.add_note(
+            "materialize_downstream_adoption.py could not load required PyYAML==6.0.4 (import yaml)."
+        )
+        raise
+    print(
+        f"ERROR: materialize_downstream_adoption.py requires PyYAML (import yaml). "
+        f"If this interpreter is externally managed, create a virtual environment and use "
+        f"that environment's Python for both installation and this command. "
+        f"Install or upgrade with {_dependency_install_command('PyYAML==6.0.4')}",
+        file=sys.stderr,
+    )
+    raise SystemExit(1) from error
+
 SCRIPT_DIR = Path(__file__).resolve().parent
 TRUSTED_TOOL_ROOT = SCRIPT_DIR.parent.parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from instruction_profile_migration import render_instruction_profile  # noqa: E402
+from source_review_state import (  # noqa: E402
+    ReviewObservation,
+    format_source_diagnostic,
+    report_source_review,
+)
 from template_sync_materialization_helpers import (  # noqa: E402
     DEFAULT_MANIFEST_PATH,
     DEFAULT_MANIFEST_SCHEMA_PATH,
@@ -39,6 +124,7 @@ from template_sync_materialization_helpers import (  # noqa: E402
     classify_repository_file,
     ensure_regular_repository_file_target,
     format_marker_yaml,
+    has_file_extension,
     inline_block_families_to_prune,
     is_protected_instruction_path,
     is_string_list,
@@ -404,6 +490,7 @@ class SourceSummary:
     source_worktree_root: str | None = None
     source_not_stampable_reason: str | None = None
     accepted_reviewed_commit: str | None = None
+    source_lineage: str = ""
     reviewed_commit_source: str | None = None
     source_cross_check_note: str | None = None
     source_repository: str | None = None
@@ -523,14 +610,14 @@ def args_file_format_for_path(path: Path, args_format: str | None) -> str:
     """Return the parser format selected by override or recognized file extension."""
     if args_format is not None:
         return args_format
-    inferred_format = ARGS_FILE_EXTENSION_FORMATS.get(path.suffix.lower())
-    if inferred_format is None:
-        raise MaterializationError(
-            "Unable to determine --args-file format from extension; use "
-            "--args-format json or --args-format yaml, or name the file with "
-            "a .json, .yaml, or .yml extension."
-        )
-    return inferred_format
+    for extension, inferred_format in ARGS_FILE_EXTENSION_FORMATS.items():
+        if has_file_extension(path, (extension,)):
+            return inferred_format
+    raise MaterializationError(
+        "Unable to determine --args-file format from extension; use "
+        "--args-format json or --args-format yaml, or name the file with "
+        "a .json, .yaml, or .yml extension."
+    )
 
 
 def read_args_file_text(path: Path) -> str:
@@ -763,6 +850,16 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--target-root",
         default=None,
         help="Downstream repository root that receives the staged materialization.",
+    )
+    parser.add_argument(
+        "--source-review-state-dir",
+        type=Path,
+        help="Existing operator-owned source-review state directory outside both checkouts.",
+    )
+    parser.add_argument(
+        "--write-source-review-state",
+        action="store_true",
+        help="Authorize writing source-review state and recovery data in that selected directory.",
     )
     parser.add_argument(
         "--template-repo",
@@ -1871,7 +1968,8 @@ def apply_reviewed_source_assertion(
         if trusted_source_sha is None:
             reason = summary.source_not_stampable_reason or "no trusted source SHA is available"
             raise MaterializationError(
-                f"--stamp-resolved-source-as-reviewed requires a trusted source SHA; {reason}."
+                "--stamp-resolved-source-as-reviewed requires a trusted source SHA; "
+                f"{format_source_diagnostic(reason)}."
             )
         decisions = decisions_with_reviewed_commit(decisions, trusted_source_sha)
         summary.reviewed_commit_source = "--stamp-resolved-source-as-reviewed"
@@ -2539,6 +2637,13 @@ def render_workflow_contract(
 ) -> str:
     """Prune reviewed workflow controls using only manifest and inline-marker ownership.
 
+    Use template_root, mappings and included_modules to return contract YAML text.
+    Derive template_paths and expected_workflows when omitted; require retained
+    workflows. Raise MaterializationError for missing top-level jsonschema, invalid
+    source controls, or inconsistent retained inventories. Other ImportErrors from
+    the initial jsonschema load retain their identity with a context note. Later
+    validator-loading and unrelated failures propagate outside that import guard.
+
     Validate the complete source before deriving fingerprints of pruned shell bodies.
     This is essential: unchecked regeneration would bless altered validation commands.
     The resulting runtime contract has no dependency on template-sync support.
@@ -2546,9 +2651,16 @@ def render_workflow_contract(
     try:
         import jsonschema
     except ImportError as error:
+        if not isinstance(error, ModuleNotFoundError) or error.name != "jsonschema":
+            error.add_note(
+                "Workflow contract rendering could not load required jsonschema>=4.18.0 (import jsonschema)."
+            )
+            raise
         raise MaterializationError(
-            "Workflow contract rendering requires jsonschema. Install it in the "
-            "Python environment running the materializer."
+            f"Workflow contract rendering requires jsonschema>=4.18.0 (import jsonschema). "
+            f"If this interpreter is externally managed, create a virtual environment and use "
+            f"that environment's Python for both installation and this command. "
+            f"Install or upgrade with {_dependency_install_command('jsonschema>=4.18.0')}"
         ) from error
     validator_path = trusted_tool_path(".github/scripts/validate_workflow_security.py")
     spec = importlib.util.spec_from_file_location("workflow_policy_renderer", validator_path)
@@ -2587,7 +2699,7 @@ def render_workflow_contract(
             )
         expected_examples: set[str] = set()
         for path in template_paths:
-            if PurePosixPath(path).suffix not in {".md", ".mdc"}:
+            if not has_file_extension(PurePosixPath(path), (".md", ".mdc")):
                 continue
             relation = selected_relation_for_path(path, mappings)
             if relation is None or not relation.is_retained_by(included_modules):
@@ -3185,27 +3297,28 @@ def print_source_summary(source: SourceSummary | None) -> None:
         if source.source_worktree_root is not None:
             print(f"  - source worktree root: {source.source_worktree_root}")
         if source.observed_source_sha is not None:
+            observed_sha = format_source_diagnostic(source.observed_source_sha)
             if source.resolved_source_sha is not None:
                 print(
                     "  - source commit: "
-                    f"observed {source.observed_source_sha}; accepted for reviewed-state "
+                    f"observed {observed_sha}; accepted for reviewed-state "
                     "assertion"
                 )
             elif source.source_not_stampable_reason is not None:
                 print(
                     "  - source commit: "
-                    f"observed {source.observed_source_sha}; not stampable "
-                    f"({source.source_not_stampable_reason})"
+                    f"observed {observed_sha}; not stampable "
+                    f"({format_source_diagnostic(source.source_not_stampable_reason)})"
                 )
             else:
                 print(
                     "  - source commit: "
-                    f"observed {source.observed_source_sha}; not accepted as "
+                    f"observed {observed_sha}; not accepted as "
                     "reviewed state"
                 )
         else:
             reason = source.source_not_stampable_reason or "not discovered"
-            print(f"  - source commit: not stampable ({reason})")
+            print(f"  - source commit: not stampable ({format_source_diagnostic(reason)})")
     else:
         print(f"  - resolved source SHA: {source.resolved_source_sha or '(not resolved)'}")
     if source.accepted_reviewed_commit is None:
@@ -3222,7 +3335,9 @@ def print_source_summary(source: SourceSummary | None) -> None:
             f"{source.accepted_reviewed_commit} ({reviewed_source})"
         )
     if source.source_cross_check_note is not None:
-        print(f"  - source cross-check note: {source.source_cross_check_note}")
+        print(
+            f"  - source cross-check note: {format_source_diagnostic(source.source_cross_check_note)}"
+        )
     print(f"  - source repository: {source.source_repository or '(not used)'}")
     print(f"  - temporary checkout path: {source.temporary_checkout_path or '(not used)'}")
     print(f"  - cleanup status: {source.cleanup_status}")
@@ -3293,6 +3408,7 @@ def materialize(args: argparse.Namespace) -> Summary:
         license_preservation = resolve_license_preservation(args, target_root=target_root)
         if license_preservation is not None:
             decisions = append_license_preservation_override(decisions, license_preservation)
+        source_checkout.summary.source_lineage = decisions.source_repo
         decisions = apply_reviewed_source_assertion(args, decisions, source_checkout)
         validate_reviewed_commit_matches_source(decisions, source_checkout)
 
@@ -3407,16 +3523,35 @@ def main(argv: Sequence[str] | None = None) -> int:
         return EXIT_RUNTIME_FAILURE
 
     print_summary(summary)
-    if summary.source is not None and summary.source.cleanup_status == "failed":
+    source = summary.source
+    if source is not None and source.source_mode == "template-root":
+        observation = ReviewObservation(
+            source_root=Path(source.template_root),
+            adopter_root=Path(source.target_root),
+            source_lineage=source.source_lineage,
+            reviewed_sha=source.accepted_reviewed_commit,
+            assertion_source=source.reviewed_commit_source,
+            observed_head=source.observed_source_sha,
+            unstamped_reason=source.source_not_stampable_reason,
+            cross_check_note=source.source_cross_check_note,
+        )
+        # A computed assertion can be visible while conflicts still prevent completion.
+        source_review = report_source_review(
+            observation,
+            args.source_review_state_dir,
+            write=args.write_source_review_state,
+            completed=source.cleanup_status == "not required" and not summary.unrecorded_conflicts,
+        )
+        for line in source_review:
+            print(line)
+    if source is not None and source.cleanup_status == "failed":
         print(
             format_cleanup_failure_diagnostic(
                 CleanupFailure(
-                    detail=summary.source.cleanup_failure or "cleanup failed",
-                    residual_worktree_path=Path(
-                        summary.source.temporary_checkout_path or "(unknown)"
-                    ),
-                    source_repository=Path(summary.source.source_repository or "(unknown)"),
-                    manual_cleanup_command=summary.source.manual_cleanup_command
+                    detail=source.cleanup_failure or "cleanup failed",
+                    residual_worktree_path=Path(source.temporary_checkout_path or "(unknown)"),
+                    source_repository=Path(source.source_repository or "(unknown)"),
+                    manual_cleanup_command=source.manual_cleanup_command
                     or "git worktree remove --force <temporary-checkout-path>",
                 ),
                 materialization_succeeded=True,
