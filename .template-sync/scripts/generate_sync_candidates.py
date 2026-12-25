@@ -49,6 +49,7 @@ from template_sync_materialization_helpers import (  # noqa: E402
     TemplateSyncMaterializationError,
     deferred_candidate_summary,
     directory_prefix_relation,
+    has_file_extension,
     has_wildcard,
     is_protected_instruction_path,
     is_protected_manifest_pattern,
@@ -3443,8 +3444,13 @@ def working_tree_entries(repo_root: Path) -> tuple[str, ...]:
 
 
 def discover_workflows(repo_root: Path) -> tuple[str, ...]:
-    """Return existing GitHub Actions workflow files."""
-    return list_directory_files(repo_root, ".github/workflows", (".yml", ".yaml"))
+    """Return direct workflow paths observed during preflight."""
+    workflow_extensions = (".yml", ".yaml")
+    return tuple(
+        path
+        for path in list_directory_files(repo_root, ".github/workflows", ())
+        if has_file_extension(path, workflow_extensions)
+    )
 
 
 def discover_issue_templates(repo_root: Path) -> tuple[str, ...]:

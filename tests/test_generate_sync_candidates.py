@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -1506,16 +1507,29 @@ def test_summary_is_mutually_exclusive_with_other_review_modes(
 
 
 def test_preflight_without_marker_reports_questionnaire_and_reused_ledger(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: Any
 ) -> None:
     """The read-only preflight mode works before a marker is created."""
+    # Exclude host Git settings before setup and in the generated report process.
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.delenv("GIT_CONFIG_PARAMETERS", raising=False)
+    monkeypatch.delenv("GIT_CONFIG_COUNT", raising=False)
+    monkeypatch.delenv("GIT_CONFIG", raising=False)
     _init_repo(tmp_path)
+    _write_text(tmp_path, ".github/workflows/..yml", "name: hidden\n")
+    _write_text(tmp_path, ".github/workflows/UPPER.YML", "name: upper\n")
 
     result = _run_generator(tmp_path, "--preflight")
 
     assert result.returncode == 0, result.stderr
     assert "# First-Adoption Preflight Report" in result.stdout
     assert "Read-only planning artifact." in result.stdout
+    assert (
+        "- Workflows: `.github/workflows/..yml`, `.github/workflows/UPPER.YML`"
+        in result.stdout.splitlines()
+    )
+    assert "Confirm retained workflow files under `.github/workflows/`" in result.stdout
     assert "Marker: `.template-sync/marker.yml` (not found;" in result.stdout
     assert "GitHub metadata: not requested" in result.stdout
     assert "Which vulnerability reporting channel should `SECURITY.md` publish?" in result.stdout
@@ -4320,6 +4334,47 @@ def test_github_metadata_handles_non_object_json(tmp_path: Path) -> None:
     assert "non-object" in metadata.error
 
 
+def test_discover_workflows_selects_direct_observed_names(tmp_path: Path) -> None:
+    """Report direct YAML workflow filenames, preserving observed case variants."""
+    for name in (
+        "a.yml",
+        ".ci.yaml",
+        "..yml",
+        "..yaml",
+        ".yml",
+        ".yaml",
+        "UPPER.YML",
+        "OTHER.YAML",
+        "archive.yml.bak",
+        "fixtures/nested.yml",
+    ):
+        _write_text(tmp_path, f".github/workflows/{name}", "name: fixture\n")
+    (tmp_path / ".github/workflows/directory.yml").mkdir()
+
+    assert set(sync_candidates.discover_workflows(tmp_path)) == {
+        ".github/workflows/..yaml",
+        ".github/workflows/..yml",
+        ".github/workflows/.ci.yaml",
+        ".github/workflows/OTHER.YAML",
+        ".github/workflows/UPPER.YML",
+        ".github/workflows/a.yml",
+    }
+    shared_helpers = importlib.import_module("template_sync_materialization_helpers")
+    assert sync_candidates.has_file_extension is shared_helpers.has_file_extension
+
+
+@pytest.mark.parametrize("name", ["..yml", "UPPER.YML"])
+def test_observed_workflow_informs_stack_discovery(tmp_path: Path, name: str) -> None:
+    """Infer a stack from an observed file without asserting executable status."""
+    relative_path = f".github/workflows/{name}"
+    _write_text(tmp_path, relative_path, "name: fixture\n")
+
+    workflows = sync_candidates.discover_workflows(tmp_path)
+
+    assert workflows == (relative_path,)
+    assert "GitHub Actions" in sync_candidates.discover_tooling_stacks(tmp_path, workflows)
+
+
 def test_list_directory_files_skips_symlinked_ancestor(tmp_path: Path, monkeypatch: Any) -> None:
     """A symlinked ancestor directory is not iterated outside the repo root."""
     outside = tmp_path / "outside" / "workflows"
@@ -4344,6 +4399,7 @@ def test_list_directory_files_skips_symlinked_ancestor(tmp_path: Path, monkeypat
     result = sync_candidates.list_directory_files(repo_root, ".github/workflows", (".yml", ".yaml"))
 
     assert result == ()
+    assert sync_candidates.discover_workflows(repo_root) == ()
 
 
 def test_path_has_symlink_component_detects_symlinked_ancestor(tmp_path: Path) -> None:
