@@ -81,6 +81,8 @@ def copy_policy(root: Path) -> dict[str, Any]:
         ("docs/a-b_2.md", True),
         (".cursor/rules/example.mdc", True),
         (".cursor/rules/nested/a-b_2.mdc", True),
+        ("docs/GUIDE.MD", True),
+        (".cursor/rules/nested/a-b_2.MdC", True),
         ("/tmp/example.md", False),
         ("./guide.md", False),
         ("docs//guide.md", False),
@@ -129,7 +131,9 @@ def test_example_path_pattern_regression(relative: str) -> None:
     policy.jsonschema.validate(contract, schema)
 
 
-@pytest.mark.parametrize("relative", ["guide.mdx", "guide.MDC", "guide.mdcc", "guide.mdc.yml"])
+@pytest.mark.parametrize(
+    "relative", ["guide.mdx", "guide.mdcc", "guide.mdc.yml", ".MD", "docs/..MD"]
+)
 def test_example_path_schema_rejects_unsupported_suffixes(relative: str) -> None:
     """Only the two declared Markdown formats enter the explicit contract."""
     schema = policy.parse_yaml(policy.read_text(ROOT, policy.SCHEMA))
@@ -699,10 +703,11 @@ def test_symlink_is_rejected(tmp_path: Path, suffix: str) -> None:
         policy.read_text(tmp_path, link.name)
 
 
-def test_owned_scope_and_strict_opt_in(tmp_path: Path) -> None:
+@pytest.mark.parametrize("filename", ["adopter.yml", "alternate.yaml"])
+def test_owned_scope_and_strict_opt_in(tmp_path: Path, filename: str) -> None:
     """Adopter workflows are untouched and ignored until strict checking is requested."""
     copy_policy(tmp_path)
-    local = tmp_path / ".github/workflows/adopter.yml"
+    local = tmp_path / ".github/workflows" / filename
     local.write_text("on: pull_request_target\njobs: {}\n", encoding="utf-8")
     before = local.read_bytes()
     assert policy.validate_repository(tmp_path) == OWNED_WORKFLOW_COUNT

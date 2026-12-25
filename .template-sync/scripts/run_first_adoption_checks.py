@@ -160,6 +160,30 @@ def check_fixed_input_spelling(repo_root: Path, raw_path: str | Path) -> None:
         raise FirstAdoptionCheckError(str(error)) from error
 
 
+def read_designated_data_input(repo_root: Path, relative_path: str) -> str | None:
+    """Acquire only the manifest/marker through the installed checked reader.
+
+    Return None for ordinary absence. Other unexpected provider errors propagate.
+
+    Raises:
+        FirstAdoptionCheckError: The input is not designated, the installed
+            provider is unavailable or refused, or checked acquisition refuses.
+        UnicodeDecodeError: Acquired content is not UTF-8.
+    """
+    if relative_path not in {MANIFEST_PATH, MARKER_PATH}:
+        raise FirstAdoptionCheckError("Not a designated runner data input.")
+    spelling = installed_spelling_provider()
+    try:
+        return cast(
+            str | None,
+            spelling.read_checked_input_text(
+                repo_root, relative_path, allow_contained_junctions=True
+            ),
+        )
+    except spelling.FixedInputSpellingError as error:
+        raise FirstAdoptionCheckError(str(error)) from error
+
+
 @dataclass(frozen=True)
 class FileCollection:
     """Git-visible file discovery results."""
@@ -1109,19 +1133,9 @@ def parse_manifest_path_mappings_text(manifest_text: str) -> tuple[ManifestPathM
 
 def load_manifest_path_mappings(repo_root: Path) -> tuple[ManifestPathMapping, ...]:
     """Return path mapping relations from ``.template-sync/manifest.yml``."""
-    check_fixed_input_spelling(repo_root, MANIFEST_PATH)
-    manifest_path = repo_root / MANIFEST_PATH
-    if not manifest_path.exists():
+    manifest_text = read_designated_data_input(repo_root, MANIFEST_PATH)
+    if manifest_text is None:
         return ()
-    if not is_present_regular_file(manifest_path):
-        raise FirstAdoptionCheckError(f"Expected a regular file: {MANIFEST_PATH}")
-    try:
-        manifest_text = manifest_path.read_text(encoding="utf-8-sig")
-    except OSError as error:
-        error_summary = f"{type(error).__name__}: {error.strerror or 'I/O error'}"
-        raise FirstAdoptionCheckError(
-            f"Unable to read {MANIFEST_PATH} ({error_summary})."
-        ) from error
     return parse_manifest_path_mappings_text(manifest_text)
 
 
@@ -1464,42 +1478,29 @@ def marker_text_includes_markdown_module(marker_text: str) -> bool:
 
 def marker_included_modules(repo_root: Path) -> frozenset[str] | None:
     """Return marker-listed modules, or ``None`` when no marker is present."""
-    check_fixed_input_spelling(repo_root, MARKER_PATH)
-    marker_path = repo_root / MARKER_PATH
-    if not marker_path.exists():
+    marker_text = read_designated_data_input(repo_root, MARKER_PATH)
+    if marker_text is None:
         return None
-    if not is_present_regular_file(marker_path):
-        raise FirstAdoptionCheckError(f"Expected a regular file: {MARKER_PATH}")
-    try:
-        marker_text = marker_path.read_text(encoding="utf-8-sig")
-    except OSError as error:
-        error_summary = f"{type(error).__name__}: {error.strerror or 'I/O error'}"
-        raise FirstAdoptionCheckError(f"Unable to read {MARKER_PATH} ({error_summary}).") from error
     return included_modules_from_marker_text(marker_text)
 
 
 def marker_includes_markdown_module(repo_root: Path) -> bool:
     """Return whether the downstream marker appears to retain the markdown module."""
-    check_fixed_input_spelling(repo_root, MARKER_PATH)
-    marker_path = repo_root / MARKER_PATH
-    if not marker_path.exists():
+    marker_text = read_designated_data_input(repo_root, MARKER_PATH)
+    if marker_text is None:
         return False
-    if not is_present_regular_file(marker_path):
-        raise FirstAdoptionCheckError(f"Expected a regular file: {MARKER_PATH}")
-    try:
-        marker_text = marker_path.read_text(encoding="utf-8-sig")
-    except OSError as error:
-        error_summary = f"{type(error).__name__}: {error.strerror or 'I/O error'}"
-        raise FirstAdoptionCheckError(f"Unable to read {MARKER_PATH} ({error_summary}).") from error
     return marker_text_includes_markdown_module(marker_text)
 
 
 def has_powershell_files(files: Sequence[str]) -> bool:
     """Return whether collected files include PowerShell-owned extensions."""
-    return any(
-        Path(relative_path).suffix.casefold() in {".ps1", ".psd1", ".psm1"}
-        for relative_path in files
-    )
+    # Apply the shared materialization basename rule without importing its dependencies.
+    extensions = (".ps1", ".psd1", ".psm1")
+    for relative_path in files:
+        name = Path(relative_path).name.lower()
+        if any(len(name) > len(extension) and name.endswith(extension) for extension in extensions):
+            return True
+    return False
 
 
 def markdown_commands_and_notes(repo_root: Path) -> CheckPlan:
@@ -1625,6 +1626,15 @@ def build_check_plan(
     commands: list[PlannedCommand] = []
     notes: list[str] = []
 
+    # Reach designated data boundaries before optional helper probes can stop
+    # planning. Keep helper policy and final command/note ordering unchanged.
+    pytest_plan = pytest_gate_plan(
+        repo_root,
+        files,
+        explicit_retained_modules=retained_modules,
+    )
+    markdown_plan = markdown_commands_and_notes(repo_root)
+
     commands.extend(
         quality_report_commands(
             repo_root,
@@ -1669,15 +1679,9 @@ def build_check_plan(
             )
         )
 
-    markdown_plan = markdown_commands_and_notes(repo_root)
     commands.extend(markdown_plan.commands)
     notes.extend(markdown_plan.notes)
 
-    pytest_plan = pytest_gate_plan(
-        repo_root,
-        files,
-        explicit_retained_modules=retained_modules,
-    )
     commands.extend(pytest_plan.commands)
     notes.extend(pytest_plan.notes)
 

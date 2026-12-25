@@ -1987,14 +1987,14 @@ If your project doesn't have a `.pre-commit-config.yaml`:
    ```yaml
    # Remove this section if not using Python
    - repo: https://github.com/psf/black
-     rev: 26.10.1
+     rev: '26.12.0'
      hooks:
        - id: black
          args: [--line-length=100]
 
    # Remove this section if not using Python
    - repo: https://github.com/astral-sh/ruff-pre-commit
-     rev: v0.17.0
+     rev: 'v0.17.8'
      hooks:
        - id: ruff-check
          args:
@@ -2108,7 +2108,7 @@ If your project already uses pre-commit:
 
 ```yaml
 - repo: https://github.com/psf/black
-  rev: 26.10.1
+  rev: '26.12.0'
   hooks:
     - id: black
       args: [--line-length=88]  # Change from 100 to 88 (Black's default)
@@ -2119,7 +2119,7 @@ If your project already uses pre-commit:
 ```yaml
 # Example: Prettier for JavaScript/TypeScript
 - repo: https://github.com/pre-commit/mirrors-prettier
-  rev: v3.1.0
+  rev: 'v3.1.0'
   hooks:
     - id: prettier
       types_or: [javascript, typescript, json, yaml]
@@ -2698,6 +2698,26 @@ python .template-sync/scripts/run_first_adoption_checks.py --check
 
 Expected result: `--plan-only` prints the Git-visible file collection result, explanatory notes, and the deterministic numbered command plan without running validation commands; planned commands printed in this mode are not executed validation-command boundaries, so status changes in plan-only mode cannot receive command-boundary attribution. The normal check run prints the same command plan before the first validation command starts, warns that cold pre-commit hook environment bootstrapping may be slow, then validates tracked plus untracked non-ignored regular files. It differs from `pre-commit run --all-files` because it builds its file list from `git ls-files --cached --others --exclude-standard`, then runs `pre-commit run --files ...` against that list so newly copied adoption files are checked before they are committed. Each planned command reports its group label, index, UTC start and end timestamps, elapsed time, and exit status; the run also reports a deterministic before/after Git changed-file summary, supplements it with command-boundary status transitions observed after executed planned validation commands when transitions occur, reports total elapsed time, and continues through the full plan so multiple failures are reported together. Nonzero planned commands still fail the run. In check mode, when planned commands otherwise pass, a final aggregate Git status change exits with the distinct changed-file code after status-scoped follow-up guidance. In fix mode, final aggregate Git status changes are tolerated only when planned commands otherwise pass. Transient command-boundary status transitions are reported but do not change the exit code by themselves. If a planned command also fails, resolve the validation failure separately from any changed-file keep/revert decision. If the `pre-commit` console script is not on PATH, it uses the equivalent `python -m pre_commit run --files ...` form. When the supporting files are present, it also runs read-only line-ending, path-reference, Markdownlint, and optional PSScriptAnalyzer debt reports before fixers, then runs the placeholder scan, marker validation, and Markdown package scripts such as `npm run lint:md` and `npm run lint:md:links`. In `--fix` mode, the Markdown quality report becomes an explicit Markdown fixer command and reports changed files afterward. Intentional path-reference findings can be suppressed in the downstream-created `.template-sync/first-adoption/quality-suppressions.json` file.
 
+The runner checks `.template-sync/manifest.yml` and `.template-sync/marker.yml`, and the PowerShell quality report checks `.github/workflows/powershell-ci.yml` and `.azuredevops/pipelines/powershell-ci.yml`, through a shared read-only boundary. These five reader call sites permit a Windows directory junction only when its target and the opened file are verifiably inside the repository. Unverifiable identity or containment requires refusal. Unrecognized reparse-point entries remain refused. This data-read allowance does not authorize helper execution: a data read can succeed while a later planning probe refuses the plan. Present ordinary files also require opened-file final-path
+verification, implemented for native Windows Python, Linux and macOS. Other Python platforms, including Cygwin,
+refuse these reads. Every file needs a nonzero native identity and available final-path proof, so an implemented
+platform branch does not guarantee acceptance on every filesystem. Ordinary absence retains each caller's existing result.
+
+On macOS, an alternate repository root spelling can come from `--repo-root` or from the script path you run. If the checked read then refuses containment, check the spelling of the same repository path before retrying. For each component that needs checking, use its parent directory listing only if you are authorized to read that listing. Check those components in order from the filesystem root. Stop if a needed listing is unavailable. Stop if a component name is ambiguous. Stop if you cannot confirm the intended repository. Retry with `--repo-root` set to the same repository path using the names you found. If containment still cannot be verified, stop. Investigate the reported path before proceeding.
+
+If the preceding macOS path-spelling procedure stops, keep the affected first-adoption verification stopped. Verify the intended repository using an independently trusted source. One example is the independently verified repository URL supplied separately by the maintainer. Keep the affected first-adoption verification stopped if you cannot confirm the repository independently of the checkout whose path is in doubt. Confirm the intended repository before consulting the checkout or its adoption records. Consult those records only within your existing read access.
+
+A verified owner channel is an existing route independently confirmed to reach the maintainer responsible for this adoption. An existing adoption exchange can qualify if you verify the recipient against a separately verified maintainer identity record.
+
+The adoption contact is the role approved to coordinate these questions for the intended repository. The contact can use adoption records within their existing access or reach the maintainer.
+
+- **Confirmed repository and undisputed contact approval.** Use either trusted source if it names the approved contact and gives the contact route. One source is the repository's adoption or contributor instructions. The other is the maintainer's record in `_TODO-repo-init.md` or an approved adoption handoff. Ask the approved contact who already has permission to verify containment.
+- **Conflicting records.** If trusted records disagree about the repository or which contact is approved, keep the affected first-adoption verification stopped. Use only an independently verified owner channel for clarification.
+
+Keep the affected first-adoption verification stopped until you can confirm the repository and verify containment.
+
+If you cannot confirm the repository, keep the affected first-adoption verification stopped. Report only the unresolved identity through a verified owner channel, if you have one. If the repository is confirmed but no approved contact is reachable, keep ownership of the unresolved question. For that repository, record an **Open Question:** only in an existing independently verified handoff you already may update. Identify yourself in that record as the operator responsible for the stopped verification. Leave edits to the maintainer-owned `_TODO-repo-init.md` to the maintainer. If you have a verified adoption exchange, use it for this verification follow-up after repository confirmation. An existing manual exchange or Prompt 0 exchange can qualify. The [first-adoption preflight checklist](#first-adoption-preflight-checklist) explains where to check for an existing adoption record after repository confirmation. If the repository is confirmed and already uses the new-repo initialization Q&A, follow its [owner questions and authorization process](docs/new-repo/agent-init-prompt.md#owner-questions-and-authorization). If you have no authorized recording or contact route, keep the affected first-adoption verification stopped.
+
 The first-adoption checks include a read-only report for vendored instruction guides. It uses the recorded module selection and shows the expected source and observed working bytes for retained guides. Investigate unexplained drift with the maintainer. Obtain and record the maintainer’s separate fork-policy decision for the exact path before changing a guide with unexplained drift or starting any deliberate fork, including when the retained guide still matches its imported bytes. Before editing, verify that the current task’s protected-file grant covers the exact path, action, and content.
 
 Before a marker exists, pass each selected module with a separate `--retained-module` flag to either command. For a retained PowerShell guide, include `--retained-module template-sync-support --retained-module agent-instructions --retained-module powershell` with the rest of the selection. Template sync support provides the report tooling. The agent-instructions and language modules determine guide selection. An existing marker supplies the selection. Correct a malformed marker before running the report. With no module selection, the report shows that selection is pending.
@@ -3189,7 +3209,7 @@ Before considering adoption complete, verify:
 ### Functionality
 
 - [ ] Pre-commit runs successfully (`pre-commit run --all-files`)
-- [ ] First-adoption working-tree validation passes (`python .template-sync/scripts/run_first_adoption_checks.py`) before the first adoption commit, so untracked non-ignored files are checked
+- [ ] If the runner is retained, make sure the [first-adoption working-tree checks](#verify-all-configurations-work) pass before the first adoption commit, so untracked non-ignored files are checked. If the checks cannot verify the opened-file final path for a present designated input, use a supported Python environment where the required verification is available.
 - [ ] Retained test roots, workflow roots, package scripts, and validator config paths are consistent with the adopted structure
 - [ ] Template sync marker validation passes (`python .template-sync/scripts/validate_marker.py --require-marker`) if `.template-sync/marker.yml` is adopted
 - [ ] Template sync candidate generation is available for future syncs (`python .template-sync/scripts/generate_sync_candidates.py --range-head RANGE_HEAD_SHA`) after fetching and choosing a reviewed range

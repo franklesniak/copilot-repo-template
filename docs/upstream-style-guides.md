@@ -20,12 +20,12 @@ python .github/scripts/verify_vendored_style_guide.py powershell --revision HEAD
 ```
 
 - **Source repository:** [franklesniak/PSStyleGuide](https://github.com/franklesniak/PSStyleGuide).
-- **Source commit:** `986a78cfad02abe9698ee258735d8451abeb9249`.
-- **Imported consumer path:** [`powershell.instructions.md`](https://github.com/franklesniak/PSStyleGuide/blob/986a78cfad02abe9698ee258735d8451abeb9249/powershell.instructions.md).
-- **Imported consumer Git blob:** `534762988c0634d34c01059c9acb310e14c24371`.
-- **Imported Version:** `2.23.20260726.0`.
-- **Imported Last Updated:** `2026-07-26`.
-- **Generated status:** Upstream generates the consumer from normative `STYLE_GUIDE.md`; see its [source-ownership instructions](https://github.com/franklesniak/PSStyleGuide/blob/986a78cfad02abe9698ee258735d8451abeb9249/AGENTS.md).
+- **Source commit:** `5de80f8d52028efa666042ffa9733dd63ef19534`.
+- **Imported consumer path:** [`powershell.instructions.md`](https://github.com/franklesniak/PSStyleGuide/blob/5de80f8d52028efa666042ffa9733dd63ef19534/powershell.instructions.md).
+- **Imported consumer Git blob:** `c608f7036ad031b93434b41716f8f49eae062bb5`.
+- **Imported Version:** `2.47.20261206.0`.
+- **Imported Last Updated:** `2026-12-06`.
+- **Generated status:** Upstream generates the consumer from normative `STYLE_GUIDE.md`; see its [source-ownership instructions](https://github.com/franklesniak/PSStyleGuide/blob/5de80f8d52028efa666042ffa9733dd63ef19534/AGENTS.md).
 - **Destination:** [`.github/instructions/powershell.instructions.md`](../.github/instructions/powershell.instructions.md).
 - **Deliberate local content differences:** None at import. The destination is a protected vendored snapshot, not a locally generated file.
 

@@ -2570,7 +2570,7 @@ instruction_contracts:
             for Azure Pipelines or require adding path filters, tag triggers, or a workflow-policy engine.
             Preserve the separate completeness requirements for privileged verification.
       - heading: '### Exact Node.js version-file exception'
-        next_heading: '## GitHub Actions Documentation Comment URLs'
+        next_heading: '## CI cache keys'
         required_paragraphs:
           - >-
             A workflow MAY use `actions/setup-node` with `node-version-file` instead of `node-version` only

@@ -7,13 +7,13 @@ description: "YAML authoring standards: explicit, conservative, schema-backed, a
 
 # YAML Writing Style
 
-**Version:** 1.8.20261216.0
+**Version:** 1.9.20261225.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-16
+- **Last Updated:** 2026-12-25
 - **Scope:** Defines authoring standards for all YAML files in this repository, including GitHub Actions workflows, Azure Pipelines YAML, pre-commit configuration, linter configuration, and any other human-authored YAML configuration. Does not cover JSON files (covered by the companion JSON guide, if present) or generated YAML artifacts that are owned by another tool's serializer.
 - **Related:** [Repository Copilot Instructions](../copilot-instructions.md)
 <!-- template-sync: begin baseline-reference-only -->
@@ -47,6 +47,7 @@ To keep YAML safe to edit, easy to diff, and portable across parsers, this repos
 - **[Actions]** `actions/setup-node` **MAY** instead use the guarded [exact Node.js version-file exception](#exact-nodejs-version-file-exception). Its file, precedence, exactness, and verification conditions all apply.
 - **[AzurePipelines]** Repositories that use Azure Pipelines language/runtime/SDK tool-installer tasks **MUST** explicitly provide checked-in compliant selectors for in-scope `version` or `versionSpec` inputs and **MUST NOT** rely on broad task defaults, queue-time-only values, `"latest"`, bare `"*"`, comparator/operator ranges, or composite ranges.
 - **[AzurePipelines]** Azure Pipelines YAML **MUST** pass retained host-neutral local YAML hooks, and pipeline schema/branch-policy validation **MUST** be treated as Azure DevOps Services-backed validation rather than `actionlint`.
+- **[CI]** CI jobs that cache the same path with different intended contents **MUST** use distinct keys. See [CI cache keys](#ci-cache-keys).
 - **[Actions]** Documentation/navigation comments above `uses:` lines **MUST** use versionless upstream URLs; the `uses:` line remains the authoritative action version.
 - **[Actions]** Comments documenting where a GitHub Actions `with:` tool-version input is pinned, or that such a value must stay aligned across files, **SHOULD** describe the membership criterion instead of a hardcoded workflow-file list; if a concrete file list is included for convenience, it **SHOULD** be labeled as a non-authoritative snapshot.
 - **[Actions]** Optional `workflow_dispatch` string inputs that also need defaults on non-dispatch triggers **SHOULD** derive the effective value from a single source, using a fallback only in keys where the needed contexts are available, rather than duplicating an unmarked input `default:` and `env:` literal.
@@ -343,6 +344,32 @@ The following step sequence uses Bash for the verification step. It reads the sa
 Non-compliant cases include a file containing `24`, `24.x`, `>=24`, `lts/*`, or `24.18.0-rc.1`; both setup inputs; a check of another field; a missing equality check; or verification after `npm ci`. Correct the source or verification before dependent work.
 
 Instruction contracts and focused example tests protect this guidance. They do not validate every downstream workflow or prove agent compliance. When a repository retains a toolchain inventory scanner, its selected-file parsing MUST agree with the action. The inventory does not replace checks of tracked provenance, exactness, or verification ordering. This rule does not require retaining an optional scanner or its module.
+
+## CI cache keys
+
+When CI jobs cache the same path with different intended contents, they **MUST** use distinct keys. A cache key **SHOULD** identify every input that determines the intended reusable contents or their compatibility. Jobs with the same intended contents and compatible restore requirements **MAY** share a key.
+
+Choose the inputs for the cache being described. They can include the job or purpose, dependency and configuration files, and interpreter or tool identity when those affect what the job can reuse. Check any restore-key prefixes against the same content and compatibility requirements. Apply the existing workflow security and cache access rules to each save and restore, whether the key is shared or distinct. Apply this rule only to caching already selected by the profile, within its retained CI provider, dependencies and modules.
+
+With the inspected `actions/cache` version `6.1.0`, a successful exact-key restore with downloading enabled restores the saved entry available in the matching cache scope and version, and the save step leaves that entry unchanged. An eligible successful job can save a new entry on a miss. Check partial matching and restore-key prefixes for compatibility with the job's intended contents. See [GitHub cache key matching](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#cache-key-matching) and [the inspected save implementation](https://github.com/actions/cache/blob/55cc8345863c7cc4c66a329aec7e433d2d1c52a9/src/saveImpl.ts#L46-L58).
+
+**Distinct pre-commit caches.** These key fields are partial illustrations; review any other content and compatibility inputs needed by the selected job. The examples below give the full and data-only jobs distinct keys for the same cache path. Evaluate each illustrative key after checkout and successful `actions/setup-python` version `6.3.0` setup in the same job, with environment updates enabled so setup exports `pythonLocation`. Each key includes an explicit job component, the interpreter location and one combined hash of `.pre-commit-config.yaml` and `requirements-pre-commit.txt`. [Pinned setup-python documentation](https://github.com/actions/setup-python/blob/ece7cb06caefa5fff74198d8649806c4678c61a1/docs/advanced-usage.md#environment-variables)
+
+Full pre-commit job
+
+```yaml
+key: pre-commit|precommit-ci|${{ env.pythonLocation }}|${{ hashFiles('.pre-commit-config.yaml', 'requirements-pre-commit.txt') }}
+```
+
+Data-only job
+
+```yaml
+key: pre-commit|data-ci|${{ env.pythonLocation }}|${{ hashFiles('.pre-commit-config.yaml', 'requirements-pre-commit.txt') }}
+```
+
+**Noncompliant shared key.** Two jobs reuse the same pre-commit cache key in the same cache scope and version when one job is intended to cache all hook environments and the other only the data hooks. The matching path and dependency hashes leave the distinction between the two intended cache contents unrepresented.
+
+**Compatible shared cache.** Two jobs may share a package-download cache when both are intended to reuse the same downloads and their package inputs and relevant compatibility requirements match.
 
 ## GitHub Actions Documentation Comment URLs
 
