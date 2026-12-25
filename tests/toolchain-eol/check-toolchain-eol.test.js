@@ -4,6 +4,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { test, after } = require('node:test');
+const MarkdownIt = require('markdown-it');
 const yaml = require('yaml');
 
 const scanner = require('../../.github/scripts/check-toolchain-eol.js');
@@ -1035,13 +1036,25 @@ test('setup-node inventory accepts 32 inherited files and reports a longer chain
 const yamlGuidePath = path.resolve(__dirname, '..', '..', '.github/instructions/yaml.instructions.md');
 const optionalYamlGuide = { skip: !fs.existsSync(yamlGuidePath) && 'Optional YAML guide is excluded.' };
 
-function documentedNodeExample() {
-    const guide = fs.readFileSync(yamlGuidePath, 'utf8');
-    const section = guide.split(/### Exact Node\.js version-file exception\r?\n/)[1]
-        .split(/\r?\n## GitHub Actions Documentation Comment URLs/)[0];
-    const manifest = JSON.parse(section.match(/```json\r?\n([\s\S]*?)\r?\n```/)[1]);
-    const steps = yaml.parse(section.match(/```yaml\r?\n([\s\S]*?)\r?\n```/)[1]);
-    return { manifest, steps };
+function documentedNodeExample(guide = fs.readFileSync(yamlGuidePath, 'utf8')) {
+    const tokens = new MarkdownIt({ html: true }).parse(guide, {});
+    const nodeHeadings = tokens.flatMap((token, index) =>
+        token.type === 'heading_open' && token.level === 0 && token.tag === 'h3'
+            && tokens[index + 1]?.content === 'Exact Node.js version-file exception' ? [index] : []);
+    assert.equal(nodeHeadings.length, 1, 'YAML guide Node example requires one top-level section heading.');
+    const sectionStart = nodeHeadings[0];
+    const sectionEnd = tokens.findIndex((token, index) => index > sectionStart
+        && token.type === 'heading_open' && token.level === 0 && ['h1', 'h2', 'h3'].includes(token.tag));
+    assert(sectionEnd > sectionStart && tokens[sectionEnd].tag === 'h2'
+        && tokens[sectionEnd + 1]?.content === 'CI cache keys',
+        'YAML guide Node example must end immediately at the CI cache keys heading.');
+    const fences = tokens.slice(sectionStart + 1, sectionEnd)
+        .filter((token) => token.type === 'fence' && token.level === 0);
+    const manifests = fences.filter((token) => token.info.trim() === 'json');
+    const stepBlocks = fences.filter((token) => token.info.trim() === 'yaml');
+    assert.equal(manifests.length, 1, 'YAML guide Node example requires one top-level JSON fence.');
+    assert.equal(stepBlocks.length, 1, 'YAML guide Node example requires one top-level YAML fence.');
+    return { manifest: JSON.parse(manifests[0].content), steps: yaml.parse(stepBlocks[0].content) };
 }
 
 function assertDocumentedNodeExample(manifest, steps) {
@@ -1059,6 +1072,47 @@ function assertDocumentedNodeExample(manifest, steps) {
     assert.match(steps[verify].run, /readFileSync\('package\.json', 'utf8'\)\)\.engines\.node/);
     assert.match(steps[verify].run, /process\.versions\.node !== expected/);
 }
+
+test('documented Node example stays inside its real Markdown section', optionalYamlGuide, () => {
+    const expected = documentedNodeExample();
+    assertDocumentedNodeExample(expected.manifest, expected.steps);
+    const nodeHeading = '### Exact Node.js version-file exception';
+    const cacheHeading = '## CI cache keys';
+    const jsonFence = ['```json', JSON.stringify(expected.manifest), '```'].join('\n');
+    const yamlFence = ['```yaml', yaml.stringify(expected.steps).trimEnd(), '```'].join('\n');
+    const examples = [jsonFence, yamlFence].join('\n\n');
+    const valid = [nodeHeading, examples, cacheHeading].join('\n\n') + '\n';
+    const fakeSection = [nodeHeading, cacheHeading, '```json\n{"notTheNodeExample":true}\n```'].join('\n\n');
+    const lookalikes = [
+        ['````text', fakeSection, '````'].join('\n'),
+        ['<!--', fakeSection, '-->'].join('\n'),
+        fakeSection.split('\n').map((line) => '> ' + line).join('\n'),
+        '- Nested example\n\n' + fakeSection.split('\n').map((line) => '  ' + line).join('\n'),
+    ];
+    const invalid = [
+        ['missing Node heading', valid.replace(nodeHeading, '### Different Node section'), /requires one top-level section heading/],
+        ['duplicate Node heading', valid.replace(nodeHeading, nodeHeading + '\n\n' + nodeHeading), /requires one top-level section heading/],
+        ['missing successor', valid.replace(cacheHeading, ''), /must end immediately at the CI cache keys heading/],
+        ['prefix-only successor', valid.replace(cacheHeading, cacheHeading + ' extended'), /must end immediately at the CI cache keys heading/],
+        ['intervening heading', valid.replace(cacheHeading, '## Another section\n\n' + cacheHeading), /must end immediately at the CI cache keys heading/],
+        ['relocated examples', [nodeHeading, cacheHeading, examples].join('\n\n'), /requires one top-level JSON fence/],
+        ['quoted examples', valid.replace(examples, examples.split('\n').map((line) => '> ' + line).join('\n')), /requires one top-level JSON fence/],
+        ['commented examples', valid.replace(examples, ['<!--', examples, '-->'].join('\n')), /requires one top-level JSON fence/],
+        ['fenced examples', valid.replace(examples, ['````text', examples, '````'].join('\n')), /requires one top-level JSON fence/],
+        ['missing JSON example', valid.replace(jsonFence, ''), /requires one top-level JSON fence/],
+        ['missing YAML example', valid.replace(yamlFence, ''), /requires one top-level YAML fence/],
+    ];
+    for (const lineEnding of ['\n', '\r\n', '\r']) {
+        const form = (text) => text.replace(/\n/g, lineEnding);
+        assert.deepEqual(documentedNodeExample(form(valid)), expected);
+        for (const lookalike of lookalikes) {
+            assert.deepEqual(documentedNodeExample(form(valid.replace(examples, lookalike + '\n\n' + examples))), expected);
+        }
+        for (const [name, text, diagnostic] of invalid) {
+            assert.throws(() => documentedNodeExample(form(text)), diagnostic, name);
+        }
+    }
+});
 
 test('documented Node file example preserves selection and verification order', optionalYamlGuide, () => {
     const { manifest, steps } = documentedNodeExample();
