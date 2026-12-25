@@ -273,7 +273,7 @@ instruction_contracts:
             description for each service. Prefer supported Copilot Balanced selection and accept Lite fallback.
             Use `request_copilot_review` or a supported equivalent; CLI fallback is `gh pr edit PR-NUMBER
             --add-reviewer '@copilot'`. Confirm delivery through fresh authenticated evidence before sending the
-            exact remote Codex trigger `@codex review`, subject to the qualified service hold and order
+            exact remote Codex trigger `@codex review`, subject to the qualified Copilot hold and order
             exceptions in [Review inputs and
             attribution](.github/copilot-instructions.md#review-inputs-and-attribution). Follow the shared
             serialization and bounded recovery table; an accepted request is not completion.
@@ -1163,7 +1163,7 @@ instruction_contracts:
             input, attribution, and recovery rules. Capture both native baselines, prefer supported Copilot
             Balanced selection, and accept Lite fallback. Use the GitHub plugin first; the documented CLI
             fallback is `gh pr edit PR-NUMBER --add-reviewer '@copilot'`. Confirm Copilot delivery before
-            sending the exact remote trigger `@codex review`, subject to the qualified service hold and order
+            sending the exact remote trigger `@codex review`, subject to the qualified Copilot hold and order
             exceptions in [Review inputs and
             attribution](.github/copilot-instructions.md#review-inputs-and-attribution). Do not duplicate a
             pending request.
@@ -3202,7 +3202,7 @@ instruction_contracts:
             one or claim they requested Balanced.
           - >-
             4. Confirm delivery through fresh authenticated native request/review/run evidence before
-            requesting the separate remote reviewer, subject to the qualified service hold and order
+            requesting the separate remote reviewer, subject to the qualified Copilot hold and order
             exceptions in [Review inputs and
             attribution](../.github/copilot-instructions.md#review-inputs-and-attribution). A successful
             command or HTTP response alone does not establish a completed clean review. Reconcile uncertain
