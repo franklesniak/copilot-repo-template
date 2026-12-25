@@ -15,12 +15,14 @@ import sys
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import asdict, replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from functools import partial
 from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import MagicMock
 
+from tests._bounded_subprocess import run_test_command
 from tests._pytest_compat import pytest
 
 if TYPE_CHECKING:
@@ -4793,6 +4795,557 @@ def test_npm_dependency_checklist_only_previews_for_a_retained_profile(tmp_path:
     assert "- [ ] " not in unknown
 
 
+def _npm_item_guidance(preview: str, digest: str) -> str:
+    """Select the single rendered block for one exact checklist item."""
+    marker = f"  Guidance for item `{digest}` via "
+    assert preview.count(marker) == 1
+    _, _, after_marker = preview.partition(marker)
+    return re.split(
+        r"\n(?:  Guidance for item |Maintenance observations |"
+        r"Recorded dependency follow-ups|Checklist change scope)",
+        after_marker,
+        maxsplit=1,
+    )[0]
+
+
+def _npm_stable_preview_prefix(preview: str, started_on: date, finished_on: date) -> str:
+    """Compare stable output while checking the real inventory date independently."""
+    prefix, heading, _ = preview.partition("Read-only maintenance guidance")
+    assert heading
+    date_line = re.compile(r"(?m)^    Lockfile inspected (\d{4}-\d{2}-\d{2}) \(UTC\)$")
+    dates = date_line.findall(prefix)
+    assert len(dates) == 1
+    assert started_on <= date.fromisoformat(dates[0]) <= finished_on
+    return date_line.sub("    Lockfile inspected <observed UTC date> (UTC)", prefix)
+
+
+def _npm_maintenance_fixture(
+    root: Path, preview: str, *, direct: bool = False
+) -> tuple[dict[str, object], dict[str, object]]:
+    """Bind a supplied observation to one real item from the rendered preview."""
+
+    location = "node_modules/glob" if direct else "node_modules/example-cli/node_modules/glob"
+    chain = ["glob"] if direct else ["example-cli", "glob"]
+    title = f"- [ ] Review `glob@10.5.0` at `{location}` via `{' > '.join(chain)}`."
+    item = re.search(r"Item SHA-256 `([0-9a-f]{64})`\n" + re.escape(title), preview)
+    assert item is not None
+    note: dict[str, object] = {
+        "package": "glob",
+        "version": "10.5.0",
+        "location": location,
+        "chain": chain,
+        "item_sha256": item[1],
+        "observed_date": "2026-12-03",
+        "source_url": "https://maintenance.example.invalid/issues/42",
+        "observation": "Fixture scope includes the ordinary // marker.",
+    }
+    return (
+        {
+            "manifest_sha256": hashlib.sha256((root / "package.json").read_bytes()).hexdigest(),
+            "lock_sha256": hashlib.sha256((root / "package-lock.json").read_bytes()).hexdigest(),
+            "notes": [note],
+        },
+        note,
+    )
+
+
+def test_installed_npm_maintenance_guidance_preserves_old_plan_and_record(tmp_path: Path) -> None:
+    """An attributed note changes the preview without changing a same-version route's identity."""
+
+    script = _copy_installed_quality_report(tmp_path)
+    for helper in (
+        "first_adoption_checklist.py",
+        "first_adoption_npm_evidence.py",
+        "first_adoption_state.py",
+    ):
+        shutil.copyfile(SCRIPT_DIR / helper, script.parent / helper)
+    _write_npm_evidence_fixture(
+        tmp_path, state="captured", exit_status=0, report=_npm_audit_payload(None)
+    )
+    for name in ("package.json", "package-lock.json"):
+        path = tmp_path / name
+        path.write_bytes(path.read_bytes().replace(b"13.0.6", b"10.5.0"))
+    identities = {
+        "manifest_sha256": hashlib.sha256((tmp_path / "package.json").read_bytes()).hexdigest(),
+        "lock_sha256": hashlib.sha256((tmp_path / "package-lock.json").read_bytes()).hexdigest(),
+    }
+    advisory = {
+        "package": "glob",
+        "version": "10.5.0",
+        "location": "node_modules/glob",
+        "severity": "low",
+        "observed_date": "2026-12-03",
+        "source_url": "https://advisories.example.invalid/items/glob",
+        "patched_version_listing": "none-listed",
+    }
+    audit = json.loads((tmp_path / "npm-evidence.json").read_bytes())
+    audit.update(identities)
+    _write_text(
+        tmp_path, "advisory-evidence.json", json.dumps({**identities, "observations": [advisory]})
+    )
+    _write_text(tmp_path, "npm-evidence.json", json.dumps(audit))
+
+    def installed(*options: str) -> str:
+        result = run_test_command(
+            [
+                sys.executable,
+                "-X",
+                "utf8",
+                str(script),
+                "npm-dependencies",
+                "--audit-evidence",
+                "npm-evidence.json",
+                "--advisory-evidence",
+                "advisory-evidence.json",
+                "--lock-inspected-on",
+                "2026-12-04",
+                *options,
+            ],
+            cwd=tmp_path,
+            encoding="utf-8",
+        )
+        assert result.returncode == 0, result.stderr
+        return result.stdout
+
+    # A clean audit and a separately established finding retain their own results.
+    preview_started = datetime.now(UTC).date()
+    baseline_preview = installed("--checklist-preview")
+    baseline_prefix = _npm_stable_preview_prefix(
+        baseline_preview, preview_started, datetime.now(UTC).date()
+    )
+    assert "The audit reported zero for its scope. Separate findings on this lock remain open." in (
+        baseline_preview
+    )
+    assert "At least one recorded advisory lists no patched version." in baseline_preview
+    assert "Obtain a usable, dated npm audit capture" not in baseline_preview
+    assert "root dependency `glob`" in baseline_preview
+    assert "root dependency `example-cli`" in baseline_preview
+    assert baseline_preview.count("in a maintenance issue.") == 2
+    assert baseline_preview.count("If this item still needs a decision") == 2
+    evidence, note = _npm_maintenance_fixture(tmp_path, baseline_preview, direct=True)
+    digest = note["item_sha256"]
+    assert isinstance(digest, str)
+    legacy_item_bytes = (
+        "- [ ] Review `glob@10.5.0` at `node_modules/glob` via `glob`.\n"
+        f"  - Lock SHA-256 `{identities['lock_sha256']}`.\n"
+        "  - Separate advisory observation on 2026-12-03"
+        " at `https://advisories.example.invalid/items/glob` reported low, advisory ID unavailable."
+        " Runtime and tool versions unavailable for this observation."
+        " The recorded advisory lists no patched version.\n"
+        "  - A supported remedy for this path remains to be verified."
+        " Check for an owning-package Dependabot update and validate the resulting lock,"
+        " or track this path in a separate maintenance issue. Owner disposition pending.\n"
+        "  - Owner follow-up state: `not yet asked`."
+    ).encode()
+    assert hashlib.sha256(legacy_item_bytes).hexdigest() == digest
+    assert legacy_item_bytes.decode() in baseline_preview
+    nested = re.search(
+        r"Item SHA-256 `[0-9a-f]{64}`\n(- \[ \] Review `glob@10.5.0` at "
+        r"`node_modules/example-cli/node_modules/glob`[^\n]+(?:\n  - [^\n]+)*)",
+        baseline_preview,
+    )
+    assert nested is not None
+    nested_digest = hashlib.sha256(nested[1].encode()).hexdigest()
+    direct_guidance = _npm_item_guidance(baseline_preview, digest)
+    nested_guidance = _npm_item_guidance(baseline_preview, nested_digest)
+    no_patch_guidance = "At least one recorded advisory lists no patched version."
+    assert "root dependency `glob`" in direct_guidance
+    assert "root dependency `example-cli`" not in direct_guidance
+    assert "at `node_modules/glob`" in direct_guidance
+    assert no_patch_guidance in direct_guidance
+    assert "root dependency `example-cli`" in nested_guidance
+    assert "root dependency `glob`" not in nested_guidance
+    assert "at `node_modules/example-cli/node_modules/glob`" in nested_guidance
+    assert no_patch_guidance not in nested_guidance
+    checklist = tmp_path / "_TODO-repo-init.md"
+    before = b"# Repository Initialization Checklist\r\n\r\n## Unresolved Settings\r\n\r\n"
+    after = b"\r\n\r\n## Resolution Evidence\r\nKeep the owner's text.  \r\n"
+    checklist.write_bytes(before + after)
+    plan = installed("--plan-checklist-item", digest)
+
+    supplied = ("--maintenance-evidence", "maintenance.json")
+    _write_text(tmp_path, "maintenance.json", json.dumps(evidence))
+    annotated_started = datetime.now(UTC).date()
+    with_note = installed("--checklist-preview", *supplied, "--plan-checklist-item", digest)
+    annotated_prefix = _npm_stable_preview_prefix(
+        with_note, annotated_started, datetime.now(UTC).date()
+    )
+    assert "Maintenance observations matched 1 of 2 known checklist items." in with_note
+    direct_guidance = _npm_item_guidance(with_note, digest)
+    nested_guidance = _npm_item_guidance(with_note, nested_digest)
+    assert "Operator-supplied observation dated 2026-12-03" in direct_guidance
+    assert "Fixture scope includes the ordinary // marker." in direct_guidance
+    assert "(source and claim unverified)" in direct_guidance
+    assert "Applies to this checklist item." in direct_guidance
+    assert "Operator-supplied observation" not in nested_guidance
+    assert "Fixture scope includes the ordinary // marker." not in nested_guidance
+    assert annotated_prefix == baseline_prefix
+    assert (
+        with_note.split("Checklist change scope\n", 1)[1]
+        == plan.split("Checklist change scope\n", 1)[1]
+    )
+    assert checklist.read_bytes() == before + after
+
+    note["observation"] = "Replacement `literal` with https://reader:fixture@example.invalid/"
+    _, stale_note = _npm_maintenance_fixture(tmp_path, baseline_preview)
+    stale_note["item_sha256"] = "0" * 64
+    stale_note["observation"] = "Stale observation must not be displayed."
+    evidence["notes"] = [note, stale_note]
+    _write_text(tmp_path, "maintenance.json", json.dumps(evidence))
+    checklist.write_bytes(
+        before + (legacy_item_bytes + b"\n\n" + nested[1].encode()).replace(b"\n", b"\r\n") + after
+    )
+    recorded = checklist.read_bytes()
+    assert "The exact item is already present in the checklist." in installed(
+        "--checklist-preview", *supplied, "--plan-checklist-item", digest
+    )
+    verification = installed("--checklist-preview", *supplied, "--verify-checklist")
+    assert "2 of 2 known paths recorded." in verification
+    assert "Maintenance observations matched 1 of 2 known checklist items." in verification
+    assert "Maintenance observations omitted as unmatched: 1." in verification
+    assert "Stale observation" not in verification
+    assert r"Replacement \u0060literal\u0060 with https://***@example.invalid/" in (
+        _npm_item_guidance(verification, digest)
+    )
+    assert "Operator-supplied observation" not in _npm_item_guidance(verification, nested_digest)
+    assert "reader:fixture" not in verification
+    assert "Fixture scope includes" not in verification
+    assert f"Item SHA-256 `{digest}`\n{legacy_item_bytes.decode()}" in verification
+    assert checklist.read_bytes() == recorded
+
+    aggregate = importlib.import_module("run_first_adoption_checks")
+    planned = aggregate.quality_report_commands(tmp_path, (), run_mode=aggregate.CHECK_MODE)
+    command = next(plan.command for plan in planned if "npm-dependencies" in plan.command)
+    result = run_test_command(
+        command,
+        cwd=tmp_path,
+        encoding="utf-8",
+    )
+    assert result.returncode == 0, result.stderr
+    assert "root dependency `example-cli`" in result.stdout
+    assert "Audit coverage remains unknown." in result.stdout
+    assert "Operator-supplied observation" not in result.stdout
+    assert checklist.read_bytes() == recorded
+
+
+def test_installed_npm_maintenance_guidance_uses_declared_aliases(tmp_path: Path) -> None:
+    """Show declared roots without changing a shared checklist item or its write scope."""
+    script = _copy_installed_quality_report(tmp_path)
+    for helper in (
+        "first_adoption_checklist.py",
+        "first_adoption_npm_evidence.py",
+        "first_adoption_state.py",
+    ):
+        shutil.copyfile(SCRIPT_DIR / helper, script.parent / helper)
+
+    dependencies = {
+        "glob-alias": "npm:glob@10.5.0",
+        "@example/lint": "npm:example-cli@1.0.0",
+        "lint-alias": "npm:example-cli@1.0.0",
+    }
+    shared_parent = {
+        "name": "example-cli",
+        "version": "1.0.0",
+        "dependencies": {"glob": "10.5.0"},
+    }
+    deprecated = {"version": "10.5.0", "deprecated": "Fixture deprecation"}
+    manifest = json.dumps({"devDependencies": dependencies}).encode()
+    lock = json.dumps(
+        {
+            "lockfileVersion": 3,
+            "packages": {
+                "": {"devDependencies": dependencies},
+                "node_modules/glob-alias": {**deprecated, "name": "glob"},
+                "node_modules/@example/lint": shared_parent,
+                "node_modules/lint-alias": shared_parent,
+                "node_modules/glob": deprecated,
+            },
+        }
+    ).encode()
+    _write_text(
+        tmp_path, ".template-sync/marker.yml", "template_sync:\n  included_modules: [markdown]\n"
+    )
+    _write_bytes(tmp_path, "package.json", manifest)
+    _write_bytes(tmp_path, "package-lock.json", lock)
+
+    def installed(*options: str) -> str:
+        result = run_test_command(
+            [
+                sys.executable,
+                "-X",
+                "utf8",
+                str(script),
+                "npm-dependencies",
+                "--lock-inspected-on",
+                "2026-12-04",
+                *options,
+            ],
+            cwd=tmp_path,
+            encoding="utf-8",
+        )
+        assert result.returncode == 0, result.stderr
+        return result.stdout
+
+    preview_started = datetime.now(UTC).date()
+    preview = installed("--checklist-preview")
+    baseline_prefix = _npm_stable_preview_prefix(preview, preview_started, datetime.now(UTC).date())
+    lock_identity = hashlib.sha256(lock).hexdigest()
+    checklist_item = (
+        "- [ ] Review `glob@10.5.0` at `node_modules/glob` via `example-cli > glob`.\n"
+        f"  - Lock SHA-256 `{lock_identity}`.\n"
+        "  - Operator-recorded lock inspection date 2026-12-04 (UTC)."
+        " This install location has a deprecation declaration.\n"
+        "  - A supported remedy for this path remains to be verified."
+        " Check for an owning-package Dependabot update and validate the resulting lock,"
+        " or track this path in a separate maintenance issue. Owner disposition pending.\n"
+        "  - Owner follow-up state: `not yet asked`."
+    )
+    digest = hashlib.sha256(checklist_item.encode()).hexdigest()
+    assert preview.count(f"Item SHA-256 `{digest}`\n{checklist_item}") == 1
+    alias_item = re.search(
+        r"Item SHA-256 `([0-9a-f]{64})`\n- \[ \] Review `glob@10.5.0`"
+        r" at `node_modules/glob-alias` via `glob`\.",
+        preview,
+    )
+    assert alias_item is not None
+    alias_digest = alias_item[1]
+    alias_guidance = _npm_item_guidance(preview, alias_digest)
+    shared_guidance = _npm_item_guidance(preview, digest)
+    shared_roots = "root dependencies `@example/lint`, `lint-alias`"
+    assert "root dependency `glob-alias`" in alias_guidance
+    assert "at `node_modules/glob-alias`" in alias_guidance
+    assert shared_roots not in alias_guidance
+    assert shared_roots in shared_guidance
+    assert "at `node_modules/glob`" in shared_guidance
+    assert "root dependency `glob-alias`" not in shared_guidance
+    assert "root dependency `glob`" not in preview
+    assert "root dependency `example-cli`" not in preview
+    help_text = " ".join(installed("--help").split())
+    assert "how many current checklist items match the supplied observations" in help_text
+    assert "chain (the package-name array from the item)" in help_text
+
+    checklist = tmp_path / "_TODO-repo-init.md"
+    before = b"# Repository Initialization Checklist\r\n\r\n## Unresolved Settings\r\n\r\n"
+    after = b"\r\n\r\n## Resolution Evidence\r\nKeep the owner's text.  \r\n"
+    checklist.write_bytes(before + after)
+    plan = installed("--plan-checklist-item", digest)
+    _write_text(
+        tmp_path,
+        "maintenance.json",
+        json.dumps(
+            {
+                "manifest_sha256": hashlib.sha256(manifest).hexdigest(),
+                "lock_sha256": lock_identity,
+                "notes": [
+                    {
+                        "package": "glob",
+                        "version": "10.5.0",
+                        "location": "node_modules/glob",
+                        "chain": ["example-cli", "glob"],
+                        "item_sha256": digest,
+                        "observed_date": "2026-12-04",
+                        "source_url": "https://maintenance.example.invalid/issues/42",
+                        "observation": "Check the shared install.",
+                    }
+                ],
+            }
+        ),
+    )
+    annotated_started = datetime.now(UTC).date()
+    annotated = installed(
+        "--checklist-preview",
+        "--maintenance-evidence",
+        "maintenance.json",
+        "--plan-checklist-item",
+        digest,
+    )
+    annotated_prefix = _npm_stable_preview_prefix(
+        annotated, annotated_started, datetime.now(UTC).date()
+    )
+    assert "Maintenance observations matched 1 of 2 known checklist items." in annotated
+    assert annotated.count("Check the shared install.") == 1
+    shared_guidance = _npm_item_guidance(annotated, digest)
+    alias_guidance = _npm_item_guidance(annotated, alias_digest)
+    assert "Check the shared install." in shared_guidance
+    assert "(source and claim unverified)" in shared_guidance
+    assert "Applies to this checklist item." in shared_guidance
+    assert "Check the shared install." not in alias_guidance
+    assert "Operator-supplied observation" not in alias_guidance
+    assert annotated_prefix == baseline_prefix
+    assert (
+        annotated.split("Checklist change scope\n", 1)[1]
+        == plan.split("Checklist change scope\n", 1)[1]
+    )
+    assert checklist.read_bytes() == before + after
+
+    recorded = before + checklist_item.encode().replace(b"\n", b"\r\n") + after
+    checklist.write_bytes(recorded)
+    assert "The exact item is already present in the checklist." in installed(
+        "--plan-checklist-item", digest
+    )
+    assert checklist.read_bytes() == recorded
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "diagnostic"),
+    (
+        ("manifest_sha256", "0" * 64, "describes other npm inputs"),
+        ("lock_sha256", "0" * 64, "describes other npm inputs"),
+        ("item_sha256", "0" * 64, "omitted as unmatched: 1"),
+        ("location", "node_modules/glob", "omitted as unmatched: 1"),
+        ("chain", ["wrong-owner", "glob"], "omitted as unmatched: 1"),
+        ("version", "10.5.1", "omitted as unmatched: 1"),
+        ("duplicate", None, "valid, unique, dated"),
+        ("conflict", None, "valid, unique, dated"),
+        ("observation", "Unsafe\nItem SHA-256", "valid, unique, dated"),
+        ("source_url", "https://reader:fixture@example.invalid/", "valid, unique, dated"),
+        ("observed_date", "9999-12-31", "valid, unique, dated"),
+        ("decision", "approved", "valid, unique, dated"),
+        ("oversize", None, "npm maintenance evidence file exceeds the size limit of 1048576 bytes"),
+        ("unique-keys", None, "JSON object with unique keys"),
+        ("traversal", None, "repository-relative path"),
+    ),
+)
+def test_npm_maintenance_evidence_preserves_base_on_invalid_input(
+    tmp_path: Path, field: str, value: object, diagnostic: str
+) -> None:
+    """Invalid or stale evidence leaves findings, unknown audit, and guidance intact."""
+
+    _write_npm_evidence_fixture(tmp_path, state="unavailable", exit_status=None, report=None)
+    preview_options = ("--checklist-preview", "--lock-inspected-on", "2026-12-04")
+    preview_started = datetime.now(UTC).date()
+    baseline = _render_npm_dependency_evidence(tmp_path, *preview_options)
+    baseline_prefix = _npm_stable_preview_prefix(
+        baseline, preview_started, datetime.now(UTC).date()
+    )
+    assert "Audit coverage remains unknown." in baseline
+    evidence, note = _npm_maintenance_fixture(tmp_path, baseline)
+    if field in evidence:
+        evidence[field] = value
+    elif field == "duplicate":
+        evidence["notes"] = [note, note.copy()]
+    elif field == "conflict":
+        evidence["notes"] = [note, {**note, "item_sha256": "0" * 64}]
+    elif field not in {"oversize", "unique-keys", "traversal"}:
+        note[field] = value
+    data = json.dumps(evidence)
+    if field == "oversize":
+        data += " " * 1024 * 1024
+    elif field == "unique-keys":
+        data = '{"notes": [],' + data[1:]
+    _write_text(tmp_path, "maintenance.json", data)
+    path = "../maintenance.json" if field == "traversal" else "maintenance.json"
+    annotated_started = datetime.now(UTC).date()
+    report = _render_npm_dependency_evidence(
+        tmp_path, *preview_options, "--maintenance-evidence", path
+    )
+    annotated_prefix = _npm_stable_preview_prefix(
+        report, annotated_started, datetime.now(UTC).date()
+    )
+    _, _, default_guidance = baseline.partition("Read-only maintenance guidance")
+    assert annotated_prefix.startswith(baseline_prefix)
+    assert default_guidance in report
+    assert "Operator-supplied observation dated" not in report
+    assert diagnostic in report
+
+
+def test_npm_maintenance_evidence_cannot_create_a_finding(tmp_path: Path) -> None:
+    """A sourced note for a matching lock cannot replace an underlying finding."""
+
+    _write_npm_evidence_fixture(tmp_path, state="unavailable", exit_status=None, report=None)
+    baseline = _render_npm_dependency_evidence(tmp_path, "--checklist-preview")
+    evidence, _ = _npm_maintenance_fixture(tmp_path, baseline)
+    path = tmp_path / "package-lock.json"
+    lock = json.loads(path.read_bytes())
+    lock["packages"]["node_modules/example-cli/node_modules/glob"].pop("deprecated")
+    content = json.dumps(lock).encode()
+    path.write_bytes(content)
+    evidence["lock_sha256"] = hashlib.sha256(content).hexdigest()
+    _write_text(tmp_path, "maintenance.json", json.dumps(evidence))
+    report = _render_npm_dependency_evidence(
+        tmp_path, "--checklist-preview", "--maintenance-evidence", "maintenance.json"
+    )
+    assert report.count("Item SHA-256") == 1
+    assert "- [ ] Obtain a usable, dated npm audit capture" in report
+    assert "Read-only maintenance guidance" not in report
+    assert "Maintenance observations matched 0 of 0 known checklist items." in report
+    assert "Maintenance observations omitted as unmatched: 1." in report
+
+
+@pytest.mark.parametrize(
+    "options",
+    (
+        ("--verify-checklist",),
+        ("--checklist-preview", "--apply-checklist-decision", "decision.json"),
+        ("--checklist-preview", "--reconcile-checklist-attempt", "receipt.json"),
+    ),
+)
+def test_npm_maintenance_evidence_requires_read_only_preview(
+    options: tuple[str, ...], capsys: CaptureFixture[str]
+) -> None:
+    """Annotations require a preview and cannot be supplied to writer or readback actions."""
+
+    with pytest.raises(SystemExit) as failure:
+        quality_reports.parse_args(
+            ["npm-dependencies", "--maintenance-evidence", "maintenance.json", *options]
+        )
+    assert failure.value.code == 2
+    assert (
+        "requires --checklist-preview and a read-only checklist action" in capsys.readouterr().err
+    )
+
+
+@pytest.mark.parametrize(
+    ("chain", "required", "excluded"),
+    (
+        (("markdown-it",), "direct parser update", "this nested parser copy"),
+        (
+            ("markdownlint-cli2", "markdownlint", "markdown-it"),
+            "this nested parser copy",
+            "direct parser update",
+        ),
+        (("unrelated", "markdown-it"), None, None),
+        (("markdownlint-cli2", "smol-toml"), "verify the resulting locked version", None),
+        (
+            ("markdownlint-cli2", "micromatch", "braces"),
+            "`markdownlint-cli2 > micromatch`",
+            "remark watcher",
+        ),
+        (
+            ("markdownlint-cli2", "globby", "fast-glob", "micromatch", "braces"),
+            "`markdownlint-cli2 > globby > fast-glob > micromatch`",
+            "remark watcher",
+        ),
+        (
+            ("remark-cli", "unified-args", "chokidar", "braces"),
+            "check configured watch and non-watch",
+            "fixed script patterns",
+        ),
+        (("unrelated", "chokidar", "braces"), None, None),
+        (
+            ("markdownlint-cli2", "markdownlint", "micromark-extension-math", "katex"),
+            "qualify the markdownlint parent",
+            "identify the consumer",
+        ),
+        (("fixture-tokenizer", "katex"), "identify the consumer", "markdownlint parent"),
+    ),
+)
+def test_npm_maintenance_guidance_uses_the_exact_case_chain(
+    chain: tuple[str, ...], required: str | None, excluded: str | None
+) -> None:
+    """A different owning route can require a different check for the same package."""
+
+    npm_evidence = importlib.import_module("first_adoption_npm_evidence")
+    path = npm_evidence.NpmDependencyPath(chain[-1], "1.0.0", f"node_modules/{chain[-1]}", chain)
+    guidance = quality_reports.npm_maintenance_qualification(path)
+    if required is None:
+        assert guidance is None
+    else:
+        assert required in guidance.lower()
+        if excluded is not None:
+            assert excluded not in guidance.lower()
+
+
 def test_npm_checklist_plan_binds_exact_item_and_preserves_surrounding_bytes(
     tmp_path: Path,
 ) -> None:
@@ -7118,11 +7671,12 @@ def test_npm_checklist_keeps_each_dependency_remedy_independent(
             "dependencies": {
                 "markdown-it": "15.0.3" if compatible_parent_update else "15.0.1",
                 "smol-toml": toml_version,
-                "braces": "3.0.3",
+                "micromatch": "4.0.8",
                 "fixture-math-tokenizer": "1.0.0",
             },
         },
         "node_modules/smol-toml": {"version": toml_version},
+        "node_modules/micromatch": {"version": "4.0.8", "dependencies": {"braces": "3.0.3"}},
         "node_modules/braces": {"version": "3.0.3"},
         "node_modules/fixture-math-tokenizer": {
             "version": "1.0.0",
@@ -7173,9 +7727,475 @@ def test_npm_checklist_keeps_each_dependency_remedy_independent(
     assert ("- [ ] Review `markdown-it@15.0.1`" in preview) == (not compatible_parent_update)
     assert ("- [ ] Review `smol-toml@1.7.1`" in preview) == (not compatible_parent_update)
     assert "- [ ] Review `braces@3.0.3`" in preview
-    assert "via `markdownlint-cli2 > braces`" in preview
+    assert "via `markdownlint-cli2 > micromatch > braces`" in preview
+    assert (
+        "Check fixed script patterns, configuration and command-line inputs separately." in preview
+    )
+    assert ("this nested parser copy" in preview) == (not compatible_parent_update)
+    assert ("the resulting locked version" in preview) == (not compatible_parent_update)
     assert "The recorded advisory lists no patched version." in preview
     assert "- [ ] Review `katex@0.16.27`" in preview
     assert "via `markdownlint-cli2 > fixture-math-tokenizer > katex`" in preview
+    assert "Distinguish tokenization from actual rendering" in preview
+    assert "including non-web effects" in preview
+    assert "Confirm web-specific prerequisites separately." in preview
+    assert "separate maintainer authorization for an out-of-range override" in preview
     assert preview.count("Owner disposition pending.") == len(affected)
     assert "Audit coverage remains unknown." in preview
+
+
+@pytest.mark.parametrize("stage", ["resolution", "parent", "leaf", "open"])
+@pytest.mark.parametrize("kind", ["permission", "value", "long", "invalid-name", "unrelated"])
+def test_npm_maintenance_path_failures_keep_their_actual_cause(
+    tmp_path: Path, monkeypatch: Any, stage: str, kind: str
+) -> None:
+    """Each narrowed path call distinguishes bad names from access failures."""
+    parent = tmp_path / "nested"
+    parent.mkdir()
+    target = parent / "notes.json"
+    target.write_bytes(b"{}")
+    private = str(tmp_path / "private-name")
+    failures: dict[str, Exception] = {
+        "permission": PermissionError(errno.EACCES, "Permission denied", private),
+        "value": ValueError(private),
+        "long": OSError(errno.ENAMETOOLONG, "File name too long", private),
+        "invalid-name": OSError(errno.EINVAL, "Invalid argument", private),
+        "unrelated": OSError(errno.EINVAL, "Invalid argument", private),
+    }
+    monkeypatch.setattr(failures["invalid-name"], "winerror", 123, raising=False)
+    failure = failures[kind]
+
+    def resolve(*args: Any) -> Path:
+        if stage == "resolution":
+            raise failure
+        return target
+
+    monkeypatch.setattr(quality_reports, "resolve_repo_path", resolve)
+    if stage != "resolution":
+        method = {"parent": "stat", "leaf": "lstat", "open": "open"}[stage]
+        original = getattr(Path, method)
+        selected = parent if stage == "parent" else target
+
+        def fail_selected(path: Path, *args: Any, **kwargs: Any) -> Any:
+            if path == selected:
+                raise failure
+            return original(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, method, fail_selected)
+    with pytest.raises(quality_reports.FirstAdoptionQualityError) as caught:
+        quality_reports.read_npm_maintenance_json(tmp_path, "nested/notes.json")
+    message = str(caught.value)
+    assert type(failure).__name__ in message
+    assert private not in message and "decoded" not in message
+    assert ("No entry" in message) == (kind in {"value", "long", "invalid-name"})
+    assert caught.value.__cause__ is failure
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+@pytest.mark.parametrize("probe", ["invalid-name", "value", "missing", "permission", "other", "ok"])
+def test_npm_maintenance_ambiguous_open_needs_corresponding_status(
+    tmp_path: Path, monkeypatch: Any, probe: str, platform: str
+) -> None:
+    """Only identified path text corroborates an otherwise ambiguous open error."""
+    target = tmp_path / "notes.json"
+    target.write_bytes(b"{}")
+    original_status = Path.lstat
+    original_open = Path.open
+    open_error = OSError(errno.EINVAL, "Invalid argument", str(target))
+    opened = False
+    observed: list[Path] = []
+    probe_errors: dict[str, Exception] = {
+        "invalid-name": OSError(errno.EINVAL, "Invalid name", str(target)),
+        "value": ValueError(str(target)),
+        "missing": FileNotFoundError(errno.ENOENT, "No such file", str(target)),
+        "permission": PermissionError(errno.EACCES, "Permission denied", str(target)),
+        "other": OSError(errno.EIO, "I/O error", str(target)),
+    }
+    monkeypatch.setattr(probe_errors["invalid-name"], "winerror", 123, raising=False)
+
+    def status(path: Path, *args: Any, **kwargs: Any) -> Any:
+        if path == target and opened:
+            observed.append(path)
+            if probe != "ok":
+                raise probe_errors[probe]
+        return original_status(path, *args, **kwargs)
+
+    def open_file(path: Path, *args: Any, **kwargs: Any) -> Any:
+        nonlocal opened
+        if path == target:
+            opened = True
+            raise open_error
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(quality_reports, "sys", SimpleNamespace(platform=platform))
+    monkeypatch.setattr(Path, "lstat", status)
+    monkeypatch.setattr(Path, "open", open_file)
+    with pytest.raises(quality_reports.FirstAdoptionQualityError) as caught:
+        quality_reports.read_npm_maintenance_json(tmp_path, "notes.json")
+    message = str(caught.value)
+    assert observed == ([target] if platform == "win32" else [])
+    assert caught.value.__cause__ is open_error
+    assert "OSError: Invalid argument" in message and str(tmp_path) not in message
+    assert ("No entry" in message) == (platform == "win32" and probe in {"invalid-name", "value"})
+    if platform == "win32" and probe != "ok":
+        assert type(probe_errors[probe]).__name__ in message
+
+
+@pytest.mark.parametrize("path_text", ["missing.json", "bad\x00name.json", "x" * 300 + ".json"])
+def test_npm_maintenance_native_missing_and_invalid_names(tmp_path: Path, path_text: str) -> None:
+    """Actual supplied-name failures remain safe no-entry observations."""
+    with pytest.raises(quality_reports.FirstAdoptionQualityError) as caught:
+        quality_reports.read_npm_maintenance_json(tmp_path, path_text)
+    assert "No entry" in str(caught.value)
+    assert str(tmp_path) not in str(caught.value)
+
+
+def test_npm_maintenance_parent_kind_and_root_are_not_missing(tmp_path: Path) -> None:
+    """A directory leaf and a file parent remain wrong-kind failures."""
+    (tmp_path / "parent").write_bytes(b"ordinary file")
+    for path in ("", ".", "parent/notes.json"):
+        with pytest.raises(quality_reports.FirstAdoptionQualityError) as caught:
+            quality_reports.read_npm_maintenance_json(tmp_path, path)
+        assert "No entry" not in str(caught.value)
+        assert "directory" in str(caught.value).lower() or "regular file" in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [b"\xff", b"{", b'{"x":1,"x":2}'],
+)
+def test_npm_maintenance_content_errors_are_not_path_failures(
+    tmp_path: Path, content: bytes
+) -> None:
+    """Malformed content has its own boundary, including numeric/nesting limits."""
+    (tmp_path / "notes.json").write_bytes(content)
+    with pytest.raises(quality_reports.FirstAdoptionQualityError) as caught:
+        quality_reports.read_npm_maintenance_json(tmp_path, "notes.json")
+    assert "valid UTF-8 JSON object" in str(caught.value)
+    assert "No entry" not in str(caught.value)
+
+
+@pytest.mark.parametrize("error_type", [ValueError, RecursionError])
+def test_npm_maintenance_parser_limits_have_content_outcomes(
+    tmp_path: Path, monkeypatch: Any, error_type: Any
+) -> None:
+    """Parser limits remain content failures regardless of interpreter settings."""
+    (tmp_path / "notes.json").write_bytes(b"{}")
+    helper = importlib.import_module("template_sync_materialization_helpers")
+    failure = error_type("private parser detail")
+
+    def limited(*args: Any, **kwargs: Any) -> Any:
+        raise failure
+
+    monkeypatch.setattr(helper, "parse_json_mapping", limited)
+    with pytest.raises(quality_reports.FirstAdoptionQualityError) as caught:
+        quality_reports.read_npm_maintenance_json(tmp_path, "notes.json")
+    assert "valid UTF-8 JSON object" in str(caught.value)
+    assert "private parser detail" not in str(caught.value)
+    assert caught.value.__cause__ is failure
+
+
+def test_npm_maintenance_stream_value_error_keeps_programming_failure(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """ValueError from an opened stream is not a pathname failure."""
+    target = tmp_path / "notes.json"
+    target.write_bytes(b"{}")
+    failure = ValueError("closed-stream programming error")
+    original = Path.open
+
+    class BrokenReader:
+        def __enter__(self) -> Any:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+        def read(self, size: int) -> bytes:
+            raise failure
+
+    def opened(path: Path, *args: Any, **kwargs: Any) -> Any:
+        return BrokenReader() if path == target else original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", opened)
+    with pytest.raises(ValueError) as caught:
+        quality_reports.read_npm_maintenance_json(tmp_path, "notes.json")
+    assert caught.value is failure
+
+
+def test_npm_maintenance_contained_parent_alias_and_leaf_policy(tmp_path: Path) -> None:
+    """Admitted parent aliases work while final links and static escapes refuse."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    source = repo / "actual"
+    source.mkdir()
+    (source / "notes.json").write_bytes(b"{}")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "notes.json").write_bytes(b"{}")
+    try:
+        (repo / "alias").symlink_to(source, target_is_directory=True)
+        (repo / "leaf.json").symlink_to(source / "notes.json")
+        (repo / "escape").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("Native symlink creation is unavailable for this fixture.")
+    assert quality_reports.read_npm_maintenance_json(repo, "alias/notes.json") == {}
+    with pytest.raises(quality_reports.FirstAdoptionQualityError, match="regular file"):
+        quality_reports.read_npm_maintenance_json(repo, "leaf.json")
+    with pytest.raises(quality_reports.FirstAdoptionQualityError, match="inside the repository"):
+        quality_reports.read_npm_maintenance_json(repo, "escape/notes.json")
+
+
+def test_npm_maintenance_bom_and_read_capacity(tmp_path: Path, monkeypatch: Any) -> None:
+    """The actual reader requests a bounded byte count before rejecting oversize."""
+    target = tmp_path / "notes.json"
+    target.write_bytes(b"\xef\xbb\xbf{}")
+    assert quality_reports.read_npm_maintenance_json(tmp_path, "notes.json") == {}
+    exact_limit = b"{}" + b" " * (1048576 - 2)
+    target.write_bytes(exact_limit)
+    assert quality_reports.read_npm_maintenance_json(tmp_path, "notes.json") == {}
+    target.write_bytes(exact_limit + b" ")
+    original = Path.open
+    requests: list[int] = []
+
+    class ObservedReader:
+        def __init__(self, stream: Any) -> None:
+            self.stream = stream
+
+        def __enter__(self) -> Any:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            self.stream.close()
+
+        def read(self, size: int = -1) -> bytes:
+            requests.append(size)
+            assert 0 < size <= quality_reports.NPM_MAINTENANCE_MAX_BYTES + 1
+            content: bytes = self.stream.read(size)
+            return content
+
+    def opened(path: Path, *args: Any, **kwargs: Any) -> Any:
+        stream = original(path, *args, **kwargs)
+        return ObservedReader(stream) if path == target else stream
+
+    monkeypatch.setattr(Path, "open", opened)
+    with pytest.raises(
+        quality_reports.FirstAdoptionQualityError,
+        match="npm maintenance evidence file exceeds the size limit of 1048576 bytes",
+    ):
+        quality_reports.read_npm_maintenance_json(tmp_path, "notes.json")
+    assert requests == [quality_reports.NPM_MAINTENANCE_MAX_BYTES + 1]
+
+
+def test_installed_npm_maintenance_notes_are_ignored_when_markdown_is_omitted(
+    tmp_path: Path,
+) -> None:
+    """The same notes file matches in the retained profile and has no effect after omission."""
+    script = _copy_installed_quality_report(tmp_path)
+    for helper in (
+        "first_adoption_checklist.py",
+        "first_adoption_npm_evidence.py",
+        "first_adoption_state.py",
+    ):
+        shutil.copyfile(SCRIPT_DIR / helper, script.parent / helper)
+    _write_npm_evidence_fixture(tmp_path, state="unavailable", exit_status=None, report=None)
+    _write_text(tmp_path, "_TODO-repo-init.md", "# Retain this checklist\n")
+
+    def installed(*options: str) -> str:
+        result = run_test_command(
+            [
+                sys.executable,
+                "-B",
+                "-X",
+                "utf8",
+                str(script),
+                "npm-dependencies",
+                "--lock-inspected-on",
+                "2026-12-04",
+                *options,
+            ],
+            cwd=tmp_path,
+            encoding="utf-8",
+        )
+        assert result.returncode == 0, result.stderr
+        return result.stdout
+
+    preview = installed("--checklist-preview")
+    evidence, note = _npm_maintenance_fixture(tmp_path, preview)
+    digest = note["item_sha256"]
+    assert isinstance(digest, str)
+    _write_text(tmp_path, "maintenance.json", json.dumps(evidence))
+    options = ("--checklist-preview", "--maintenance-evidence", "maintenance.json")
+    retained = installed(*options)
+    assert "Maintenance observations matched 1 of 1 known checklist items." in retained
+    assert "Fixture scope includes the ordinary // marker." in _npm_item_guidance(retained, digest)
+
+    _write_text(tmp_path, ".template-sync/marker.yml", "template_sync:\n  included_modules: []\n")
+    before = {
+        candidate_path.relative_to(tmp_path): candidate_path.read_bytes()
+        for candidate_path in tmp_path.rglob("*")
+        if candidate_path.is_file()
+    }
+    omitted = installed(*options)
+    assert "Nonapplicable. The profile omits the Markdown npm tools." in omitted
+    assert "Maintenance observations" not in omitted
+    assert "Operator-supplied observation" not in omitted
+    assert "Read-only maintenance guidance" not in omitted
+    assert "- [ ] " not in omitted
+    assert {
+        candidate_path.relative_to(tmp_path): candidate_path.read_bytes()
+        for candidate_path in tmp_path.rglob("*")
+        if candidate_path.is_file()
+    } == before
+
+
+def test_npm_maintenance_help_documents_enforced_bounds(capsys: CaptureFixture[str]) -> None:
+    """The advertised note and text limits agree with parser boundary outcomes."""
+    with pytest.raises(SystemExit) as help_exit:
+        quality_reports.parse_args(["npm-dependencies", "--help"])
+    assert help_exit.value.code == 0
+    help_text = " ".join(capsys.readouterr().out.split())
+    for expected in (
+        "1048576 bytes per file",
+        "512 notes",
+        "version at most 256 characters",
+        "location at most 4096 characters",
+        "chain 1-128 package names",
+        "source_url at most 2048 characters",
+        "observation 1-1000 printable characters",
+        "without outer whitespace",
+        "Observation dates must not be in the future",
+    ):
+        assert expected in help_text
+
+    npm = importlib.import_module("first_adoption_npm_evidence")
+    today = datetime(2026, 12, 4, tzinfo=UTC).date()
+    source_url = "https://maintenance.example.invalid/"
+    note: dict[str, object] = {
+        "package": "glob",
+        "version": "10.5.0",
+        "location": "node_modules/glob",
+        "chain": ["glob"],
+        "item_sha256": "0" * 64,
+        "observed_date": "2026-12-04",
+        "source_url": source_url,
+        "observation": "Recorded.",
+    }
+    payload: dict[str, object] = {
+        "manifest_sha256": "1" * 64,
+        "lock_sha256": "2" * 64,
+    }
+
+    long_location = ("node_modules/" + "x" * 190 + "/") * 19 + "node_modules/" + "x" * 207
+    assert len(long_location) == 4096
+    boundaries: tuple[tuple[str, object, object], ...] = (
+        ("version", "1.0.0-" + "x" * 250, "1.0.0-" + "x" * 251),
+        ("location", long_location, long_location + "x"),
+        ("chain", ["glob"] * 128, ["glob"] * 129),
+        ("chain", ["glob"], []),
+        (
+            "source_url",
+            source_url + "x" * (2048 - len(source_url)),
+            source_url + "x" * (2049 - len(source_url)),
+        ),
+        ("observation", "é" * 1000, "é" * 1001),
+        ("observation", "x", ""),
+        ("observation", "x", " x"),
+        ("observation", "x", "x "),
+        ("observation", "x", "x\nx"),
+        ("observed_date", "2026-12-04", "2026-12-05"),
+    )
+    for field, accepted, refused in boundaries:
+        valid = {**payload, "notes": [{**note, field: accepted}]}
+        invalid = {**payload, "notes": [{**note, field: refused}]}
+        assert npm.parse_npm_maintenance_evidence(valid, today=today) is not None, field
+        assert npm.parse_npm_maintenance_evidence(invalid, today=today) is None, field
+
+    notes = [
+        {
+            **note,
+            "location": f"node_modules/glob-{note_index}",
+            "item_sha256": f"{note_index:064x}",
+        }
+        for note_index in range(513)
+    ]
+    assert npm.parse_npm_maintenance_evidence({**payload, "notes": []}, today=today) is not None
+    at_limit = {**payload, "notes": notes[:512]}
+    assert npm.parse_npm_maintenance_evidence(at_limit, today=today) is not None
+    assert npm.parse_npm_maintenance_evidence({**payload, "notes": notes}, today=today) is None
+
+
+@pytest.mark.parametrize(
+    ("states", "expected_count"),
+    (
+        ((), 0),
+        ((None,), 0),
+        (("listed",), 0),
+        (("none-listed",), 1),
+        (("listed", "none-listed"), 1),
+        (("none-listed", "none-listed"), 2),
+    ),
+)
+def test_npm_no_patch_guidance_aggregates_recorded_advisories(
+    tmp_path: Path, states: tuple[str | None, ...], expected_count: int
+) -> None:
+    """Separate advisory lines and the aggregate guidance belong to their own item."""
+    _write_npm_evidence_fixture(tmp_path, state="unavailable", exit_status=None, report=None)
+    direct: dict[str, object] = {
+        "package": "glob",
+        "version": "13.0.6",
+        "location": "node_modules/glob",
+        "severity": "low",
+        "observed_date": "2026-12-03",
+        "advisory_id": "CVE-2026-1000",
+        "source_url": "https://advisories.example.invalid/direct",
+        "patched_version_listing": "listed",
+    }
+    observations: list[dict[str, object]] = [direct]
+    for observation_index, state in enumerate(states):
+        observation: dict[str, object] = {
+            "package": "glob",
+            "version": "10.5.0",
+            "location": "node_modules/example-cli/node_modules/glob",
+            "severity": "low",
+            "observed_date": "2026-12-03",
+            "advisory_id": f"CVE-2026-{2000 + observation_index}",
+            "source_url": "https://advisories.example.invalid/nested",
+        }
+        if state is not None:
+            observation["patched_version_listing"] = state
+        observations.append(observation)
+    manifest_identity = hashlib.sha256((tmp_path / "package.json").read_bytes()).hexdigest()
+    lock_identity = hashlib.sha256((tmp_path / "package-lock.json").read_bytes()).hexdigest()
+    _write_text(
+        tmp_path,
+        "advisory-evidence.json",
+        json.dumps(
+            {
+                "manifest_sha256": manifest_identity,
+                "lock_sha256": lock_identity,
+                "observations": observations,
+            }
+        ),
+    )
+    preview = _render_npm_dependency_evidence(
+        tmp_path, "--checklist-preview", "--advisory-evidence", "advisory-evidence.json"
+    )
+    nested_item = re.search(
+        r"Item SHA-256 `([0-9a-f]{64})`\n"
+        r"(- \[ \] Review `glob@10.5.0` at `node_modules/example-cli/node_modules/glob`"
+        r"[^\n]+(?:\n  - [^\n]+)*)",
+        preview,
+    )
+    direct_item = re.search(
+        r"Item SHA-256 `([0-9a-f]{64})`\n"
+        r"(- \[ \] Review `glob@13.0.6` at `node_modules/glob`[^\n]+(?:\n  - [^\n]+)*)",
+        preview,
+    )
+    assert nested_item is not None and direct_item is not None
+    detail = "The recorded advisory lists no patched version."
+    summary = "At least one recorded advisory lists no patched version."
+    assert nested_item[2].count(detail) == expected_count
+    assert detail not in direct_item[2]
+    assert (summary in _npm_item_guidance(preview, nested_item[1])) is (expected_count > 0)
+    assert summary not in _npm_item_guidance(preview, direct_item[1])

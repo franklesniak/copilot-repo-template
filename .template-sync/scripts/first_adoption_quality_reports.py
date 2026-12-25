@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import fnmatch
 import hashlib
 import importlib.util
@@ -11,6 +12,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 from collections import Counter
@@ -45,8 +47,10 @@ if TYPE_CHECKING:
         NpmAdvisoryObservation,
         NpmAuditExpectation,
         NpmAuditReport,
+        NpmDependencyPath,
         NpmLockInstance,
         NpmLockInventory,
+        NpmMaintenanceEvidence,
     )
 
 DEFAULT_SUPPRESSION_PATH = ".template-sync/first-adoption/quality-suppressions.json"
@@ -2748,6 +2752,7 @@ NPM_AUDIT_THRESHOLDS = ("info", "low", "moderate", "high", "critical", "none")
 NPM_AUDIT_CAPTURE_STATES = frozenset(("captured", "unavailable", "skipped"))
 NPM_VERSION_PATTERN = re.compile(r"v?[0-9]+\.[0-9]+\.[0-9]+(?:[-+][a-zA-Z0-9.+-]+)?")
 SHA256_PATTERN = re.compile(r"[0-9a-f]{64}")
+NPM_MAINTENANCE_MAX_BYTES = 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -3033,8 +3038,37 @@ def run_npm_dependency_evidence(
     checklist_decision_path: str | None,
     checklist_lock_date: str | None,
     stdout: TextIO,
+    maintenance_path: str | None = None,
 ) -> int:
-    """Report local npm evidence and apply only a specifically approved checklist change."""
+    """Report the local npm evidence and perform the selected checklist action.
+
+    Args:
+        repo_root: Trusted repository root for resolving local evidence paths.
+        evidence_path: Optional repository-relative audit capture.
+        observations_path: Optional separately recorded advisory observations.
+        expectation_path: Optional audit-scope expectation evidence.
+        checklist_preview: Show proposed items and their maintenance guidance.
+        checklist_verify: Compare known items with the recorded checklist.
+        checklist_item_sha256: Select an exact item for read-only planning.
+        checklist_decision_path: Optional separately approved checklist decision.
+        checklist_lock_date: Original inspection date in ISO form, no later than today.
+        stdout: Destination for the report and diagnostics.
+        maintenance_path: Optional local notes file, read only for the preview.
+
+    Returns:
+        Zero for ordinary reports and omitted Markdown.
+        Checklist verification and supported writes return their action's status.
+        An unidentified profile gives a nonzero result when verifying.
+        Refused optional notes alone do not change the action status.
+
+    Raises:
+        FirstAdoptionQualityError: For invalid inspection dates, decisions or plans.
+        ModuleNotFoundError: If a required helper is not installed.
+
+    A stale notes file adds a diagnostic but preserves audit coverage, item
+    digests and verification results. This command uses no network and installs
+    no dependencies. Only an explicitly approved checklist decision permits a write.
+    """
 
     from first_adoption_checklist import parse_checklist_date
 
@@ -3165,6 +3199,19 @@ def run_npm_dependency_evidence(
         )
         if checklist_preview:
             print_npm_checklist_preview(items, lock_inspected_on=lock_inspected_on, stdout=stdout)
+            maintenance = None
+            if maintenance_path is not None:
+                try:
+                    maintenance = read_npm_maintenance_evidence(
+                        repo_root,
+                        maintenance_path,
+                        manifest_identity=manifest_identity,
+                        lock_identity=lock_identity,
+                        today=today,
+                    )
+                except FirstAdoptionQualityError as error:
+                    print(f"\nMaintenance observations unavailable. {error}", file=stdout)
+            print_npm_maintenance_guidance(items, maintenance, stdout=stdout)
         if checklist_verify:
             unbound_evidence = (
                 evidence_path is not None and not (matches_inputs and audit_scope.locations_bound)
@@ -3342,7 +3389,15 @@ class NpmChecklistItem:
     """Render one exact proposed item and identify whether it routes known debt."""
 
     markdown: str
-    routes_known_path: bool = False
+    path: NpmDependencyPath | None = None
+    no_patch_listed: bool = False
+    root_dependencies: tuple[str, ...] = ()
+
+    @property
+    def routes_known_path(self) -> bool:
+        """Report whether this item has a verified dependency chain."""
+
+        return self.path is not None
 
     @property
     def sha256(self) -> str:
@@ -3361,7 +3416,26 @@ def npm_checklist_items(
     required_kinds: frozenset[str] | None,
     verified_adoption_scope: bool,
 ) -> tuple[NpmChecklistItem, ...]:
-    """Prepare path follow-ups and coverage gaps as individually addressable items."""
+    """Build exact checklist items from known dependency paths and audit evidence.
+
+    Args:
+        lock_inventory: Verified installations, or None if inventory is unavailable.
+        lock_identity: Current lockfile SHA-256, if known.
+        lock_inspected_on: Inspection date used in deprecation item text.
+        current_capture: Audit evidence already bound to the current inputs.
+        current_advisory_evidence: Separate observations bound to those inputs.
+        required_kinds: Dependency kinds needed to establish audit coverage.
+        verified_adoption_scope: Whether evidence covers all required kinds.
+
+    Returns:
+        Path follow-ups in inventory and chain order, followed by a coverage
+        gap when audit coverage remains unverified. Known items carry metadata
+        for their canonical path, declared root names and whether any recorded
+        advisory for that item lists no patched version.
+
+    Grouping a second root alias under the same canonical path changes only
+    its metadata, outside the Markdown and digest. This function writes no files.
+    """
 
     report = current_capture.report if current_capture else None
     findings = {
@@ -3391,7 +3465,8 @@ def npm_checklist_items(
                     "\n  - Owner follow-up state: `not yet asked`."
                 )
             )
-        for chain in instance.chains:
+        for owning_chain in instance.owning_chains:
+            chain = owning_chain.packages
             lines = [
                 (
                     f"- [ ] Review `{instance.package}@{instance.version}`"
@@ -3430,7 +3505,17 @@ def npm_checklist_items(
                 " or track this path in a separate maintenance issue. Owner disposition pending."
             )
             lines.append("  - Owner follow-up state: `not yet asked`.")
-            items.append(NpmChecklistItem("\n".join(lines), routes_known_path=True))
+            items.append(
+                NpmChecklistItem(
+                    "\n".join(lines),
+                    path=instance.dependency_path(chain),
+                    root_dependencies=owning_chain.root_dependencies,
+                    no_patch_listed=any(
+                        observation.patched_version_listing == "none-listed"
+                        for observation in separate
+                    ),
+                )
+            )
 
     if not verified_adoption_scope:
         scope = ", ".join(sorted(required_kinds)) if required_kinds else "undetermined"
@@ -3469,6 +3554,325 @@ def print_npm_checklist_preview(
         print(f"Known dependency paths shown in this preview: {known_paths_shown}.", file=stdout)
     elif not items:
         print("The supplied evidence yielded no checklist items.", file=stdout)
+
+
+def _npm_maintenance_path_detail(error: OSError | ValueError) -> str:
+    """Describe a path failure without displaying its filename or value text."""
+    if isinstance(error, OSError):
+        return f"{type(error).__name__}: {error.strerror or 'I/O error'}"
+    return type(error).__name__
+
+
+def _npm_maintenance_path_text_error(error: OSError | ValueError) -> bool:
+    """Identify only the supplied-path text failures supported by native evidence."""
+    return isinstance(error, ValueError) or (
+        isinstance(error, OSError)
+        and (error.errno == errno.ENAMETOOLONG or getattr(error, "winerror", None) == 123)
+    )
+
+
+def _npm_maintenance_path_failure(
+    error: OSError | ValueError, stage: str
+) -> FirstAdoptionQualityError:
+    """Keep native absence and path-text failures separate from access failures."""
+    no_entry = _npm_maintenance_path_text_error(error) or isinstance(error, FileNotFoundError)
+    prefix = "No entry for" if no_entry else "Unable to access"
+    return FirstAdoptionQualityError(
+        f"{prefix} npm maintenance evidence during {stage} "
+        f"({_npm_maintenance_path_detail(error)})."
+    )
+
+
+def read_npm_maintenance_json(repo_root: Path, evidence_path: str) -> object:
+    """Read a bounded JSON notes object inside the trusted repository.
+
+    Args:
+        repo_root: Trusted directory for resolving the supplied path.
+        evidence_path: Repository-relative path using forward slashes.
+
+    Returns:
+        Decoded JSON object from UTF-8, with or without a BOM. The caller
+        checks the note fields and binding to current input digests.
+
+    Raises:
+        FirstAdoptionQualityError: For path, access or read failures, over
+            1048576 bytes, invalid UTF-8 or JSON, or duplicate object keys.
+        ValueError: An unexpected programming error from the opened stream.
+
+    A parent alias may resolve to a directory inside the root. The final
+    entry must be a regular file rather than a symlink. Diagnostics distinguish
+    path and content failures without exposing private filenames. These checks
+    do not prove atomic opened-file identity under concurrent replacement.
+    """
+    from template_sync_materialization_helpers import parse_json_mapping
+
+    try:
+        resolved = resolve_repo_path(repo_root, evidence_path)
+    except FirstAdoptionQualityError as error:
+        raise FirstAdoptionQualityError(
+            "Use a repository-relative path with forward slashes for npm maintenance "
+            "evidence. The file must stay inside the repository."
+        ) from error
+    except (OSError, ValueError) as error:
+        raise _npm_maintenance_path_failure(error, "path resolution") from error
+
+    parent = repo_root
+    parent_parts = () if resolved == repo_root else resolved.parent.relative_to(repo_root).parts
+    for part in parent_parts:
+        parent /= part
+        try:
+            parent_status = parent.stat()
+        except (OSError, ValueError) as error:
+            raise _npm_maintenance_path_failure(error, "parent inspection") from error
+        if not stat.S_ISDIR(parent_status.st_mode):
+            raise FirstAdoptionQualityError(
+                "Expected a directory for an npm maintenance evidence parent."
+            )
+
+    try:
+        status = (repo_root / evidence_path).lstat()
+    except (OSError, ValueError) as error:
+        raise _npm_maintenance_path_failure(error, "file inspection") from error
+    if not stat.S_ISREG(status.st_mode):
+        raise FirstAdoptionQualityError(
+            "Expected a regular file for npm maintenance evidence; "
+            "final symlinks are not allowed."
+        )
+
+    try:
+        stream = resolved.open("rb")
+    except (OSError, ValueError) as error:
+        if (
+            sys.platform == "win32"
+            and isinstance(error, OSError)
+            and error.errno == errno.EINVAL
+            and not _npm_maintenance_path_text_error(error)
+        ):
+            # Windows open may omit WinError. Probe this exact admitted target;
+            # only an identified text failure corroborates that interpretation.
+            try:
+                resolved.lstat()
+            except (OSError, ValueError) as status_error:
+                invalid_text = _npm_maintenance_path_text_error(status_error)
+                prefix = "No entry for" if invalid_text else "Unable to access"
+                raise FirstAdoptionQualityError(
+                    f"{prefix} npm maintenance evidence during file open "
+                    f"({_npm_maintenance_path_detail(error)}; "
+                    f"path status: {_npm_maintenance_path_detail(status_error)})."
+                ) from error
+        raise _npm_maintenance_path_failure(error, "file open") from error
+    try:
+        with stream:
+            content = stream.read(NPM_MAINTENANCE_MAX_BYTES + 1)
+    except OSError as error:
+        raise FirstAdoptionQualityError(
+            f"Unable to read npm maintenance evidence ({_npm_maintenance_path_detail(error)})."
+        ) from error
+    if len(content) > NPM_MAINTENANCE_MAX_BYTES:
+        raise FirstAdoptionQualityError(
+            "The npm maintenance evidence file exceeds the size limit "
+            f"of {NPM_MAINTENANCE_MAX_BYTES} bytes."
+        )
+    try:
+        return parse_json_mapping(content.decode("utf-8-sig"), "npm maintenance evidence")
+    except (UnicodeError, TemplateSyncMaterializationError, ValueError, RecursionError) as error:
+        raise FirstAdoptionQualityError(
+            "npm maintenance evidence must be a valid UTF-8 JSON object with unique keys."
+        ) from error
+
+
+def read_npm_maintenance_evidence(
+    repo_root: Path,
+    evidence_path: str,
+    *,
+    manifest_identity: str | None,
+    lock_identity: str | None,
+    today: date,
+) -> NpmMaintenanceEvidence:
+    """Read validated notes tied to the current npm manifest and lockfile.
+
+    Args:
+        repo_root: Trusted directory for the bounded local JSON read.
+        evidence_path: Repository-relative location of the notes file.
+        manifest_identity: Current manifest SHA-256, required before file access.
+        lock_identity: Current lockfile SHA-256, required before file access.
+        today: Latest permitted observation date.
+
+    Returns:
+        Valid notes whose manifest and lockfile identities both match.
+
+    Raises:
+        FirstAdoptionQualityError: For missing or mismatched identities,
+            invalid or duplicate notes, or a failed bounded file read.
+
+    A stale item digest may pass this reader and be counted as unmatched by
+    the preview. The reader does not verify the supplied source or claim.
+    """
+
+    if manifest_identity is None or lock_identity is None:
+        raise FirstAdoptionQualityError(
+            "The current npm manifest and lock identities are required."
+        )
+    from first_adoption_npm_evidence import parse_npm_maintenance_evidence
+
+    payload = read_npm_maintenance_json(repo_root, evidence_path)
+    try:
+        evidence = parse_npm_maintenance_evidence(payload, today=today)
+    except (ValueError, RecursionError) as error:
+        raise FirstAdoptionQualityError(
+            "The npm maintenance evidence could not be decoded."
+        ) from error
+    if evidence is None:
+        raise FirstAdoptionQualityError("Use valid, unique, dated npm maintenance notes.")
+    if (evidence.manifest_sha256, evidence.lock_sha256) != (manifest_identity, lock_identity):
+        raise FirstAdoptionQualityError("The npm maintenance evidence describes other npm inputs.")
+    return evidence
+
+
+def npm_maintenance_qualification(path: NpmDependencyPath) -> str | None:
+    """Describe candidate checks for a validated canonical dependency path.
+
+    Args:
+        path: Validated installation identity with a nonempty canonical chain.
+
+    Returns:
+        Candidate checks for smol-toml, route-specific or generic consumer
+        checks for katex, and route-specific checks for markdown-it or braces
+        when their chain is recognized. Returns None for other packages and
+        unrecognized markdown-it or braces chains.
+
+    For example, a direct markdown-it install gets direct parser checks. A
+    recognized nested parser install gets owning-package checks. This function
+    selects guidance without verifying the remedy or accessing files.
+    """
+
+    chain = path.chain
+    if path.package == "markdown-it":
+        if len(chain) == 1:
+            candidate = "Qualify the direct parser update and check any nested copies separately."
+        elif chain[0] == "markdownlint-cli2":
+            candidate = (
+                "Qualify a supported Markdownlint CLI update or independently validate a"
+                " compatible pin for this nested parser copy."
+            )
+        else:
+            return None
+        return (
+            f"{candidate} Exercise ordinary reference parsing, HTML and typographer settings,"
+            " configured rule invocation, and the existing input limit."
+        )
+    if path.package == "smol-toml":
+        return (
+            "Check whether `package.json` applies an override and confirm the version selected"
+            " in the lock. If removing an override, verify the resulting locked version."
+            " Exercise valid TOML, malformed-input protections, failure reporting,"
+            " and ordinary non-TOML configurations."
+        )
+    if path.package == "braces":
+        if chain == ("remark-cli", "unified-args", "chokidar", "braces"):
+            return (
+                "Trace inputs to the Remark watcher. Check configured watch and non-watch"
+                " invocations separately and verify any proposed control on this route"
+                " with bounded representative inputs."
+            )
+        if chain[-4:] == ("globby", "fast-glob", "micromatch", "braces") or (
+            chain[0] == "markdownlint-cli2" and chain[-2:] == ("micromatch", "braces")
+        ):
+            return (
+                f"Trace patterns through `{' > '.join(chain[:-1])}`."
+                " Check fixed script patterns, configuration and command-line inputs separately."
+                " Assess compatible updates and verify any proposed pattern bounds, isolation,"
+                " or replacement on this route with bounded representative inputs."
+            )
+    if path.package == "katex":
+        candidate = (
+            "Check for a compatible `micromark-extension-math` update and qualify the"
+            " Markdownlint parent and any retained hook."
+            if chain[-3:] == ("markdownlint", "micromark-extension-math", "katex")
+            else "Identify the consumer and check for a supported parent-chain update."
+        )
+        return (
+            f"{candidate} Exercise ordinary inline and block math linting."
+            " Distinguish tokenization from actual rendering, establish whether any removal"
+            " is safe, and verify each applicable advisory condition independently,"
+            " including non-web effects."
+            " Confirm web-specific prerequisites separately."
+            " Require compatibility evidence and separate maintainer authorization"
+            " for an out-of-range override."
+        )
+    return None
+
+
+def print_npm_maintenance_guidance(
+    items: tuple[NpmChecklistItem, ...],
+    evidence: NpmMaintenanceEvidence | None,
+    *,
+    stdout: TextIO,
+) -> None:
+    """Render guidance and matching observations outside the stored item text.
+
+    Args:
+        items: Exact preview items, including any non-path coverage gap.
+        evidence: Input-bound maintenance notes, or None.
+        stdout: Destination for guidance and matched or unmatched counts.
+
+    Returns:
+        None. Known paths receive guidance. An observation must match the
+        canonical dependency identity and item digest.
+
+    Two aliases reaching one canonical item receive one block and at most one
+    note. A stale digest stays unmatched. The display masks credential-like
+    URL user info in observation text, escapes the note and labels its claim and
+    source unverified. Rendering leaves items, audit results and files unchanged.
+    Output-stream failures propagate.
+    """
+
+    known = tuple(item for item in items if item.routes_known_path)
+    notes = {note.path: note for note in evidence.notes} if evidence is not None else {}
+    matched = 0
+    if known:
+        print("\nRead-only maintenance guidance by checklist item", file=stdout)
+    for item in known:
+        path = item.path
+        assert path is not None
+        digest = item.sha256
+        print(f"  Guidance for item `{digest}` via `{' > '.join(path.chain)}`", file=stdout)
+        roots = ", ".join(f"`{name}`" for name in item.root_dependencies)
+        dependency_label = "dependency" if len(item.root_dependencies) == 1 else "dependencies"
+        print(
+            f"    Investigate a compatible update to root {dependency_label} {roots},"
+            " using Dependabot if configured. In a candidate lock, verify a supported version"
+            f" or removal of `{path.package}` at `{path.location}` for the listed root declarations"
+            f" (currently `{path.version}`).",
+            file=stdout,
+        )
+        if qualification := npm_maintenance_qualification(path):
+            print(f"    {qualification}", file=stdout)
+        if item.no_patch_listed:
+            print("    At least one recorded advisory lists no patched version.", file=stdout)
+        note = notes.get(path)
+        if note is not None and note.item_sha256 == digest:
+            matched += 1
+            observation = re.sub(r"//[^/\s?#]+@", "//***@", single_line_text(note.observation))
+            observation = json.dumps(observation).replace("`", r"\u0060")
+            print(
+                f"    Operator-supplied observation dated {note.observed_date.isoformat()}"
+                f" from `{note.source_url}`\n"
+                f"      `{observation}` (source and claim unverified). Applies to this checklist item.",
+                file=stdout,
+            )
+        print(
+            "    If this item still needs a decision, ask the owner whether to advance a verified"
+            " change or track the path in a maintenance issue.",
+            file=stdout,
+        )
+    if evidence is not None:
+        print(
+            f"Maintenance observations matched {matched} of {len(known)} known checklist items.",
+            file=stdout,
+        )
+        if unmatched := len(notes) - matched:
+            print(f"Maintenance observations omitted as unmatched: {unmatched}.", file=stdout)
 
 
 def verify_npm_checklist(
@@ -3644,7 +4048,22 @@ def add_common_scope_args(parser: argparse.ArgumentParser) -> None:
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
-    """Parse command-line arguments."""
+    """Parse a report command and validate combinations for maintenance notes.
+
+    Args:
+        argv: Explicit arguments, or None for the process arguments.
+
+    Returns:
+        Validated command namespace, including any supplied maintenance evidence path.
+
+    Raises:
+        SystemExit: Zero for help and two for invalid syntax or option combinations.
+
+    For example, npm-dependencies --checklist-preview --maintenance-evidence
+    notes.json admits the read-only preview. The same evidence option without
+    the preview or alongside apply or reconciliation is refused. Parsing help
+    or arguments does not read notes or load the optional evidence helper.
+    """
     parser = argparse.ArgumentParser(
         description="Emit first-adoption quality debt reports without installing tools."
     )
@@ -3728,6 +4147,24 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     npm_dependencies_parser = subparsers.add_parser(
         "npm-dependencies",
         help="Preview the retained Markdown dependency evidence from local inputs.",
+        epilog=(
+            "Optional maintenance evidence is read locally for the preview only."
+            " Supply a JSON object with manifest_sha256, lock_sha256, and notes."
+            " Each note has package, version, location, chain (the package-name array from the item),"
+            " item_sha256, observed_date (YYYY-MM-DD), source_url (HTTPS), and observation"
+            " (one line of plain text)."
+            " Limits: 1048576 bytes per file; 512 notes; version at most 256 characters;"
+            " location at most 4096 characters; chain 1-128 package names;"
+            " source_url at most 2048 characters; observation 1-1000 printable characters"
+            " without outer whitespace. Observation dates must not be in the future."
+            " Copy the identities from the preview and reuse its --lock-inspected-on date."
+            " The preview reports how many current checklist items match the supplied observations."
+            " Source and claim verification are outside the preview's scope."
+            " With maintenance notes, --verify-checklist also requires --checklist-preview."
+            " Refused maintenance notes affect preview diagnostics only."
+            " Other checklist verification failures and audit coverage stay unchanged."
+            " Keep private or secret-bearing text out of the file and shared output."
+        ),
     )
     npm_dependencies_parser.add_argument(
         "--audit-evidence",
@@ -3748,9 +4185,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Preview follow-up items for the existing adoption checklist.",
     )
     npm_dependencies_parser.add_argument(
+        "--maintenance-evidence",
+        metavar="PATH",
+        help="Repository-relative JSON with optional dated observations for --checklist-preview.",
+    )
+    npm_dependencies_parser.add_argument(
         "--lock-inspected-on",
         metavar="YYYY-MM-DD",
-        help="Preserve the original checklist lock inspection date when planning an older item.",
+        help="Preserve the original lock inspection date when previewing or planning an older item.",
     )
     checklist_actions = npm_dependencies_parser.add_mutually_exclusive_group()
     checklist_actions.add_argument(
@@ -3780,11 +4222,41 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     add_common_scope_args(powershell_parser)
 
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if (
+        args.command == "npm-dependencies"
+        and args.maintenance_evidence is not None
+        and (
+            not args.checklist_preview
+            or args.apply_checklist_decision is not None
+            or args.reconcile_checklist_attempt is not None
+        )
+    ):
+        npm_dependencies_parser.error(
+            "--maintenance-evidence requires --checklist-preview and a read-only checklist action."
+        )
+    return args
 
 
 def run_report(args: argparse.Namespace, *, stdout: TextIO = sys.stdout) -> int:
-    """Run the selected report and return a process exit code."""
+    """Dispatch the selected report from a validated command namespace.
+
+    Args:
+        args: Namespace from parse_args with the selected command's options.
+        stdout: Destination for report output and diagnostics.
+
+    Returns:
+        The selected report's exit status, including the outcome of any requested
+        verification, fix or separately approved write.
+
+    Raises:
+        FirstAdoptionQualityError: For invalid roots, unavailable selected helpers
+            or action errors. Unexpected helper and output failures propagate.
+
+    The npm route forwards maintenance_evidence to the local preview. A rejected
+    optional note adds a diagnostic without changing the preview's exit status.
+    Dispatch grants no write authority to a read-only route.
+    """
     repo_root = resolve_repo_root(args.repo_root)
 
     if args.command == "line-endings":
@@ -3967,6 +4439,7 @@ def run_report(args: argparse.Namespace, *, stdout: TextIO = sys.stdout) -> int:
                 checklist_decision_path=args.apply_checklist_decision,
                 checklist_lock_date=args.lock_inspected_on,
                 stdout=stdout,
+                maintenance_path=args.maintenance_evidence,
             )
         except ModuleNotFoundError as error:
             if error.name == "first_adoption_state":
