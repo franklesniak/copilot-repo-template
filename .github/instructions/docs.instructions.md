@@ -7,7 +7,7 @@ description: "Documentation standards:  contract-first, traceable, drift-resista
 
 # Documentation Writing Style
 
-**Version:** 1.17.20261225.0
+**Version:** 1.18.20261225.0
 
 ## Metadata
 
@@ -469,6 +469,12 @@ These rules apply to specifications and to the documents that support them, such
   | `59`, `59.6` | Half-even | `3599.6` | `01:00:00` | `3600` | `3601` |
 
 - **Derived statements.** If text, including an example or rationale, derives a result, guarantee or reason from rules, the claim **MUST** hold for every allowed step order, step failure, later step or run, and state-entry path within its stated scope. If it holds only under narrower conditions, the text **MUST** say when it holds or explicitly name the excluded cases. A limit on the claim does not change which operations are allowed. Where a reason for losing state depends on a property of that state, the property **MUST** hold on every allowed entry path to which the loss applies. If it does not, limit the loss to the cases that support the reason, guard against the adverse case, or establish that the adverse case cannot occur. Separately applicable rules for justifying or guarding state loss still apply. An independently accepted loss does not make an inaccurate reason true.
+
+- **Recommended components and methods.** When a specification or supporting document recommends a library, tool, runtime function or optimization for work whose result a requirement defines, the document MUST state each input class for which the recommendation gives a different result or fails to give the required result, or explicitly state that there are none. This check MUST cover each declared requirement case, every item of a standard cited to define the required result or its allowed inputs or limits, every documented limit, and the lower and upper ends of every stated range.
+
+  For each differing class, the document MUST state a method that meets the requirement or cite text defining such a method. Every ordinary, ranked or conditional recommendation MUST state or cite every difference applicable at that location, including any documented opt-in condition that changes the affected inputs or result. A citation MUST reach the corresponding class and result. One accurate definition or comparison MAY support several recommendations through citations.
+
+  Recommendations are optional, and component choices remain with the specification's owner. A comparison with no differing classes needs no alternative method. The document MAY cite established evidence without reproducing comparison tests.
 
 - **Validity rules for values.** When a requirement or supporting field description states or implies a validity, acceptance or format condition for values, it MUST give a testable acceptance rule: a pattern, character set, range or applicable grammar, or an explicit statement that no format check applies, leaving independently specified checks in force. This includes a vague validity label, type or format in a data-model Validation or Format entry. Using the word "valid" in ordinary runbook prose alone does not trigger this rule.
 
