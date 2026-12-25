@@ -23,14 +23,14 @@ pytestmark = pytest.mark.upstream_template_only
 
 ORIGIN_BYTES = (ROOT / provenance.ORIGIN_PATH).read_bytes()
 IMPORTED_BLOBS = {
-    "powershell": "ced1d71e702b7d41a906a7afb16fecf673ffdba9",
+    "powershell": "c608f7036ad031b93434b41716f8f49eae062bb5",
     "terraform": "df24a7ec737ee085e8880d55a0e7fc7cfaaf8489",
 }
 # These expected imports were independently checked at the two pinned source commits.
-IMPORTED_VERSIONS = {"powershell": b"2.28.20261127.0", "terraform": b"2.8.20261122.0"}
-IMPORTED_DATES = {"powershell": b"2026-11-27", "terraform": b"2026-11-22"}
-NEW_VERSION = b"2.90.20261129.0"
-NEW_DATE = b"2026-11-29"
+IMPORTED_VERSIONS = {"powershell": b"2.47.20261206.0", "terraform": b"2.8.20261122.0"}
+IMPORTED_DATES = {"powershell": b"2026-12-06", "terraform": b"2026-11-22"}
+NEW_VERSION = b"2.90.20261207.0"
+NEW_DATE = b"2026-12-07"
 DATE_LINE = b"- **Last Updated:** " + NEW_DATE
 QUOTED_EXAMPLE = b"\n> **Version:** " + NEW_VERSION + b"\n> " + DATE_LINE + b"\n"
 BODY_CHANGE = b"\nDeliberate change to the vendored guidance.\n"
@@ -348,7 +348,7 @@ def _check_analyzer_placement(document: str) -> None:
         "**MUST NOT** enable or configure a rule whose severity its `Severity` filter leaves out"
         in bullets[1]
     )
-    assert quick.index("ambiguous, missing, or contradictory host detection") < quick.index(
+    assert quick.index("Ambiguous, missing, or contradictory host detection") < quick.index(
         bullets[0]
     )
     assert quick.index(bullets[1]) < quick.index("CI Pester discovery and execution")
@@ -428,7 +428,9 @@ def _check_pester_baseline(document: str) -> None:
         "Scripts under test retain their own declared runtime targets.",
         "Install-Module Pester -RequiredVersion 6.2.0 -Scope CurrentUser",
         "Limit this exception to that known transition.",
-        "If a different Pester version is already loaded or the exact version cannot be imported, fail clearly",
+        "A loaded prerelease or a different Pester version **MUST** cause a clear failure.",
+        "Require numeric version `6.2.0` and a missing or empty `PrivateData.PSData.Prerelease` label.",
+        "Fail clearly if a different release is already loaded or the verified stable module cannot be loaded.",
         "each test file has its own runtime state",
         "Put data needed during discovery in `BeforeDiscovery`",
         "Setup follows written registration order; teardown reverses the corresponding within-scope order",
@@ -463,15 +465,31 @@ def _check_pester_baseline(document: str) -> None:
 def _check_pester_import(example: str) -> None:
     """Require explicit exact import and independently checked installed/loaded identities."""
     for required in (
-        "Where-Object { $_.Version -ne [version]'6.2.0' }",
+        "if ($PesterModule.Version -ne [version]'6.2.0')",
+        "$objPrivateData = $PesterModule.PrivateData",
+        "if ($objPrivateData -isnot [System.Collections.IDictionary])",
+        "$objGalleryData = $objPrivateData['PSData']",
+        "if ($objGalleryData -isnot [System.Collections.IDictionary])",
+        "$objPrerelease = $objGalleryData['Prerelease']",
+        "return ($null -eq $objPrerelease -or ($objPrerelease -is [string] -and $objPrerelease.Length -eq 0))",
+        "$boolPesterWasLoaded = $arrLoadedPesterModules.Count -gt 0",
+        "Where-Object { -not (& $objTestStablePester $_) }",
         "if ($null -ne $objConflictingPester)",
+        "Stable Pester 6.2.0 is required. The loaded copy reports {0} and does not match.",
+        "Get-Module -Name Pester -ListAvailable |",
+        "Where-Object { & $objTestStablePester $_ }",
         "if ($arrInstalledPesterModules.Count -eq 0)",
-        "Import-Module Pester -RequiredVersion 6.2.0 -ErrorAction Stop",
-        "if ($arrLoadedPesterModules.Count -ne 1 -or $arrLoadedPesterModules[0].Version -ne [version]'6.2.0')",
+        "throw 'No installed Pester module has the stable 6.2.0 release identity.'",
+        "if (-not $boolPesterWasLoaded)",
+        "Import-Module -Name $arrInstalledPesterModules[0].Path -RequiredVersion 6.2.0 -ErrorAction Stop",
+        "if ($arrLoadedPesterModules.Count -ne 1 -or -not (& $objTestStablePester $arrLoadedPesterModules[0]))",
+        "throw 'Expected exactly one loaded module with the stable Pester 6.2.0 release identity.'",
         "$_.Guid -eq $objLoadedPester.Guid",
         "[string]::Equals($_.ModuleBase, $objLoadedPester.ModuleBase, [System.StringComparison]::Ordinal)",
         "if ($null -eq $objInstalledPester)",
-        "throw 'Pester 6.2.0 did not load.'",
+        "throw 'The loaded Pester did not match an installed stable Pester 6.2.0 module.'",
+        "if ($boolPesterWasLoaded)",
+        "Import-Module -ModuleInfo $objLoadedPester -ErrorAction Stop",
     ):
         assert required in example, required
 
@@ -499,10 +517,10 @@ def _check_pester_ci(document: str) -> None:
         "[System.IO.File]::GetAttributes($strNextDirectory)",
         "Get-ChildItem -LiteralPath $strParentDirectory -Force -ErrorAction Stop",
         "if ($arrListedRootEntries.Count -ne 1 -or $objExcludedDirectoryNames.Contains($arrListedRootEntries[0].Name))",
-        "if ($objPesterTestRoot -isnot [System.IO.DirectoryInfo] -or ($objPesterTestRoot.Attributes -band $objLinkAttribute))",
-        "Get-ChildItem -LiteralPath $objDirectory.FullName -Force -ErrorAction Stop",
-        "if ($boolIsDirectory -and $objExcludedDirectoryNames.Contains($objEntry.Name))",
-        "$objEntry.Name.EndsWith('.Tests.ps1', [System.StringComparison]::Ordinal)",
+        "if ($objCheckoutDirectory -isnot [System.IO.DirectoryInfo] -or ($objCheckoutDirectory.Attributes -band $objLinkAttribute))",
+        "Get-ChildItem -LiteralPath $strDirectory -Force -ErrorAction Stop",
+        "if ($boolIsDirectory -and $objExcludedDirectoryNames.Contains($strListedName))",
+        "$strListedName.EndsWith('.Tests.ps1', [System.StringComparison]::Ordinal)",
         "if (($objEntry.Attributes -band $objLinkAttribute)",
         "[string]($objEntry.UnixStat.ItemType) -cne 'File'",
         "if ($arrPesterTestFiles.Count -eq 0)",
@@ -521,10 +539,25 @@ def _check_pester_ci(document: str) -> None:
     assert continuous_integration_example.count("exit 0") == 2
     assert (
         continuous_integration_example.count(
-            "if ($objPesterTestRoot -isnot [System.IO.DirectoryInfo] -or ($objPesterTestRoot.Attributes -band $objLinkAttribute))"
+            "if ($objCheckoutDirectory -isnot [System.IO.DirectoryInfo] -or ($objCheckoutDirectory.Attributes -band $objLinkAttribute))"
         )
-        == 2
+        == 1
     )
+    assert (
+        "if ($objListedDirectory -isnot [System.IO.DirectoryInfo] -or ($objListedDirectory.Attributes -band $objLinkAttribute))"
+        in continuous_integration_example
+    )
+    for required in (
+        "if ($boolWindowsPath -and $null -ne (& $objGetWindowsNameProblem -strName $objListedDirectory.Name))",
+        "if ($boolWindowsPath -and $null -ne (& $objGetWindowsNameProblem -strName $strListedName))",
+        "& $objGetWindowsNameProblem -strName $strRootSegment",
+        "$strName.IndexOfAny($arrInvalidNameChars)",
+        "$strName -cmatch '\\p{Cc}|[ .]\\z'",
+        "$objWindowsDeviceNames.Contains($strDeviceStem)",
+        "$strRelativeTestRoot = [System.IO.Path]::Combine($strRelativeTestRoot, $objListedDirectory.Name)",
+        "$objDirectoryPaths.Push([System.IO.Path]::Combine($strRelativeDirectory, $strListedName))",
+    ):
+        assert required in continuous_integration_example, required
     running = document.split("\n### Running Pester Tests\n", 1)[1]
     assert (
         "An existing non-directory root, read or enumeration error, invalid configuration, discovery failure, or test failure **MUST** fail."
@@ -679,37 +712,26 @@ def test_powershell_analyzer_quick_reference_controls(old: str, new: str) -> Non
             "does not automatically invoke the original command",
             "automatically invokes the original command",
         ),
-        ("local", "if ($null -ne $objConflictingPester)", "if ($false)"),
-        (
-            "local",
-            "Import-Module Pester -RequiredVersion 6.2.0 -ErrorAction Stop",
-            "Import-Module Pester",
-        ),
-        (
-            "local",
-            "if ($arrLoadedPesterModules.Count -ne 1 -or $arrLoadedPesterModules[0].Version -ne [version]'6.2.0')",
-            "if ($false)",
-        ),
-        ("local", "if ($null -eq $objInstalledPester)", "if ($false)"),
+        ("baseline", "A loaded prerelease or a different Pester version **MUST**", ""),
         (
             "ci",
-            "if ($arrLoadedPesterModules.Count -ne 1 -or $arrLoadedPesterModules[0].Version -ne [version]'6.2.0')",
+            "if ($objListedDirectory -isnot [System.IO.DirectoryInfo] -or ($objListedDirectory.Attributes -band $objLinkAttribute))",
             "if ($false)",
         ),
         (
             "ci",
-            "if ($objPesterTestRoot -isnot [System.IO.DirectoryInfo] -or ($objPesterTestRoot.Attributes -band $objLinkAttribute))",
+            "if ($objCheckoutDirectory -isnot [System.IO.DirectoryInfo] -or ($objCheckoutDirectory.Attributes -band $objLinkAttribute))",
             "if ($false)",
         ),
         ("ci", "[System.IO.File]::GetAttributes($strNextDirectory)", "0"),
         (
             "ci",
-            "Get-ChildItem -LiteralPath $objDirectory.FullName -Force -ErrorAction Stop",
-            "Get-ChildItem -LiteralPath $objDirectory.FullName",
+            "Get-ChildItem -LiteralPath $strDirectory -Force -ErrorAction Stop",
+            "Get-ChildItem -LiteralPath $strDirectory",
         ),
         (
             "ci",
-            "if ($boolIsDirectory -and $objExcludedDirectoryNames.Contains($objEntry.Name))",
+            "if ($boolIsDirectory -and $objExcludedDirectoryNames.Contains($strListedName))",
             "if ($false)",
         ),
         ("ci", "if ($arrPesterTestFiles.Count -eq 0)", "if ($true)"),
@@ -723,6 +745,18 @@ def test_powershell_analyzer_quick_reference_controls(old: str, new: str) -> Non
             "$objPesterConfiguration.Run.Exit = $true",
             "$objPesterConfiguration.Run.Exit = $false",
         ),
+        (
+            "ci",
+            "if ($boolWindowsPath -and $null -ne (& $objGetWindowsNameProblem -strName $objListedDirectory.Name))",
+            "if ($false)",
+        ),
+        (
+            "ci",
+            "if ($boolWindowsPath -and $null -ne (& $objGetWindowsNameProblem -strName $strListedName))",
+            "if ($false)",
+        ),
+        ("ci", "& $objGetWindowsNameProblem -strName $strRootSegment", "$null"),
+        ("ci", r"$strName -cmatch '\p{Cc}|[ .]\z'", "$false"),
     ],
 )
 def test_powershell_pester_document_controls_reject_regressions(
@@ -735,3 +769,172 @@ def test_powershell_pester_document_controls_reject_regressions(
     changed = _mutated_guide(document, region, old, new)
     with pytest.raises(AssertionError):
         check_document(changed)
+
+
+@pytest.mark.parametrize("region", ["local", "ci"])
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("$PesterModule.Version -ne [version]'6.2.0'", "$false"),
+        ("$objGalleryData['Prerelease']", "$null"),
+        ("$objPrerelease.Length -eq 0", "$true"),
+        ("Where-Object { -not (& $objTestStablePester $_) }", "Where-Object { $false }"),
+        ("if ($null -ne $objConflictingPester)", "if ($false)"),
+        ("Where-Object { & $objTestStablePester $_ }", "Where-Object { $true }"),
+        ("if ($arrInstalledPesterModules.Count -eq 0)", "if ($false)"),
+        (
+            "Import-Module -Name $arrInstalledPesterModules[0].Path -RequiredVersion 6.2.0 -ErrorAction Stop",
+            "Import-Module Pester",
+        ),
+        ("$arrLoadedPesterModules.Count -ne 1", "$false"),
+        ("-not (& $objTestStablePester $arrLoadedPesterModules[0])", "$false"),
+        ("$_.Guid -eq $objLoadedPester.Guid", "$true"),
+        ("[System.StringComparison]::Ordinal)", "[System.StringComparison]::OrdinalIgnoreCase)"),
+        ("if ($null -eq $objInstalledPester)", "if ($false)"),
+        ("Import-Module -ModuleInfo $objLoadedPester -ErrorAction Stop", "Import-Module Pester"),
+    ],
+)
+def test_powershell_stable_release_controls(region: str, old: str, new: str) -> None:
+    """Detect each weakened identity guard independently in both invocation examples."""
+    document = _powershell_guide()
+    check_document = SNAPSHOT_CHECKS[region]
+    check_document(document)
+    changed = _mutated_guide(document, region, old, new)
+    with pytest.raises(AssertionError):
+        check_document(changed)
+
+
+def _check_cause_specific_catches(document: str) -> None:
+    """Bind accurate results and safe diagnostics to the non-throwing exception."""
+    modern = _guide_between(
+        document,
+        "\n### Modern `catch` Block Requirements\n",
+        "\n### Set-StrictMode Considerations for `finally` Blocks\n",
+    )
+    cause = _guide_between(
+        modern,
+        "\n#### Cause-Specific Results in Non-Throwing Catches\n",
+        "<!-- RATIONALE: cause-specific-results-in-non-throwing-catches -->",
+    )
+    rule = cause.split("**Non-Compliant**", 1)[0]
+    for required in (
+        "that cause **MUST** be supported by the caught error",
+        "Check the exception type or a documented `FullyQualifiedErrorId` from the operation that failed",
+        "The operation and item named by the result **MUST** match that failure",
+        "Use a narrow `try` block when other calls can raise the same exception type for a different cause",
+        "Avoid localized message text and a second query to guess the cause of the first failure",
+        "Other errors **MUST** produce a truthful result under the documented contract",
+        "They **MAY** share a generic failure result when the caller does not need a finer distinction",
+        "Keep the default rethrow policy for code without a documented non-throwing contract",
+        "Keep raw personal data, credentials, tokens, and sensitive identifiers out of diagnostics",
+        "The returned cause must remain accurate when Debug output is disabled",
+    ):
+        assert required in rule, required
+    bad = _labelled_powershell(cause, "**Non-Compliant**")
+    helper = _labelled_powershell(cause, "**Compliant**")
+    tests = _labelled_powershell(cause, "**Test pattern**")
+    assert "} catch {\n    return 'MissingItem'" in bad
+    assert "[void](Get-Item -LiteralPath $Path -ErrorAction Stop)" in helper
+    assert re.findall(r"^\s+return '([^']+)'", helper, re.MULTILINE) == [
+        "Available",
+        "MissingItem",
+        "ReadFailed",
+        "ReadFailed",
+        "Failed",
+    ]
+    for exception in (
+        "System.Management.Automation.ItemNotFoundException",
+        "System.UnauthorizedAccessException",
+        "System.IO.IOException",
+    ):
+        assert f"}} catch [{exception}] {{" in helper
+    assert "Write-Debug 'Get-Item failed with UnauthorizedAccessException.'" in helper
+    assert "$_.Exception.GetType().FullName" in helper
+    assert "$_.Exception.Message" not in helper
+    assert tests.count("    It '") == 5
+    assert "Mock Get-Item { throw [System.InvalidOperationException]::new('unexpected') }" in tests
+    assert (
+        "($arrRecords -join [Environment]::NewLine) | Should -Not -Match ([regex]::Escape($strSensitiveFixture))"
+        in tests
+    )
+    default = _guide_between(
+        modern, "\n#### Default Pattern: `Write-Debug` + `throw`\n", "\n#### Rethrow Anti-Pattern\n"
+    )
+    assert (
+        "Use this pattern unless the function is a non-throwing wrapper with a documented contract"
+        in default
+    )
+    assert "    } finally {\n        throw\n" in default
+
+
+def test_powershell_cause_specific_contract_and_examples() -> None:
+    """The actual receiver contains the complete rule and both distinct outcomes."""
+    _check_cause_specific_catches(_powershell_guide())
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("that cause **MUST** be supported", "that cause **MAY** be supported"),
+        (
+            "Check the exception type or a documented `FullyQualifiedErrorId`",
+            "Guess from the message",
+        ),
+        ("The operation and item named by the result **MUST** match", "The result **MAY** match"),
+        ("Use a narrow `try` block when other calls", "Use any `try` block when other calls"),
+        (
+            "Avoid localized message text and a second query",
+            "Use localized message text and a second query",
+        ),
+        (
+            "Other errors **MUST** produce a truthful result",
+            "Other errors **MAY** produce a truthful result",
+        ),
+        (
+            "They **MAY** share a generic failure result",
+            "They **MUST NOT** share a generic failure result",
+        ),
+        ("Keep the default rethrow policy", "Remove the default rethrow policy"),
+        (
+            "Keep raw personal data, credentials, tokens, and sensitive identifiers out of diagnostics",
+            "Print raw diagnostics",
+        ),
+        (
+            "The returned cause must remain accurate when Debug output is disabled",
+            "The returned cause depends on Debug",
+        ),
+        ("catch [System.Management.Automation.ItemNotFoundException]", "catch"),
+        ("catch [System.UnauthorizedAccessException]", "catch [System.Exception]"),
+        ("catch [System.IO.IOException]", "catch [System.Exception]"),
+        ("return 'ReadFailed'", "return 'MissingItem'"),
+        ("return 'Failed'", "return 'MissingItem'"),
+        ("Get-Item -LiteralPath $Path -ErrorAction Stop", "Get-Item -LiteralPath $Path"),
+        (
+            "Write-Debug 'Get-Item failed with UnauthorizedAccessException.'",
+            "Write-Debug $_.Exception.Message",
+        ),
+        (
+            "Should -Not -Match ([regex]::Escape($strSensitiveFixture))",
+            "Should -Not -BeNullOrEmpty",
+        ),
+    ],
+)
+def test_powershell_cause_specific_controls_reject_regressions(old: str, new: str) -> None:
+    """Reject weakened attribution, false absence, raw diagnostics and vacuous privacy checks."""
+    document = _powershell_guide()
+    _check_cause_specific_catches(document)
+    heading = "\n#### Cause-Specific Results in Non-Throwing Catches\n"
+    prefix, section = document.split(heading, 1)
+    cause, following = section.split(
+        "<!-- RATIONALE: cause-specific-results-in-non-throwing-catches -->", 1
+    )
+    assert old in cause and old != new
+    changed = (
+        prefix
+        + heading
+        + cause.replace(old, new)
+        + "<!-- RATIONALE: cause-specific-results-in-non-throwing-catches -->"
+        + following
+    )
+    with pytest.raises(AssertionError):
+        _check_cause_specific_catches(changed)

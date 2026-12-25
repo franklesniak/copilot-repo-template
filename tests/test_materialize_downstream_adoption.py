@@ -8858,7 +8858,7 @@ def test_materialized_upstream_style_guide_provenance_profiles(
     language_tokens = {
         "powershell": (
             "franklesniak/PSStyleGuide",
-            "ced1d71e702b7d41a906a7afb16fecf673ffdba9",
+            "c608f7036ad031b93434b41716f8f49eae062bb5",
             "powershell-reference-only",
         ),
         "terraform": (

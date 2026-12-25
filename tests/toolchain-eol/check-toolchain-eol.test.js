@@ -1078,10 +1078,9 @@ test('documented Node example stays inside its real Markdown section', optionalY
     assertDocumentedNodeExample(expected.manifest, expected.steps);
     const nodeHeading = '### Exact Node.js version-file exception';
     const cacheHeading = '## CI cache keys';
-    const jsonFence = ['```json', JSON.stringify(expected.manifest), '```'].join('\n');
-    const yamlFence = ['```yaml', yaml.stringify(expected.steps).trimEnd(), '```'].join('\n');
-    const examples = [jsonFence, yamlFence].join('\n\n');
-    const valid = [nodeHeading, examples, cacheHeading].join('\n\n') + '\n';
+    const literalExpected = structuredClone(expected);
+    literalExpected.steps[0].name = "Literal $& $` $' $$ ## CI cache keys";
+    assertDocumentedNodeExample(literalExpected.manifest, literalExpected.steps);
     const fakeSection = [nodeHeading, cacheHeading, '```json\n{"notTheNodeExample":true}\n```'].join('\n\n');
     const lookalikes = [
         ['````text', fakeSection, '````'].join('\n'),
@@ -1089,27 +1088,39 @@ test('documented Node example stays inside its real Markdown section', optionalY
         fakeSection.split('\n').map((line) => '> ' + line).join('\n'),
         '- Nested example\n\n' + fakeSection.split('\n').map((line) => '  ' + line).join('\n'),
     ];
-    const invalid = [
-        ['missing Node heading', valid.replace(nodeHeading, '### Different Node section'), /requires one top-level section heading/],
-        ['duplicate Node heading', valid.replace(nodeHeading, nodeHeading + '\n\n' + nodeHeading), /requires one top-level section heading/],
-        ['missing successor', valid.replace(cacheHeading, ''), /must end immediately at the CI cache keys heading/],
-        ['prefix-only successor', valid.replace(cacheHeading, cacheHeading + ' extended'), /must end immediately at the CI cache keys heading/],
-        ['intervening heading', valid.replace(cacheHeading, '## Another section\n\n' + cacheHeading), /must end immediately at the CI cache keys heading/],
-        ['relocated examples', [nodeHeading, cacheHeading, examples].join('\n\n'), /requires one top-level JSON fence/],
-        ['quoted examples', valid.replace(examples, examples.split('\n').map((line) => '> ' + line).join('\n')), /requires one top-level JSON fence/],
-        ['commented examples', valid.replace(examples, ['<!--', examples, '-->'].join('\n')), /requires one top-level JSON fence/],
-        ['fenced examples', valid.replace(examples, ['````text', examples, '````'].join('\n')), /requires one top-level JSON fence/],
-        ['missing JSON example', valid.replace(jsonFence, ''), /requires one top-level JSON fence/],
-        ['missing YAML example', valid.replace(yamlFence, ''), /requires one top-level YAML fence/],
-    ];
-    for (const lineEnding of ['\n', '\r\n', '\r']) {
-        const form = (text) => text.replace(/\n/g, lineEnding);
-        assert.deepEqual(documentedNodeExample(form(valid)), expected);
-        for (const lookalike of lookalikes) {
-            assert.deepEqual(documentedNodeExample(form(valid.replace(examples, lookalike + '\n\n' + examples))), expected);
-        }
-        for (const [name, text, diagnostic] of invalid) {
-            assert.throws(() => documentedNodeExample(form(text)), diagnostic, name);
+    for (const fixtureExpected of [expected, literalExpected]) {
+        const jsonFence = ['```json', JSON.stringify(fixtureExpected.manifest), '```'].join('\n');
+        const yamlFence = ['```yaml', yaml.stringify(fixtureExpected.steps).trimEnd(), '```'].join('\n');
+        const examples = [jsonFence, yamlFence].join('\n\n');
+        const section = ({ heading = nodeHeading, blocks = examples, successor = cacheHeading } = {}) =>
+            [heading, blocks, successor].join('\n\n') + '\n';
+        const invalid = [
+            ['missing Node heading', section({ heading: '### Different Node section' }), /requires one top-level section heading/],
+            ['duplicate Node heading', section({ heading: nodeHeading + '\n\n' + nodeHeading }), /requires one top-level section heading/],
+            ['wrong Node heading level', section({ heading: '## Exact Node.js version-file exception' }), /requires one top-level section heading/],
+            ['missing successor', section({ successor: '' }), /must end immediately at the CI cache keys heading/],
+            ['wrong successor level', section({ successor: '### CI cache keys' }), /must end immediately at the CI cache keys heading/],
+            ['prefix-only successor', section({ successor: cacheHeading + ' extended' }), /must end immediately at the CI cache keys heading/],
+            ['intervening heading', section({ successor: '## Another section\n\n' + cacheHeading }), /must end immediately at the CI cache keys heading/],
+            ['relocated examples', section({ blocks: '', successor: cacheHeading + '\n\n' + examples }), /requires one top-level JSON fence/],
+            ['quoted examples', section({ blocks: examples.split('\n').map((line) => '> ' + line).join('\n') }), /requires one top-level JSON fence/],
+            ['commented examples', section({ blocks: ['<!--', examples, '-->'].join('\n') }), /requires one top-level JSON fence/],
+            ['fenced examples', section({ blocks: ['````text', examples, '````'].join('\n') }), /requires one top-level JSON fence/],
+            ['missing JSON example', section({ blocks: yamlFence }), /requires one top-level JSON fence/],
+            ['missing YAML example', section({ blocks: jsonFence }), /requires one top-level YAML fence/],
+            ['duplicate JSON example', section({ blocks: jsonFence + '\n\n' + examples }), /requires one top-level JSON fence/],
+            ['duplicate YAML example', section({ blocks: examples + '\n\n' + yamlFence }), /requires one top-level YAML fence/],
+        ];
+        for (const lineEnding of ['\n', '\r\n', '\r']) {
+            const form = (text) => text.replace(/\n/g, lineEnding);
+            assert.deepEqual(documentedNodeExample(form(section())), fixtureExpected);
+            for (const lookalike of lookalikes) {
+                assert.deepEqual(documentedNodeExample(form(section({ blocks: lookalike + '\n\n' + examples }))), fixtureExpected);
+            }
+            for (const [name, text, diagnostic] of invalid) {
+                assert.throws(() => documentedNodeExample(form(text)), diagnostic,
+                    name + ' with line ending ' + JSON.stringify(lineEnding));
+            }
         }
     }
 });
