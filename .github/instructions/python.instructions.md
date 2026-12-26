@@ -7,7 +7,7 @@ description: "Python coding standards:  portability-first by default, modern-adv
 
 # Python Writing Style
 
-**Version:** 1.22.20261226.0
+**Version:** 1.23.20261226.0
 
 ## Metadata
 
@@ -605,6 +605,8 @@ When a test or test helper isolates an external tool's configuration by setting 
 The bounded-output rule also applies to diagnostic probes, such as a tool's version command. Expected short output does not enforce a bound. A probe **SHOULD** retain only the bounded result it needs, use finite execution and output-collection waits, and report truncation or timeout so incomplete evidence cannot be mistaken for a successful observation.
 
 When local tools capture child-process output through pipes, their timeout handling **MUST** also impose a finite wait for captured output after stopping the direct child. On Windows, Python's `Popen.kill()` uses `TerminateProcess()`, which stops only that process; descendants can survive and keep inherited pipe handles open. Direct-child termination therefore does not prove end of output, and an unbounded `communicate()` after the stop can still hang. Retain the bounded output actually obtained and report incomplete collection when the finite wait expires; keep any owned descendant's teardown and finite completion observation separate from that captured-stream wait. Preserve equivalent bounds and timeout behavior in any separately authorized maintained copy, and verify each actual copy within its own scope. See [Python subprocess behavior](https://docs.python.org/3/library/subprocess.html), [Windows process termination](https://learn.microsoft.com/en-us/windows/win32/procthread/terminating-a-process), and [pipe inheritance](https://learn.microsoft.com/en-us/windows/win32/ipc/pipe-handle-inheritance).
+
+Whenever code registers a linked worktree without populating it and fills it later, the filling command MUST run with `GIT_WORK_TREE` set to the new worktree after any applicable cleanup of Git-local environment variables. Before filling or any other command that reads worktree files, the caller MUST verify that `git rev-parse --show-toplevel` in the new worktree identifies the intended worktree by filesystem identity. The caller MUST stop before accessing its files if the check fails. When `extensions.worktreeConfig` is enabled, shared `core.worktree` or `core.bare` can redirect the operation to unrelated files or a submodule Git directory. An empty command-line `core.worktree` leaves the file-sourced value in use here. For this cause the refusal SHOULD name the `git-worktree(1)` remedy to move the setting into the main worktree’s configuration with `git config --worktree` and remove it from shared configuration. Tests SHOULD include a shared `core.worktree` referring to an existing directory with files and the corresponding submodule case.
 
 ### Regular Expressions
 
