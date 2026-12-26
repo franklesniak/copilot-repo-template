@@ -4,20 +4,19 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import io
 import json
-import locale
 import os
 import shutil
 import subprocess
 import sys
 import threading
-import time
-from collections.abc import Sequence
 from pathlib import Path
 from typing import IO, Any
 
 import yaml  # type: ignore[import-untyped]
 
+from tests._bounded_subprocess import run_test_command
 from tests._pytest_compat import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1233,87 +1232,6 @@ def test_raw_owned_integer_reads_do_not_consult_merge_version(
     assert version_reads == []
 
 
-def run_test_command(
-    command: Sequence[str], *, timeout: float = 15, limit: int = 64 * 1024
-) -> subprocess.CompletedProcess[str]:
-    """Capture owned test drivers with per-stream bounds and finite waits.
-
-    A caller that creates descendants owns their teardown separately from the
-    finite captured-stream wait.
-    """
-    if not 0 < timeout <= 60 or not 0 < limit <= 1024 * 1024:
-        raise ValueError("Test capture requires finite positive execution/output limits.")
-    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
-    assert process.stdout is not None and process.stderr is not None
-    buffers = (bytearray(), bytearray())
-    exceeded = threading.Event()
-    lock = threading.Lock()
-    errors: list[Exception] = []
-
-    def drain(stream: IO[bytes], destination: bytearray) -> None:
-        try:
-            while chunk := stream.read(8192):
-                with lock:
-                    remaining = limit - len(destination)
-                    destination.extend(chunk[:remaining])
-                if len(chunk) > remaining:
-                    exceeded.set()
-                # Continue draining until the supervisor stops/reaps the child.
-        except Exception as error:  # noqa: BLE001 - Re-raise after bounded cleanup.
-            with lock:
-                errors.append(error)
-            exceeded.set()
-        finally:
-            try:
-                stream.close()
-            except OSError as error:
-                with lock:
-                    errors.append(error)
-
-    readers = [
-        threading.Thread(target=drain, args=(stream, buffer), daemon=True)
-        for stream, buffer in zip((process.stdout, process.stderr), buffers, strict=True)
-    ]
-    started: list[threading.Thread] = []
-    timed_out = False
-    try:
-        for reader in readers:
-            reader.start()
-            started.append(reader)
-        deadline = time.monotonic() + timeout
-        while process.poll() is None and not exceeded.is_set():
-            remaining_time = deadline - time.monotonic()
-            if remaining_time <= 0:
-                timed_out = True
-                break
-            exceeded.wait(min(0.05, remaining_time))
-    finally:
-        if process.poll() is None:
-            process.kill()
-        returncode = process.wait(timeout=5)
-        collection_deadline = time.monotonic() + 2
-        for reader in started:
-            reader.join(timeout=max(0, collection_deadline - time.monotonic()))
-    with lock:
-        output, diagnostic = (bytes(buffer) for buffer in buffers)
-    if any(reader.is_alive() for reader in started):
-        error = subprocess.TimeoutExpired(command, 2, output=output, stderr=diagnostic)
-        error.add_note("The child stopped; bounded captured-output collection is incomplete.")
-        raise error
-    if errors:
-        raise RuntimeError("The test child output reader failed.") from errors[0]
-    if exceeded.is_set():
-        raise OverflowError(f"Test capture exceeded its {limit}-byte per-stream limit.")
-    if timed_out:
-        raise subprocess.TimeoutExpired(command, timeout, output=output, stderr=diagnostic)
-    encoding = locale.getpreferredencoding(False)
-
-    def text(data: bytes) -> str:
-        return data.decode(encoding).replace("\r\n", "\n").replace("\r", "\n")
-
-    return subprocess.CompletedProcess(command, returncode, text(output), text(diagnostic))
-
-
 @pytest.fixture
 def owned_capture_children(monkeypatch: Any) -> Any:
     """Observe and always reap real children created by the test capture helper."""
@@ -1429,3 +1347,118 @@ def test_capture_incomplete_collection_keeps_observed_prefix(
     assert all(not thread.is_alive() for thread in threads)
     assert len(owned_capture_children) == 2
     assert all(child.poll() is not None for child in owned_capture_children)
+
+
+def test_capture_explicit_utf8_cwd_and_status(tmp_path: Path, owned_capture_children: Any) -> None:
+    """The shared adapter preserves UTF-8, cwd, both channels and a failed status."""
+    code = (
+        "import os,sys; "
+        "sys.stdout.buffer.write(('caf\u00e9\\r\\n'+os.getcwd()+'\\n').encode('utf-8')); "
+        "sys.stderr.buffer.write('diagnostic\\r'.encode('utf-8')); sys.exit(7)"
+    )
+    result = run_test_command(
+        [sys.executable, "-X", "utf8", "-c", code], cwd=tmp_path, encoding="utf-8"
+    )
+    assert result.returncode == 7
+    assert result.stdout == "caf\u00e9\n" + str(tmp_path) + "\n"
+    assert result.stderr == "diagnostic\n"
+    assert len(owned_capture_children) == 1 and owned_capture_children[0].poll() == 7
+
+
+@pytest.mark.parametrize("phase", ["construct", "start"])
+@pytest.mark.parametrize("failure_at", [1, 2])
+def test_capture_reader_startup_failure_releases_every_pipe(
+    monkeypatch: Any, phase: str, failure_at: int
+) -> None:
+    """Startup faults reap the fake child, join started readers and close unowned pipes."""
+
+    class FakeProcess:
+        def __init__(self) -> None:
+            self.stdout = io.BytesIO(b"out")
+            self.stderr = io.BytesIO(b"err")
+            self.returncode: int | None = None
+            self.waits: list[float] = []
+
+        def poll(self) -> int | None:
+            return self.returncode
+
+        def kill(self) -> None:
+            self.returncode = -9
+
+        def wait(self, *, timeout: float) -> int:
+            self.waits.append(timeout)
+            assert self.returncode is not None
+            return self.returncode
+
+    process = FakeProcess()
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: process)
+    original_thread = threading.Thread
+    original_join = original_thread.join
+    constructed = 0
+    joins: list[float] = []
+    failure = RuntimeError("owned reader startup fault")
+
+    def failed_start() -> None:
+        raise failure
+
+    def construct(*args: Any, **kwargs: Any) -> Any:
+        nonlocal constructed
+        constructed += 1
+        if constructed == failure_at and phase == "construct":
+            raise failure
+        thread = original_thread(*args, **kwargs)
+        if constructed == failure_at:
+            monkeypatch.setattr(thread, "start", failed_start)
+        return thread
+
+    def joined(thread: Any, timeout: float) -> None:
+        joins.append(timeout)
+        original_join(thread, timeout)
+
+    monkeypatch.setattr(threading, "Thread", construct)
+    monkeypatch.setattr(original_thread, "join", joined)
+    with pytest.raises(RuntimeError) as caught:
+        run_test_command(["owned-fake-child"])
+    assert caught.value is failure
+    assert process.returncode == -9 and process.waits == [5]
+    assert process.stdout.closed and process.stderr.closed
+    assert len(joins) == failure_at - 1 and all(0 <= wait <= 2 for wait in joins)
+
+
+def test_capture_failed_kill_and_reap_still_join_both_readers(monkeypatch: Any) -> None:
+    """A cleanup failure cannot skip the independent finite collection attempts."""
+    failure = PermissionError("owned fake kill fault")
+
+    class FakeProcess:
+        def __init__(self) -> None:
+            self.stdout = io.BytesIO(b"out")
+            self.stderr = io.BytesIO(b"err")
+            self.waits: list[float] = []
+
+        def poll(self) -> None:
+            return None
+
+        def kill(self) -> None:
+            raise failure
+
+        def wait(self, *, timeout: float) -> int:
+            self.waits.append(timeout)
+            raise subprocess.TimeoutExpired("owned-fake-child", timeout)
+
+    process = FakeProcess()
+    monkeypatch.setattr(subprocess, "Popen", lambda *args, **kwargs: process)
+    original_join = threading.Thread.join
+    joins: list[float] = []
+
+    def joined(thread: Any, timeout: float) -> None:
+        joins.append(timeout)
+        original_join(thread, timeout)
+
+    monkeypatch.setattr(threading.Thread, "join", joined)
+    with pytest.raises(RuntimeError, match="cleanup failed") as caught:
+        run_test_command(["owned-fake-child"], timeout=0.001)
+    assert caught.value.__cause__ is failure
+    assert "TimeoutExpired" in " ".join(caught.value.__notes__)
+    assert process.waits == [5]
+    assert process.stdout.closed and process.stderr.closed
+    assert len(joins) == 2 and all(0 <= wait <= 2 for wait in joins)
