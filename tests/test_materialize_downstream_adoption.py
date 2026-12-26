@@ -8407,7 +8407,7 @@ def test_workflow_render_checks_uppercase_markdown_example_inventory(
 
 @pytest.mark.upstream_template_only
 def test_materializer_keeps_existing_strict_workflow_inventory() -> None:
-    """The new report rule does not redefine materializer workflow selection."""
+    """Workflow selection follows the strict filename policy independently of report rules."""
     paths = (
         ".github/workflows/Active.yml",
         ".github/workflows/..yml",
@@ -8420,7 +8420,11 @@ def test_materializer_keeps_existing_strict_workflow_inventory() -> None:
     mappings = tuple(
         materializer.ManifestMapping(path, frozenset(modules), frozenset()) for path in paths
     )
-    assert materializer.retained_workflow_paths(paths, mappings, modules) == {paths[0], paths[5]}
+    assert materializer.retained_workflow_paths(paths, mappings, modules) == {
+        paths[0],
+        paths[1],
+        paths[5],
+    }
 
 
 def test_summarize_helper_failure_includes_exit_code_and_output() -> None:

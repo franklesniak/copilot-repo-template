@@ -963,7 +963,8 @@ def validate_repository(
     if strict:
         workflows_directory = input_path(root, WORKFLOWS_DIRECTORY, is_directory=True)
         for path in sorted(input_directory_entries(root, workflows_directory), key=Path.as_posix):
-            if path.suffix not in {".yml", ".yaml"}:
+            name = path.name
+            if not name.endswith((".yml", ".yaml")) or name in {".yml", ".yaml"}:
                 continue
             relative = path.relative_to(root).as_posix()
             if source_maintenance and relative == PESTER_WATCH_WORKFLOW:

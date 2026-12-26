@@ -15,11 +15,14 @@ import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import yaml  # type: ignore[import-untyped]
 
 from tests._pytest_compat import pytest
+
+if TYPE_CHECKING:
+    from pytest import MonkeyPatch
 
 pytestmark = pytest.mark.upstream_template_only
 ROOT = Path(__file__).resolve().parents[1]
@@ -714,6 +717,53 @@ def test_owned_scope_and_strict_opt_in(tmp_path: Path, filename: str) -> None:
     with pytest.raises(policy.PolicyError, match="privileged"):
         policy.validate_repository(tmp_path, strict=True)
     assert local.read_bytes() == before
+
+
+def test_strict_workflow_filename_selection(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    """Validate direct lowercase workflow files, including hidden extension boundaries."""
+    copy_policy(tmp_path)
+    workflows = tmp_path / ".github/workflows"
+    included = {"a.yml", ".ci.yaml", "..yml", "..yaml", "adopter policy.yml"}
+    excluded = {".yml", ".yaml", "UPPER.YML", "UPPER_LONG.YAML", "archive.yml.bak"}
+    contents = "on: workflow_dispatch\npermissions: {}\njobs: {verify: {permissions: {}}}\n"
+    for name in included | excluded:
+        (workflows / name).write_text(contents, encoding="utf-8")
+    nested = workflows / "fixtures"
+    nested.mkdir()
+    (nested / "nested.yml").write_text(contents, encoding="utf-8")
+
+    read_text = policy.read_text
+    selected: set[str] = set()
+
+    def track_read(root: Path, relative: str) -> str:
+        text: str = read_text(root, relative)
+        if text == contents:
+            selected.add(Path(relative).relative_to(".github/workflows").as_posix())
+        return text
+
+    monkeypatch.setattr(policy, "read_text", track_read)
+    assert policy.validate_repository(tmp_path) == OWNED_WORKFLOW_COUNT
+    assert selected == set()
+    assert policy.validate_repository(tmp_path, strict=True) == OWNED_WORKFLOW_COUNT
+    assert selected == included
+
+
+def test_strict_workflow_filename_guard_removal(tmp_path: Path) -> None:
+    """The selection guard keeps an inert extension-only file outside strict parsing."""
+    copy_policy(tmp_path)
+    (tmp_path / ".github/workflows/.yml").write_text("not-workflow: true\n", encoding="utf-8")
+    assert policy.validate_repository(tmp_path, strict=True) == OWNED_WORKFLOW_COUNT
+
+    source = (ROOT / ".github/scripts/validate_workflow_security.py").read_text(encoding="utf-8")
+    guard = (
+        "            name = path.name\n"
+        '            if not name.endswith((".yml", ".yaml")) or name in {".yml", ".yaml"}:\n'
+        "                continue\n"
+    )
+    assert source.count(guard) == 1
+    mutant = load_policy_mutant(tmp_path, source.replace(guard, "", 1))
+    with pytest.raises(mutant.PolicyError, match="^Workflow must declare jobs$"):
+        mutant.validate_repository(tmp_path, strict=True)
 
 
 def rename_input(path: Path, name: str) -> Path:

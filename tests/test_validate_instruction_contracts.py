@@ -6357,7 +6357,7 @@ GOVERNANCE_REFINEMENT_MUTATIONS = (
     pytest.param(
         ".github/instructions/yaml.instructions.md",
         "### Exact Node.js version-file exception",
-        "Instruction contracts and focused example tests protect this guidance. They do not validate every downstream workflow or prove agent compliance. When a repository retains a toolchain inventory scanner, its selected-file parsing MUST agree with the action. The inventory does not replace checks of tracked provenance, exactness, or verification ordering. This rule does not require retaining an optional scanner or its module.",
+        "Instruction contracts and focused example tests protect this guidance. They do not validate every downstream workflow or prove agent compliance. When a repository retains a toolchain inventory scanner, its selected-file parsing MUST agree with the action. Its release-line mapping **MUST** also agree with the action or task. The retained scanner **MUST** report a CI runtime selector that accepts multiple release lines as an inventory problem, because the selector can install the newest matching version. For a support floor such as `engines.node`, it **MUST** evaluate the minimum admitted release line. Preserve selectors confined to one release line where their form is otherwise allowed; the Azure task authoring restrictions above still apply. The inventory does not replace checks of tracked provenance, exactness, or verification ordering. This rule does not require retaining an optional scanner or its module.",
         "The optional inventory proves every downstream workflow compliant and is mandatory in every profile.",
         "paragraph",
         id="contract-and-scanner-scope",

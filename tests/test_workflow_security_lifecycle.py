@@ -233,10 +233,8 @@ def test_retained_profiles_pass_without_unrelated_stacks(
     _, _, mappings = lifecycle.materializer.load_validated_manifest_context(ROOT)
     expected = {
         path
-        for file in (ROOT / ".github/workflows").iterdir()
-        if file.suffix in {".yml", ".yaml"}
-        and (path := file.relative_to(ROOT).as_posix())
-        and (relation := lifecycle.materializer.selected_relation_for_path(path, mappings))
+        for path in policy.load_contract(ROOT)["workflows"]
+        if (relation := lifecycle.materializer.selected_relation_for_path(path, mappings))
         is not None
         and relation.is_retained_by(modules)
     }
@@ -274,6 +272,35 @@ def snapshot(root: Path) -> dict[str, bytes]:
         for p in root.rglob("*")
         if p.is_file() and "__pycache__" not in p.parts and ".git" not in p.parts
     }
+
+
+def test_retained_workflow_filename_selection(tmp_path: Path) -> None:
+    """A real render preserves reviewed hidden workflows and excludes other owned paths."""
+    from tests.test_workflow_security_contract import copy_policy
+
+    contract = copy_policy(tmp_path)
+    materializer = lifecycle.materializer
+    _, _, mappings = materializer.load_validated_manifest_context(ROOT)
+    included = {"normal.yml", ".ci.yaml", "..yml", "..yaml"}
+    ignored = {".yml", ".yaml", "UPPER.YML", "archive.yml.bak", "fixtures/nested.yml"}
+    modules = frozenset({"github-actions"})
+    workflow = "on: workflow_dispatch\npermissions: {}\njobs: {verify: {permissions: {}}}\n"
+    controls = policy.validate_workflow(workflow)
+    for name in included | ignored | {"unmapped.yml", "excluded-module.yml"}:
+        relative = f".github/workflows/{name}"
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(workflow, encoding="utf-8")
+        if name in included:
+            contract["workflows"][relative] = controls
+        if name != "unmapped.yml":
+            required = frozenset({"powershell"}) if name == "excluded-module.yml" else modules
+            mappings += (materializer.ManifestMapping(relative, required, frozenset()),)
+    lifecycle.write_yaml(tmp_path / policy.CONTRACT, contract)
+
+    rendered = yaml.safe_load(materializer.render_workflow_contract(tmp_path, mappings, modules))
+    assert included <= {Path(path).name for path in rendered["workflows"]}
+    assert set(rendered["workflows"]) <= set(contract["workflows"])
 
 
 @pytest.mark.parametrize("mutation", ["entry", "contract", "unmapped", "empty"])

@@ -2621,7 +2621,8 @@ def retained_workflow_paths(
         path
         for path in template_paths
         if PurePosixPath(path).parent == PurePosixPath(".github/workflows")
-        and PurePosixPath(path).suffix in {".yml", ".yaml"}
+        and path.endswith((".yml", ".yaml"))
+        and PurePosixPath(path).name not in {".yml", ".yaml"}
         and (relation := selected_relation_for_path(path, mappings)) is not None
         and relation.is_retained_by(included_modules)
     }
