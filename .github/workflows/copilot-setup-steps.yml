@@ -97,9 +97,125 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           Set-StrictMode -Version Latest
-          Install-Module -Name PSScriptAnalyzer -Force -Scope CurrentUser -ErrorAction Stop
-          Install-Module -Name Pester -MinimumVersion 5.0 -Force -Scope CurrentUser -ErrorAction Stop
+          function Install-ValidationModule {
+            param([hashtable] $ModuleParameters)
+
+            $maxAttempts = 5
+            $delaySeconds = 5
+            for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+              try {
+                Install-Module @ModuleParameters -Repository PSGallery -Force -Scope CurrentUser -ErrorAction Stop
+                return
+              } catch {
+                try {
+                  $warning = "Install-Module $($ModuleParameters.Name) attempt $attempt of $maxAttempts failed."
+                  if ($attempt -lt $maxAttempts) {
+                    $warning += " Retrying in $delaySeconds seconds."
+                  }
+                  Write-Warning $warning
+                } catch {
+                  # A warning failure must not replace the Gallery error.
+                }
+                if ($attempt -eq $maxAttempts) {
+                  throw
+                }
+                Start-Sleep -Seconds $delaySeconds
+                $delaySeconds *= 2
+              }
+            }
+          }
+
+          if ($PSVersionTable.PSEdition -eq 'Desktop') {
+            $frameworkPath = 'HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full'
+            $frameworkRelease = Get-ItemPropertyValue -LiteralPath $frameworkPath -Name Release
+            if ($PSVersionTable.PSVersion -lt [version]'5.1' -or $frameworkRelease -lt 394802) {
+              throw 'Pester 6.2.0 requires Windows PowerShell 5.1 with .NET Framework 4.6.2 or later.'
+            }
+          } elseif ($PSVersionTable.PSVersion -lt [version]'7.4') {
+            throw 'Pester 6.2.0 requires PowerShell 7.4 or later on Core.'
+          }
+
+          $gallery = Get-PSRepository -Name PSGallery -ErrorAction Stop
+          if ($gallery.SourceLocation.TrimEnd('/') -cne 'https://www.powershellgallery.com/api/v2') {
+            throw 'PSGallery must use the official HTTPS PowerShell Gallery source.'
+          }
+
+          if (-not (Get-Module -ListAvailable -Name PSScriptAnalyzer)) {
+            Install-ValidationModule -ModuleParameters @{ Name = 'PSScriptAnalyzer' }
+          } else {
+            Write-Output 'Reusing an available PSScriptAnalyzer module.'
+          }
+
+          $pesterVersion = [version]'6.2.0'
+          $pesterParameters = @{ Name = 'Pester'; RequiredVersion = $pesterVersion.ToString() }
+          if ([IO.Path]::DirectorySeparatorChar -eq '\') {
+            $installedPester = @(Get-Module -ListAvailable -Name Pester)
+            $builtInPath = Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules\Pester\3.4.0'
+            if ($installedPester.Count -eq 1 -and $installedPester[0].Version -eq [version]'3.4.0' -and
+              [string]::Equals($installedPester[0].ModuleBase, $builtInPath, [StringComparison]::OrdinalIgnoreCase)) {
+              $manifestPath = Join-Path $builtInPath 'Pester.psd1'
+              $signature = Get-AuthenticodeSignature -LiteralPath $manifestPath
+              if ($signature.Status -eq 'Valid' -and
+                $signature.SignerCertificate.Subject -cmatch '(?:^|, )O=Microsoft Corporation(?:,|$)') {
+                $pesterParameters.SkipPublisherCheck = $true
+              }
+            }
+          }
+          Install-ValidationModule -ModuleParameters $pesterParameters
+
           Import-Module PSScriptAnalyzer -ErrorAction Stop
-          Import-Module Pester -MinimumVersion 5.0 -ErrorAction Stop
-          Get-Module -Name PSScriptAnalyzer, Pester | Select-Object Name, Version
+          Get-Module -Name PSScriptAnalyzer | Select-Object Name, Version
+
+          # Bind the import to the CurrentUser installation registered by PowerShellGet.
+          if ([IO.Path]::DirectorySeparatorChar -eq '\') {
+            $editionDirectory = if ($PSVersionTable.PSEdition -eq 'Desktop') { 'WindowsPowerShell' } else { 'PowerShell' }
+            $documents = [Environment]::GetFolderPath('MyDocuments')
+            if (-not $documents) {
+              $documents = Join-Path ([Environment]::GetFolderPath('UserProfile')) 'Documents'
+            }
+            $currentUserModules = Join-Path (Join-Path $documents $editionDirectory) 'Modules'
+            $pathComparison = [StringComparison]::OrdinalIgnoreCase
+          } else {
+            $currentUserModules = [System.Management.Automation.Platform]::SelectProductNameForDirectory('USER_MODULES')
+            $pathComparison = [StringComparison]::Ordinal
+          }
+          $pesterLocation = Join-Path (Join-Path $currentUserModules 'Pester') $pesterVersion.ToString()
+          $deployment = @(Get-InstalledModule -Name Pester -RequiredVersion $pesterVersion -ErrorAction Stop |
+            Where-Object { [string]::Equals($_.InstalledLocation, $pesterLocation, $pathComparison) })
+          if ($deployment.Count -ne 1 -or $deployment[0].Name -ne 'Pester' -or
+            $deployment[0].Version -ne $pesterVersion -or $deployment[0].Repository -ne 'PSGallery' -or
+            $deployment[0].RepositorySourceLocation.TrimEnd('/') -cne $gallery.SourceLocation.TrimEnd('/')) {
+            throw 'The expected CurrentUser Pester 6.2.0 Gallery installation could not be verified.'
+          }
+
+          # A Pester DLL loaded before setup remains resident after Remove-Module.
+          $env:COPILOT_PESTER_MANIFEST = Join-Path $pesterLocation 'Pester.psd1'
+          $env:COPILOT_PESTER_VERSION = $pesterVersion.ToString()
+          $verifyPester = @'
+          $ErrorActionPreference = 'Stop'
+          Set-StrictMode -Version Latest
+          $expectedVersion = [version]$env:COPILOT_PESTER_VERSION
+          $manifestPath = $env:COPILOT_PESTER_MANIFEST
+          $loaded = @(Import-Module -Name $manifestPath -RequiredVersion $expectedVersion -PassThru -ErrorAction Stop)
+          $command = Get-Command -Name Invoke-Pester -ErrorAction Stop
+          $configurationType = 'PesterConfiguration' -as [type]
+          $comparison = if ([IO.Path]::DirectorySeparatorChar -eq '\') {
+            [StringComparison]::OrdinalIgnoreCase
+          } else {
+            [StringComparison]::Ordinal
+          }
+          if ($loaded.Count -ne 1 -or $loaded[0].Name -ne 'Pester' -or $loaded[0].Version -ne $expectedVersion -or
+            -not [string]::Equals($loaded[0].ModuleBase, [IO.Path]::GetDirectoryName($manifestPath), $comparison) -or
+            -not [string]::Equals($command.Module.Path, $loaded[0].Path, $comparison) -or
+            $null -eq $configurationType -or
+            -not $configurationType.Assembly.Location.StartsWith($loaded[0].ModuleBase + [IO.Path]::DirectorySeparatorChar, $comparison)) {
+            throw ('The setup process did not load the installed Pester {0} package.' -f $expectedVersion)
+          }
+          Write-Output ('Verified Pester {0} in PowerShell {1}, process {2}.' -f $expectedVersion, $PSVersionTable.PSVersion, $PID)
+          '@
+          $engine = (Get-Process -Id $PID).Path
+          & $engine -NoLogo -NoProfile -NonInteractive -Command $verifyPester
+          if ($LASTEXITCODE -ne 0) {
+            throw "Pester $pesterVersion verification exited with code $LASTEXITCODE."
+          }
       # template-sync: end powershell-only
