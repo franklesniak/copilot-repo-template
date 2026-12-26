@@ -9,6 +9,7 @@ import sys
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from itertools import zip_longest
 from pathlib import Path
 from typing import NoReturn, cast
 from urllib.parse import unquote, urlsplit
@@ -38,11 +39,14 @@ from template_sync_materialization_helpers import (  # noqa: E402
     ProtectedFileDecision,
     TemplateSyncMaterializationError,
     YamlMergeCompatibilityError,
+    classify_repository_file,
     collect_live_inline_block_spans,
     fence_context_for_path,
     git_present_paths,
+    has_file_extension,
     inline_block_families_to_prune,
     inline_block_module_requirement,
+    inline_block_pruning_order,
     is_locally_overridden,
     is_protected_instruction_path,
     is_protected_prose_path,
@@ -56,10 +60,12 @@ from template_sync_materialization_helpers import (  # noqa: E402
     markdown_lines,
     os_error_summary,
     parse_manifest_mappings,
+    remove_inline_block_family,
     repository_relative_path,
     resolve_repo_path,
     resolve_repo_root,
     selected_relation_for_path,
+    validate_inline_block_markers,
     validate_schema,
 )
 
@@ -245,6 +251,7 @@ class ReportState:
     protected_decisions: tuple[ProtectedFileDecision, ...]
     present_files: frozenset[str]
     safe_files: tuple[str, ...]
+    pre_marker: bool = False
 
 
 @dataclass(frozen=True)
@@ -426,6 +433,7 @@ def build_state(
         protected_decisions=protected_decisions,
         present_files=present_files,
         safe_files=safe_present_files,
+        pre_marker=bool(explicit_included_modules),
     )
 
 
@@ -775,16 +783,128 @@ def extract_workflow_run_commands(lines: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(commands)
 
 
-def link_targets_outside_fences(path: Path) -> tuple[tuple[int, str], ...]:
+def link_targets_outside_fences(
+    path: Path, *, text: str | None = None
+) -> tuple[tuple[int, str], ...]:
     """Return Markdown-style link targets outside fenced code blocks."""
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
-        return ()
+    if text is None:
+        try:
+            text = path.read_text(encoding="utf-8", newline="")
+        except OSError:
+            return ()
 
     return instruction_contract_core.markdown_link_targets_from_text(
         text, fence_context=fence_context_for_path(path.name)
     )
+
+
+def project_link_origins(
+    text: str, projected: str, origins: dict[int, int], *, relative_path: str, family: str
+) -> dict[int, int]:
+    """Carry original rows through one actual removal and its blank-line hygiene."""
+    pruned_rows = {
+        row
+        for block in collect_live_inline_block_spans(text, relative_path=relative_path)
+        if block.marker_name == family
+        for row in range(block.line_number, block.line_number + len(block.content_lines) + 2)
+    }
+    source_rows = (
+        (row, line)
+        for row, line in enumerate(markdown_lines(text), 1)
+        if row not in pruned_rows and line.strip(" \t")
+    )
+    projected_rows = (
+        (row, line) for row, line in enumerate(markdown_lines(projected), 1) if line.strip(" \t")
+    )
+    projected_origins: dict[int, int] = {}
+    for source, result in zip_longest(source_rows, projected_rows):
+        if source is None or result is None or source[1] != result[1] or source[0] not in origins:
+            raise ReportError(
+                f"Unable to attribute rows after pruning {family} in {relative_path}."
+            )
+        projected_origins[result[0]] = origins[source[0]]
+    return projected_origins
+
+
+def projected_link_targets(
+    path: Path,
+    relative_path: str,
+    text: str,
+    included_modules: frozenset[str],
+) -> tuple[tuple[int, str], ...] | None:
+    """Follow actual successive removals and preserve the source of every surviving link."""
+    try:
+        validate_inline_block_markers(text, relative_path=relative_path)
+    except InlineBlockError:
+        # Initial malformed guards are already reported by the inline-block check.
+        return None
+
+    projected = text
+    origins = {row: row for row, _line in enumerate(markdown_lines(text), 1)}
+    try:
+        for family in inline_block_pruning_order(included_modules):
+            if family not in projected:
+                continue
+            updated = remove_inline_block_family(
+                projected, family, relative_path=relative_path, require_seen=False
+            )
+            if updated == projected:
+                continue
+            origins = project_link_origins(
+                projected, updated, origins, relative_path=relative_path, family=family
+            )
+            projected = updated
+    except InlineBlockError as error:
+        raise ReportError(f"Unable to project inline blocks in {relative_path}: {error}") from error
+
+    if projected == text:
+        return None
+    links = link_targets_outside_fences(path, text=projected)
+    if any(row not in origins for row, _target in links):
+        raise ReportError(f"Unable to attribute a projected link in {relative_path}.")
+    return tuple((origins[row], target) for row, target in links)
+
+
+def reference_links_for_report(
+    repo_root: Path, relative_path: str, state: ReportState
+) -> tuple[tuple[int, str, bool], ...]:
+    """Report original link positions and whether the selected profile removes each link."""
+    can_prune = False
+    try:
+        if state.pre_marker:
+            classification = classify_repository_file(repo_root, relative_path)
+            path = classification.path
+            can_prune = classification.is_transformable_text
+            text = classification.text
+            if text is None:
+                # Materialization copies byte-only Markdown unchanged. The
+                # validator can still check links in valid UTF-8 with a NUL.
+                text = classification.bytes_content.decode("utf-8")
+        else:
+            path = resolve_repo_path(repo_root, relative_path)
+            text = path.read_text(encoding="utf-8", newline="")
+    except OSError:
+        return ()
+    except UnicodeDecodeError as error:
+        raise ReportError(
+            f"Invalid UTF-8 in link source {relative_path} at byte offset {error.start}."
+        ) from error
+    source = link_targets_outside_fences(path, text=text)
+    projected = (
+        projected_link_targets(path, relative_path, text, state.included_modules)
+        if can_prune and "template-sync:" in text
+        else None
+    )
+    if projected is None:
+        return tuple((row, target, False) for row, target in source)
+    retained = Counter(projected)
+    result = [(row, target, False) for row, target in projected]
+    for row, target in source:
+        if retained[row, target]:
+            retained[row, target] -= 1
+        else:
+            result.append((row, target, True))
+    return tuple(result)
 
 
 def normalize_markdown_target(target: str) -> str:
@@ -828,15 +948,16 @@ def reference_link_findings(repo_root: Path, state: ReportState) -> tuple[Findin
     """Return stale and documented-reference findings for retained links."""
     findings: list[Finding] = []
     for relative_path in state.safe_files:
-        if Path(relative_path).suffix not in REFERENCE_LINK_FILE_SUFFIXES:
+        if not has_file_extension(relative_path, REFERENCE_LINK_FILE_SUFFIXES):
             continue
         if is_locally_overridden(relative_path, state.local_overrides):
             continue
         relation = selected_relation_for_path(relative_path, state.mappings)
         if relation is None or not relation.is_retained_by(state.included_modules):
             continue
-        path = resolve_repo_path(repo_root, relative_path)
-        for line_number, target in link_targets_outside_fences(path):
+        for line_number, target, pruned in reference_links_for_report(
+            repo_root, relative_path, state
+        ):
             target_path = resolve_relative_markdown_target(relative_path, target)
             if target_path is not None:
                 target_relation = selected_relation_for_path(target_path, state.mappings)
@@ -846,26 +967,37 @@ def reference_link_findings(repo_root: Path, state: ReportState) -> tuple[Findin
                     continue
                 if is_locally_overridden(target_path, state.local_overrides):
                     continue
+                rule = (
+                    "markdown-link.planned-inline-prune"
+                    if pruned
+                    else "markdown-link.excluded-target"
+                )
+                category = CATEGORY_OPTIONAL_REFERENCE if pruned else CATEGORY_REQUIRED
+                projection_detail = (
+                    " The selected profile's inline block pruning removes this link."
+                    if pruned
+                    else ""
+                )
                 for module in missing_modules_for_relation(
                     target_relation,
                     state.included_modules,
                 ):
                     findings.append(
                         Finding(
-                            rule_id="markdown-link.excluded-target",
-                            category=finding_category_for_path(relative_path, CATEGORY_REQUIRED),
+                            rule_id=rule,
+                            category=finding_category_for_path(relative_path, category),
                             module=module,
                             path=relative_path,
                             line_number=line_number,
                             detail=(
                                 f"{target} resolves to excluded path {target_path} "
-                                f"({target_relation.description})."
+                                f"({target_relation.description}).{projection_detail}"
                             ),
                         )
                     )
                 continue
 
-            upstream_path = resolve_upstream_blob_target(target)
+            upstream_path = None if pruned else resolve_upstream_blob_target(target)
             if upstream_path is None:
                 continue
             upstream_relation = selected_relation_for_path(upstream_path, state.mappings)
