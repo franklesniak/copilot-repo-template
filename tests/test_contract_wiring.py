@@ -10,7 +10,7 @@ from typing import Any, cast
 
 import yaml  # type: ignore[import-untyped]
 
-from tests import test_validate_instruction_contracts as fixtures
+from tests import instruction_contract_test_support as fixtures
 from tests import test_validate_marker as marker_fixtures
 from tests._pytest_compat import pytest
 
@@ -42,6 +42,7 @@ REQUIRED_SECTIONS = {
     "### Continuity and recovery",
     "## Shared Review Governance",
     "### Finding inventory and decisions",
+    "### Owner decisions and authorization requests",
     "### Selected-action writing rule",
     "### Safe PR-head placement",
     "### Protected authority and deferral",
@@ -307,11 +308,29 @@ def test_temporary_yaml_fix_and_selectors_move_together() -> None:
     start = "# BEGIN TEMPORARY PYYAML 6.0.4 COMPATIBILITY"
     end = "# END TEMPORARY PYYAML 6.0.4 COMPATIBILITY"
     assert support.split(start)[1].split(end)[0] == standalone.split(start)[1].split(end)[0]
-    assert "_load_yaml_with_merge_compatibility(text, yaml, UniqueKeySafeLoader)" in support
-    assert "_load_yaml_with_merge_compatibility(text, yaml, yaml.SafeLoader)" in support
+    assert "class InstructionProfileSafeLoader(UniqueKeySafeLoader):" in support
     assert (
-        "_load_yaml_with_merge_compatibility(text, yaml_module, UniqueKeySafeLoader)" in standalone
+        "loader = InstructionProfileSafeLoader if instruction_profile else UniqueKeySafeLoader"
+        in support
     )
+    assert (
+        "_load_yaml_with_merge_compatibility(\n"
+        "            text, yaml, loader, dependency_error=TemplateSyncMaterializationError\n"
+        "        )"
+    ) in support
+    assert (
+        "_load_yaml_with_merge_compatibility(\n"
+        "        text,\n"
+        "        yaml,\n"
+        '        getattr(yaml, "SafeLoader", None),\n'
+        "        dependency_error=TemplateSyncMaterializationError,\n"
+        "    )"
+    ) in support
+    assert (
+        "_load_yaml_with_merge_compatibility(\n"
+        "        text, yaml_module, UniqueKeySafeLoader, dependency_error=PlaceholderError\n"
+        "    )"
+    ) in standalone
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     dev = project["optional-dependencies"]["dev"]
     assert [dep for dep in dev if dep.lower().startswith("pyyaml")] == ["PyYAML==6.0.4"]

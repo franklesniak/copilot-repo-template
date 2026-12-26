@@ -94,9 +94,9 @@ This preflight is gated to first-time adoption or missing first-adoption state. 
 
 ## Adoption Mode Opt-Ins
 
-`minimal-preservation` is the default for protected files and template-derived governance, community, process, workflow, and collaboration files. In this mode, keep upstream wording and structure; substitute placeholders, remove complete delimited sections owned by unadopted manifest modules, fix broken links, and record required local overrides in `.template-sync/marker.yml`.
+`minimal-preservation` is the default for protected files and template-derived governance, community, process, workflow, and collaboration files. In this mode, keep upstream wording and structure; substitute placeholders, remove complete delimited sections owned by unadopted manifest modules, fix broken links, and record the applicable local overrides when the marker remains after the change. For a stale section listed in the instruction catalog, follow the conditions in [Step 7 of the upstream template update procedure](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/TEMPLATE_UPDATE_PROCEDURE.md#step-7-review-each-candidate-file).
 
-Choose `tailored` only when the maintainer explicitly wants broader downstream rewriting for a specific file or file set. Legitimate opt-ins include:
+Choose `tailored` only when the maintainer explicitly approves an edit beyond `minimal-preservation`, such as one new local rule or a broader rewrite, for a specific file or file set. Legitimate opt-ins include:
 
 - Existing issue or PR templates with established fields, labels, or project-specific review checklists that must be merged with the template rather than preserved verbatim.
 - Community-health files such as `SECURITY.md`, `CODE_OF_CONDUCT.md`, or `CONTRIBUTING.md` when the downstream project has confirmed local policy text that goes beyond placeholder substitution.
@@ -104,9 +104,9 @@ Choose `tailored` only when the maintainer explicitly wants broader downstream r
 - Root README or onboarding guides that become downstream-owned product documentation after initial adoption.
 - Protected instruction files only after the maintainer separately grants explicit path-scoped protected-file authorization.
 
-The tradeoff is sync drift: `tailored` files are easier to make project-specific, but future upstream template changes require more manual review and may need path-specific `local_overrides`. Selecting `tailored` MUST NOT weaken security, validation, or pre-commit expectations, and it does not bypass protected-file authorization.
+The tradeoff is sync drift: `tailored` files are easier to make project-specific, but future upstream template changes require more manual review. When the marker remains, record local policies of non-protected template-managed files under `local_overrides`. Selecting `tailored` MUST NOT weaken security, validation, or pre-commit expectations, and it does not bypass protected-file authorization.
 
-Record the choice in `_TODO-repo-init.md`, `.template-sync/marker.yml` local overrides, or another committed adoption note before editing. If no explicit opt-in is recorded, agents should apply `minimal-preservation` without repeatedly prompting.
+Record the choice before editing in `_TODO-repo-init.md`, an applicable marker override, or another committed adoption note. When the marker remains after adoption, also make the applicable same-change marker record updates. Use the local Template Sync Marker Records subsection when available, or the [upstream subsection](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/copilot-instructions.md#template-sync-marker-records). If the marker after the change has a `last_reviewed_template_commit` that contains the subsection, replace `HEAD` in the link with that commit. If no explicit opt-in is recorded, agents should apply `minimal-preservation` without repeatedly prompting.
 
 ---
 
@@ -791,9 +791,9 @@ Add checklist sections for your project's technology stack:
 
 ### Adjusting the Data-File-Specific Pull Request Checklist
 
-When baseline is retained, the default PR template includes a `### Data-File-Specific (if applicable)` section that prompts contributors to verify the data-file definition-of-done items documented in the retained JSON/YAML authoring guides and the **Data-File Validation** subsection of [`.github/copilot-instructions.md`](.github/copilot-instructions.md). The default checklist covers the baseline pre-commit hooks (`check-json`, `check-yaml`, `yamllint`, `actionlint`, `check-jsonschema`, `check-metaschema`), schema-fixture parity, the schema example tests under `tests/test_schema_examples.py`, GitHub Actions workflow linting, `check-jsonschema` hook bookkeeping, and a normative no-secrets/PII/credentials rule. Excluding baseline removes this section; the customization instructions below apply only while the section is present.
+When baseline is retained, the default PR template includes a `### Data-File-Specific (if applicable)` section that prompts contributors to verify the data-file definition-of-done items documented in the retained JSON/YAML authoring guides and the **Data-File Validation** subsection of [`.github/copilot-instructions.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/copilot-instructions.md). The default checklist covers the baseline pre-commit hooks (`check-json`, `check-yaml`, `yamllint`, `actionlint`, `check-jsonschema`, `check-metaschema`), schema-fixture parity, the schema example tests under `tests/test_schema_examples.py`, GitHub Actions workflow linting, `check-jsonschema` hook bookkeeping, and a normative no-secrets/PII/credentials rule. Excluding baseline removes this section; the customization instructions below apply only while the section is present.
 
-The no-secrets/PII/credentials bullet in this section is a high-visibility, data-file-specific reminder. Its secrets and credentials portion echoes the **No secrets in code or repo** rule from [`.github/copilot-instructions.md`](.github/copilot-instructions.md) (the constitution); the PII portion is an additional precaution that this template's PR checklist layers on top of the constitution and is not separately defined as a repo-wide rule in the constitution today. The General checklist carries its own no-secrets/PII/credentials bullet, so even if this Data-File-Specific section is removed downstream, the General-checklist bullet remains in force. When this section is present, the data-file-specific bullet **MUST** remain in the template and **MUST** be checked before the PR is submitted. The other bullets in this section **MAY** be customized as described below.
+The no-secrets/PII/credentials bullet in this section is a high-visibility, data-file-specific reminder. Its secrets and credentials portion echoes the **No secrets in code or repo** rule from [`.github/copilot-instructions.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/copilot-instructions.md) (the constitution); the PII portion is an additional precaution that this template's PR checklist layers on top of the constitution and is not separately defined as a repo-wide rule in the constitution today. The General checklist carries its own no-secrets/PII/credentials bullet, so even if this Data-File-Specific section is removed downstream, the General-checklist bullet remains in force. When this section is present, the data-file-specific bullet **MUST** remain in the template and **MUST** be checked before the PR is submitted. The other bullets in this section **MAY** be customized as described below.
 
 #### Removing the Section Entirely
 
@@ -978,7 +978,7 @@ Automatically assign Dependabot PRs to users:
     - "username2"
 ```
 
-The `assignees` field shown here is accepted by the pinned `check-jsonschema` `vendor.dependabot` schema, so it passes the default `validate-dependabot-config` pre-commit hook once added to your real [`.github/dependabot.yml`](.github/dependabot.yml) (the hook is path-scoped to that file and does not scan this snippet). The matching fixture at [`tests/fixtures/dependabot/auto-assignment.yml`](tests/fixtures/dependabot/auto-assignment.yml) is validated against the same pinned `vendor.dependabot` schema by the `validate-dependabot-config-valid-examples` pre-commit hook, and re-validated under pytest by the regression test at [`tests/test_dependabot_schema.py`](tests/test_dependabot_schema.py). The pytest `check-jsonschema` dev dependency in `pyproject.toml` and the pre-commit hook `rev` are updated by separate Dependabot ecosystems and do not need to match. Do not add a `reviewers:` key to this example: the pinned `vendor.dependabot` schema rejects it, and the current GitHub.com [Dependabot options reference](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference) documents `assignees` but not `reviewers`.
+The `assignees` field shown here is accepted by the pinned `check-jsonschema` `vendor.dependabot` schema, so it passes the default `validate-dependabot-config` pre-commit hook once added to your real [`.github/dependabot.yml`](.github/dependabot.yml) (the hook is path-scoped to that file and does not scan this snippet). The matching upstream fixture at [`tests/fixtures/dependabot/auto-assignment.yml`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/tests/fixtures/dependabot/auto-assignment.yml) is validated against the same pinned `vendor.dependabot` schema by the `validate-dependabot-config-valid-examples` pre-commit hook, and re-validated under pytest by the regression test at [`tests/test_dependabot_schema.py`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/tests/test_dependabot_schema.py). The pytest `check-jsonschema` dev dependency in `pyproject.toml` and the pre-commit hook `rev` are updated by separate Dependabot ecosystems and do not need to match. Do not add a `reviewers:` key to this example: the pinned `vendor.dependabot` schema rejects it, and the current GitHub.com [Dependabot options reference](https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference) documents `assignees` but not `reviewers`.
 
 ### Customizing Commit Message Prefixes
 
@@ -1091,13 +1091,13 @@ The default line length is 100 characters for both Black and Ruff. In `.pre-comm
 ```yaml
 # template-sync: begin python-only
 - repo: https://github.com/psf/black
-  rev: 26.5.1
+  rev: '26.12.0'
   hooks:
     - id: black
       args: [--line-length=100]
 
 - repo: https://github.com/astral-sh/ruff-pre-commit
-  rev: v0.16.6
+  rev: 'v0.17.8'
   hooks:
     - id: ruff-check
       args:
@@ -1119,7 +1119,7 @@ The default line length is 100 characters for both Black and Ruff. In `.pre-comm
 
 ```yaml
 - repo: https://github.com/pre-commit/mirrors-prettier
-  rev: v3.1.0
+  rev: 'v3.1.0'
   hooks:
     - id: prettier
       types_or: [javascript, jsx, ts, tsx, css, markdown]
@@ -1131,7 +1131,7 @@ The default line length is 100 characters for both Black and Ruff. In `.pre-comm
 
 ```yaml
 - repo: https://github.com/pre-commit/mirrors-eslint
-  rev: v8.56.0
+  rev: 'v8.56.0'
   hooks:
     - id: eslint
       files: \.[jt]sx?$
@@ -1144,7 +1144,7 @@ The default line length is 100 characters for both Black and Ruff. In `.pre-comm
 
 ```yaml
 - repo: https://github.com/shellcheck-py/shellcheck-py
-  rev: v0.9.0.6
+  rev: 'v0.9.0.6'
   hooks:
     - id: shellcheck
 ```
@@ -1188,7 +1188,7 @@ If your project prefers Husky for git hooks:
 
 **Files:** `.pre-commit-config.yaml`, `schemas/`, project test directory (for example, `tests/`)
 
-This template ships `schemas/` with one clearly removable worked example and production schemas for template sync metadata (see [`schemas/README.md`](schemas/README.md)). **The default-enabled `check-jsonschema` configuration covers the worked example, `.template-sync/manifest.yml`, and `.template-sync/marker.yml` when present. When the GitHub platform module is retained, it also validates one real load-bearing repository file: `.github/dependabot.yml` against the bundled `vendor.dependabot` schema.** Beyond that, schema validation is opt-in and SHOULD be added per real schema-backed file family. If your downstream project does not need the worked example, follow the canonical [downstream removal checklist](schemas/README.md#downstream-removal-checklist) in `schemas/README.md` to remove it. Downstream repositories that use `.template-sync/marker.yml` SHOULD keep the marker schema hook so marker changes fail before review when they violate the contract.
+This template ships `schemas/` with one clearly removable worked example and production schemas for template sync metadata (see [`schemas/README.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/schemas/README.md)). **The default-enabled `check-jsonschema` configuration covers the worked example, `.template-sync/manifest.yml`, and `.template-sync/marker.yml` when present. When the GitHub platform module is retained, it also validates one real load-bearing repository file: `.github/dependabot.yml` against the bundled `vendor.dependabot` schema.** Beyond that, schema validation is opt-in and SHOULD be added per real schema-backed file family. If your downstream project does not need the worked example, follow the canonical [downstream removal checklist](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/schemas/README.md#downstream-removal-checklist) in `schemas/README.md` to remove it. Downstream repositories that use `.template-sync/marker.yml` SHOULD keep the marker schema hook so marker changes fail before review when they violate the contract.
 
 ### When to Add `check-jsonschema`
 
@@ -1205,7 +1205,7 @@ Add one hook per `(schema, file family)` pair to `.pre-commit-config.yaml`:
 
 ```yaml
 - repo: https://github.com/python-jsonschema/check-jsonschema
-  rev: 0.33.3
+  rev: '0.33.3'
   hooks:
     - id: check-jsonschema
       name: Validate project JSON config
@@ -1226,7 +1226,7 @@ Sample data files that should validate cleanly can be placed in either of two lo
 - **Inside the file family path covered by the family hook** (for example, `config/example.valid.json` for the hook above). The family hook will validate these automatically because they match its `files:` pattern.
 - **Under `schemas/examples/<schema-name>/{valid,invalid}/`** (for example, `schemas/examples/project-config/valid/minimal.json`). This `schemas/examples/<schema-name>/{valid,invalid}/` layout is the convention used by `schemas/README.md` and the pytest tests referenced below, but it does **not** match the family hook's `files:` pattern, so these examples need a separate validation path. Choose one of:
 
-  - Add a dedicated `check-jsonschema` hook scoped to **valid** fixtures under `schemas/examples/` only (for example, `files: ^schemas/examples/project-config/valid/.*\.json$`). Anchor the pattern under the `valid/` directory so the hook does not pick up `invalid/` fixtures (which MUST NOT be wired into a normal `check-jsonschema` hook — see the next subsection). This aligns with the `schemas/examples/<schema-name>/{valid,invalid}/` layout used in `schemas/README.md` § Examples and exercised by both [`tests/test_schema_examples.py`](tests/test_schema_examples.py) and [upstream Python starter test](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/templates/python/tests/test_schema_examples.py).
+  - Add a dedicated `check-jsonschema` hook scoped to **valid** fixtures under `schemas/examples/` only (for example, `files: ^schemas/examples/project-config/valid/.*\.json$`). Anchor the pattern under the `valid/` directory so the hook does not pick up `invalid/` fixtures (which MUST NOT be wired into a normal `check-jsonschema` hook — see the next subsection). This aligns with the `schemas/examples/<schema-name>/{valid,invalid}/` layout used in `schemas/README.md` § Examples and exercised by both [`tests/test_schema_examples.py`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/tests/test_schema_examples.py) and [upstream Python starter test](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/templates/python/tests/test_schema_examples.py).
   - Run `check-jsonschema` directly from a CI step or local script:
 
     ```bash
@@ -1243,7 +1243,7 @@ Whichever placement you choose, valid examples MUST exit with code `0`; a non-ze
 
 Invalid examples (intentionally malformed fixtures used to prove that the schema rejects bad input) MUST NOT be wired into a normal `check-jsonschema` pre-commit hook, because the validator's non-zero exit would be reported as a hook failure on every run. Instead, write a test or script that **asserts validation fails**.
 
-A starter pytest template lives at [upstream Python starter test](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/templates/python/tests/test_schema_examples.py); the active, canonical version that this repository runs in CI lives at [`tests/test_schema_examples.py`](tests/test_schema_examples.py). Both auto-discover `(schema, example, expected_to_pass)` triples from `schemas/*.schema.json` and `schemas/examples/<schema-name>/{valid,invalid}/`. To use the starter:
+A starter pytest template lives at [upstream Python starter test](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/templates/python/tests/test_schema_examples.py); the active, canonical version that this repository runs in CI lives at [`tests/test_schema_examples.py`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/tests/test_schema_examples.py). Both auto-discover `(schema, example, expected_to_pass)` triples from `schemas/*.schema.json` and `schemas/examples/<schema-name>/{valid,invalid}/`. To use the starter:
 
 1. Copy the file into your project's real `tests/` directory.
 2. Place schemas under `schemas/<name>.schema.json` and examples under `schemas/examples/<name>/{valid,invalid}/`. Discovery is automatic — no per-case configuration is required.
@@ -1251,7 +1251,7 @@ A starter pytest template lives at [upstream Python starter test](https://github
 
 ### Making `check-jsonschema` Available to Tests
 
-The active root test [`tests/test_schema_examples.py`](tests/test_schema_examples.py) requires `check-jsonschema`, which is declared in the root `pyproject.toml` `dev` dependency group and installed by `.github/workflows/python-ci.yml` via `pip install -e ".[dev]"`. The starter under `templates/python/tests/test_schema_examples.py` retains a `skipif` guard so that downstream projects can copy it before adding the dependency. If you want the starter to run unconditionally in your repository, do one of the following:
+The active root test [`tests/test_schema_examples.py`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/tests/test_schema_examples.py) requires `check-jsonschema`, which is declared in the root `pyproject.toml` `dev` dependency group and installed by `.github/workflows/python-ci.yml` via `pip install -e ".[dev]"`. The starter under `templates/python/tests/test_schema_examples.py` retains a `skipif` guard so that downstream projects can copy it before adding the dependency. If you want the starter to run unconditionally in your repository, do one of the following:
 
 - **Add it as a dev/test dependency.** For example, in `pyproject.toml`:
 
@@ -1275,8 +1275,8 @@ If you remove the `skipif` guard, you MUST ensure `check-jsonschema` is installe
   1. The worked-example schema (`schemas/example-config.schema.json`) and its valid example data files. A companion `check-metaschema` hook self-validates the schema against its declared JSON Schema Draft 2020-12 metaschema.
   2. When the GitHub platform module is retained, a `check-jsonschema --builtin-schema vendor.dependabot` hook that validates `.github/dependabot.yml` against the Dependabot built-in schema bundled with `check-jsonschema`. See the [Built-in Schema Validation for Real Load-Bearing Configuration Files](.github/TEMPLATE_DESIGN_DECISIONS.md#design-decision-built-in-schema-validation-for-real-load-bearing-configuration-files) ADR for the policy, the explicit "Evaluated but deferred" negative-space record, and the downstream removal guidance.
 
-  Downstream repositories MAY add additional `check-jsonschema` hook entries (project-owned `--schemafile` hooks for their own schema-backed file families, or additional `--builtin-schema` hooks for tool-owned configuration files), and MAY remove the worked example via the canonical [downstream removal checklist](schemas/README.md#downstream-removal-checklist). Hooks for files that a downstream repository deletes **MUST** be removed alongside the file.
-- The template ships active root tests that depend on `check-jsonschema` (declared in the root `pyproject.toml` `dev` group): [`tests/test_schema_examples.py`](tests/test_schema_examples.py) validates schema examples; when the GitHub platform module is retained, [`tests/test_dependabot_schema.py`](tests/test_dependabot_schema.py) validates the documented Dependabot auto-assignment fixture against `vendor.dependabot`. A starter version of the schema-example pattern is provided at `templates/python/tests/test_schema_examples.py` for downstream adoption.
+  Downstream repositories MAY add additional `check-jsonschema` hook entries (project-owned `--schemafile` hooks for their own schema-backed file families, or additional `--builtin-schema` hooks for tool-owned configuration files), and MAY remove the worked example via the canonical [downstream removal checklist](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/schemas/README.md#downstream-removal-checklist). Hooks for files that a downstream repository deletes **MUST** be removed alongside the file.
+- The template ships active root tests that depend on `check-jsonschema` (declared in the root `pyproject.toml` `dev` group): [`tests/test_schema_examples.py`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/tests/test_schema_examples.py) validates schema examples; when the GitHub platform module is retained, [`tests/test_dependabot_schema.py`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/tests/test_dependabot_schema.py) validates the documented Dependabot auto-assignment fixture against `vendor.dependabot`. A starter version of the schema-example pattern is provided at `templates/python/tests/test_schema_examples.py` for downstream adoption.
 - Beyond the worked example and any wired built-in schema hooks, schema validation is opt-in; downstream repositories add real hooks and tests when they introduce additional real schemas, or when they want to enable additional `--builtin-schema` coverage.
 - Project-owned schemas SHOULD continue to live under `schemas/`. Built-in schemas referenced via `--builtin-schema` are **not** vendored into `schemas/`; their content tracks `check-jsonschema` releases.
 - JSONC, JSON5, ecosystem-specific YAML validators, and broader SchemaStore / catalog coverage remain opt-in unless a downstream repository explicitly ships them. See the dedicated subsections below for adoption guidance.
@@ -1293,13 +1293,13 @@ This template ships starter content under `templates/json/` and `templates/yaml/
 - The active `Validate example-config valid examples` `check-jsonschema` hook in [`.pre-commit-config.yaml`](.pre-commit-config.yaml) is anchored to `^schemas/examples/example-config/valid/.*\.json$`.
 - The active `check-metaschema` hook is anchored to `^schemas/example-config\.schema\.json$`.
 <!-- template-sync: end baseline-reference-only -->
-- The active root test [`tests/test_schema_examples.py`](tests/test_schema_examples.py) discovers schemas only under `schemas/`, not under `templates/**`.
+- The active root test [`tests/test_schema_examples.py`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/tests/test_schema_examples.py) discovers schemas only under `schemas/`, not under `templates/**`.
 
 **Do not broaden these scopes to cover `templates/**`.** The starter content is meant to be lifted into a downstream repository's `schemas/` and `.yamllint.yml`, not exercised as an active schema contract or active linting configuration in place. The starter files are still parsed by the repository's `check-json`, `check-yaml`, and `yamllint` pre-commit hooks like every other JSON/YAML file in the tree; the carve-out is specifically about schema validation (`check-jsonschema`/`check-metaschema`), the schema-example pytest contract, and "active configuration" roles, not about basic JSON/YAML parsing or style enforcement.
 
 The two starter directories are described in detail in their own READMEs:
 
-- [`templates/json/README.md`](templates/json/README.md)
+- [`templates/json/README.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/templates/json/README.md)
 <!-- template-sync: begin yaml-reference-only -->
 - [`templates/yaml/README.md`](templates/yaml/README.md)
 <!-- template-sync: end yaml-reference-only -->
@@ -1342,7 +1342,7 @@ If the downstream repository does not already have a `yamllint` pre-commit hook 
 
 ```yaml
 - repo: https://github.com/adrienverge/yamllint
-  rev: v1.38.0
+  rev: 'v1.38.0'
   hooks:
     - id: yamllint
       args: [-c, .yamllint.yml]
@@ -1356,7 +1356,7 @@ If a downstream repository has a schema-backed YAML file family (for example, an
 
 ```yaml
 - repo: https://github.com/python-jsonschema/check-jsonschema
-  rev: 0.33.3
+  rev: '0.33.3'
   hooks:
     - id: check-jsonschema
       name: Validate <your-name> YAML config
@@ -1536,7 +1536,7 @@ The default `check-json` pre-commit hook is anchored with `files: \.json$`, so i
 
 **Files:** `.pre-commit-config.yaml`, JSON5-aware tooling of your choice
 
-JSON5 is **not** enabled by default in this template. The JSON authoring guide ([`.github/instructions/json.instructions.md`](.github/instructions/json.instructions.md)) intentionally omits `.json5`, and no pre-commit hook validates JSON5 syntax out of the box.
+JSON5 is **not** enabled by default in this template. The upstream JSON authoring guide ([`.github/instructions/json.instructions.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/instructions/json.instructions.md)) intentionally omits `.json5`, and no pre-commit hook validates JSON5 syntax out of the box.
 
 **Recommendation:** Adopting JSON5 SHOULD be an explicit, documented project decision rather than an implicit drift from JSON. If a downstream project adopts JSON5:
 
@@ -1572,13 +1572,13 @@ Adopters MAY add these as additional pre-commit hooks (or as separate CI jobs) w
 
 Several common repository configuration files have public schemas published on [SchemaStore](https://www.schemastore.org/) or maintained by their respective ecosystems. Wiring schema validation for any of the **deferred** candidates below is out of scope for the worked example shipped under `schemas/` and requires an explicit downstream project decision.
 
-Candidate files (cross-referenced from the [Future Work section in `schemas/README.md`](schemas/README.md#future-work) and the [Built-in Schema Validation for Real Load-Bearing Configuration Files ADR](.github/TEMPLATE_DESIGN_DECISIONS.md#design-decision-built-in-schema-validation-for-real-load-bearing-configuration-files)):
+Candidate files (cross-referenced from the [Future Work section in `schemas/README.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/schemas/README.md#future-work) and the [Built-in Schema Validation for Real Load-Bearing Configuration Files ADR](.github/TEMPLATE_DESIGN_DECISIONS.md#design-decision-built-in-schema-validation-for-real-load-bearing-configuration-files)):
 
 - **`package.json`** — schema available on SchemaStore. A downstream project MAY add a `check-jsonschema` hook scoped to `^package\.json$` that points at the SchemaStore-published schema (for example, via `check-jsonschema`'s built-in `vendor.package-json` schema selector if available). Useful when `package.json` carries non-trivial metadata that should be validated beyond basic JSON syntax.
 - **Generated package-manager lockfiles** (for example, `package-lock.json`, `yarn.lock` in JSON form, `composer.lock`) — schema validation MAY be useful, but only if it does **not** conflict with the package manager's own validation. Most package managers already validate their lockfiles internally; an additional schema check is justified only when a stable schema-backed validation path adds value the package manager does not already provide.
 - **GitHub Actions workflow files** — already covered by `actionlint`. An additional `check-jsonschema` hook against the SchemaStore Actions schema would be **redundant** with `actionlint` and is **not recommended**. See the "Evaluated but deferred" subsection of the [Built-in Schema Validation ADR](.github/TEMPLATE_DESIGN_DECISIONS.md#design-decision-built-in-schema-validation-for-real-load-bearing-configuration-files) for the durable rationale.
 
-For all of the above, follow the schema-validation guidance in [Schema Validation Configuration](#schema-validation-configuration): add **one `check-jsonschema` hook per real schema-backed file family**, scoped to the files that family covers, and keep the default toolchain free of placeholder hooks. See the [Future Work section in `schemas/README.md`](schemas/README.md#future-work) for additional context and avoid restating that future-work note here.
+For all of the above, follow the schema-validation guidance in [Schema Validation Configuration](#schema-validation-configuration): add **one `check-jsonschema` hook per real schema-backed file family**, scoped to the files that family covers, and keep the default toolchain free of placeholder hooks. See the [Future Work section in `schemas/README.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/schemas/README.md#future-work) for additional context and avoid restating that future-work note here.
 
 ---
 
@@ -1586,9 +1586,9 @@ For all of the above, follow the schema-validation guidance in [Schema Validatio
 
 **Files:** `schemas/`, `.pre-commit-config.yaml`, `tests/test_schema_examples.py`, `.github/workflows/data-ci.yml`, related documentation
 
-The template ships a worked-example schema (`schemas/example-config.schema.json`), valid and invalid example fixtures under `schemas/examples/example-config/`, two pre-commit hooks (`check-jsonschema` for valid examples, `check-metaschema` for the schema itself), and the schema-example pytest contract at [`tests/test_schema_examples.py`](tests/test_schema_examples.py). The worked example is intentionally easy to remove for downstream repositories that do not use schema-backed validation.
+The template ships a worked-example schema (`schemas/example-config.schema.json`), valid and invalid example fixtures under `schemas/examples/example-config/`, two pre-commit hooks (`check-jsonschema` for valid examples, `check-metaschema` for the schema itself), and the schema-example pytest contract at [`tests/test_schema_examples.py`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/tests/test_schema_examples.py). The worked example is intentionally easy to remove for downstream repositories that do not use schema-backed validation.
 
-**To remove the worked example, follow the canonical [Downstream Removal Checklist](schemas/README.md#downstream-removal-checklist) in `schemas/README.md`.** That checklist is the single source of truth for the exact files, hooks, and references to remove; do not improvise the steps from memory and do not duplicate the checklist here.
+**To remove the worked example, follow the canonical [Downstream Removal Checklist](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/schemas/README.md#downstream-removal-checklist) in `schemas/README.md`.** That checklist is the single source of truth for the exact files, hooks, and references to remove; do not improvise the steps from memory and do not duplicate the checklist here.
 
 ---
 
@@ -1824,7 +1824,7 @@ This feature is most useful for:
 
 ### Removing This Feature
 
-If you decide you don't need nested markdown linting, you can remove this optional feature to reduce your dependency footprint. The script and its dependencies are not required for the core functionality of this template.
+If you decide you don't need nested markdown linting, you can remove this optional feature to reduce your dependency footprint. The linter is optional. Some of its dependencies also support other retained checks.
 
 > **Note:** Removing this feature is optional. The script doesn't cause any problems if left in place—it simply won't be used if you don't invoke it.
 
@@ -1860,18 +1860,20 @@ If you decide you don't need nested markdown linting, you can remove this option
 
    > **Note:** Keep all other scripts in the section; only remove the `lint:md:nested` line.
 
-3. **Remove the npm dependencies only used by this script:**
+3. **Remove unused direct dependencies:**
+
+   Keep `glob` while `.github/scripts/check-toolchain-eol.js` is retained. Keep `markdown-it` while `tests/toolchain-eol/check-toolchain-eol.test.js` is retained. Check retained scripts and custom tooling before removing `jsonc-parser`. If no remaining script or custom tool needs the direct declaration, remove it with the command for your platform below.
 
    **Windows (PowerShell):**
 
    ```powershell
-   npm uninstall glob jsonc-parser markdown-it
+   npm uninstall jsonc-parser
    ```
 
    **macOS/Linux/FreeBSD:**
 
    ```bash
-   npm uninstall glob jsonc-parser markdown-it
+   npm uninstall jsonc-parser
    ```
 
 4. **Update the lock file:**
@@ -2679,13 +2681,13 @@ The main `.github/copilot-instructions.md` file provides repository-wide instruc
 
 ### Protected Instruction-File Cleanup
 
-The template protects `.github/copilot-instructions.md`, `.github/instructions/**`, `.cursor/rules/**`, and root agent files such as `.hermes.md`, `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md`. During stack selection:
+The template protects `.github/copilot-instructions.md`, `.github/decision-making-process.md`, `.github/decision-making-stakeholders.md`, `.github/instructions/**`, `.cursor/rules/**`, and root agent files such as `.hermes.md`, `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md`. During stack selection:
 
 1. Complete non-protected cleanup first, such as unused workflows, examples, templates, and lint configuration.
-2. Record the adoption mode for the protected files that remain. Use `minimal-preservation` by default; choose `tailored` only when the maintainer explicitly approves broader rewriting for named files.
+2. Record the adoption mode for the protected files that remain. Use `minimal-preservation` by default; choose `tailored` only when the maintainer explicitly approves an edit beyond `minimal-preservation`, such as one new local rule or a broader rewrite, for named files.
 3. Record the protected-file changes needed to remove references to deleted tools or stacks.
 4. Get explicit maintainer authorization for those protected-file edits. `minimal-preservation` limits the scope of an authorized edit but does not authorize protected-file changes by itself.
-5. Update `.github/copilot-instructions.md`, remaining root agent files, and relevant `.github/instructions/*.instructions.md` files.
+5. Update `.github/copilot-instructions.md`, remaining root agent files, and relevant `.github/instructions/*.instructions.md` files. When `.template-sync/marker.yml` will exist after the change, make the applicable marker record updates in the same change as the cleanup and any protected edits or removals. Use the local Template Sync Marker Records subsection when available, or the [upstream subsection](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/copilot-instructions.md#template-sync-marker-records). If the marker after the change has a `last_reviewed_template_commit` that contains the subsection, replace `HEAD` in the link with that commit. Apply this rule to the named edits and removals in the stack and agent setup steps as well.
 6. Bump `Last Updated` and `Version` metadata where those fields exist.
 7. Avoid temporary migration wording in governance docs that downstream maintainers will keep.
 
@@ -2970,7 +2972,7 @@ The mypy step stays advisory in adopter repositories by default:
 
 ### Customizing Python Version Matrix
 
-The test matrix runs on the template's currently bugfix-supported Python lines by default:
+The example below shows matrix syntax. When you retain both the Python and GitHub Actions modules, check the `Test` matrix in `.github/workflows/python-ci.yml` for the template's default versions.
 
 ```yaml
 strategy:
@@ -2986,7 +2988,7 @@ strategy:
     python-version: ['3.14']
 ```
 
-> **Note:** Only test Python versions currently receiving bugfix updates unless your project has a separate long-term-support policy. Security-fix-only versions require building from source and are not recommended for this template's default CI.
+> **Note:** The template's default CI tests Python versions in bugfix status. A downstream project with its own long-term-support policy can choose a different window.
 
 ### Customizing Test Paths
 
@@ -3055,7 +3057,7 @@ The template includes an optional workflow that automatically runs pre-commit ho
 
 This workflow:
 
-- Triggers only on `copilot/**` branches when pushed by `copilot-swe-agent[bot]`
+- Triggers on pushes to `copilot/**` without an actor condition, including matching human pushes and Copilot pushes under either observed attribution. The branch name does not prove Copilot authorship. See the [workflow security guide](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/docs/workflow-security.md) for the distinction between original event actor, rerun initiator, and Git author.
 - Runs pre-commit hooks with auto-fix enabled
 - Uses read-only permissions and does not persist checkout credentials into candidate hook execution
 - Configures capture checks for an 8 MiB tracked-file patch and 1 MiB status output, with run/head information and three-day retention
@@ -3063,6 +3065,8 @@ This workflow:
 - Reports hook failure after generating the preview; an artifact is not evidence that validation passed
 
 Hooks and capture share a runner. A hook can affect later executable resolution or shared files, so the capture limits and provenance are candidate-produced checks, not independent guarantees against hostile hooks. Treat the artifact as untrusted proposed data. Review it or rerun pre-commit locally before applying changes. Do not feed it automatically to privileged automation. The ordinary aggregate pre-commit workflow remains the required gate for the final commit.
+
+GitHub requires approval by a user with repository write access by default for Copilot cloud agent pull-request workflows. Repositories can configure automatic execution. The branch filter selects the feature route, and the repository's approval and trust controls still apply.
 
 ### When to Keep This Workflow
 
@@ -3311,7 +3315,7 @@ rm -f .github/workflows/powershell-ci.yml
 This template repository includes reference Python configuration files and scaffolding for projects adopting Python tooling.
 
 <!-- template-sync: begin python-reference-only -->
-These files demonstrate how to configure Python tooling to align with the retained [Python writing guide](.github/instructions/python.instructions.md).
+These files demonstrate how to configure Python tooling to align with the [upstream Python writing guide](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/instructions/python.instructions.md).
 <!-- template-sync: end python-reference-only -->
 
 ### Files Included
@@ -3504,10 +3508,10 @@ python_version = "3.13"  # Lowest supported version, dotted string only
 
 **Always use a Python version that is currently receiving bugfixes.**
 
-- Python versions in "security fix only" phase are **not publicly installable** with security updates—they require building from source with manually applied patches.
+- In the security phase, the CPython core team normally stops building binaries and may publish source-only releases. Check whether your distributor offers binaries for the release and platform you need.
 - Check the [Python Developer's Guide - Versions](https://devguide.python.org/versions/) page for current version status.
 
-> **Template adopters:** The template currently defaults to Python 3.13 through 3.14. Customize the `requires-python` field in `pyproject.toml` based on your project's specific requirements.
+> **Template adopters:** When you retain the Python module, check the template's supported range in the root `pyproject.toml`. The examples illustrate configuration syntax. Set `requires-python` to the range your project supports.
 
 **When to update:**
 
@@ -3829,7 +3833,7 @@ This template uses the MIT License by default. If your project requires differen
 
 ### Files That Reference the License
 
-When changing your project's license, update all of the following files:
+For a software-license change, update the applicable files below. For owner-supplied content terms, complete the [content license and attribution review](#review-content-license-and-attribution-changes) before changing an affected file.
 
 | File | What to Update |
 | --- | --- |
@@ -3840,11 +3844,32 @@ When changing your project's license, update all of the following files:
 | `package.json` | Update `"license": "MIT"` field |
 | `templates/python/pyproject.toml` | Update `license = "MIT"` (only if keeping the templates directory) |
 
-> **Note:** The `package-lock.json` file contains `"license": "MIT"` entries, but these refer to the licenses of npm dependencies (not your project). These do NOT need to be changed when updating your project's license.
+In `package-lock.json`, review the root project record at `packages[""]` when that record exists. If the root license field is present and the owner-approved license applies to the root package, keep it consistent with `package.json` through the repository’s lockfile update process. Avoid replacing license strings globally. Review the generated diff and verify that every third-party package record stays unchanged. For content terms, the owner decides whether the root package license applies.
+
+### Review Content License and Attribution Changes
+
+Use this review when the owner wants the repository's content to carry owner-supplied license or attribution terms. Keep the decision, inventory, and verification in the local adoption review. Keep details unsuitable for public sharing in a maintainer-held record. The maintainer can record a public-safe disposition in `_TODO-repo-init.md` after reviewing the exact content for its audience.
+
+1. **Identify the controlling terms.** Ask the owner for the exact license identity and version, the jurisdiction where relevant, the complete canonical text or its authoritative source, and the exact attribution and stewardship wording. Record the attributable answer. Verify the complete controlling text against the designated authority. Record the source and the independent reference used for comparison, such as a pinned publisher copy or its expected digest. Refer missing, ambiguous, or conflicting terms back to the owner. Keep affected replacements blocked and continue the read-only inventory. The owner decides license choice, legal compatibility and equivalence, and which package or host metadata applies to the content.
+2. **Inventory the adoption tree while questions are open.** Review tracked and untracked non-ignored adoption files. Check `README.md`, root `LICENSE`, `LICENSING.md` if present, contribution terms, package manifests and the generated lockfile, issue and PR forms or templates, code-of-conduct contacts, the security policy, site and documentation footers, examples, source headers, and template self-identification. Record manual host metadata separately. For each occurrence record its path or field, current text, and evidence that it is a template default, downstream-authored, or unknown. A matching word or identifier alone does not establish provenance. Record unresolved occurrences and conflicts. When the owner answer supports a replacement, record and show the owner its exact proposed content and source. Include the complete replacement text for root `LICENSE` if it is in scope. Leave third-party dependency records, independent attribution, and downstream-authored notices outside the approved change intact.
+3. **Verify authorization at each write.** Match the current eligible occurrence, its provenance, the exact replacement, and the verified controlling text to the grant from the owner or a verified delegate. Record who granted the permission, when, which occurrences and replacements it covers, and any file-specific permissions. Confirm the scope of a delegate’s authority with the owner. The grant may precede or follow the preview. Apply any file-specific permission requirements. When the repository has a template sync marker after the change, make the required record updates in the same change under the local Template Sync Marker Records rule in `.github/copilot-instructions.md`. If the local rule is absent, use the [upstream Template Sync Marker Records subsection](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/copilot-instructions.md#template-sync-marker-records). If the marker after the change has a `last_reviewed_template_commit` that contains the subsection, replace `HEAD` in the link with that commit. Resolve missing or conflicting evidence before replacing an occurrence. Verify that the current preview matches the exact grant. Obtain further approval for any change outside that grant. Continue inventory while affected changes are blocked. Use the exact SPDX identifier where the field requires it and the owner has established its applicability. Keep the complete controlling text verbatim, including required line endings. Put repository explanations in a separate licensing guide. Preserve existing license text and attribution outside the exact approved changes. Before the first authorized write, capture the pre-write bytes of preserved occurrences and files, including untracked files. For a file that will stay wholly unchanged, you can record a SHA-256 digest of its raw bytes instead. Keep private evidence in the maintainer-held record.
+4. **Check the result independently.** Compare changed bytes against the approved source and scope. Verify the complete controlling text against the independent reference recorded earlier. Verify preserved occurrences and files against those pre-write bytes or digests. For files that must match exact approved bytes, check the applicable Git attributes and hooks and compare the staged bytes before publishing. If a normalizer would change required bytes, leave the affected write pending and resolve the conflict with the owner. Recheck the recorded answer, stale references, and conflicts. Keep the local review open while relevant conflicts, unresolved occurrences, or pending host changes remain. A file's presence or a cleanup decision does not settle license and attribution policy.
+
+For a newly authorized controlling license, write the approved text only after the review permits the replacement. To preserve existing controlling text, use the [existing repository license procedure](GETTING_STARTED_EXISTING_REPO.md#license-file).
+
+#### Review a Preserved Alternate License Before Removal
+
+The preservation command copies the selected alternate file to root `LICENSE` and reports the original path for manual review. If you propose optional removal, show the owner the reported source path and the three conditions. Verify all three before removal:
+
+1. The owner has separately and explicitly approved removal of that exact source path.
+2. The reported source path is still eligible for that removal. It identifies the same readable UTF-8 text file at the repository-relative path in the removal grant, is distinct from root `LICENSE`, and has no symlink or symlinked parent path.
+3. The complete current source and destination files are identical byte for byte.
+
+Preserve the source if any condition fails. Record the removal outcome separately from the license and attribution decision.
 
 ### Keeping MIT License (Default)
 
-No changes required. The MIT License is suitable for most open source projects where you want to allow maximum reuse with minimal restrictions.
+Keep the MIT license text when the owner selects the template default. Apply only the copyright notice changes the owner authorizes. The MIT License is suitable for most open source projects where you want to allow maximum reuse with minimal restrictions.
 
 ### Changing to Apache 2.0
 
@@ -4026,7 +4051,7 @@ These are periodic maintenance tasks for repositories created from the template.
 
 ### Reviewing Upstream Template Changes
 
-Repositories created from this template should review later template changes as a selective sync, not as a raw merge. Use the [Downstream Template Update Procedure](TEMPLATE_UPDATE_PROCEDURE.md) to add a `template` remote, identify the upstream range, filter changes by adopted modules, handle protected instruction files, and record the latest reviewed template commit.
+Repositories created from this template should review later template changes as a selective sync, not as a raw merge. Use the [upstream Downstream Template Update Procedure](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/TEMPLATE_UPDATE_PROCEDURE.md) to add a `template` remote, identify the upstream range, filter changes by adopted modules, handle protected instruction files, and record the latest reviewed template commit.
 
 ### Updating Pre-commit Hooks
 
