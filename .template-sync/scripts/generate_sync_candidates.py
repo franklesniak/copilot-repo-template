@@ -10,11 +10,11 @@ import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, NoReturn, cast
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlencode, urlsplit, urlunsplit
+from urllib.parse import quote, unquote, urlencode, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -23,9 +23,15 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from first_adoption_state import (  # noqa: E402
     DEFAULT_ADOPTION_JOURNAL_PATH,
+    PRIVACY_KEY,
+    PRIVACY_STATUS_TEXT,
+    BootstrapStateError,
     FirstAdoptionState,
+    find_bootstrap_state,
     format_first_adoption_state,
+    format_privacy_checkpoint,
     inspect_first_adoption_state,
+    recorded_privacy_checkpoint,
 )
 from template_sync_materialization_helpers import (  # noqa: E402
     AGENT_INSTRUCTION_EXACT_PATHS,
@@ -365,6 +371,8 @@ class SummaryTodoState:
     exists: bool
     is_interpretable: bool
     unchecked_items: tuple[SummaryTodoItem, ...]
+    privacy_status: str | None = None
+    first_adoption: bool = False
 
 
 @dataclass(frozen=True)
@@ -563,6 +571,8 @@ class RepositoryDiscovery:
     marker_present: bool
     adoption_note_present: bool
     github_metadata: GitHubMetadata
+    github_api_host: str | None = None
+    local_default_branch: str | None = None
 
 
 CommandRunner = Callable[[Path, list[str]], subprocess.CompletedProcess[str]]
@@ -789,6 +799,44 @@ def github_label_names(value: object) -> tuple[str, ...] | None:
     return tuple(sorted(names))
 
 
+def add_github_settings_evidence_argument(parser: argparse.ArgumentParser) -> None:
+    """Allow explicitly supplied, runtime-only evidence for GitHub checklist fields."""
+    parser.add_argument(
+        "--github-settings-evidence-stdin",
+        action="store_true",
+        help="Read UTF-8 JSON checklist evidence from stdin without making a GitHub request.",
+    )
+
+
+def read_github_settings_evidence() -> JsonObject:
+    """Decode explicit local evidence. Its records do not become bootstrap state."""
+
+    def unique_fields(pairs: list[tuple[str, object]]) -> JsonObject:
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise CandidateGenerationError("GitHub settings evidence contains a duplicate field.")
+        return fields
+
+    try:
+        raw_result = json.load(sys.stdin.buffer, object_pairs_hook=unique_fields)
+    except (OSError, UnicodeError, ValueError, RecursionError) as error:
+        raise CandidateGenerationError(
+            "Cannot read GitHub settings evidence as UTF-8 JSON."
+        ) from error
+    result = json_object(raw_result)
+    if (
+        result is None
+        or set(result) != {"host", "repository", "settings"}
+        or not json_string_field(result, "host")
+        or not json_string_field(result, "repository")
+        or json_object(result["settings"]) is None
+    ):
+        raise CandidateGenerationError(
+            "GitHub settings evidence requires a host, repository, and settings."
+        )
+    return result
+
+
 def parse_args(argv: list[str]) -> argparse.Namespace:
     """Parse command-line arguments."""
     parser = argparse.ArgumentParser(
@@ -871,7 +919,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help=(
             "Emit only the generated adoption ledger and skip git range inspection. "
             "Use this for first-adoption or full-reconciliation review when a delta "
-            "candidate table is not available."
+            "candidate table is not available. Add --first-adoption for the privacy checkpoint."
         ),
     )
     ledger_mode_group.add_argument(
@@ -879,8 +927,13 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         action="store_true",
         help=(
             "Emit a concise deterministic template adoption summary for PR "
-            "descriptions and skip git range inspection."
+            "descriptions and skip git range inspection. Add --first-adoption for privacy status."
         ),
+    )
+    parser.add_argument(
+        "--first-adoption",
+        action="store_true",
+        help="Include the first-adoption privacy decision with --summary or --ledger-only.",
     )
     ledger_mode_group.add_argument(
         "--preflight",
@@ -929,14 +982,15 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
             "review required."
         ),
     )
+    add_github_settings_evidence_argument(parser)
     parser.add_argument(
         "--github-api-base",
         default=None,
         metavar="URL",
         help=(
-            "GitHub REST API base URL for --include-github-metadata, such as "
-            "https://github.example.com/api/v3 for GHES. Defaults to "
-            f"{DEFAULT_GITHUB_API_BASE}."
+            "GitHub REST endpoint for --include-github-metadata, or local GitHub "
+            "Enterprise Server target identification with --github-settings-evidence-stdin. "
+            f"Example: https://github.example.com/api/v3. Default: {DEFAULT_GITHUB_API_BASE}."
         ),
     )
     parser.add_argument(
@@ -1644,12 +1698,14 @@ def matching_todo_links(
     return ", ".join(links)
 
 
-def load_todo_items(todo_path: Path, repo_root: Path) -> tuple[TodoItem, ...]:
-    """Load checkbox items from the first-adoption checklist when it exists."""
+def load_todo_text(todo_path: Path, repo_root: Path) -> str | None:
+    """Read the first-adoption checklist or return None when it is absent."""
     if not todo_path.exists():
-        return ()
+        return None
     try:
-        lines = todo_path.read_text(encoding="utf-8").splitlines()
+        return todo_path.read_text(encoding="utf-8")
+    except UnicodeError as error:
+        raise CandidateGenerationError("First-adoption checklist must use UTF-8.") from error
     except OSError as error:
         todo_relative = repository_relative_path(todo_path, repo_root)
         error_summary = f"{type(error).__name__}: {error.strerror or 'I/O error'}"
@@ -1657,34 +1713,41 @@ def load_todo_items(todo_path: Path, repo_root: Path) -> tuple[TodoItem, ...]:
             f"Unable to read adoption checklist {todo_relative}: {error_summary}"
         ) from error
 
+
+def parse_todo_items(text: str) -> tuple[TodoItem, ...]:
+    """Read ordinary checkboxes. The privacy decision comes from structured state."""
     items: list[TodoItem] = []
-    for line_number, line in enumerate(lines, start=1):
+    for line_number, line in enumerate(text.splitlines(), start=1):
         match = re.match(r"^\s*[-*]\s+\[(?P<status>[ xX])\]\s+(?P<text>.+?)\s*$", line)
         if match is None:
+            continue
+        item_text = match.group("text")
+        if f"`{PRIVACY_KEY}`" in item_text:
             continue
         items.append(
             TodoItem(
                 line_number=line_number,
-                text=match.group("text"),
+                text=item_text,
                 is_complete=match.group("status").lower() == "x",
             )
         )
     return tuple(items)
 
 
-def load_summary_todo_state(todo_path: Path, repo_root: Path) -> SummaryTodoState:
-    """Load unchecked checklist items only from the documented TODO shape."""
-    if not todo_path.exists():
-        return SummaryTodoState(exists=False, is_interpretable=True, unchecked_items=())
-    try:
-        lines = todo_path.read_text(encoding="utf-8").splitlines()
-    except OSError as error:
-        todo_relative = repository_relative_path(todo_path, repo_root)
-        error_summary = f"{type(error).__name__}: {error.strerror or 'I/O error'}"
-        raise CandidateGenerationError(
-            f"Unable to read adoption checklist {todo_relative}: {error_summary}"
-        ) from error
+def load_summary_todo_state(
+    todo_path: Path, repo_root: Path, *, first_adoption: bool = False
+) -> SummaryTodoState:
+    """Load unchecked TODO items and the privacy record for an explicit first-adoption handoff."""
+    text = load_todo_text(todo_path, repo_root)
+    if text is None:
+        return SummaryTodoState(
+            exists=False, is_interpretable=True, unchecked_items=(), first_adoption=first_adoption
+        )
 
+    privacy = (
+        recorded_privacy_checkpoint(find_bootstrap_state(text).state) if first_adoption else None
+    )
+    lines = text.splitlines()
     first_content_line = next(
         (line.strip() for line in lines if line.strip()),
         None,
@@ -1713,11 +1776,14 @@ def load_summary_todo_state(todo_path: Path, repo_root: Path) -> SummaryTodoStat
         if task_match is None or task_match.group("status").lower() == "x":
             continue
 
+        item_text = task_match.group("text")
+        if f"`{PRIVACY_KEY}`" in item_text:
+            continue
         unchecked_items.append(
             SummaryTodoItem(
                 line_number=line_number,
                 section=current_section,
-                text=task_match.group("text"),
+                text=item_text,
             )
         )
 
@@ -1726,6 +1792,8 @@ def load_summary_todo_state(todo_path: Path, repo_root: Path) -> SummaryTodoStat
         exists=True,
         is_interpretable=is_interpretable,
         unchecked_items=tuple(unchecked_items) if is_interpretable else (),
+        privacy_status=cast(str, privacy["status"]) if privacy is not None else None,
+        first_adoption=first_adoption,
     )
 
 
@@ -1871,6 +1939,20 @@ def is_github_host(host: str | None, extra_allowed_hosts: tuple[str, ...] = ()) 
     )
 
 
+def split_git_remote_url(url: str) -> tuple[str | None, str, str] | None:
+    """Read the remote authority, path, and transport without contacting the host."""
+    if "://" in url:
+        try:
+            parsed = urlsplit(url)
+        except ValueError:
+            return None
+        return parsed.hostname, parsed.path, parsed.scheme
+    match = re.match(r"^(?:[^@/]+@)?(?P<host>[^/:]+):(?P<path>.+)$", url)
+    if match is None:
+        return None
+    return match.group("host"), match.group("path"), "ssh"
+
+
 def infer_repository_name(
     remotes: tuple[RemoteInfo, ...],
     *,
@@ -1884,17 +1966,10 @@ def infer_repository_name(
     are trusted only when an explicit API base contributes an allowed host.
     """
     for remote in remotes:
-        if "://" in remote.url:
-            try:
-                parsed = urlsplit(remote.url)
-            except ValueError:
-                continue
-            host, path = parsed.hostname, parsed.path
-        else:
-            scp_match = re.match(r"^(?:[^@/]+@)?(?P<host>[^/:]+):(?P<path>.+)$", remote.url)
-            if scp_match is None:
-                continue
-            host, path = scp_match.group("host"), scp_match.group("path")
+        remote_url = split_git_remote_url(remote.url)
+        if remote_url is None:
+            continue
+        host, path, _ = remote_url
         if not is_github_host(host, extra_allowed_hosts):
             continue
         segments = [segment for segment in path.split("/") if segment]
@@ -2404,6 +2479,9 @@ def branch_protection_summary(value: object) -> dict[str, JsonValue] | None:
     }
 
 
+RULESET_DROPPED_ITEM_PREFIX = "ruleset item "
+
+
 def ruleset_summaries(
     values: tuple[object, ...],
 ) -> tuple[list[JsonValue], tuple[str, ...], tuple[tuple[str, str], ...]]:
@@ -2419,7 +2497,9 @@ def ruleset_summaries(
     for index, raw_ruleset in enumerate(values):
         ruleset = json_object(raw_ruleset)
         if ruleset is None:
-            diagnostics.append(("message", f"ruleset item {index + 1} was not an object"))
+            diagnostics.append(
+                ("message", f"{RULESET_DROPPED_ITEM_PREFIX}{index + 1} was not an object")
+            )
             continue
         summary: dict[str, JsonValue] = {}
         for field_name in ("id", "name", "target", "enforcement"):
@@ -3341,8 +3421,8 @@ def current_branch(repo_root: Path) -> str | None:
     return None
 
 
-def likely_default_branch(repo_root: Path, github_metadata: GitHubMetadata) -> str | None:
-    """Return the likely default branch from local remote refs or metadata."""
+def local_origin_default_branch(repo_root: Path) -> str | None:
+    """Return the local origin default branch without consulting the host."""
     result = run_git(
         repo_root,
         ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"],
@@ -3351,7 +3431,7 @@ def likely_default_branch(repo_root: Path, github_metadata: GitHubMetadata) -> s
     remote_head = result.stdout.strip()
     if result.returncode == 0 and remote_head:
         return remote_head.split("/", maxsplit=1)[-1]
-    return github_metadata.default_branch
+    return None
 
 
 def working_tree_entries(repo_root: Path) -> tuple[str, ...]:
@@ -3481,11 +3561,13 @@ def discover_repository_state(
         clock=clock,
     )
     workflows = discover_workflows(repo_root)
+    local_default = local_origin_default_branch(repo_root)
     return RepositoryDiscovery(
         owner_name=github_metadata.repository or owner_name,
         remotes=remotes,
         current_branch=current_branch(repo_root),
-        likely_default_branch=likely_default_branch(repo_root, github_metadata),
+        likely_default_branch=local_default or github_metadata.default_branch,
+        local_default_branch=local_default,
         working_tree_entries=working_tree_entries(repo_root),
         workflows=workflows,
         issue_templates=discover_issue_templates(repo_root),
@@ -3496,6 +3578,7 @@ def discover_repository_state(
         marker_present=marker_path.exists(),
         adoption_note_present=todo_path.exists(),
         github_metadata=github_metadata,
+        github_api_host=explicit_api_host,
     )
 
 
@@ -4049,6 +4132,7 @@ def format_adoption_ledger(
     marker_data: MarkerData,
     rows: tuple[LedgerRow, ...],
     default_adoption_mode: str,
+    privacy_section: str | None = None,
 ) -> str:
     """Render the generated adoption ledger as a Markdown snapshot."""
     marker_relative = repository_relative_path(marker_path, repo_root)
@@ -4077,6 +4161,8 @@ def format_adoption_ledger(
         "",
         format_ledger_table(rows) if rows else "No manifest mappings or manual TODO rows found.",
     ]
+    if privacy_section is not None:
+        lines.extend(["", privacy_section])
     protected_decision_records = format_protected_decision_records(marker_data)
     if protected_decision_records is not None:
         lines.extend(["", protected_decision_records])
@@ -4084,6 +4170,73 @@ def format_adoption_ledger(
     if remove_local_authorizations is not None:
         lines.extend(["", remove_local_authorizations])
     return "\n".join(lines)
+
+
+DEFERRED_FIELD_ESCAPE = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")
+
+
+def escape_deferred_field(value: str, *, ascii_only: bool) -> str:
+    """Escape a displayed field while keeping its literal backslashes distinguishable."""
+    value = value.replace("\\", "\\\\")
+    value = DEFERRED_FIELD_ESCAPE.sub(
+        lambda match: match[0].encode("unicode_escape").decode("ascii"), value
+    )
+    if ascii_only:
+        value = value.encode("ascii", "backslashreplace").decode("ascii")
+    return value
+
+
+def format_deferred_candidate_section(
+    candidates: tuple[DeferredProtectedCandidate, ...],
+    *,
+    encoding: str | None = None,
+) -> str:
+    """Render pending marker records with safe field text inside Markdown code spans."""
+    if not candidates:
+        return ""
+    records = sorted((item.path, item.source_commit, item.reason) for item in candidates)
+    requires_escape = any(
+        DEFERRED_FIELD_ESCAPE.search(value) for record in records for value in record
+    )
+    ascii_only = False
+    if encoding is not None:
+        field_text = "\n".join(
+            DEFERRED_FIELD_ESCAPE.sub("", value) for record in records for value in record
+        )
+        try:
+            ascii_only = field_text.encode(encoding).decode(encoding) != field_text
+        except UnicodeError:
+            ascii_only = True
+
+    lines = ["## Deferred Protected Candidates", ""]
+    escaped_display = requires_escape or ascii_only
+    if escaped_display:
+        notice = (
+            "Escaped display. Control characters, lone surrogates, or non-ASCII text "
+            "may use Python-style escapes. Literal backslashes are doubled."
+        )
+        lines.extend([notice, ""])
+    for record in records:
+        path, source_commit, reason = (
+            markdown_code_span(
+                escape_deferred_field(value, ascii_only=ascii_only) if escaped_display else value,
+                table_cell=False,
+            )
+            for value in record
+        )
+        lines.extend([f"- {path} from {source_commit}", f"  - {reason}"])
+    return "\n".join(lines)
+
+
+def append_deferred_candidate_section(
+    ledger_document: str,
+    candidates: tuple[DeferredProtectedCandidate, ...],
+    *,
+    encoding: str | None = None,
+) -> str:
+    """Append pending evidence without changing the preexisting ledger body."""
+    section = format_deferred_candidate_section(candidates, encoding=encoding)
+    return f"{ledger_document}\n\n{section}" if section else ledger_document
 
 
 def format_summary_module_list(modules: frozenset[str]) -> str:
@@ -4325,27 +4478,31 @@ def format_summary_unresolved_decisions(
                     ),
                 )
 
-    if unresolved:
-        return "\n".join(
-            [
-                (
-                    "- Unresolved maintainer decisions remain in available "
-                    "machine-readable state: Yes."
-                ),
-                *(f"- {item}" for item in unresolved),
-            ]
-        )
-
-    return "\n".join(
-        [
+    privacy_status = todo_state.privacy_status
+    privacy_open = privacy_status is not None and privacy_status != "resolved"
+    if unresolved or privacy_open:
+        outcome = [
+            "- Unresolved maintainer decisions remain in available machine-readable state: Yes.",
+            *(f"- {item}" for item in unresolved),
+        ]
+    else:
+        outcome = [
             "- Unresolved maintainer decisions remain in available machine-readable state: No.",
             (
-                "- No unresolved decisions were found in marker data, protected-file "
-                "decisions, deferred protected candidates, local overrides, or "
-                "machine-interpretable TODO state."
+                "- No unresolved decisions were found in marker data, protected-file decisions, "
+                "deferred protected candidates, local overrides, or machine-interpretable TODO state."
             ),
         ]
-    )
+    if todo_state.first_adoption:
+        if privacy_status is None:
+            privacy_summary = (
+                "unrecorded in structured state. Confirm the maintainer's current decision before "
+                "finalizing intended public artifacts."
+            )
+        else:
+            privacy_summary = f"`{privacy_status}`. {PRIVACY_STATUS_TEXT[privacy_status]}"
+        outcome.append(f"- First-adoption privacy review: {privacy_summary}")
+    return "\n".join(outcome)
 
 
 def summary_validation_commands(marker_data: MarkerData) -> tuple[str, ...]:
@@ -4503,19 +4660,20 @@ def format_working_tree(entries: tuple[str, ...]) -> str:
     return f"{len(entries)} changed or untracked path(s): " + "; ".join(visible) + suffix
 
 
-def markdown_code_span(value: str) -> str:
-    """Return ``value`` as a Markdown code span that is safe inside a GFM table cell.
+def markdown_code_span(value: str, *, table_cell: bool = True) -> str:
+    """Return ``value`` as a Markdown code span, with table escaping by default.
 
     The fence is chosen one backtick longer than the longest backtick run in
     ``value`` so embedded backticks cannot terminate the span, and a space pads the
     span when ``value`` starts or ends with a backtick (per CommonMark). Pipes are
-    escaped because a GFM table row is split on unescaped pipes before inline
-    parsing, even inside code spans, and CR/LF are flattened to spaces so a value
+    escaped for table cells because GFM splits table rows on unescaped pipes
+    before inline parsing. CR/LF are flattened to spaces so a value
     cannot break out of its row. Backslashes are left untouched: they are literal
     inside a code span, so doubling them would corrupt the displayed text.
     """
     text = value.replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
-    text = text.replace("|", "\\|")
+    if table_cell:
+        text = text.replace("|", "\\|")
     longest_run = 0
     current_run = 0
     for char in text:
@@ -4525,74 +4683,115 @@ def markdown_code_span(value: str) -> str:
         else:
             current_run = 0
     fence = "`" * (longest_run + 1)
-    pad = " " if text.startswith("`") or text.endswith("`") else ""
+    padded = text.startswith("`") or text.endswith("`")
+    if not table_cell and text.strip() and text.startswith(" ") and text.endswith(" "):
+        padded = True
+    pad = " " if padded else ""
     return f"{fence}{pad}{text}{pad}{fence}"
 
 
-def format_code_span_list(items: tuple[str, ...], empty_text: str, *, limit: int = 8) -> str:
-    """Return a compact, backtick-safe Markdown list of code spans for table cells."""
+def checklist_literal(value: str) -> str:
+    """Render one literal line without exposing bootstrap delimiters or controls."""
+    if value and all(char.isprintable() and char != "<" for char in value):
+        return markdown_code_span(value, table_cell=False)
+    escaped = json.dumps(value, ensure_ascii=False)
+    controls = {ord(char): json.dumps(char)[1:-1] for char in escaped if not char.isprintable()}
+    controls[ord("<")] = "\\u003c"
+    encoded = markdown_code_span(escaped.translate(controls), table_cell=False)
+    return f"{encoded} (JSON-escaped literal)"
+
+
+def checklist_json_span(value: str) -> str:
+    """Keep a complete JSON value reversible without exposing bootstrap delimiters."""
+    return markdown_code_span(value.replace("<", r"\u003c"), table_cell=False)
+
+
+def format_code_span_list(
+    items: tuple[str, ...],
+    empty_text: str,
+    *,
+    limit: int | None = 8,
+    literal: Callable[[str], str] = markdown_code_span,
+) -> str:
+    """Render a Markdown list of code spans with an optional display limit."""
     if not items:
         return empty_text
-    visible = [markdown_code_span(item) for item in items[:limit]]
-    if len(items) > limit:
+    visible = [literal(item) for item in items[:limit]]
+    if limit is not None and len(items) > limit:
         visible.append(f"{len(items) - limit} more")
     return ", ".join(visible)
 
 
-def format_json_value(value: JsonValue, *, limit: int = 180) -> str:
-    """Return a bounded JSON value rendering for table output."""
+def format_json_value(
+    value: JsonValue, *, limit: int | None = 180, literal: Callable[[str], str] = markdown_code_span
+) -> str:
+    """Render JSON with an optional display limit."""
     rendered = json.dumps(value, sort_keys=True)
-    if len(rendered) > limit:
+    if limit is not None and len(rendered) > limit:
         rendered = f"{rendered[: limit - 3]}..."
-    return markdown_code_span(rendered)
+    return literal(rendered)
 
 
-def format_github_observation_value(observation: GitHubObservation) -> str:
-    """Return a human-readable typed observation value."""
+def format_github_observation_value(
+    observation: GitHubObservation,
+    *,
+    literal: Callable[[str], str] = markdown_code_span,
+    complete: bool = False,
+) -> str:
+    """Return a typed observation in compact table or complete checklist form."""
     if not observation.observed:
-        return f"{markdown_code_span('null')} (not observed)"
+        return f"{literal('null')} (not observed)"
     value = observation.value
     if isinstance(value, bool):
         state = "enabled" if value else "disabled"
-        return f"{markdown_code_span(str(value).lower())} ({state}, observed)"
+        return f"{literal(str(value).lower())} ({state}, observed)"
     if isinstance(value, str):
-        return markdown_code_span(value)
+        return literal(value)
     if isinstance(value, list):
         if not value:
             return "observed empty list"
         if all(isinstance(item, str) for item in value):
-            return format_code_span_list(tuple(cast(list[str], value)), "observed empty list")
-        return format_json_value(value)
-    if isinstance(value, dict):
-        if not value:
-            return "observed empty object"
-        return format_json_value(value)
+            return format_code_span_list(
+                tuple(cast(list[str], value)),
+                "observed empty list",
+                limit=None if complete else 8,
+                literal=literal,
+            )
+    if isinstance(value, dict) and not value:
+        return "observed empty object"
     if value is None:
-        return markdown_code_span("null")
-    return format_json_value(value)
+        return literal("null")
+    if complete:
+        return format_json_value(value, limit=None, literal=checklist_json_span)
+    return format_json_value(value, literal=literal)
 
 
-def format_github_observation_state(observation: GitHubObservation) -> str:
+def format_github_observation_state(
+    observation: GitHubObservation, *, literal: Callable[[str], str] = markdown_code_span
+) -> str:
     """Return the observation state and completeness."""
     if not observation.observed:
-        return f"unobserved ({markdown_code_span(observation.basis)})"
+        return f"unobserved ({literal(observation.basis)})"
     completeness = "partial" if observation.partial else "complete"
-    return f"observed {completeness} ({markdown_code_span(observation.basis)})"
+    return f"observed {completeness} ({literal(observation.basis)})"
 
 
-def format_github_observation_evidence(observation: GitHubObservation) -> str:
+def format_github_observation_evidence(
+    observation: GitHubObservation, *, literal: Callable[[str], str] = markdown_code_span
+) -> str:
     """Return compact, sanitized observation evidence."""
     details = [
-        f"source: {markdown_code_span(observation.source)}",
-        f"observed_at: {markdown_code_span(observation.observed_at)}",
-        f"pagination: {markdown_code_span(observation.pagination)}",
+        f"source: {literal(observation.source)}",
+        f"observed_at: {literal(observation.observed_at)}",
+        f"pagination: {literal(observation.pagination)}",
     ]
     if observation.partial_fields:
         details.append(
-            "partial fields: "
-            + ", ".join(markdown_code_span(field) for field in observation.partial_fields)
+            "partial fields: " + ", ".join(literal(field) for field in observation.partial_fields)
         )
-    details.extend(f"{key}: {markdown_code_span(value)}" for key, value in observation.diagnostics)
+    for key, value in observation.diagnostics:
+        rendered_key = key if literal is markdown_code_span else literal(key)
+        details.append(f"{rendered_key}: {literal(value)}")
     return "; ".join(details)
 
 
@@ -4758,7 +4957,9 @@ def format_validation_plan(rows: tuple[LedgerRow, ...]) -> str:
 
 def format_maintainer_questionnaire(discovery: RepositoryDiscovery) -> str:
     """Render maintainer questions for policy values that must not be guessed."""
-    default_branch = discovery.likely_default_branch or "[recorded default branch]"
+    target = github_checklist_target(discovery, checklist_target_remotes(discovery))
+    metadata = github_checklist_metadata(discovery, target)
+    default_branch = checklist_default_branch(discovery, metadata) or "[recorded default branch]"
     return "\n".join(
         [
             "- [ ] Which manifest modules should this repository retain?",
@@ -4771,7 +4972,7 @@ def format_maintainer_questionnaire(discovery: RepositoryDiscovery) -> str:
                 "- [ ] Should private vulnerability reporting be enabled, left disabled, or marked "
                 "not available?"
             ),
-            f"- [ ] Should the default branch remain `{default_branch}`, be renamed, or be deferred?",
+            f"- [ ] Should the default branch remain {checklist_literal(default_branch)}, be renamed, or be deferred?",
             (
                 "- [ ] Should the default branch use a ruleset, classic branch protection, or no "
                 "new protection?"
@@ -4788,14 +4989,811 @@ def format_maintainer_questionnaire(discovery: RepositoryDiscovery) -> str:
     )
 
 
+# Task wording remains shared with the first-adoption checklist grammar.
+MANUAL_GITHUB_SETTINGS = (
+    (
+        "Private vulnerability reporting decision: `[enable, leave disabled, or not available]`",
+        ("private_vulnerability_reporting",),
+        (
+            "Keep SECURITY.md pending if the reporting route depends on an outstanding decision or "
+            "unverified setting."
+        ),
+        (
+            "https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/"
+            "configure-vulnerability-reporting/configure-for-a-repository"
+        ),
+    ),
+    (
+        "GitHub Discussions decision: `[enable or leave disabled]`",
+        ("discussions",),
+        (
+            "If the owner chooses a live Discussions link, ask them to enable Discussions first. "
+            "Keep that link pending until enablement is verified."
+        ),
+        (
+            "https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/"
+            "enabling-features-for-your-repository/enabling-or-disabling-github-discussions-for-a-repository"
+        ),
+    ),
+    (
+        "Labels decision, including `triage`: `[create, skip, or already present]`",
+        ("labels",),
+        (
+            "Keep label-dependent issue templates pending for unverified choices. Keep a "
+            "deferred label pending until its recorded trigger. Record any authorized future "
+            "label only against its own decision."
+        ),
+        "https://docs.github.com/en/issues/using-labels-and-milestones-to-track-work/managing-labels",
+    ),
+    (
+        "Default branch decision: `[keep recorded default branch, rename, or defer]`",
+        ("default_branch",),
+        (
+            "Preserve a deferral until its trigger. Keep branch-dependent files pending when the "
+            "owner's decision or the necessary host evidence is missing."
+        ),
+        (
+            "https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/"
+            "managing-branches-in-your-repository/changing-the-default-branch"
+        ),
+    ),
+    (
+        (
+            "Repository ruleset or branch-protection decision: "
+            "`[create ruleset, use classic branch protection, leave unchanged, or defer]`"
+        ),
+        ("rulesets", "branch_protection"),
+        (
+            "If the owner selects required CI checks, wait for the first applicable runs. Record "
+            "their completed check names from the current complete collection, without duplicates "
+            "or examples. The maintainer selects and configures the checks."
+        ),
+        (
+            "https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/"
+            "managing-rulesets/creating-rulesets-for-a-repository"
+        ),
+    ),
+)
+
+
+def format_manual_github_observation(metadata: GitHubMetadata, setting: str) -> str:
+    """Describe typed host evidence without treating missing values as verified."""
+    if not metadata.requested:
+        return "Unobserved (not requested). Manual review remains available."
+    observation = metadata.observation(setting)
+    if observation is None:
+        return "Unobserved (no setting observation). Manual review remains available."
+    state = format_github_observation_state(observation, literal=checklist_literal)
+    ruleset_listing_incomplete = (
+        setting == "rulesets" and observation.observed and not ruleset_listing_complete(observation)
+    )
+    partial = (
+        observation.partial or observation.pagination == "partial" or ruleset_listing_incomplete
+    )
+    if observation.observed and partial:
+        state = f"observed partial ({checklist_literal(observation.basis)})"
+    value = format_github_observation_value(observation, literal=checklist_literal, complete=True)
+    if observation.observed and not partial and observation.value is None:
+        value = "observed absent"
+    if observation.observed and partial and observation.value == []:
+        value = "no items returned by this partial observation"
+    evidence = format_github_observation_evidence(observation, literal=checklist_literal)
+    caveat = ""
+    if not observation.observed:
+        caveat = " Manual review remains required."
+    elif setting == "labels" and partial:
+        caveat = " Labels missing from this partial result remain unverified."
+    elif setting == "rulesets":
+        if ruleset_listing_incomplete:
+            caveat = " Unreturned rulesets and unobserved fields remain unverified."
+        elif partial:
+            caveat = " Unobserved ruleset fields remain unverified."
+        if isinstance(observation.value, list) and not rulesets_have_unique_names(
+            rulesets_by_name(observation.value)
+        ):
+            caveat += " Some returned rulesets lack a unique name for comparison."
+    return f"{value}. {state}. {evidence}.{caveat}"
+
+
+def evidence_text(record: JsonObject, field: str) -> str:
+    """Read required public-safe text after validating the supplied record shape."""
+    value = json_string_field(record, field)
+    if not value or not value.strip():
+        raise CandidateGenerationError(f"GitHub settings evidence requires {field}.")
+    return value
+
+
+def evidence_date(record: JsonObject, field: str, today: date) -> str:
+    """Require an exact, non-future UTC calendar date for evidence."""
+    value = evidence_text(record, field)
+    invalid = f"GitHub settings evidence {field} must be YYYY-MM-DD."
+    try:
+        parsed = date.fromisoformat(value)
+    except ValueError as error:
+        raise CandidateGenerationError(invalid) from error
+    if parsed.isoformat() != value:
+        raise CandidateGenerationError(invalid)
+    if parsed > today:
+        raise CandidateGenerationError(
+            f"GitHub settings evidence {field} cannot be a future UTC date."
+        )
+    return value
+
+
+def optional_evidence_record(
+    record: JsonObject, field: str, allowed_fields: set[str] | None = None
+) -> JsonObject | None:
+    """Return an optional object, rejecting an ambiguous supplied value."""
+    if field not in record:
+        return None
+    value = json_object(record[field])
+    if value is None:
+        raise CandidateGenerationError(f"GitHub settings evidence {field} must be an object.")
+    if allowed_fields is not None and value.keys() - allowed_fields:
+        raise CandidateGenerationError(
+            f"GitHub settings evidence {field} contains an unsupported field."
+        )
+    return value
+
+
+RULESET_COMPARISON_FIELDS = {"id", "target", "enforcement", "bypass_actors_count"}
+
+
+def ruleset_record(value: object) -> JsonObject | None:
+    """Read either representation accepted for a named ruleset."""
+    return {"name": value} if isinstance(value, str) else json_object(value)
+
+
+def valid_ruleset_field(field: str, value: object) -> bool:
+    """Check the evidence type without restricting provider enum values."""
+    if field == "id":
+        return type(value) is int and value > 0
+    if field == "bypass_actors_count":
+        return type(value) is int and value >= 0
+    return isinstance(value, str) and bool(value.strip())
+
+
+def validate_cited_rulesets(values: list[object]) -> None:
+    """Require meaningful owner evidence even when provider data is unavailable."""
+    identities: dict[str, set[int | None]] = {}
+    known_ids: set[int] = set()
+    for value in values:
+        entry = ruleset_record(value)
+        if entry is None:
+            raise CandidateGenerationError(
+                "Owner ruleset confirmation requires names or named objects."
+            )
+        if entry.keys() - (RULESET_COMPARISON_FIELDS | {"name"}):
+            raise CandidateGenerationError(
+                "Owner ruleset confirmation contains an unsupported field."
+            )
+        name = json_string_field(entry, "name")
+        if not name or not name.strip():
+            raise CandidateGenerationError("Owner ruleset confirmation requires a nonempty name.")
+        for field in entry.keys() & RULESET_COMPARISON_FIELDS:
+            if not valid_ruleset_field(field, entry[field]):
+                raise CandidateGenerationError(
+                    f"Owner ruleset confirmation has an invalid {field}."
+                )
+        identity = cast(int | None, entry.get("id"))
+        seen = identities.setdefault(name, set())
+        if seen and (identity is None or None in seen or identity in seen):
+            raise CandidateGenerationError("Repeated owner ruleset names require distinct IDs.")
+        if identity is not None:
+            if identity in known_ids:
+                raise CandidateGenerationError("Owner ruleset IDs must be unique.")
+            known_ids.add(identity)
+        seen.add(identity)
+
+
+def ruleset_name(record: JsonObject) -> str | None:
+    """Return the supplied name when it contains non-whitespace text."""
+    name = json_string_field(record, "name")
+    return name if name and name.strip() else None
+
+
+def rulesets_by_name(values: JsonValue) -> dict[str, list[JsonObject]] | None:
+    """Group rulesets by name when every entry has one."""
+    if not isinstance(values, list):
+        return None
+    result: dict[str, list[JsonObject]] = {}
+    for value in values:
+        record = ruleset_record(value)
+        if record is None or (name := ruleset_name(record)) is None:
+            return None
+        result.setdefault(name, []).append(record)
+    return result
+
+
+def rulesets_have_unique_names(groups: dict[str, list[JsonObject]] | None) -> bool:
+    """Check whether each name refers to one record."""
+    return groups is not None and all(len(group) == 1 for group in groups.values())
+
+
+def ruleset_listing_complete(observation: GitHubObservation) -> bool:
+    """Check the extent of the returned listing independently of name matching."""
+    return (
+        observation.pagination == "complete"
+        and isinstance(observation.value, list)
+        and (
+            not observation.partial
+            or set(observation.partial_fields) == {"rulesets[].bypass_actors"}
+        )
+        and not any(
+            kind == "message" and detail.startswith(RULESET_DROPPED_ITEM_PREFIX)
+            for kind, detail in observation.diagnostics
+        )
+    )
+
+
+def returned_ruleset_has_identity(value: JsonValue) -> bool:
+    """Check whether a returned entry establishes that a ruleset exists."""
+    record = ruleset_record(value)
+    return record is not None and (
+        ruleset_name(record) is not None or valid_ruleset_field("id", record.get("id"))
+    )
+
+
+def ruleset_confirmation_conflicts(value: JsonValue, api: GitHubObservation) -> bool | None:
+    """Compare ruleset presence and known fields within their evidence boundaries."""
+    if (
+        value == []
+        and isinstance(api.value, list)
+        and any(returned_ruleset_has_identity(entry) for entry in api.value)
+    ):
+        return True
+
+    observed_rulesets = rulesets_by_name(api.value)
+    cited_rulesets = rulesets_by_name(value)
+    if observed_rulesets is None or cited_rulesets is None:
+        return None
+
+    if ruleset_listing_complete(api) and cited_rulesets.keys() - observed_rulesets.keys():
+        return True
+
+    if not rulesets_have_unique_names(observed_rulesets) or not rulesets_have_unique_names(
+        cited_rulesets
+    ):
+        return None
+
+    for name in observed_rulesets.keys() & cited_rulesets.keys():
+        observed = observed_rulesets[name][0]
+        supplied = cited_rulesets[name][0]
+        if any(
+            valid_ruleset_field(field, observed.get(field))
+            and valid_ruleset_field(field, supplied.get(field))
+            and observed[field] != supplied[field]
+            for field in RULESET_COMPARISON_FIELDS
+        ):
+            return True
+    return False
+
+
+def format_owner_confirmation(
+    record: JsonObject, settings: tuple[str, ...], metadata: GitHubMetadata, *, today: date
+) -> str:
+    """Render the owner's account of actual host state alongside API evidence."""
+    setting = evidence_text(record, "setting")
+    if setting not in settings or "value" not in record:
+        raise CandidateGenerationError(
+            "Owner confirmation must identify this setting and its actual value."
+        )
+    value = cast(JsonValue, record["value"])
+    expected_types = {
+        "discussions": (bool,),
+        "private_vulnerability_reporting": (bool,),
+        "default_branch": (str,),
+        "labels": (list,),
+        "rulesets": (list,),
+        "branch_protection": (dict, bool, type(None)),
+    }
+    if (
+        not isinstance(value, expected_types[setting])
+        or (setting == "default_branch" and not str(value).strip())
+        or (
+            setting == "labels"
+            and not all(isinstance(item, str) for item in cast(list[object], value))
+        )
+    ):
+        raise CandidateGenerationError(
+            "Owner confirmation requires an actual state value for its setting."
+        )
+    if setting == "rulesets":
+        validate_cited_rulesets(cast(list[object], value))
+    actor = evidence_text(record, "actor")
+    reference = evidence_text(record, "source")
+    confirmed_on = evidence_date(record, "confirmed_on", today)
+    owner_value = checklist_json_span(json.dumps(value, sort_keys=True))
+    rendered = (
+        f"Owner confirmation for {GITHUB_METADATA_SETTING_LABELS[setting]}: {owner_value}; "
+        f"actor {checklist_literal(actor)}; date {checklist_literal(confirmed_on)}; "
+        f"source {checklist_literal(reference)}."
+    )
+    api = metadata.observation(setting)
+    if api is not None and api.observed:
+        api_value = api.value
+        incomplete = api.partial or api.pagination == "partial"
+        if setting == "labels" and isinstance(api_value, list) and isinstance(value, list):
+            api_labels = {item for item in api_value if isinstance(item, str)}
+            owner_labels = set(cast(list[str], value))
+            differs = (
+                not api_labels.issubset(owner_labels) if incomplete else api_labels != owner_labels
+            )
+        elif setting == "rulesets":
+            outcome = ruleset_confirmation_conflicts(value, api)
+            if outcome is None:
+                return (
+                    rendered
+                    + " Ruleset observations cannot be compared by unique name. Keep affected work pending."
+                )
+            differs = outcome
+        elif incomplete:
+            return rendered
+        elif (
+            setting == "branch_protection"
+            and isinstance(api_value, dict)
+            and isinstance(value, bool)
+        ):
+            enabled = api_value.get("enabled")
+            differs = isinstance(enabled, bool) and enabled != value
+        elif (
+            setting == "branch_protection"
+            and isinstance(api_value, dict)
+            and isinstance(value, dict)
+        ):
+            differs = any(
+                key in api_value and api_value[key] != item for key, item in value.items()
+            )
+        else:
+            differs = json.dumps(api_value, sort_keys=True) != json.dumps(value, sort_keys=True)
+        if differs:
+            rendered += " Observations differ. Keep affected work pending until reconciled."
+    return rendered
+
+
+def format_action_completion(record: JsonObject, today: date) -> str:
+    """Describe a completed action attested by the owner separately from state."""
+    action = checklist_literal(evidence_text(record, "action"))
+    actor = checklist_literal(evidence_text(record, "actor"))
+    date_text = checklist_literal(evidence_date(record, "confirmed_on", today))
+    source = checklist_literal(evidence_text(record, "source"))
+    return f"Owner completion evidence: {action}; actor {actor}; date {date_text}; source {source}."
+
+
+def format_checked_documentation(record: JsonObject, *, github_com: bool, today: date) -> str:
+    """Display an explicit owner-supplied documentation check for the target host."""
+    url = evidence_text(record, "url")
+    checked_on = evidence_date(record, "checked_on", today)
+    try:
+        parsed = urlsplit(url)
+        official = (
+            parsed.scheme == "https"
+            and parsed.hostname == "docs.github.com"
+            and parsed.port in (None, 443)
+            and parsed.username is None
+            and parsed.password is None
+        )
+    except ValueError as error:
+        raise CandidateGenerationError(
+            "Checked documentation requires an official GitHub Docs URL."
+        ) from error
+    if (
+        not official
+        or any(char.isspace() or not char.isprintable() for char in url)
+        or ("/enterprise-server@" in unquote(parsed.path)) == github_com
+    ):
+        raise CandidateGenerationError(
+            "Checked documentation requires an official GitHub Docs URL for this host."
+        )
+    return f"Checked {checklist_literal(url)} on {checklist_literal(checked_on)}."
+
+
+def check_finished_at_valid_times(check: JsonObject, observed_on: date, now: datetime) -> bool:
+    """Require comparable execution times within the observation and current time."""
+    try:
+        started = datetime.fromisoformat(json_string_field(check, "started_at") or "")
+        completed = datetime.fromisoformat(json_string_field(check, "completed_at") or "")
+        if started.tzinfo is None or completed.tzinfo is None:
+            return False
+        completed_utc = completed.astimezone(UTC)
+    except ValueError, OverflowError:
+        return False
+    return started <= completed_utc <= now and completed_utc.date() <= observed_on
+
+
+def format_supplied_completed_checks(record: JsonObject, now: datetime) -> str:
+    """Use completed contexts from an explicitly scoped, complete observation."""
+    reference = evidence_text(record, "source")
+    revision = evidence_text(record, "revision").lower()
+    if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", revision) is None:
+        raise CandidateGenerationError("Completed-check evidence requires the full revision SHA.")
+    observed_on = evidence_date(record, "observed_on", now.date())
+    observation_date = date.fromisoformat(observed_on)
+    integrity = json_string_field(record, "pagination")
+    if integrity not in {"complete", "partial"}:
+        raise CandidateGenerationError(
+            "Completed-check evidence requires complete or partial pagination."
+        )
+    entries = json_array(record.get("checks"))
+    if entries is None:
+        raise CandidateGenerationError("Completed-check evidence requires a checks list.")
+    names: set[str] = set()
+    unfinished = record.get("workflows_complete") is not True
+    for entry in entries:
+        check = json_object(entry)
+        if check is None:
+            raise CandidateGenerationError("Each supplied check must be an object.")
+        if check.keys() - {
+            "name",
+            "status",
+            "head_sha",
+            "conclusion",
+            "started_at",
+            "completed_at",
+        }:
+            raise CandidateGenerationError(
+                "Completed-check evidence contains an unsupported check field."
+            )
+        name = evidence_text(check, "name")
+        status = evidence_text(check, "status")
+        head = evidence_text(check, "head_sha").lower()
+        if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", head) is None:
+            raise CandidateGenerationError("Completed-check evidence requires the full head SHA.")
+        conclusion = json_string_field(check, "conclusion")
+        if head != revision:
+            continue
+        if status == "completed" and conclusion in {"skipped", "stale"}:
+            continue
+        if (
+            status != "completed"
+            or conclusion not in {"success", "failure", "neutral", "timed_out", "action_required"}
+            or not check_finished_at_valid_times(check, observation_date, now)
+        ):
+            unfinished = True
+            continue
+        names.add(name)
+    evidence = (
+        f"Check collection for {checklist_literal(revision)} on {checklist_literal(observed_on)} "
+        f"from {checklist_literal(reference)}."
+    )
+    if "diagnostics" in record:
+        diagnostics = record["diagnostics"]
+        if not isinstance(diagnostics, str):
+            raise CandidateGenerationError("Completed-check evidence diagnostics must be a string.")
+        if diagnostics:
+            evidence += f" {checklist_literal(diagnostics)}."
+    if integrity == "partial":
+        return f"{evidence} Collection incomplete. Keep required checks pending."
+    if unfinished:
+        return f"{evidence} Applicable workflows lack completed execution evidence. Keep required checks pending."
+    if not names:
+        return (
+            f"{evidence} No applicable completed contexts supplied. Keep required checks pending."
+        )
+    contexts = ", ".join(checklist_literal(name) for name in sorted(names))
+    return f"{evidence} Completed contexts for the maintainer to consider: {contexts}."
+
+
+def checklist_target_remotes(discovery: RepositoryDiscovery) -> tuple[RemoteInfo, ...]:
+    """Prefer the downstream origin and exclude the template as an adoption target."""
+    origins = tuple(remote for remote in discovery.remotes if remote.name == "origin")
+    return origins or tuple(remote for remote in discovery.remotes if remote.name != "template")
+
+
+def is_azure_repos_remote(remote: RemoteInfo) -> bool:
+    """Recognize documented Azure Repos clone forms without guessing at a host."""
+    remote_url = split_git_remote_url(remote.url)
+    if remote_url is None or any(char.isspace() for char in remote.url):
+        return False
+    raw_host, path, transport = remote_url
+    if raw_host is None:
+        return False
+    host = normalize_dns_host(raw_host)
+    if transport == "ssh" and host == "ssh.dev.azure.com":
+        return re.fullmatch(r"/?v3/[^/]+/[^/]+/[^/]+/?", path) is not None
+    if transport != "https":
+        return False
+    if host == "dev.azure.com":
+        return re.fullmatch(r"/[^/]+(?:/[^/]+)?/_git/[^/]+/?", path) is not None
+    return (
+        re.fullmatch(r"[^.]+\.visualstudio\.com", host) is not None
+        and re.fullmatch(r"/(?:DefaultCollection/)?[^/]+/_git/[^/]+/?", path) is not None
+    )
+
+
+def github_checklist_target(
+    discovery: RepositoryDiscovery, target_remotes: tuple[RemoteInfo, ...]
+) -> tuple[str, str] | None:
+    """Identify the downstream host and repository independently of template remotes."""
+    if public_target := infer_repository_name(target_remotes):
+        return "github.com", public_target
+    if enterprise_host := discovery.github_api_host:
+        enterprise_remotes = tuple(
+            remote for remote in target_remotes if not is_azure_repos_remote(remote)
+        )
+        if target := infer_repository_name(
+            enterprise_remotes, extra_allowed_hosts=(enterprise_host,)
+        ):
+            return enterprise_host, target
+    return None
+
+
+def github_checklist_metadata(
+    discovery: RepositoryDiscovery, target: tuple[str, str] | None
+) -> GitHubMetadata:
+    """Filter metadata using the expected API host and repository identity."""
+    metadata = discovery.github_metadata
+    if not metadata.requested:
+        return metadata
+    if target is None:
+        return GitHubMetadata(requested=True)
+    host, repository = target
+    api_host = discovery.github_api_host or "github.com"
+    provider_host = "github.com" if api_host == "api.github.com" else api_host
+    provider_repo = metadata.repository or infer_repository_name(
+        discovery.remotes, extra_allowed_hosts=(api_host,)
+    )
+    if provider_host.lower() != host.lower() or (provider_repo or "").lower() != repository.lower():
+        return GitHubMetadata(requested=True)
+    return metadata
+
+
+def checklist_default_branch(
+    discovery: RepositoryDiscovery, metadata: GitHubMetadata
+) -> str | None:
+    """Retain local branch evidence when provider observations are out of scope."""
+    if metadata is discovery.github_metadata:
+        return discovery.likely_default_branch
+    return discovery.local_default_branch
+
+
+def format_manual_github_settings(
+    target: tuple[str, str] | None,
+    metadata: GitHubMetadata,
+    branch_hint: str | None,
+    *,
+    provider_mismatch: bool,
+    target_is_azure: bool,
+    bootstrap_state: JsonObject | None,
+    supplied: JsonObject | None,
+) -> str:
+    """Render human-maintained fields in the shared new-checklist starter."""
+    if target is None:
+        if supplied is not None:
+            raise CandidateGenerationError(
+                "GitHub settings evidence requires an identified GitHub target. "
+                "Check the downstream Git remote and the GitHub Enterprise Server API base, if applicable."
+            )
+        applicability = (
+            "GitHub settings do not apply to the identified Azure Repos target. "
+            "Keep the legacy checklist entries for reference."
+            if target_is_azure
+            else "If this is a GitHub adoption, keep these decisions pending until the target is identified "
+            "from the downstream Git remote."
+        )
+        return "\n".join(
+            (
+                applicability,
+                "",
+                *(f"- [ ] {task}" for task, _, _, _ in MANUAL_GITHUB_SETTINGS),
+            )
+        )
+
+    host, repository = target
+    now = utc_now()
+    today = now.date()
+    manual: JsonObject = {}
+    if supplied is not None:
+        scope = (
+            evidence_text(supplied, "host").lower(),
+            evidence_text(supplied, "repository").lower(),
+        )
+        if scope != (host.lower(), repository.lower()):
+            raise CandidateGenerationError(
+                "GitHub settings evidence does not match the adoption target. "
+                "Check the evidence identity against the downstream Git remote and the "
+                "GitHub Enterprise Server API base, if applicable."
+            )
+        manual = optional_evidence_record(supplied, "settings") or {}
+        valid_settings = {keys[-1] for _, keys, _, _ in MANUAL_GITHUB_SETTINGS}
+        if set(manual) - valid_settings:
+            raise CandidateGenerationError("GitHub settings evidence names an unsupported setting.")
+
+    decisions: dict[str, JsonObject] = {}
+    if bootstrap_state is not None:
+        for item in json_array(bootstrap_state.get("decisions")) or []:
+            record = json_object(item)
+            if record is not None and (key := json_string_field(record, "key")):
+                decisions[key] = record
+
+    lines: list[str] = []
+    for task, observations, action, url in MANUAL_GITHUB_SETTINGS:
+        key = observations[-1]
+        manual_record = optional_evidence_record(manual, key) or {}
+        if set(manual_record) - {
+            "owner_decision",
+            "owner_confirmation",
+            "action_completion",
+            "documentation_check",
+            "completed_checks",
+            "action",
+            "owner",
+            "trigger",
+            "dependent_status",
+        }:
+            raise CandidateGenerationError(
+                "GitHub settings evidence contains an unsupported field."
+            )
+        decision = decisions.get(f"manual.github.{key}", {})
+        status = json_string_field(decision, "status")
+        choice = "Not yet asked. Record the maintainer's choice or intentional deferral when given."
+        if status in {"resolved", "asked_and_deferred", "unavailable_manual_review_required"}:
+            choice = {
+                "resolved": "Recorded choice.",
+                "asked_and_deferred": "Intentionally deferred.",
+                "unavailable_manual_review_required": "Unavailable. Manual review remains required.",
+            }[status]
+            if answer := json_string_field(decision, "answer"):
+                choice += f" {checklist_literal(answer)}"
+            if evidence := json_string_field(decision, "evidence"):
+                choice += f" Decision evidence: {checklist_literal(evidence)}."
+        supplied_choice = optional_evidence_record(
+            manual_record, "owner_decision", {"choice", "source"}
+        )
+        if supplied_choice is not None:
+            answer = evidence_text(supplied_choice, "choice")
+            reference = evidence_text(supplied_choice, "source")
+            choice = (
+                f"Supplied owner decision: {checklist_literal(answer)}. "
+                f"Source: {checklist_literal(reference)}."
+                + (
+                    f" Previously recorded: {choice}"
+                    if status
+                    in {"resolved", "asked_and_deferred", "unavailable_manual_review_required"}
+                    else ""
+                )
+            )
+        for field, label in (
+            ("owner", "Recorded owner"),
+            ("notes", "Recorded action or trigger note"),
+            ("dependent_file_status", "Recorded dependent status"),
+        ):
+            if value := json_string_field(decision, field):
+                action += f" {label}: {checklist_literal(value)}."
+        for field, label in (
+            ("action", "Supplied action"),
+            ("owner", "Supplied action owner"),
+            ("trigger", "Supplied target date or trigger"),
+            ("dependent_status", "Supplied dependent status"),
+        ):
+            if field in manual_record:
+                action += f" {label}: {checklist_literal(evidence_text(manual_record, field))}."
+        if status == "asked_and_deferred":
+            action += " The recorded deferral stays pending until its trigger."
+        checks = optional_evidence_record(
+            manual_record,
+            "completed_checks",
+            {
+                "source",
+                "revision",
+                "observed_on",
+                "pagination",
+                "checks",
+                "workflows_complete",
+                "diagnostics",
+            },
+        )
+        if checks is not None:
+            if key != "branch_protection":
+                raise CandidateGenerationError(
+                    "Completed-check evidence is only for branch protection or rulesets."
+                )
+            action += " " + format_supplied_completed_checks(checks, now)
+        verified = " ".join(
+            f"{GITHUB_METADATA_SETTING_LABELS[setting]}: "
+            f"{format_manual_github_observation(metadata, setting)}"
+            for setting in observations
+        )
+        if provider_mismatch:
+            verified += (
+                " Could not match GitHub metadata to this adoption target. "
+                "Verify the remote and GitHub API host."
+            )
+        confirmation = optional_evidence_record(
+            manual_record,
+            "owner_confirmation",
+            {"setting", "value", "actor", "source", "confirmed_on"},
+        )
+        if confirmation is not None:
+            verified += " " + format_owner_confirmation(
+                confirmation, observations, metadata, today=today
+            )
+        completion = optional_evidence_record(
+            manual_record, "action_completion", {"action", "actor", "confirmed_on", "source"}
+        )
+        if completion is None:
+            action += " When an action is complete, record its completion evidence."
+        else:
+            action += " " + format_action_completion(completion, today)
+        if key == "default_branch":
+            if branch_hint is not None:
+                verified += (
+                    " Branch hint, from local Git or available discovery: "
+                    f"{checklist_literal(branch_hint)}."
+                )
+            if host == "github.com":
+                verified += (
+                    " With repository access, use the branch dropdown, then **View all branches** "
+                    "> **All**. The default is listed first. With access to repository **Settings**, "
+                    "you can also check **Default branch** there."
+                )
+            else:
+                verified += (
+                    " Follow the documentation for your deployed GitHub Enterprise Server version."
+                )
+        document = (
+            f"Unchecked. [GitHub documentation]({url})."
+            if host == "github.com"
+            else (
+                "Unchecked. Select the deployed version in the [GitHub Enterprise Server "
+                "documentation](https://docs.github.com/en/enterprise-server@latest)."
+            )
+        )
+        documentation = optional_evidence_record(
+            manual_record, "documentation_check", {"url", "checked_on"}
+        )
+        if documentation is None:
+            if host == "github.com" and key == "default_branch":
+                document += (
+                    " [Viewing branches in your repository](https://docs.github.com/en/"
+                    "repositories/configuring-branches-and-merges-in-your-repository/"
+                    "managing-branches-in-your-repository/viewing-branches-in-your-repository)."
+                )
+            if host == "github.com" and key == "branch_protection":
+                document += (
+                    " [Classic branch protection documentation](https://docs.github.com/en/"
+                    "repositories/configuring-branches-and-merges-in-your-repository/"
+                    "managing-protected-branches/managing-a-branch-protection-rule)."
+                )
+            document += " Record the actual URL and check date after verification."
+        else:
+            document = format_checked_documentation(
+                documentation, github_com=host == "github.com", today=today
+            )
+        lines.extend(
+            (
+                f"- [ ] {task}",
+                f"  - **Owner decision:** {choice}",
+                f"  - **Remote state verified:** {verified}",
+                (
+                    f"  - **Manual action required:** {action} For outstanding work, record the action "
+                    "owner, target date or trigger, and dependent file or workflow status."
+                ),
+                f"  - **Official documentation URL checked:** {document}",
+            )
+        )
+    return "\n".join(lines)
+
+
 def format_todo_starter(
     discovery: RepositoryDiscovery,
     marker_data: MarkerData,
+    *,
+    bootstrap_state: JsonObject | None = None,
+    github_settings_evidence: JsonObject | None = None,
 ) -> str:
     """Render starter content for ``_TODO-repo-init.md``."""
-    owner_name = discovery.owner_name or "OWNER/REPO"
-    default_branch = discovery.likely_default_branch or "[recorded default branch]"
-    visibility = discovery.github_metadata.visibility or "[public, private, or internal]"
+    target_remotes = checklist_target_remotes(discovery)
+    target = github_checklist_target(discovery, target_remotes)
+    target_is_azure = (
+        target is None and bool(target_remotes) and all(map(is_azure_repos_remote, target_remotes))
+    )
+    owner_name = target[1] if target is not None else "OWNER/REPO"
+    metadata = github_checklist_metadata(discovery, target)
+    provider_mismatch = metadata is not discovery.github_metadata
+    branch_hint = checklist_default_branch(discovery, metadata)
+    default_branch = branch_hint or "[recorded default branch]"
+    visibility = metadata.visibility or "[public, private, or internal]"
     marker_status = "found" if discovery.marker_present else "not found"
     adoption_note_status = "found" if discovery.adoption_note_present else "not found"
     included_modules = (
@@ -4815,9 +5813,9 @@ def format_todo_starter(
             "",
             "## Discoverable Repository State",
             "",
-            f"- [ ] Repository owner/name recorded: `{owner_name}`",
-            f"- [ ] Repository visibility recorded: `{visibility}`",
-            f"- [ ] Repository default branch recorded: `{default_branch}`",
+            f"- [ ] Repository owner/name recorded: {checklist_literal(owner_name)}",
+            f"- [ ] Repository visibility recorded: {checklist_literal(visibility)}",
+            f"- [ ] Repository default branch recorded: {checklist_literal(default_branch)}",
             (
                 "- [ ] Existing governance, security, CODEOWNERS, issue-template, PR-template, "
                 "and Dependabot files reviewed before replacement."
@@ -4831,19 +5829,14 @@ def format_todo_starter(
             "",
             "## Manual GitHub Settings",
             "",
-            (
-                "- [ ] Private vulnerability reporting decision: "
-                "`[enable, leave disabled, or not available]`"
-            ),
-            "- [ ] GitHub Discussions decision: `[enable or leave disabled]`",
-            "- [ ] Labels decision, including `triage`: `[create, skip, or already present]`",
-            (
-                "- [ ] Default branch decision: "
-                "`[keep recorded default branch, rename, or defer]`"
-            ),
-            (
-                "- [ ] Repository ruleset or branch-protection decision: "
-                "`[create ruleset, use classic branch protection, leave unchanged, or defer]`"
+            format_manual_github_settings(
+                target,
+                metadata,
+                branch_hint,
+                provider_mismatch=provider_mismatch,
+                target_is_azure=target_is_azure,
+                bootstrap_state=bootstrap_state,
+                supplied=github_settings_evidence,
             ),
             "",
             "## Maintainer Policy Decisions",
@@ -4871,7 +5864,8 @@ def format_todo_starter(
             "",
             (
                 "- [ ] Protected instruction files identified before editing: "
-                "`.github/copilot-instructions.md`, `.github/instructions/*.instructions.md`, "
+                "`.github/copilot-instructions.md`, `.github/decision-making-process.md`, "
+                "`.github/decision-making-stakeholders.md`, `.github/instructions/*.instructions.md`, "
                 "`.cursor/rules/*.mdc`, `.hermes.md`, `AGENTS.md`, `CLAUDE.md`, and "
                 "`GEMINI.md`."
             ),
@@ -4985,11 +5979,28 @@ def format_preflight_report(
     full_state: bool,
     ledger_rows: tuple[LedgerRow, ...],
     ledger_document: str,
+    bootstrap_state: JsonObject | None = None,
+    github_settings_evidence: JsonObject | None = None,
 ) -> str:
     """Render the read-only first-adoption preflight report."""
     marker_relative = repository_relative_path(marker_path, repo_root)
     manifest_relative = repository_relative_path(manifest_path, repo_root)
     todo_relative = repository_relative_path(todo_path, repo_root)
+    target = github_checklist_target(discovery, checklist_target_remotes(discovery))
+    metadata = github_checklist_metadata(discovery, target)
+    owner_name = target[1] if target is not None else "unknown"
+    default_branch = checklist_default_branch(discovery, metadata) or "manual review required"
+    provider_report = format_github_metadata(discovery.github_metadata)
+    if metadata is not discovery.github_metadata:
+        attribution = (
+            "No GitHub adoption target was identified."
+            if target is None
+            else "GitHub metadata did not match the adoption target."
+        )
+        provider_report = (
+            f"- {attribution} Use this output to diagnose the remote or API host.\n"
+            + provider_report
+        )
 
     lines = [
         "# First-Adoption Preflight Report",
@@ -5002,10 +6013,10 @@ def format_preflight_report(
         "",
         "## Repository Discovery",
         "",
-        f"- Repository owner/name: `{discovery.owner_name or 'unknown'}`",
+        f"- Repository owner/name: {checklist_literal(owner_name)}",
         f"- Remotes: {format_remotes(discovery.remotes)}",
         f"- Current branch: `{discovery.current_branch or 'unknown'}`",
-        f"- Likely default branch: `{discovery.likely_default_branch or 'manual review required'}`",
+        f"- Likely default branch: {checklist_literal(default_branch)}",
         f"- Working tree: {format_working_tree(discovery.working_tree_entries)}",
         f"- Workflows: {format_limited_path_list(discovery.workflows, 'none found')}",
         (
@@ -5031,7 +6042,7 @@ def format_preflight_report(
             f"({'found' if discovery.adoption_note_present else 'not found'})"
         ),
         "",
-        format_github_metadata(discovery.github_metadata),
+        provider_report,
         "",
         "## Raw First-Adoption State",
         "",
@@ -5044,7 +6055,12 @@ def format_preflight_report(
         "## `_TODO-repo-init.md` Starter",
         "",
         "```markdown",
-        format_todo_starter(discovery, marker_data),
+        format_todo_starter(
+            discovery,
+            marker_data,
+            bootstrap_state=bootstrap_state,
+            github_settings_evidence=github_settings_evidence,
+        ),
         "```",
         "",
         "## Module-Selection Decision Aid",
@@ -5227,6 +6243,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
     ledger_document: str | None = None
     try:
+        if args.first_adoption and not (args.summary or args.ledger_only):
+            raise CandidateGenerationError("--first-adoption requires --summary or --ledger-only.")
         if args.ledger_only and args.write_candidates is not None:
             raise CandidateGenerationError("--write-candidates cannot be used with --ledger-only.")
         if args.summary and args.write_candidates is not None:
@@ -5237,15 +6255,24 @@ def main(argv: list[str] | None = None) -> int:
             raise CandidateGenerationError("--write-candidates cannot be used with --preflight.")
         if args.preflight and args.write_ledger is not None:
             raise CandidateGenerationError("--write-ledger cannot be used with --preflight.")
+        if args.github_settings_evidence_stdin and not args.preflight:
+            raise CandidateGenerationError(
+                "--github-settings-evidence-stdin can only be used with --preflight."
+            )
         if args.include_github_metadata and not args.preflight:
             raise CandidateGenerationError(
                 "--include-github-metadata can only be used with --preflight."
             )
         if args.github_api_base is not None and not args.preflight:
             raise CandidateGenerationError("--github-api-base can only be used with --preflight.")
-        if args.github_api_base is not None and not args.include_github_metadata:
+        if (
+            args.github_api_base is not None
+            and not args.include_github_metadata
+            and not args.github_settings_evidence_stdin
+        ):
             raise CandidateGenerationError(
-                "--github-api-base can only be used with --include-github-metadata."
+                "--github-api-base requires --include-github-metadata "
+                "or --github-settings-evidence-stdin."
             )
         if args.full_state and not args.preflight:
             raise CandidateGenerationError("--full-state can only be used with --preflight.")
@@ -5276,7 +6303,10 @@ def main(argv: list[str] | None = None) -> int:
                 marker_schema_path=marker_schema_path,
                 manifest_schema_path=manifest_schema_path,
             )
-            todo_items = load_todo_items(todo_path, repo_root)
+            todo_text = load_todo_text(todo_path, repo_root) or ""
+            bootstrap_state = find_bootstrap_state(todo_text).state
+            privacy_section = format_privacy_checkpoint(bootstrap_state)
+            todo_items = parse_todo_items(todo_text)
             ledger_rows = build_adoption_ledger_rows(
                 marker_data=marker_data,
                 manifest_modules=manifest_modules,
@@ -5294,6 +6324,12 @@ def main(argv: list[str] | None = None) -> int:
                 marker_data=marker_data,
                 rows=ledger_rows,
                 default_adoption_mode=args.adoption_mode,
+                privacy_section=privacy_section,
+            )
+            ledger_document = append_deferred_candidate_section(
+                ledger_document,
+                marker_data.deferred_candidates,
+                encoding=sys.stdout.encoding,
             )
             discovery = discover_repository_state(
                 repo_root=repo_root,
@@ -5321,6 +6357,12 @@ def main(argv: list[str] | None = None) -> int:
                     full_state=args.full_state,
                     ledger_rows=ledger_rows,
                     ledger_document=ledger_document,
+                    bootstrap_state=bootstrap_state,
+                    github_settings_evidence=(
+                        read_github_settings_evidence()
+                        if args.github_settings_evidence_stdin
+                        else None
+                    ),
                 )
             )
             return 0
@@ -5342,7 +6384,9 @@ def main(argv: list[str] | None = None) -> int:
                     marker_schema_path=marker_schema_path,
                     manifest_schema_path=manifest_schema_path,
                 )
-            todo_state = load_summary_todo_state(todo_path, repo_root)
+            todo_state = load_summary_todo_state(
+                todo_path, repo_root, first_adoption=args.first_adoption
+            )
             summary_rows = build_adoption_ledger_rows(
                 marker_data=marker_data,
                 manifest_modules=manifest_modules,
@@ -5383,9 +6427,14 @@ def main(argv: list[str] | None = None) -> int:
                 marker_schema_path=marker_schema_path,
                 manifest_schema_path=manifest_schema_path,
             )
-        ledger_document = None
         if args.ledger or args.ledger_only or write_ledger_path is not None:
-            todo_items = load_todo_items(todo_path, repo_root)
+            todo_text = load_todo_text(todo_path, repo_root) or ""
+            ledger_privacy_section = (
+                format_privacy_checkpoint(find_bootstrap_state(todo_text).state)
+                if args.first_adoption
+                else None
+            )
+            todo_items = parse_todo_items(todo_text)
             ledger_output_dir = write_ledger_path.parent if write_ledger_path is not None else None
             ledger_rows = build_adoption_ledger_rows(
                 marker_data=marker_data,
@@ -5405,15 +6454,24 @@ def main(argv: list[str] | None = None) -> int:
                 marker_data=marker_data,
                 rows=ledger_rows,
                 default_adoption_mode=args.adoption_mode,
+                privacy_section=ledger_privacy_section,
             )
 
         if args.ledger_only:
             if ledger_document is None:
                 raise CandidateGenerationError("Unable to generate adoption ledger.")
             if write_ledger_path is not None:
-                write_adoption_ledger(repo_root, write_ledger_path, ledger_document)
+                write_adoption_ledger(
+                    repo_root,
+                    write_ledger_path,
+                    append_deferred_candidate_section(
+                        ledger_document, marker_data.deferred_candidates
+                    ),
+                )
             print_ledger_only_report(
-                ledger_document=ledger_document,
+                ledger_document=append_deferred_candidate_section(
+                    ledger_document, marker_data.deferred_candidates, encoding=sys.stdout.encoding
+                ),
                 write_ledger_path=write_ledger_path,
                 repo_root=repo_root,
             )
@@ -5436,8 +6494,16 @@ def main(argv: list[str] | None = None) -> int:
         if write_ledger_path is not None:
             if ledger_document is None:
                 raise CandidateGenerationError("Unable to generate adoption ledger.")
-            write_adoption_ledger(repo_root, write_ledger_path, ledger_document)
-    except (CandidateGenerationError, TemplateSyncMaterializationError) as error:
+            write_adoption_ledger(
+                repo_root,
+                write_ledger_path,
+                append_deferred_candidate_section(ledger_document, marker_data.deferred_candidates),
+            )
+    except (
+        BootstrapStateError,
+        CandidateGenerationError,
+        TemplateSyncMaterializationError,
+    ) as error:
         fail(str(error))
 
     print_report(
@@ -5456,7 +6522,13 @@ def main(argv: list[str] | None = None) -> int:
         procedure_warning=procedure_warning,
         write_candidates_path=write_candidates_path,
         write_ledger_path=write_ledger_path,
-        ledger_document=ledger_document if args.ledger else None,
+        ledger_document=(
+            append_deferred_candidate_section(
+                ledger_document, marker_data.deferred_candidates, encoding=sys.stdout.encoding
+            )
+            if args.ledger and ledger_document is not None
+            else None
+        ),
     )
     return 0
 

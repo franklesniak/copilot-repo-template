@@ -62,3 +62,27 @@ class TestAddNumbers:
         """Test adding negative numbers."""
         result = add_numbers(-5, 3)
         assert result == -2
+
+    def test_add_large_positive_integers(self) -> None:
+        """Test integer precision beyond the float consecutive-integer range."""
+        result = add_numbers(9007199254740992, 1)
+        assert result == 9007199254740993
+        assert type(result) is int
+
+    def test_add_large_negative_integers(self) -> None:
+        """Test negative integer precision beyond the float consecutive-integer range."""
+        result = add_numbers(-9007199254740992, -1)
+        assert result == -9007199254740993
+        assert type(result) is int
+
+    def test_add_float_first_mixed_types(self) -> None:
+        """Test adding a float and an integer returns a float."""
+        result = add_numbers(2.5, 3)
+        assert result == 5.5
+        assert type(result) is float
+
+    def test_add_opposite_floats(self) -> None:
+        """Test adding opposite floats returns a float zero."""
+        result = add_numbers(2.5, -2.5)
+        assert result == 0.0
+        assert type(result) is float

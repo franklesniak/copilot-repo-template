@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
+import os
 import sys
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
+from types import ModuleType
 from typing import NoReturn
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -54,6 +58,51 @@ from template_sync_materialization_helpers import (  # noqa: E402
 # Public alias kept for callers such as validate_downstream_adoption and
 # validate_instruction_contracts, which catch ``validate_marker.MarkerValidationError``.
 MarkerValidationError = TemplateSyncMaterializationError
+
+SPELLING_SCRIPT_DIR = Path(__file__).resolve().parents[2] / ".github" / "scripts"
+
+
+@lru_cache(maxsize=1)
+def installed_spelling_provider() -> ModuleType:
+    """Load the exact trusted installation file without consulting module-name caches."""
+    path = SPELLING_SCRIPT_DIR / "fixed_input_spelling.py"
+    try:
+        if path.resolve(strict=True) != path or not path.is_file():
+            raise MarkerValidationError(
+                "Installed fixed-input spelling helper is not a regular local file."
+            )
+        spec = importlib.util.spec_from_file_location(
+            "_installed_validate_marker_fixed_input_spelling", path
+        )
+        if spec is None or spec.loader is None:
+            raise MarkerValidationError("Cannot load the installed fixed-input spelling helper.")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    except (FileNotFoundError, NotADirectoryError) as error:
+        raise MarkerValidationError(
+            "Installed fixed-input spelling helper is missing: "
+            ".github/scripts/fixed_input_spelling.py."
+        ) from error
+    except OSError as error:
+        reason = os.strerror(error.errno) if isinstance(error.errno, int) else "I/O error"
+        raise MarkerValidationError(
+            f"Cannot inspect installed input helper .github/scripts: {type(error).__name__}: {reason}."
+        ) from error
+    return module
+
+
+def check_fixed_input_spelling(
+    repo_root: Path, raw_path: str | Path, *, admit_only: bool = False
+) -> None:
+    """Check fixed inputs using only the installed standard-library provider."""
+    spelling = installed_spelling_provider()
+    try:
+        spelling.checked_input_value(raw_path)
+        if not admit_only:
+            spelling.refuse_misspelled_input(repo_root, raw_path)
+    except spelling.FixedInputSpellingError as error:
+        raise MarkerValidationError(str(error)) from error
+
 
 LOCAL_PATH_SUGGESTION_LIMIT = 10
 LOCAL_PATH_SUGGESTION_COVERED_LIMIT = 3
@@ -445,6 +494,8 @@ def validate_marker_state(
     remove_local_tokens: tuple[str, ...] = DEFAULT_REMOVE_LOCAL_AUTHORIZATION_TOKENS,
 ) -> MarkerValidationReport:
     """Validate marker decisions against manifest mappings and on-disk files."""
+    for input_path in (marker_path, manifest_path, marker_schema_path, manifest_schema_path):
+        check_fixed_input_spelling(repo_root, input_path)
     marker = load_yaml_mapping(marker_path, repo_root)
     manifest = load_yaml_mapping(manifest_path, repo_root)
     marker_schema = load_json_mapping(marker_schema_path, repo_root)
@@ -711,12 +762,16 @@ def main(argv: list[str] | None = None) -> int:
     """Run marker-aware downstream sync validation."""
     args = parse_args(sys.argv[1:] if argv is None else argv)
     try:
+        raw_inputs = (args.marker, args.manifest, args.marker_schema, args.manifest_schema)
+        for raw_input in raw_inputs:
+            check_fixed_input_spelling(Path("."), raw_input, admit_only=True)
         repo_root = resolve_repo_root(args.repo_root)
         marker_path = resolve_repo_path(repo_root, args.marker)
         manifest_path = resolve_repo_path(repo_root, args.manifest)
         marker_schema_path = resolve_repo_path(repo_root, args.marker_schema)
         manifest_schema_path = resolve_repo_path(repo_root, args.manifest_schema)
 
+        check_fixed_input_spelling(repo_root, args.marker)
         if not marker_path.exists():
             marker_relative_path = repository_relative_path(marker_path, repo_root)
             if args.require_marker:
@@ -726,6 +781,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"No marker found at {marker_relative_path}; nothing to validate.")
             return 0
 
+        for raw_input in raw_inputs[1:]:
+            check_fixed_input_spelling(repo_root, raw_input)
         report = validate_marker_state(
             repo_root=repo_root,
             marker_path=marker_path,

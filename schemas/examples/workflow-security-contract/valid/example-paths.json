@@ -25,10 +25,10 @@
     }
   },
   "examples": [
-    "README.md",
+    "README.MD",
     "docs/guide.md",
     ".github/instructions/yaml.instructions.md",
     "docs/.hidden/guide.md",
-    "docs/a-b_2.md"
+    "docs/a-b_2.MdC"
   ]
 }
