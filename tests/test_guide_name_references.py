@@ -24,11 +24,14 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
+import threading
+import time
 import unicodedata
 from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 from string import punctuation
-from typing import NamedTuple
+from typing import IO, Any, NamedTuple
 
 import pytest
 
@@ -857,7 +860,8 @@ def instruction_names(root: Path, errors: list[str]) -> list[str]:
     return sorted(names)
 
 
-_JAVASCRIPT_TIMEOUT_SECONDS = 10
+# Allow Windows process latency while retaining a finite bound for stalled probes.
+_JAVASCRIPT_TIMEOUT_SECONDS = 30 if os.name == "nt" else 10
 
 # The probe is fixed. The file being checked is UTF-8 input to the parser on
 # stdin, and the node: prefix limits both requires to Node's bundled modules.
@@ -1059,8 +1063,237 @@ def _find_node_executable() -> str | None:
     return None
 
 
+class _JavaScriptCaptureError(RuntimeError):
+    """A bounded parser exchange cannot supply a complete result."""
+
+    def __init__(self, message: str, stdout: bytes, stderr: bytes) -> None:
+        super().__init__(message)
+        self.stdout = stdout
+        self.stderr = stderr
+
+
+class _JavaScriptCollectionTimeout(subprocess.TimeoutExpired):
+    """The direct parser stopped but a bounded stream wait was incomplete."""
+
+
+def _run_javascript_probe(
+    command: list[str],
+    *,
+    source: bytes,
+    env: dict[str, str],
+    timeout: float,
+    limit: int = 1024 * 1024,
+    collection_timeout: float = 2,
+) -> subprocess.CompletedProcess[bytes]:
+    """Capture parser bytes with bounded prefixes and finite owned waits.
+
+    The execution clock starts after process creation and before stdin delivery.
+    Raise TimeoutExpired for that deadline, a distinct collection timeout for
+    incomplete streams, or a capture error for overflow/handled I/O failures.
+    Unexpected errors propagate after cleanup, grouped with simultaneous failures.
+    Known-only combinations retain their evidence in a capture error's group cause.
+    Callers own descendants separately; the fixed Node probe does not create them.
+    """
+    if not 0 < timeout <= 60 or not 0 < limit <= 1024 * 1024 or not 0 < collection_timeout <= 2:
+        raise ValueError("JavaScript capture requires finite positive bounds.")
+    buffers = (bytearray(), bytearray())
+    stop = threading.Event()
+    exceeded = threading.Event()
+    lock = threading.Lock()
+    errors: list[tuple[str, Exception]] = []
+
+    def record_error(stage: str, error: Exception) -> None:
+        with lock:
+            errors.append((stage, error))
+        stop.set()
+
+    def drain(stream: IO[bytes], destination: bytearray, stage: str) -> None:
+        try:
+            while chunk := stream.read(8192):
+                with lock:
+                    remaining = limit - len(destination)
+                    destination.extend(chunk[:remaining])
+                if len(chunk) > remaining:
+                    exceeded.set()
+                    stop.set()
+        except Exception as error:  # noqa: BLE001 - Propagate after bounded cleanup.
+            record_error(stage, error)
+        finally:
+            try:
+                stream.close()
+            except OSError as error:
+                record_error(stage + " close", error)
+
+    process = subprocess.Popen(
+        command,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+        bufsize=0,
+    )
+    deadline = time.monotonic() + timeout
+    owners: dict[str, threading.Thread] = {}
+    started: list[threading.Thread] = []
+    cleanup_errors: list[Exception] = []
+    parent_error: Exception | None = None
+    timed_out = False
+
+    def feed() -> None:
+        assert process.stdin is not None
+        try:
+            view = memoryview(source)
+            while view:
+                written = process.stdin.write(view[:8192].tobytes())
+                if not written:
+                    raise OSError("JavaScript parser stdin did not accept source bytes.")
+                view = view[written:]
+        except BrokenPipeError:
+            pass  # Preserve subprocess.run's early-child-stdin-close behavior.
+        except OSError as error:
+            if os.name != "nt" or error.errno != errno.EINVAL:
+                record_error("stdin", error)
+        except Exception as error:  # noqa: BLE001 - Propagate after bounded cleanup.
+            record_error("stdin", error)
+        finally:
+            try:
+                process.stdin.close()
+            except OSError as error:
+                record_error("stdin close", error)
+
+    try:
+        assert (
+            process.stdin is not None and process.stdout is not None and process.stderr is not None
+        )
+        for name, stream, buffer in zip(
+            ("stdout", "stderr"), (process.stdout, process.stderr), buffers, strict=True
+        ):
+            owners[name] = threading.Thread(
+                target=drain,
+                args=(stream, buffer, name),
+                daemon=True,
+                name=f"javascript-{process.pid}-{name}",
+            )
+        owners["stdin"] = threading.Thread(
+            target=feed, daemon=True, name=f"javascript-{process.pid}-stdin"
+        )
+        for worker in owners.values():
+            worker.start()
+            started.append(worker)
+        while process.poll() is None and not stop.is_set():
+            remaining_time = deadline - time.monotonic()
+            if remaining_time <= 0:
+                timed_out = True
+                break
+            stop.wait(min(0.05, remaining_time))
+    except Exception as error:  # noqa: BLE001 - Preserve with bounded cleanup evidence.
+        parent_error = error
+    finally:
+        try:
+            if process.poll() is None:
+                try:
+                    process.kill()
+                except OSError as error:
+                    cleanup_errors.append(error)
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired as error:
+                cleanup_errors.append(error)
+            except OSError as error:
+                cleanup_errors.append(error)
+        finally:
+            collection_deadline = time.monotonic() + collection_timeout
+            for worker in started:
+                worker.join(timeout=max(0, collection_deadline - time.monotonic()))
+            for name in ("stdout", "stderr", "stdin"):
+                stream = getattr(process, name)
+                if stream is not None and owners.get(name) not in started:
+                    try:
+                        stream.close()
+                    except OSError as error:
+                        record_error(name + " close", error)
+    pending = any(worker.is_alive() for worker in started)
+    with lock:
+        output, diagnostic = (bytes(buffer) for buffer in buffers)
+        observed_errors = tuple(errors)
+    failures: list[Exception] = []
+    labels: list[str] = []
+    unexpected = parent_error is not None
+
+    def capture_failure(message: str, cause: Exception | None = None) -> _JavaScriptCaptureError:
+        failure = _JavaScriptCaptureError(message, output, diagnostic)
+        failure.__cause__ = cause
+        return failure
+
+    if parent_error is not None:
+        failures.append(parent_error)
+        labels.append("capture setup failed")
+    for stage, observed_error in observed_errors:
+        if isinstance(observed_error, OSError):
+            reason = observed_error.strerror or "I/O error"
+            failures.append(
+                capture_failure(
+                    f"JavaScript parser {stage} failed ({type(observed_error).__name__}: {reason}).",
+                    observed_error,
+                )
+            )
+        else:
+            failures.append(observed_error)
+            unexpected = True
+        labels.append(stage + " failed")
+    for cleanup_error in cleanup_errors:
+        failures.append(
+            capture_failure(
+                "JavaScript parser direct-child cleanup failed; completion is unproved.",
+                cleanup_error,
+            )
+        )
+        labels.append("direct-child cleanup failed")
+    if pending:
+        if cleanup_errors:
+            failures.append(
+                capture_failure(
+                    "JavaScript parser stream collection is incomplete; direct-child stop is unproved."
+                )
+            )
+        else:
+            collection_error = _JavaScriptCollectionTimeout(
+                command, collection_timeout, output=output, stderr=diagnostic
+            )
+            collection_error.add_note(
+                "The child stopped; the finite stream-exchange wait is incomplete."
+            )
+            failures.append(collection_error)
+        labels.append("stream collection incomplete")
+    if exceeded.is_set():
+        failures.append(
+            capture_failure(
+                f"JavaScript parser output exceeded its {limit}-byte per-stream limit.",
+            )
+        )
+        labels.append("output limit exceeded")
+    if timed_out:
+        failures.append(
+            subprocess.TimeoutExpired(command, timeout, output=output, stderr=diagnostic)
+        )
+        labels.append(f"execution deadline expired after {timeout} seconds")
+    if len(failures) == 1:
+        raise failures[0]
+    if failures:
+        group = ExceptionGroup("JavaScript parser simultaneous failures", failures)
+        if unexpected:
+            raise group
+        raise capture_failure("JavaScript parser failures: " + "; ".join(labels)) from group
+    assert process.returncode is not None
+    return subprocess.CompletedProcess(command, process.returncode, output, diagnostic)
+
+
 def javascript_definitions(source: bytes, suffix: str) -> set[str]:
-    """Read top-level JavaScript bindings and named class members without running the file."""
+    """Read JavaScript bindings and named class members without running the file.
+
+    Raise SyntaxError for unsupported input/runtime, parser rejection, or
+    incomplete or over-limit subprocess evidence. Unexpected errors propagate.
+    """
     if suffix not in {".js", ".mjs", ".cjs"}:
         raise SyntaxError("unsupported JavaScript source suffix")
     node = _find_node_executable()
@@ -1073,7 +1306,7 @@ def javascript_definitions(source: bytes, suffix: str) -> set[str]:
         name: value for name, value in os.environ.items() if not name.upper().startswith("NODE_")
     }
     try:
-        result = subprocess.run(
+        result = _run_javascript_probe(
             [
                 node,
                 "--expose-internals",
@@ -1083,12 +1316,14 @@ def javascript_definitions(source: bytes, suffix: str) -> set[str]:
                 "--",
                 suffix,
             ],
-            input=source,
-            capture_output=True,
-            check=False,
+            source=source,
             env=environment,
             timeout=_JAVASCRIPT_TIMEOUT_SECONDS,
         )
+    except _JavaScriptCollectionTimeout as error:
+        raise SyntaxError("JavaScript parser stream collection is incomplete") from error
+    except _JavaScriptCaptureError as error:
+        raise SyntaxError(str(error)) from error
     except subprocess.TimeoutExpired as error:
         raise SyntaxError(
             f"JavaScript syntax checking timed out after {_JAVASCRIPT_TIMEOUT_SECONDS} seconds"
@@ -1630,6 +1865,38 @@ const alsoImported = await import("./another-absent-module.mjs");
         "template",
         "pattern",
     }
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows process-latency headroom")
+@pytest.mark.usefixtures("javascript_runtime")
+def test_javascript_parser_allows_bounded_windows_process_latency(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Allow a valid real parser to complete beyond the former ten-second limit."""
+    anchor = "bytes = fs.readFileSync(0);"
+    assert _JAVASCRIPT_PROBE.count(anchor) == 1
+    delay = "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10_100);"
+    probe = _JAVASCRIPT_PROBE.replace(anchor, f"{anchor}\n{delay}")
+    monkeypatch.setitem(globals(), "_JAVASCRIPT_PROBE", probe)
+    assert javascript_definitions(b"export const ready = 1;\n", ".mjs") == {"ready"}
+    assert 10 < _JAVASCRIPT_TIMEOUT_SECONDS < float("inf")
+
+
+@pytest.mark.usefixtures("javascript_runtime")
+def test_javascript_parser_enforces_a_real_child_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reject a real delayed process and retain the timeout cause."""
+    delay = "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2_000);\n"
+    monkeypatch.setitem(globals(), "_JAVASCRIPT_PROBE", delay + _JAVASCRIPT_PROBE)
+    assert javascript_definitions(b"export const ready = 1;\n", ".mjs") == {"ready"}
+    monkeypatch.setitem(globals(), "_JAVASCRIPT_TIMEOUT_SECONDS", 0.2)
+    with pytest.raises(
+        SyntaxError, match=r"^JavaScript syntax checking timed out after 0\.2 seconds$"
+    ) as failure:
+        javascript_definitions(b"export const ready = 1;\n", ".mjs")
+    assert isinstance(failure.value.__cause__, subprocess.TimeoutExpired)
+    assert failure.value.__cause__.timeout == 0.2
 
 
 @pytest.mark.usefixtures("javascript_runtime")
@@ -3445,7 +3712,7 @@ def test_javascript_parser_unavailable_failures_are_distinguished(
     def run(*args: object, **kwargs: object) -> subprocess.CompletedProcess[bytes]:
         return subprocess.CompletedProcess("node", status, b"", b"")
 
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setitem(globals(), "_run_javascript_probe", run)
     with pytest.raises(SyntaxError, match=rf"^{re.escape(message)}$"):
         javascript_definitions(b"let valid;", ".js")
 
@@ -3455,6 +3722,7 @@ def test_javascript_parser_process_failures_are_reported(
     monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
     """Summarize a child-process failure without exposing an absolute filename."""
+    monkeypatch.setitem(globals(), "_JAVASCRIPT_TIMEOUT_SECONDS", 10)
     monkeypatch.setattr(shutil, "which", lambda _name: "/test/node")
 
     def run(*args: object, **kwargs: object) -> subprocess.CompletedProcess[bytes]:
@@ -3462,7 +3730,7 @@ def test_javascript_parser_process_failures_are_reported(
             raise subprocess.TimeoutExpired("node", 10)
         raise PermissionError(errno.EACCES, "permission denied by fixture", "/private/node")
 
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setitem(globals(), "_run_javascript_probe", run)
     expected = (
         "timed out after 10 seconds" if failure == "timeout" else "permission denied by fixture"
     )
@@ -3480,5 +3748,264 @@ def test_javascript_parser_success_can_include_a_runtime_warning(
     def run(*args: object, **kwargs: object) -> subprocess.CompletedProcess[bytes]:
         return subprocess.CompletedProcess("node", 0, b"valid\n", b"runtime warning\n")
 
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setitem(globals(), "_run_javascript_probe", run)
     assert javascript_definitions(b"let valid;", ".js") == {"valid"}
+
+
+@pytest.fixture
+def owned_javascript_processes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[tuple[list[Any], list[Any], list[Any]]]:
+    """Track real children/workers and fail on incomplete owned teardown."""
+    children: list[Any] = []
+    workers: list[Any] = []
+    writers: list[Any] = []
+    original_process: type[subprocess.Popen[bytes]] = subprocess.Popen
+    original_thread = threading.Thread
+
+    def launch(*args: Any, **kwargs: Any) -> subprocess.Popen[bytes]:
+        child = original_process(*args, **kwargs)
+        children.append(child)
+        return child
+
+    def worker(*args: Any, **kwargs: Any) -> threading.Thread:
+        thread = original_thread(*args, **kwargs)
+        workers.append(thread)
+        return thread
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    monkeypatch.setattr(threading, "Thread", worker)
+    try:
+        yield children, workers, writers
+    finally:
+        for writer in writers:
+            writer.close()
+        for child in children:
+            if child.poll() is None:
+                child.kill()
+            child.wait(timeout=5)
+        deadline = time.monotonic() + 5
+        for thread in workers:
+            thread.join(timeout=max(0, deadline - time.monotonic()))
+        assert all(child.poll() is not None for child in children)
+        assert all(not thread.is_alive() for thread in workers)
+
+
+@pytest.mark.parametrize("channel", ["stdout", "stderr"])
+def test_javascript_capture_bounds_each_stream(
+    owned_javascript_processes: tuple[list[Any], list[Any], list[Any]], channel: str
+) -> None:
+    """Prove valid stdin/status/channels before each real overflow."""
+    program = (
+        "import os,sys; assert sys.stdin.buffer.read()==b'trusted source\\n'; "
+        "mode=sys.argv[1]; "
+        "os.write(2,b'err') if mode!='stderr' else os.write(1,b'out'); "
+        "os.write(1,b'O'*33) if mode=='stdout' else "
+        "os.write(2,b'E'*33) if mode=='stderr' else os.write(1,b'out'); "
+        "raise SystemExit(7)"
+    )
+    command = [sys.executable, "-I", "-B", "-c", program]
+    healthy = _run_javascript_probe(
+        command + ["healthy"],
+        source=b"trusted source\n",
+        env=dict(os.environ),
+        timeout=30,
+        limit=32,
+    )
+    assert (healthy.returncode, healthy.stdout, healthy.stderr) == (7, b"out", b"err")
+    with pytest.raises(_JavaScriptCaptureError, match="32-byte per-stream limit") as caught:
+        _run_javascript_probe(
+            command + [channel],
+            source=b"trusted source\n",
+            env=dict(os.environ),
+            timeout=30,
+            limit=32,
+        )
+    assert caught.value.stdout == (b"O" * 32 if channel == "stdout" else b"out")
+    assert caught.value.stderr == (b"E" * 32 if channel == "stderr" else b"err")
+
+
+def test_javascript_capture_times_out_with_large_unconsumed_stdin(
+    owned_javascript_processes: tuple[list[Any], list[Any], list[Any]],
+) -> None:
+    """Prove complete large input before a real no-reader deadline."""
+    program = (
+        "import os,sys,time; "
+        "os.write(1,str(len(sys.stdin.buffer.read())).encode()) "
+        "if sys.argv[1]=='read' else time.sleep(30)"
+    )
+    command = [sys.executable, "-I", "-B", "-c", program]
+    source = b"x" * (4 * 1024 * 1024)
+    healthy = _run_javascript_probe(
+        command + ["read"],
+        source=source,
+        env=dict(os.environ),
+        timeout=30,
+    )
+    assert (healthy.returncode, healthy.stdout, healthy.stderr) == (0, b"4194304", b"")
+    with pytest.raises(subprocess.TimeoutExpired) as caught:
+        _run_javascript_probe(
+            command + ["ignore"],
+            source=source,
+            env=dict(os.environ),
+            timeout=0.2,
+        )
+    assert type(caught.value) is subprocess.TimeoutExpired
+    assert caught.value.timeout == 0.2
+
+
+@pytest.mark.parametrize("channel", ["stdout", "stderr"])
+def test_javascript_capture_retains_incomplete_prefixes(
+    owned_javascript_processes: tuple[list[Any], list[Any], list[Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    channel: str,
+) -> None:
+    """Retain actual raw prefixes while an owned writer prevents EOF."""
+    _children, _workers, writers = owned_javascript_processes
+    original: type[subprocess.Popen[bytes]] = subprocess.Popen
+    hold = False
+
+    def launch(*args: Any, **kwargs: Any) -> subprocess.Popen[bytes]:
+        child = original(*args, **kwargs)
+        for name, prefix in [("stdout", b"output-prefix\n"), ("stderr", b"error-prefix\n")]:
+            native = getattr(child, name)
+            reader_fd, writer_fd = os.pipe()
+            reader = os.fdopen(reader_fd, "rb", buffering=kwargs.get("bufsize", -1))
+            writer = os.fdopen(writer_fd, "wb", buffering=0)
+            writers.append(writer)
+            assert type(reader) is type(native)
+            native.close()
+            setattr(child, name, reader)
+            writer.write(prefix)
+            if not hold or channel != name:
+                writer.close()
+        return child
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    command = [sys.executable, "-I", "-B", "-c", "import sys; sys.stdin.buffer.read()"]
+    healthy = _run_javascript_probe(
+        command,
+        source=b"valid input\n",
+        env=dict(os.environ),
+        timeout=30,
+    )
+    assert (healthy.returncode, healthy.stdout, healthy.stderr) == (
+        0,
+        b"output-prefix\n",
+        b"error-prefix\n",
+    )
+    hold = True
+    try:
+        with pytest.raises(_JavaScriptCollectionTimeout) as caught:
+            _run_javascript_probe(
+                command,
+                source=b"valid input\n",
+                env=dict(os.environ),
+                timeout=30,
+            )
+        assert caught.value.timeout == 2
+        assert caught.value.output == b"output-prefix\n"
+        assert caught.value.stderr == b"error-prefix\n"
+    finally:
+        for writer in writers:
+            writer.close()
+
+
+@pytest.mark.parametrize("fault", ["unexpected", "expected", "deadline"])
+def test_javascript_capture_preserves_simultaneous_failures(
+    owned_javascript_processes: tuple[list[Any], list[Any], list[Any]],
+    monkeypatch: pytest.MonkeyPatch,
+    fault: str,
+) -> None:
+    """Keep an actual error/deadline and independently incomplete collection."""
+    _children, _workers, writers = owned_javascript_processes
+    original: type[subprocess.Popen[bytes]] = subprocess.Popen
+    active = "healthy"
+    cause = (
+        RuntimeError("controlled stdout failure")
+        if fault == "unexpected"
+        else OSError(errno.EIO, "controlled stdout failure")
+    )
+
+    class Reader:
+        """Inject a reached failure only after a real pipe supplies its prefix."""
+
+        def __init__(self, stream: IO[bytes]) -> None:
+            self.stream = stream
+            self.observed = False
+
+        def read(self, size: int) -> bytes:
+            if self.observed and active in {"unexpected", "expected"}:
+                raise cause
+            chunk = self.stream.read(size)
+            self.observed = bool(chunk)
+            return chunk
+
+        def close(self) -> None:
+            self.stream.close()
+
+    def launch(*args: Any, **kwargs: Any) -> subprocess.Popen[bytes]:
+        child = original(*args, **kwargs)
+        for name, prefix in [("stdout", b"output-prefix\n"), ("stderr", b"error-prefix\n")]:
+            native = getattr(child, name)
+            reader_fd, writer_fd = os.pipe()
+            reader = os.fdopen(reader_fd, "rb", buffering=kwargs.get("bufsize", -1))
+            writer = os.fdopen(writer_fd, "wb", buffering=0)
+            writers.append(writer)
+            native.close()
+            setattr(child, name, Reader(reader) if name == "stdout" else reader)
+            writer.write(prefix)
+            if active == "healthy" or name == "stdout":
+                writer.close()
+        return child
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    program = (
+        "import sys,time; time.sleep(30) if sys.argv[1]=='deadline' else sys.stdin.buffer.read()"
+    )
+    command = [sys.executable, "-I", "-B", "-c", program]
+    healthy = _run_javascript_probe(
+        command + ["healthy"],
+        source=b"valid input\n",
+        env=dict(os.environ),
+        timeout=30,
+    )
+    assert (healthy.returncode, healthy.stdout, healthy.stderr) == (
+        0,
+        b"output-prefix\n",
+        b"error-prefix\n",
+    )
+    active = fault
+    try:
+        expected_type = ExceptionGroup if fault == "unexpected" else _JavaScriptCaptureError
+        with pytest.raises(expected_type) as caught:
+            _run_javascript_probe(
+                command + [fault],
+                source=b"valid input\n",
+                env=dict(os.environ),
+                timeout=0.2 if fault == "deadline" else 30,
+            )
+        group = caught.value if fault == "unexpected" else caught.value.__cause__
+        assert isinstance(group, ExceptionGroup)
+        collection = next(
+            exception
+            for exception in group.exceptions
+            if isinstance(exception, _JavaScriptCollectionTimeout)
+        )
+        assert collection.timeout == 2
+        assert collection.output == b"output-prefix\n"
+        assert collection.stderr == b"error-prefix\n"
+        if fault == "unexpected":
+            assert any(exception is cause for exception in group.exceptions)
+        elif fault == "expected":
+            assert any(exception.__cause__ is cause for exception in group.exceptions)
+        else:
+            execution = next(
+                exception
+                for exception in group.exceptions
+                if type(exception) is subprocess.TimeoutExpired
+            )
+            assert execution.timeout == 0.2
+    finally:
+        for writer in writers:
+            writer.close()

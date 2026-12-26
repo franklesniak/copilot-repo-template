@@ -1,13 +1,13 @@
 <!-- markdownlint-disable MD013 -->
 # Agent Instructions for Claude Code
 
-**Version:** 1.7.20261216.0
+**Version:** 1.8.20261225.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-16
+- **Last Updated:** 2026-12-25
 - **Scope:** Agent-specific entry point for Claude Code and compatible AI coding agents operating in this repository. Mirrors a minimal inline summary of the highest-priority shared rules; `.github/copilot-instructions.md` remains the canonical source of truth.
 <!-- template-sync: begin markdown-reference-only -->
 - **Related:** [Repository Copilot Instructions](.github/copilot-instructions.md), [Documentation Writing Style](.github/instructions/docs.instructions.md)
@@ -260,7 +260,7 @@ When this active session creates a pull request, or a supported runtime route de
 
 ### Loop procedure
 
-1. **Request the reviewer pair.** Apply [CI failure processing](#ci-failure-processing) before sending either request. Capture complete native request, review, inline-comment, conversation, and relevant-run baselines, the head and material PR description for each service. Prefer supported Copilot Balanced selection and accept Lite fallback. Use `request_copilot_review` or a supported equivalent; CLI fallback is `gh pr edit PR-NUMBER --add-reviewer '@copilot'`. Confirm delivery through fresh authenticated evidence before sending the exact remote Codex trigger `@codex review`, except in the exception cases of [Review inputs and attribution](.github/copilot-instructions.md#review-inputs-and-attribution). Follow the shared serialization and bounded recovery table; an accepted request is not completion.
+1. **Request the reviewer pair.** Before either request, apply the qualified service hold in [Review recovery decisions](.github/copilot-instructions.md#review-recovery-decisions). Apply [CI failure processing](#ci-failure-processing) before sending either request. Capture complete native request, review, inline-comment, conversation, and relevant-run baselines, the head and material PR description for each service. Prefer supported Copilot Balanced selection and accept Lite fallback. Use `request_copilot_review` or a supported equivalent; CLI fallback is `gh pr edit PR-NUMBER --add-reviewer '@copilot'`. Confirm delivery through fresh authenticated evidence before sending the exact remote Codex trigger `@codex review`, subject to the qualified Copilot hold and order exceptions in [Review inputs and attribution](.github/copilot-instructions.md#review-inputs-and-attribution). Follow the shared serialization and bounded recovery table; an accepted request is not completion.
 2. **Wait for both reviews (active polling).** Apply the shared independent per-service counters, five-observation body limit, attribution, and terminal-failure recovery rules. Immediately after requesting the reviews, begin an active poll loop — do **not** rely solely on webhook delivery, which may be delayed or never arrive. The poll loop **MUST** follow Polling protocol below.
 3. **Check review bodies and coverage.** Retrieve both submitted review bodies, suppressed/advisory findings, all-state inline threads, and attributable conversation results. Reconcile declared counts. Apply the shared five-observation missing-body bound; an unavailable summary is not zero findings. Report partial file coverage when known, for example, `Copilot reviewed 7 of 9 changed files; the remaining files need additional inspection.` Partial coverage alone does not require another request.
 4. **Check completion.** After a clean reviewer result, sweep the whole PR for unprocessed findings and apply [CI failure processing](#ci-failure-processing) on the current head. One zero-comment review does not complete the loop. Require both attributable clean reviews on the final unchanged input, complete earlier dispositions, successful required CI, and any required independent checks. An acknowledgment, failed service, unknown result, timeout, or exhausted retry remains incomplete. Review completion grants no new merge authority.
@@ -307,7 +307,7 @@ After the final validated repair is reachable from the PR head, return to step 1
 
   If no baseline exists, a new bot record is a discovery signal only. Check authenticated actor, native identity, request linkage, timing, and head before attributing it. Fresh inline findings permit immediate work in steps 3 and 5 without waiting for a summary, but the full body and both completed reviews remain required. Observe remote Codex through its authenticated conversation, review, and run evidence independently.
 - **Co-equal discovery and complete observations.** Either successful source can reveal a finding for immediate work even when another source fails. It cannot establish a complete inventory or clean review by itself. A successful empty observation requires every relevant source to be parsed and pagination-complete. If one source is empty and another fails, the cycle is indeterminate and uses the bounded observation recovery under Safety limits.
-- **Independent timeouts.** Apply the shared ten-successful-observation limit independently to Copilot and remote Codex. Each complete observation without attributable current-input completion advances that service's count, including repeated stale events and observations after the other service is clean. Failed observations neither advance nor reset the count. At ten, pause that incomplete gate and name the service and evidence. Continue independent work; do not report timeout as success.
+- **Independent timeouts.** Apply the shared ten-successful-observation limit independently to Copilot and remote Codex. Each complete pending-review observation without attributable current-input completion advances that service's count, including repeated stale events and observations after the other service is clean. Failed observations neither advance nor reset the count. At ten, pause that incomplete gate and name the service and evidence. Continue independent work; do not report timeout as success. For hold rechecks and discovered requests or results, apply [Review recovery decisions](.github/copilot-instructions.md#review-recovery-decisions).
 - **State tracking (recommended).** On each confirmed-successful no-review poll, update a visible progress indicator in the session transcript (for example, a todo-list entry such as `"Round N: awaiting SERVICE review, complete pending observation M/10"`) so that stalls are observable. Failed cycles use the visible failure lines described under **Safety limits** instead of advancing `M`.
 - **On discovery.** Process available findings immediately. Only the shared completion contract determines whether both reviews are clean.
 
