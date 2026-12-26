@@ -93,7 +93,7 @@ jobs:
               Write-Output $annotationCommand
             }
 
-            foreach ($summaryLine in $gateResult.SummaryLines) {
+            foreach ($summaryLine in $gateResult.ConsoleSummaryLines) {
               Write-Output $summaryLine
             }
 

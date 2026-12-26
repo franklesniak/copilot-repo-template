@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -343,3 +345,276 @@ def test_temporary_yaml_fix_and_selectors_move_together() -> None:
         assert [dep for dep in dependencies if dep.lower().startswith("pyyaml")] == [
             "PyYAML==6.0.4"
         ]
+
+
+_AZURE_CONSOLE_GUARD = r"""
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+$env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
+if ($PSVersionTable.PSEdition -cne 'Core') { exit 20 }
+[Console]::WriteLine(('Azure wiring guard engine: {0} {1}' -f $PSVersionTable.PSEdition, $PSVersionTable.PSVersion))
+$script:listLines = [System.Collections.Generic.List[string]]::new()
+$script:intCharacters = 0
+$script:intAnalyzerCalls = 0
+$script:intFixtureReturns = 0
+$script:intImports = 0
+$script:strFixturePath = Join-Path $env:BUILD_SOURCESDIRECTORY 'src/Guide#1%23.ps1'
+
+function Get-Module {
+    # .SYNOPSIS
+    # Supplies only the analyzer-availability response for this private test.
+    # .DESCRIPTION
+    # Prevents the real caller from requesting a Gallery installation.
+    # .PARAMETER Name
+    # Must name PSScriptAnalyzer.
+    # .PARAMETER ListAvailable
+    # Must request installed-module availability.
+    # .EXAMPLE
+    # Get-Module -ListAvailable -Name PSScriptAnalyzer
+    # .INPUTS
+    # None.
+    # .OUTPUTS
+    # System.Management.Automation.PSCustomObject
+    # .NOTES
+    # PRIVATE TEST DOUBLE. Version: 1.0.20261225.0.
+    [CmdletBinding(PositionalBinding = $false)]
+    [OutputType([pscustomobject])]
+    param([string]$Name, [switch]$ListAvailable)
+    if ($Name -cne 'PSScriptAnalyzer' -or -not $ListAvailable) {
+        throw 'Unexpected module lookup in Azure wiring fixture.'
+    }
+    return [pscustomobject]@{ Name = 'PSScriptAnalyzer' }
+}
+
+function Import-Module {
+    # .SYNOPSIS
+    # Records the caller reaching its analyzer import without loading a module.
+    # .DESCRIPTION
+    # This fixture tests wiring, not real analyzer installation or import.
+    # .PARAMETER Name
+    # Must name PSScriptAnalyzer.
+    # .EXAMPLE
+    # Import-Module PSScriptAnalyzer
+    # .INPUTS
+    # None.
+    # .OUTPUTS
+    # None.
+    # .NOTES
+    # PRIVATE TEST DOUBLE. Version: 1.0.20261225.0.
+    # Position zero mirrors the existing native-cmdlet call in the real step.
+    [CmdletBinding(PositionalBinding = $false)]
+    [OutputType([void])]
+    param([Parameter(Position = 0)][string]$Name)
+    if ($Name -cne 'PSScriptAnalyzer') { throw 'Unexpected import.' }
+    $script:intImports++
+}
+
+function Install-Module {
+    # .SYNOPSIS
+    # Refuses every installation attempt from this private fixture.
+    # .DESCRIPTION
+    # No test path may contact a package service.
+    # .PARAMETER Name
+    # Native collaborator parameter; every request is refused.
+    # .PARAMETER Force
+    # Native collaborator parameter; it cannot enable installation.
+    # .PARAMETER Scope
+    # Native collaborator parameter; it cannot enable installation.
+    # .EXAMPLE
+    # Install-Module -Name PSScriptAnalyzer -Force -Scope CurrentUser
+    # # Throws instead of contacting a service.
+    # .INPUTS
+    # None.
+    # .OUTPUTS
+    # None.
+    # .NOTES
+    # PRIVATE TEST DOUBLE. Version: 1.0.20261225.0.
+    [CmdletBinding(PositionalBinding = $false)]
+    [OutputType([void])]
+    param([string]$Name, [switch]$Force, [string]$Scope)
+    throw 'Module installation is forbidden in the Azure wiring fixture.'
+}
+
+function Invoke-ScriptAnalyzer {
+    # .SYNOPSIS
+    # Supplies one controlled Warning from the harmless marker filename.
+    # .DESCRIPTION
+    # The real candidate and Gate helpers run; analyzer I/O is simulated.
+    # Helper files return no findings, so the expected file count is one.
+    # .PARAMETER Path
+    # The actual caller's escaped analyzer input path.
+    # .PARAMETER Settings
+    # Must be the copied committed settings path.
+    # .EXAMPLE
+    # Invoke-ScriptAnalyzer -Path $path -Settings $settingsPath
+    # # Within this harness, emits a finding only for the marker fixture.
+    # .INPUTS
+    # None.
+    # .OUTPUTS
+    # System.Management.Automation.PSCustomObject
+    # .NOTES
+    # PRIVATE TEST DOUBLE. Version: 1.0.20261225.0.
+    [CmdletBinding(PositionalBinding = $false)]
+    [OutputType([pscustomobject])]
+    param([string]$Path, [string]$Settings)
+    $strExpectedSettings = Join-Path $env:BUILD_SOURCESDIRECTORY '.github/linting/PSScriptAnalyzerSettings.psd1'
+    if ($Settings -cne $strExpectedSettings) { throw 'Unexpected settings input.' }
+    $script:intAnalyzerCalls++
+    if ($Path.EndsWith('Guide#1%23.ps1', [StringComparison]::Ordinal)) {
+        $script:intFixtureReturns++
+        return [pscustomobject]@{
+            Severity = 'Warning'
+            RuleName = 'PSAvoidUsingWriteHost'
+            Message = 'Controlled wiring fixture.'
+            ScriptPath = $script:strFixturePath
+            Line = 1
+            Column = 1
+        }
+    }
+}
+
+function Write-Output {
+    # .SYNOPSIS
+    # Records the real step's output through a bounded private test double.
+    # .DESCRIPTION
+    # Retains at most 128 string records and 65536 UTF-16 code units.
+    # No subprocess stream is captured by the Python caller.
+    # .PARAMETER InputObject
+    # One string emitted by the actual step.
+    # .EXAMPLE
+    # Write-Output 'PowerShell lint gate passed.'
+    # # Within this harness, records the line without emitting it.
+    # .INPUTS
+    # None.
+    # .OUTPUTS
+    # None.
+    # .NOTES
+    # PRIVATE TEST DOUBLE. Version: 1.0.20261225.0.
+    # Position zero mirrors the existing native-cmdlet calls in the real step.
+    [CmdletBinding(PositionalBinding = $false)]
+    [OutputType([void])]
+    param([Parameter(Position = 0)][AllowNull()][object]$InputObject)
+    if ($InputObject -isnot [string]) { throw 'Unexpected non-text output.' }
+    if (
+        $script:listLines.Count -ge 128 -or
+        $InputObject.Length -gt 8192 -or
+        $script:intCharacters + $InputObject.Length -gt 65536
+    ) {
+        throw 'Azure wiring fixture output limit exceeded.'
+    }
+    $script:intCharacters += $InputObject.Length
+    [void]$script:listLines.Add($InputObject)
+}
+
+try {
+    & {
+@@STEP@@
+    }
+    if (
+        $script:intImports -ne 1 -or
+        $script:intAnalyzerCalls -lt 1 -or
+        $script:intFixtureReturns -ne 1
+    ) {
+        throw 'The actual step did not reach the controlled analyzer exactly once for the fixture.'
+    }
+    $arrSummary = @(
+        $script:listLines | Where-Object {
+            $_.StartsWith('Top files by findings: ', [StringComparison]::Ordinal)
+        }
+    )
+    # Literal oracle is independent of the production encoder.
+    if (
+        $arrSummary.Count -ne 1 -or
+        $arrSummary[0] -cne 'Top files by findings: src/Guide%231%2523.ps1 (1).'
+    ) {
+        exit 41
+    }
+} catch {
+    Write-Error -ErrorRecord $_ -ErrorAction Continue
+    exit 20
+}
+exit 0
+"""
+
+
+def _run_azure_console_guard(tmp_path: Path, source: str) -> int:
+    """Run the real step with bounded test doubles and inherited native streams.
+
+    The caller owns a fresh temporary directory. No analyzer module is loaded
+    and no install is allowed. Exit 41 means only the independent summary oracle
+    rejected the output; setup or collaborator errors have another status.
+    """
+    executable = shutil.which("pwsh")
+    if executable is None:
+        if (
+            os.environ.get("GITHUB_ACTIONS") == "true"
+            and os.environ.get("GITHUB_REPOSITORY", "").casefold()
+            == "franklesniak/copilot-repo-template"
+            and sys.platform == "win32"
+        ):
+            pytest.fail("Upstream Windows Python CI must provide pwsh for the Azure wiring guard")
+        pytest.skip("PowerShell Core is unavailable; upstream Windows CI exercises this guard")
+    assert executable is not None
+    tmp_path.mkdir()
+    root = tmp_path / "repo"
+    root.mkdir()
+    for relative in (
+        ".github/linting/PSScriptAnalyzerSettings.psd1",
+        "src/tools/Resolve-PSScriptAnalyzerCandidate.ps1",
+        "src/tools/Resolve-PSScriptAnalyzerGate.ps1",
+    ):
+        destination = root / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes((ROOT / relative).read_bytes())
+    (root / "src" / "Guide#1%23.ps1").write_text(
+        "Write-Host 'Ready for review'\n", encoding="utf-8", newline="\n"
+    )
+    script = tmp_path / "azure-console-guard.ps1"
+    script.write_text(
+        _AZURE_CONSOLE_GUARD.replace("@@STEP@@", source),
+        encoding="utf-8",
+        newline="\n",
+    )
+    env = {
+        key: os.environ[key]
+        for key in ("PATH", "SystemRoot", "WINDIR", "TMP", "TEMP", "HOME", "USERPROFILE")
+        if key in os.environ
+    }
+    env.update(
+        {
+            "BUILD_SOURCESDIRECTORY": str(root),
+            "PSSCRIPTANALYZER_GATE_MODE": "first-adoption",
+            "TF_BUILD": "True",
+            "POWERSHELL_TELEMETRY_OPTOUT": "1",
+            "POWERSHELL_UPDATECHECK": "Off",
+        }
+    )
+    # Inherit stdout/stderr; this call creates no pipe or file capture of its
+    # own. Fakes prohibit module installation and start no descendants.
+    result = subprocess.run(
+        [executable, "-NoLogo", "-NoProfile", "-NonInteractive", "-File", str(script)],
+        cwd=root,
+        env=env,
+        timeout=30,
+        check=False,
+    )
+    return result.returncode
+
+
+def test_azure_analyzer_summary_rejects_raw_projection(tmp_path: Path) -> None:
+    """Witness the maintained caller and reject its wrong-property mutation."""
+    document = read_yaml(".azuredevops/pipelines/powershell-ci.yml")
+    jobs = [job for job in document["jobs"] if job.get("job") == "lint"]
+    assert len(jobs) == 1
+    steps = [step for step in jobs[0]["steps"] if step.get("displayName") == "Run PSScriptAnalyzer"]
+    assert len(steps) == 1
+    source = steps[0]["inputs"]["script"]
+    assert isinstance(source, str)
+    assert source.count("$(Build.SourcesDirectory)") == 1
+    source = source.replace("$(Build.SourcesDirectory)", "$env:BUILD_SOURCESDIRECTORY")
+    target = "$gateResult.ConsoleSummaryLines"
+    assert source.count(target) == 1
+    assert _AZURE_CONSOLE_GUARD.count("@@STEP@@") == 1
+    assert _run_azure_console_guard(tmp_path / "positive", source) == 0
+    mutant = source.replace(target, "$gateResult.SummaryLines")
+    assert _run_azure_console_guard(tmp_path / "raw-property", mutant) == 41
