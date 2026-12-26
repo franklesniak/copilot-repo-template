@@ -6,7 +6,7 @@
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-24
+- **Last Updated:** 2026-12-26
 - **Scope:** Durable design-decision record for this repository template, including rationale for GitHub configuration, instruction files, validation policy, template structure, maintenance conventions, and the documentation-tier inventory below.
 - **Related:**
   <!-- template-sync: begin agent-instructions-reference-only -->
@@ -1587,7 +1587,7 @@ lint:
 
 1. Format/lint issues block the PR (Pre-commit requirement)
 2. Test failures block the PR (Test requirement)
-3. Skipped jobs (due to an internal workflow dependency) also block the PR
+3. A failed prerequisite blocks the pull request when the ruleset requires that prerequisite's check. A dependent job skipped after that failure may not block the merge. [GitHub required status check behavior](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks)
 
 ### Example Branch Ruleset Configuration
 

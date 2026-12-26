@@ -1824,7 +1824,7 @@ This feature is most useful for:
 
 ### Removing This Feature
 
-If you decide you don't need nested markdown linting, you can remove this optional feature to reduce your dependency footprint. The script and its dependencies are not required for the core functionality of this template.
+If you decide you don't need nested markdown linting, you can remove this optional feature to reduce your dependency footprint. The linter is optional. Some of its dependencies also support other retained checks.
 
 > **Note:** Removing this feature is optional. The script doesn't cause any problems if left in place—it simply won't be used if you don't invoke it.
 
@@ -1860,18 +1860,20 @@ If you decide you don't need nested markdown linting, you can remove this option
 
    > **Note:** Keep all other scripts in the section; only remove the `lint:md:nested` line.
 
-3. **Remove the npm dependencies only used by this script:**
+3. **Remove unused direct dependencies:**
+
+   Keep `glob` while `.github/scripts/check-toolchain-eol.js` is retained. Keep `markdown-it` while `tests/toolchain-eol/check-toolchain-eol.test.js` is retained. Check retained scripts and custom tooling before removing `jsonc-parser`. If no remaining script or custom tool needs the direct declaration, remove it with the command for your platform below.
 
    **Windows (PowerShell):**
 
    ```powershell
-   npm uninstall glob jsonc-parser markdown-it
+   npm uninstall jsonc-parser
    ```
 
    **macOS/Linux/FreeBSD:**
 
    ```bash
-   npm uninstall glob jsonc-parser markdown-it
+   npm uninstall jsonc-parser
    ```
 
 4. **Update the lock file:**
