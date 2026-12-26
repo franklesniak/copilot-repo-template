@@ -290,6 +290,166 @@ Describe "Resolve-PSScriptAnalyzerCandidate" {
         }
     }
 
+    Context "Literal file lookups" {
+        Context "<Lookup> item" -ForEach @(
+            @{
+                Lookup = 'candidate'
+                SelectedReason = 'Selected'
+                MissingReason = 'MissingCandidate'
+                FailureReason = 'CandidateLookupFailed'
+            }
+            @{
+                Lookup = 'target'
+                SelectedReason = 'SelectedReparsePoint'
+                MissingReason = 'MissingTarget'
+                FailureReason = 'TargetLookupFailed'
+            }
+        ) {
+            It "Classifies <Fault>" -ForEach @(
+                @{ Fault = 'a supported file'; ErrorKind = 'None' }
+                @{ Fault = 'native absence'; ErrorKind = 'Missing' }
+                @{ Fault = 'access denial'; ErrorKind = 'AccessDenied' }
+                @{ Fault = 'an I/O failure'; ErrorKind = 'IO' }
+                @{ Fault = 'an unexpected provider exception'; ErrorKind = 'Unexpected' }
+                @{ Fault = 'native absence of another path'; ErrorKind = 'Unrelated' }
+                @{ Fault = 'native absence from another operation'; ErrorKind = 'OtherOperation' }
+                @{ Fault = 'a not-found record with conflicting item identities'; ErrorKind = 'Conflicting' }
+            ) {
+                # Arrange
+                $strRoot = Initialize-CandidateTestRepository
+                try {
+                    $strCandidateRelativePath = 'candidate.ps1'
+                    $strCandidateFullName = [System.IO.Path]::Combine($strRoot, $strCandidateRelativePath)
+                    $strLookupFullName = $strCandidateFullName
+                    $boolLinkResolutionUnsupported = $false
+
+                    if ($Lookup -eq 'target') {
+                        $strTargetRelativePath = 'target.ps1'
+                        $strLookupFullName = [System.IO.Path]::Combine($strRoot, $strTargetRelativePath)
+                        Add-CandidateTestFile -RepositoryRoot $strRoot -RepositoryRelativePath $strTargetRelativePath
+
+                        try {
+                            [void](
+                                New-Item -Path $strCandidateFullName -ItemType SymbolicLink `
+                                    -Target $strLookupFullName -ErrorAction Stop
+                            )
+                        } catch {
+                            Set-ItResult -Skipped -Because 'Filesystem or current privileges do not allow symlink creation.'
+                            return
+                        }
+
+                        $boolLinkResolutionUnsupported = $null -eq [System.IO.FileInfo].GetMethod(
+                            'ResolveLinkTarget',
+                            [type[]]@([bool])
+                        )
+                        if ($boolLinkResolutionUnsupported -and $ErrorKind -ne 'None') {
+                            Set-ItResult -Skipped -Because 'This PowerShell runtime cannot resolve leaf reparse targets.'
+                            return
+                        }
+                    } elseif ($ErrorKind -ne 'Missing') {
+                        Add-CandidateTestFile -RepositoryRoot $strRoot -RepositoryRelativePath $strCandidateRelativePath
+                    }
+
+                    $boolMockLookup = $ErrorKind -ne 'None' -and ($ErrorKind -ne 'Missing' -or $Lookup -eq 'target')
+                    if ($boolMockLookup) {
+                        $objNativeGetItem = Get-Command -Name 'Microsoft.PowerShell.Management\Get-Item' -CommandType Cmdlet
+                        $strPrivateDetail = 'provider-private-detail'
+                        $strUnrelatedFullName = "${strLookupFullName}-${strPrivateDetail}.ps1"
+                        # Allow the initial candidate lookup before injecting the target failure.
+                        Mock -CommandName Get-Item -MockWith { & $objNativeGetItem @PesterBoundParameters }
+                        Mock -CommandName Get-Item -ParameterFilter { $LiteralPath -ceq $strLookupFullName } -MockWith {
+                            switch ($ErrorKind) {
+                                'Missing' {
+                                    # Keep the link live until the resolver reaches its second item lookup.
+                                    [System.IO.File]::Delete($strLookupFullName)
+                                    & $objNativeGetItem -LiteralPath $LiteralPath -Force -ErrorAction Stop
+                                }
+                                'AccessDenied' { throw [System.UnauthorizedAccessException]::new($strPrivateDetail) }
+                                'IO' { throw [System.IO.IOException]::new($strPrivateDetail) }
+                                'Unexpected' { throw [System.InvalidOperationException]::new($strPrivateDetail) }
+                                'Unrelated' {
+                                    & $objNativeGetItem -LiteralPath $strUnrelatedFullName -Force -ErrorAction Stop
+                                }
+                                'OtherOperation' {
+                                    [System.IO.File]::Delete($strLookupFullName)
+                                    Get-ChildItem -LiteralPath $LiteralPath -Force -ErrorAction Stop
+                                }
+                                'Conflicting' {
+                                    try {
+                                        & $objNativeGetItem -LiteralPath $strUnrelatedFullName -Force -ErrorAction Stop
+                                    } catch {
+                                        throw [System.Management.Automation.ErrorRecord]::new(
+                                            $_.Exception,
+                                            $_.FullyQualifiedErrorId,
+                                            $_.CategoryInfo.Category,
+                                            $strLookupFullName
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    # Act
+                    $objCandidate = Resolve-PSScriptAnalyzerCandidate -RepositoryRoot $strRoot `
+                        -CandidatePath $strCandidateRelativePath -RepositoryRelativePath $strCandidateRelativePath
+
+                    # Assert
+                    $objCandidate.CandidateFullName | Should -BeExactly $strCandidateFullName
+                    $objCandidate.RepositoryRelativePath | Should -BeExactly $strCandidateRelativePath
+                    if ($boolMockLookup) {
+                        Should -Invoke -CommandName Get-Item -Times 1 -Exactly -Scope It `
+                            -ParameterFilter { $LiteralPath -ceq $strLookupFullName }
+                    }
+
+                    if ($boolLinkResolutionUnsupported) {
+                        $objCandidate.OutcomeCategory | Should -BeExactly 'unsafe'
+                        $objCandidate.ReasonCode | Should -BeExactly 'ReparsePointResolutionUnsupported'
+                        return
+                    }
+
+                    $arrPropertyName = @('CandidateFullName', 'RepositoryRelativePath', 'OutcomeCategory', 'ReasonCode')
+                    if ($Lookup -eq 'target') {
+                        $objCandidate.ResolvedTargetFullName | Should -BeExactly $strLookupFullName
+                        $arrPropertyName += 'ResolvedTargetFullName'
+                    }
+
+                    if ($ErrorKind -eq 'None') {
+                        $objCandidate.OutcomeCategory | Should -BeExactly 'selected'
+                        $objCandidate.ReasonCode | Should -BeExactly $SelectedReason
+                        $objCandidate.EscapedAnalyzerPath | Should -BeExactly (
+                            [System.Management.Automation.WildcardPattern]::Escape($strCandidateFullName)
+                        )
+                        $arrPropertyName += 'EscapedAnalyzerPath'
+                    } else {
+                        $strExpectedReason = $FailureReason
+                        if ($ErrorKind -eq 'Missing') {
+                            $strExpectedReason = $MissingReason
+                        }
+                        $objCandidate.OutcomeCategory | Should -BeExactly 'unsafe'
+                        $objCandidate.ReasonCode | Should -BeExactly $strExpectedReason
+
+                        $objSummary = Get-PSScriptAnalyzerCandidateSummary -Candidate @($objCandidate)
+                        $objSummary.SummaryCounts.Selected | Should -Be 0
+                        $objSummary.SummaryCounts.Unsafe | Should -Be 1
+                        $arrSummaryLine = @(ConvertTo-PSScriptAnalyzerCandidateSummaryLine -CandidateSummary $objSummary)
+                        $strExpectedLine = "Unsafe candidate: ${strCandidateRelativePath}; reason: ${strExpectedReason}"
+                        if ($Lookup -eq 'target') {
+                            $strExpectedLine += "; resolved target: ${strLookupFullName}"
+                        }
+                        $arrSummaryLine | Should -HaveCount 2
+                        $arrSummaryLine[1] | Should -BeExactly $strExpectedLine
+                    }
+
+                    (($objCandidate.PSObject.Properties.Name | Sort-Object) -join ',') |
+                        Should -BeExactly (($arrPropertyName | Sort-Object) -join ',')
+                } finally {
+                    Remove-Item -LiteralPath $strRoot -Recurse -Force
+                }
+            }
+        }
+    }
+
     It "Preserves CRLF in structured records while rendering summaries on one line" {
         # Arrange
         $strRelativePath = "src/line`r`nbreak.ps1"
