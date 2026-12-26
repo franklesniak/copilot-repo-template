@@ -126,6 +126,16 @@ jobs:
           targetType: "inline"
           script: |
             $ErrorActionPreference = 'Stop'
+            $strInventoryTool = Join-Path $env:BUILD_SOURCESDIRECTORY 'src/tools/Resolve-PesterTestInventory.ps1'
+            $env:PESTER_TEST_INVENTORY = Join-Path $env:AGENT_TEMPDIRECTORY ("pester-test-inventory-{0}.json" -f [guid]::NewGuid())
+            $intTestCount = & $strInventoryTool -Mode Discover -CheckoutRoot $env:BUILD_SOURCESDIRECTORY `
+                -TestRoot 'tests' -InventoryPath $env:PESTER_TEST_INVENTORY
+            if ($intTestCount -eq 0) {
+                Write-Host 'Skipping Pester tests - no owned Pester test files found under tests.'
+                exit 0
+            }
+            Write-Host "Found $intTestCount owned Pester test file(s)."
+
             # A Pester DLL in the runner remains resident even after Remove-Module.
             $strChildScript = @'
             $ErrorActionPreference = 'Stop'
@@ -226,21 +236,11 @@ jobs:
             }
             Write-Host "Pester version: $versionPester (PowerShell $($PSVersionTable.PSVersion), process $PID)"
 
-            $strTestRoot = Join-Path $env:BUILD_SOURCESDIRECTORY 'tests'
-            if (-not (Test-Path -LiteralPath $strTestRoot)) {
-                Write-Host 'Skipping Pester tests - the tests directory is absent.'
-                exit 0
-            }
-            if (-not (Test-Path -LiteralPath $strTestRoot -PathType Container)) {
-                throw "The Pester test root is not a directory: $strTestRoot"
-            }
-            $arrTestFiles = @(Get-ChildItem -LiteralPath $strTestRoot -Filter '*.Tests.ps1' -Recurse -File)
-            if ($arrTestFiles.Count -eq 0) {
-                Write-Host 'Skipping Pester tests - no *.Tests.ps1 files found under tests.'
-                exit 0
-            }
-
-            # Keep the previous directory selection. Pester 6 directory discovery includes hidden tests.
+            $strInventoryTool = Join-Path $env:BUILD_SOURCESDIRECTORY 'src/tools/Resolve-PesterTestInventory.ps1'
+            $arrTestFiles = @(
+                & $strInventoryTool -Mode Read -CheckoutRoot $env:BUILD_SOURCESDIRECTORY `
+                    -TestRoot 'tests' -InventoryPath $env:PESTER_TEST_INVENTORY
+            )
             $objConfig = New-PesterConfiguration
             $objConfig.Run.Path = @()
             $objConfig.Run.Container = @(
