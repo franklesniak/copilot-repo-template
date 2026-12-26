@@ -1,0 +1,52 @@
+# Shared by the aggregate pre-commit and dedicated Azure Terraform pipelines.
+steps:
+  - bash: |
+      set -euo pipefail
+
+      readonly terraform_version='1.14.4'
+      readonly terraform_arch='amd64'
+      readonly archive_sha256='4a24b18865d9419ba7882567cb7429dd1525b3e2029a9e38f612d476ba8c3dea'
+
+      if [[ "$(uname -s)" != Linux || "$(uname -m)" != x86_64 ]]; then
+        printf 'The pinned Terraform archive requires Linux x86_64.\n' >&2
+        exit 1
+      fi
+
+      archive_name="terraform_${terraform_version}_linux_${terraform_arch}.zip"
+      install_dir=$(mktemp -d "${AGENT_TEMPDIRECTORY:?}/terraform.XXXXXXXX")
+      archive="$install_dir/$archive_name"
+      terraform_path="$install_dir/terraform"
+
+      curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+        --output "$archive" "https://releases.hashicorp.com/terraform/$terraform_version/$archive_name"
+      if ! printf '%s  %s\n' "$archive_sha256" "$archive" | sha256sum --check --status; then
+        printf 'Terraform archive does not match the checked-in SHA-256.\n' >&2
+        exit 1
+      fi
+
+      unzip -p "$archive" terraform > "$terraform_path"
+      rm -- "$archive"
+      chmod 0755 "$terraform_path"
+      installed_version=$("$terraform_path" version)
+      if [[ "${installed_version%%$'\n'*}" != "Terraform v$terraform_version" ]]; then
+        printf 'The verified Terraform executable reports an unexpected version.\n' >&2
+        exit 1
+      fi
+
+      printf 'Verified Terraform v%s from %s.\n' "$terraform_version" "$archive_name"
+      printf '##vso[task.setvariable variable=verifiedTerraformPath]%s\n' "$terraform_path"
+      printf '##vso[task.prependpath]%s\n' "$install_dir"
+    displayName: "Install and verify the pinned Terraform archive"
+
+  - bash: |
+      set -euo pipefail
+
+      if [[ -z "${VERIFIED_TERRAFORM_PATH:-}" ||
+        "$(command -v terraform)" != "$VERIFIED_TERRAFORM_PATH" ]]; then
+        printf 'The verified Terraform executable is missing from the front of PATH.\n' >&2
+        exit 1
+      fi
+      printf 'Using verified Terraform executable at %s.\n' "$VERIFIED_TERRAFORM_PATH"
+    displayName: "Verify Terraform on the job PATH"
+    env:
+      VERIFIED_TERRAFORM_PATH: "$(verifiedTerraformPath)"

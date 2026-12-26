@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import json
+import runpy
 import shlex
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import yaml  # type: ignore[import-untyped]
@@ -72,7 +75,7 @@ def test_cursor_example_discovery_and_old_suffix_mutant(
     code = (ROOT / ".template-sync/scripts/materialize_downstream_adoption.py").read_text(
         encoding="utf-8"
     )
-    guard = 'if PurePosixPath(path).suffix not in {".md", ".mdc"}:'
+    guard = 'if not has_file_extension(PurePosixPath(path), (".md", ".mdc")):'
     assert code.count(guard) == 1
     mutant_path = tmp_path / "cursor_discovery_mutant.py"
     mutant_path.write_text(
@@ -552,6 +555,7 @@ def test_installed_support_tools_can_add_actions_and_require_shared_helpers(tmp_
     shared = [
         ".github/scripts/validate_workflow_security.py",
         ".github/scripts/replace-template-placeholders.py",
+        ".github/scripts/fixed_input_spelling.py",
         ".github/template-placeholders.json",
         "schemas/template-placeholders.schema.json",
         policy.SCHEMA,
@@ -828,12 +832,72 @@ def test_installed_support_schema_dependency_is_lazy(tmp_path: Path, mode: str) 
     else:
         assert result.returncode == 1
         expected = (
-            "jsonschema is unavailable"
+            "Schema validation requires jsonschema>=4.18.0"
             if mode == "materialize"
             else "Workflow contract rendering requires jsonschema"
         )
         assert expected in result.stderr
         assert "Traceback" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("modules", "raw_copy"),
+    [
+        (("github-actions", "powershell"), False),
+        (("github-actions",), False),
+        (("baseline",), False),
+        (("github-actions",), True),
+    ],
+)
+def test_source_pester_watcher_stays_outside_materialization(
+    tmp_path: Path, modules: tuple[str, ...], raw_copy: bool
+) -> None:
+    """Source-only maintenance is excluded, with downstream checks and local files preserved."""
+    target = tmp_path / "adopter"
+    target.mkdir()
+    maintenance = (".github/workflows/pester-update.yml", "docs/pester-release-watch.md")
+    if raw_copy:
+        for relative in maintenance:
+            path = target / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / relative, path)
+    write_decisions(
+        target,
+        modules,
+        protected_file_decisions=lifecycle.protected_take_decisions_for_modules(modules),
+    )
+
+    result = lifecycle.run_materialize(ROOT, target, "--decisions-file", "decisions.yml")
+    assert result.returncode == 0, result.stdout + result.stderr
+    for relative in maintenance:
+        path = target / relative
+        if raw_copy:
+            assert path.read_bytes() == (ROOT / relative).read_bytes()
+        else:
+            assert not path.exists()
+
+    if "github-actions" in modules:
+        portable = policy.load_contract(target)["workflows"]
+        assert maintenance[0] not in portable
+        workflow_path = ".github/workflows/workflow-security.yml"
+        validation_job = portable[workflow_path]["jobs"]["validate"]
+        assert "if" not in validation_job["controls"]
+        assert validation_job["controls"]["name"] == "Workflow Security"
+        assert validation_job["controls"]["permissions"] == {"contents": "read"}
+        proof = next(
+            step
+            for step in validation_job["steps"]
+            if step.get("id") == "verify-source-pester-watcher"
+        )
+        assert proof["if"] == "${{ github.repository == 'franklesniak/copilot-repo-template' }}"
+        assert policy.validate_repository(target) == len(portable)
+        if raw_copy:
+            with pytest.raises(policy.PolicyError, match="read-only"):
+                policy.validate_repository(target, strict=True)
+        else:
+            assert policy.validate_repository(target, strict=True) == len(portable)
+    else:
+        assert not (target / policy.CONTRACT).exists()
 
 
 def write_decisions(target: Path, modules: tuple[str, ...], **fields: Any) -> None:
@@ -921,8 +985,8 @@ def test_template_update_requires_review_and_preserves_adopter_workflow(
     workflow = source / workflow_path
     original_control, updated_control = {
         "command": (
-            "run: python .github/scripts/validate_workflow_security.py",
-            "run: python .github/scripts/validate_workflow_security.py --strict",
+            "run: python .github/scripts/validate_workflow_security.py\n",
+            "run: python .github/scripts/validate_workflow_security.py --strict\n",
         ),
         "job-name": ("    name: Workflow Security\n", "    name: Reviewed workflow check\n"),
         "concurrency": ("jobs:\n", "concurrency: reviewed-${{ github.ref }}\n\njobs:\n"),
@@ -981,7 +1045,11 @@ def test_template_update_requires_review_and_preserves_adopter_workflow(
     assert updated_control in (target / workflow_path).read_text(encoding="utf-8")
     assert policy.validate_repository(target, strict=True) == 1
     installed = policy.parse_yaml((target / workflow_path).read_text(encoding="utf-8"))
-    gate = installed["jobs"]["validate"]["steps"][-1]["run"]
+    gate = next(
+        step["run"]
+        for step in installed["jobs"]["validate"]["steps"]
+        if step.get("name") == "Validate workflow security"
+    )
     command = shlex.split(gate)
     executed = subprocess.run(
         [sys.executable, *command[1:]], cwd=target, capture_output=True, text=True, check=False
@@ -1284,3 +1352,163 @@ def test_nested_governed_fence_materializer_inventory(tmp_path: Path, relative: 
     )
     with pytest.raises(lifecycle.materializer.MaterializationError, match="Invalid YAML"):
         lifecycle.materializer.render_workflow_contract(source, mappings, {"github-actions"})
+
+
+def test_registry_capability_check_stays_in_parity_across_the_three_scripts(
+    monkeypatch: Any,
+) -> None:
+    """Keep independently deployed copies aligned and accept only keyword support."""
+
+    def separate(schema: Any, *, registry: Any) -> None:
+        pass
+
+    def ordinary(schema: Any, registry: Any) -> None:
+        pass
+
+    def kwargs(schema: Any, **options: Any) -> None:
+        pass
+
+    def positional(schema: Any, registry: Any, /) -> None:
+        pass
+
+    def variadic(schema: Any, *registry: Any) -> None:
+        pass
+
+    def old(schema: Any) -> None:
+        pass
+
+    scripts = (
+        ".github/scripts/instruction_contract_support.py",
+        ".github/scripts/replace-template-placeholders.py",
+        ".github/scripts/validate-placeholder-schema-examples.py",
+    )
+    definitions = []
+    for relative in scripts:
+        path = ROOT / relative
+        module = ast.parse(path.read_bytes())
+        function = next(
+            node
+            for node in module.body
+            if isinstance(node, ast.FunctionDef) and node.name == "jsonschema_accepts_registry"
+        )
+        definitions.append(ast.dump(function))
+        accepts_registry = runpy.run_path(str(path))["jsonschema_accepts_registry"]
+        assert not accepts_registry(SimpleNamespace())
+        for constructor, expected in (
+            (separate, True),
+            (ordinary, True),
+            (kwargs, True),
+            (positional, False),
+            (variadic, False),
+            (old, False),
+        ):
+            assert accepts_registry(SimpleNamespace(Draft202012Validator=constructor)) is expected
+        for failure in (TypeError, ValueError, RuntimeError):
+
+            def unavailable(_constructor: Any, error: type[Exception] = failure) -> Any:
+                raise error("controlled signature failure")
+
+            with monkeypatch.context() as patcher:
+                patcher.setattr(accepts_registry.__globals__["inspect"], "signature", unavailable)
+                if failure is RuntimeError:
+                    with pytest.raises(RuntimeError, match="controlled signature failure"):
+                        accepts_registry(SimpleNamespace(Draft202012Validator=separate))
+                else:
+                    assert not accepts_registry(SimpleNamespace(Draft202012Validator=separate))
+    assert len(set(definitions)) == 1
+
+
+@pytest.mark.parametrize(
+    ("missing_import", "unsupported", "expected", "transitive", "broken"),
+    [
+        ("jsonschema", False, "(import jsonschema).", False, False),
+        ("referencing", False, "Unable to import referencing.", False, False),
+        ("referencing.jsonschema", False, "Unable to import referencing.jsonschema.", False, False),
+        ("referencing.exceptions", False, "Unable to import referencing.exceptions.", False, False),
+        ("referencing.jsonschema", False, "Unable to import referencing.jsonschema.", True, False),
+        ("referencing.exceptions", False, "Unable to import referencing.exceptions.", True, False),
+        (None, True, "is unavailable or does not support the registry keyword.", False, False),
+    ]
+    + [
+        (dependency, False, f"loading failed while importing {dependency}.", False, True)
+        for dependency in (
+            "jsonschema",
+            "referencing",
+            "referencing.jsonschema",
+            "referencing.exceptions",
+        )
+    ],
+)
+def test_support_schema_dependency_diagnostic_without_baseline_hook(
+    tmp_path: Path,
+    missing_import: str | None,
+    unsupported: bool,
+    expected: str,
+    transitive: bool,
+    broken: bool,
+) -> None:
+    """An installed caller detects unavailable dependencies before checking schemas."""
+    target = lifecycle.materialize_module_fixture(
+        tmp_path, ("template-sync-support",), authorize_protected_files=True
+    )
+    assert not (target / ".pre-commit-config.yaml").exists()
+    output = tmp_path / "output"
+    output.mkdir()
+    script = target / ".template-sync/scripts/materialize_downstream_adoption.py"
+    if unsupported:
+        import_setup = (
+            "from types import SimpleNamespace\n"
+            "class OldValidator:\n"
+            "    def __init__(self, schema):\n"
+            "        raise AssertionError('Old validator reached')\n"
+            "    @classmethod\n"
+            "    def check_schema(cls, schema):\n"
+            "        raise AssertionError('Old schema check reached')\n"
+            "fake = SimpleNamespace(Draft202012Validator=OldValidator)\n"
+        )
+    else:
+        import_setup = "fake = None\n"
+    runner = (
+        "import importlib, runpy, sys\n" + import_setup + f"if {transitive!r}:\n"
+        f"    sys.modules[{missing_import!r}] = None\n"
+        f"original_import = importlib.import_module\n"
+        f"def patched_import(name, *args, **kwargs):\n"
+        f"    if not {transitive!r} and name == {missing_import!r}:\n"
+        f"        if {broken!r}:\n"
+        f"            raise ImportError('fixture broken dependency', name=name)\n"
+        f"        raise ModuleNotFoundError('fixture dependency unavailable', name=name)\n"
+        f"    if name == 'jsonschema' and fake is not None:\n"
+        f"        return fake\n"
+        f"    return original_import(name, *args, **kwargs)\n"
+        f"importlib.import_module = patched_import\n"
+        f"sys.argv.pop(0)\n"
+        f"runpy.run_path(sys.argv[0], run_name='__main__')\n"
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-B",
+            "-c",
+            runner,
+            str(script),
+            "--template-root",
+            str(ROOT),
+            "--target-root",
+            str(output),
+            "--included-module",
+            "template-sync-support",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert expected in result.stderr
+    assert len(result.stderr.splitlines()) == 1
+    assert sys.executable in result.stderr
+    assert "--upgrade" in result.stderr
+    assert "jsonschema>=4.18.0" in result.stderr
+    assert "that environment's Python" in result.stderr
+    assert "pre-commit hook" not in result.stderr
+    assert not any(output.iterdir())
