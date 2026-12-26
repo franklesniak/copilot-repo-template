@@ -7,13 +7,13 @@ description: "Documentation standards:  contract-first, traceable, drift-resista
 
 # Documentation Writing Style
 
-**Version:** 1.19.20261225.0
+**Version:** 1.19.20261226.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-25
+- **Last Updated:** 2026-12-26
 - **Scope:** Defines documentation standards for Markdown (`**/*.md`) and Cursor Markdown rule (`**/*.mdc`) files in this repository, including specs, design docs, runbooks, ADRs, instruction files, and developer documentation. Does not cover code comments or inline documentation in source files.
 - **Related:** [Repository Copilot Instructions](../copilot-instructions.md)
 
@@ -339,7 +339,7 @@ This is an explicit carve-out from the "Prefer relative links" rule above. Issue
 
 For the issue-form `value:` and PR-template cases, relative forms are additionally unreliable across non-GitHub.com renderers, GitHub Mobile, email notifications, and copied/quoted content.
 
-- Markdown links inside `.github/ISSUE_TEMPLATE/*.yml` issue-form `value:` blocks (for example, in `bug_report.yml`) and inside `.github/pull_request_template.md`, as well as the `url:` values inside `.github/ISSUE_TEMPLATE/config.yml`'s `contact_links` entries, that point to repo-internal files (for example, `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `README.md`) **MUST** use full absolute URLs of the form `https://github.com/OWNER/REPO/blob/HEAD/<path>`. The `OWNER/REPO` placeholder follows this repository's documented convention (the comment block at the top of `CONTRIBUTING.md`). The optional workflow checks unresolved tokens on its declared paths when an adopter retains it. The workflow is optional and may be removed once placeholders are substituted, so authors and adopters MUST NOT rely on it as an unconditional CI guardrail. The `github.com` host is the assumed default for GitHub.com-hosted repositories; repositories hosted on GitHub Enterprise Server **MUST** replace `github.com` with their GHES host (e.g., `github.company.com`). The placeholder workflow does not validate host substitution. Each affected file SHOULD include a brief inline reminder, following `.github/ISSUE_TEMPLATE/config.yml`.
+- Markdown links inside `.github/ISSUE_TEMPLATE/*.yml` issue-form `value:` blocks (for example, in `bug_report.yml`) and inside `.github/pull_request_template.md`, as well as the `url:` values inside `.github/ISSUE_TEMPLATE/config.yml`'s `contact_links` entries, that point to repo-internal files (for example, `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `README.md`) **MUST** use full absolute URLs of the form `https://github.com/OWNER/REPO/blob/HEAD/<path>`. The `OWNER/REPO` placeholder follows the adopter-substitution convention below. The optional workflow checks unresolved tokens on its declared paths when an adopter retains it. The workflow is optional and may be removed once placeholders are substituted, so authors and adopters MUST NOT rely on it as an unconditional CI guardrail. The `github.com` host is the assumed default for GitHub.com-hosted repositories; repositories hosted on GitHub Enterprise Server **MUST** replace `github.com` with their GHES host (e.g., `github.company.com`). The placeholder workflow does not validate host substitution. Each affected file SHOULD include a brief inline reminder, following `.github/ISSUE_TEMPLATE/config.yml`.
 - Repo-internal references that are not file paths (for example, the GitHub Security tab) **MUST** likewise use absolute URLs, such as `https://github.com/OWNER/REPO/security`. The same host guidance applies.
 - Relative paths such as `../blob/HEAD/<file>`, `blob/HEAD/<file>`, `./<file>`, or bare relative refs such as `(security)` **MUST NOT** be used in those files. Rationale: in issue-form `value:` blocks rendered at `/{owner}/{repo}/issues/new?...`, a link like `[SECURITY.md](blob/HEAD/SECURITY.md)` resolves to `/{owner}/{repo}/issues/blob/HEAD/SECURITY.md` (404), and `[Security tab](security)` resolves to `/{owner}/{repo}/issues/security` (404). In `config.yml` `contact_links` `url:` fields, GitHub itself rejects relative values at form-load time because the field is parsed as a URL rather than as Markdown. In `.github/pull_request_template.md` rendered at `/{owner}/{repo}/pull/<n>`, a parent-relative form such as `[contributing guidelines](../blob/HEAD/CONTRIBUTING.md)` does resolve correctly on GitHub.com PR pages, but a sibling-relative form such as `[contributing guidelines](blob/HEAD/CONTRIBUTING.md)` resolves to `/{owner}/{repo}/pull/blob/HEAD/CONTRIBUTING.md` (404), and even working relative forms remain unreliable across non-GitHub.com renderers, GitHub Mobile, email notifications, and copied/quoted content; requiring absolute URLs avoids both pitfalls.
 - Use `blob/HEAD` rather than `blob/main` so the URL works regardless of the repository's default branch name.
