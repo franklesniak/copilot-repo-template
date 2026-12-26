@@ -8781,6 +8781,7 @@ def test_materialized_aggregate_hooks_match_markdown_toolchain(
     [
         ("agent-instructions", "yaml"),
         ("baseline", "agent-instructions", "yaml"),
+        ("baseline", "agent-instructions", "markdown", "yaml"),
         ("agent-instructions",),
     ],
 )
@@ -8803,7 +8804,10 @@ def test_materialized_yaml_policy_does_not_depend_on_baseline_or_markdown(
         if "baseline" in modules
         else "gitattributes.instructions.md" not in text
     )
-    assert not (target / ".github/instructions/docs.instructions.md").exists()
+    if "markdown" in modules:
+        assert (target / ".github/instructions/docs.instructions.md").is_file()
+    else:
+        assert not (target / ".github/instructions/docs.instructions.md").exists()
 
 
 @pytest.mark.upstream_template_only
