@@ -2139,3 +2139,5 @@ Removing GitHub Actions requires reviewed cleanup of excluded standalone files a
 See the [workflow security guide](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/docs/workflow-security.md) for the baseline/strict boundary, required authorization, exact command fingerprints, intentional failure-aggregation exceptions, and the SHA-pin vulnerability-alert limitation. Copilot prerequisite setup is available when `agent-instructions`, `agent-copilot`, and `github-actions` are selected together. Action-free acquisition remains a future opt-in profile.
 
 <!-- template-sync: end github-actions-only -->
+
+<!-- End of optional template sections. -->

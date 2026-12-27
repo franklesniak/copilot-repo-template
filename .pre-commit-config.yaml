@@ -481,3 +481,5 @@ repos:
           - 'PyYAML==6.0.5'
           - 'jsonschema==4.26.0'
   # template-sync: end instruction-enforcement-only
+
+# End of optional hook sections.
