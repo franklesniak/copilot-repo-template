@@ -26,6 +26,18 @@ _CVE_RECORD_QUERY = re.compile(r"id=CVE-[0-9]{4}-[0-9]{4,}")
 _DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 _SOURCE_PATH = re.compile(r"(?:[A-Za-z0-9._~!$&'()*+,;=:@/-]|%[0-9A-Fa-f]{2})*")
 _OBSERVATION_FIELDS = {"observed_date", "package", "version", "location", "severity", "source_url"}
+_MAINTENANCE_EVIDENCE_FIELDS = {"manifest_sha256", "lock_sha256", "notes"}
+_MAINTENANCE_NOTE_FIELDS = {
+    "package",
+    "version",
+    "location",
+    "chain",
+    "item_sha256",
+    "observed_date",
+    "source_url",
+    "observation",
+}
+_MAX_MAINTENANCE_NOTES = 512
 _LOCK_VERSION = re.compile(
     r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
     r"(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
@@ -76,14 +88,32 @@ class NpmAuditExpectation:
 
 
 @dataclass(frozen=True)
+class NpmOwningChain:
+    """Pair a canonical package chain with the root dependency declarations that reach it."""
+
+    packages: tuple[str, ...]
+    root_dependencies: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class NpmLockInstance:
     """One locked install location and its logical dependency paths from the root."""
 
     package: str
     version: str
     location: str
-    chains: tuple[tuple[str, ...], ...]
+    owning_chains: tuple[NpmOwningChain, ...]
     deprecated: bool
+
+    @property
+    def chains(self) -> tuple[tuple[str, ...], ...]:
+        """Preserve the canonical package chains used by existing reports and checklist items."""
+        return tuple(chain.packages for chain in self.owning_chains)
+
+    def dependency_path(self, chain: tuple[str, ...]) -> NpmDependencyPath:
+        """Identify this instance along the selected owning chain."""
+
+        return NpmDependencyPath(self.package, self.version, self.location, chain)
 
 
 @dataclass(frozen=True)
@@ -115,6 +145,36 @@ class NpmAdvisoryEvidence:
     manifest_sha256: str
     lock_sha256: str
     observations: tuple[NpmAdvisoryObservation, ...]
+
+
+@dataclass(frozen=True)
+class NpmDependencyPath:
+    """One installed package and one of its verified dependency chains."""
+
+    package: str
+    version: str
+    location: str
+    chain: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class NpmMaintenanceNote:
+    """An attributed maintenance observation for one exact preview item."""
+
+    path: NpmDependencyPath
+    item_sha256: str
+    observed_date: date
+    source_url: str
+    observation: str
+
+
+@dataclass(frozen=True)
+class NpmMaintenanceEvidence:
+    """A set of optional preview notes for a specific npm input pair."""
+
+    manifest_sha256: str
+    lock_sha256: str
+    notes: tuple[NpmMaintenanceNote, ...]
 
 
 def _is_package_name(value: object) -> bool:
@@ -243,7 +303,7 @@ def parse_npm_audit_expectation(payload: object) -> NpmAuditExpectation | None:
     )
 
 
-def _is_advisory_source_url(value: str) -> bool:
+def _is_evidence_source_url(value: str) -> bool:
     try:
         parsed = urlsplit(value)
         host = parsed.hostname
@@ -299,7 +359,7 @@ def _parse_advisory_observation(value: object) -> NpmAdvisoryObservation | None:
             and (not isinstance(advisory_id, str) or _ADVISORY_ID.fullmatch(advisory_id) is None)
         )
         or not isinstance(source_url, str)
-        or not _is_advisory_source_url(source_url)
+        or not _is_evidence_source_url(source_url)
         or patched_version_listing not in (None, "listed", "none-listed")
     ):
         return None
@@ -356,6 +416,113 @@ def parse_npm_advisory_evidence(payload: object) -> NpmAdvisoryEvidence | None:
         identities.add(identity)
         observations.append(observation)
     return NpmAdvisoryEvidence(manifest_sha256, lock_sha256, tuple(observations))
+
+
+def _parse_maintenance_note(value: object, *, today: date) -> NpmMaintenanceNote | None:
+    if not isinstance(value, dict):
+        return None
+    record = cast(dict[str, object], value)
+    if record.keys() != _MAINTENANCE_NOTE_FIELDS:
+        return None
+    package = record["package"]
+    version = record["version"]
+    location = record["location"]
+    chain = record["chain"]
+    item_sha256 = record["item_sha256"]
+    raw_date = record["observed_date"]
+    source_url = record["source_url"]
+    observation = record["observation"]
+    if (
+        not isinstance(package, str)
+        or not _is_package_name(package)
+        or not isinstance(version, str)
+        or len(version) > 256
+        or _LOCK_VERSION.fullmatch(version) is None
+        or not isinstance(location, str)
+        or len(location) > 4096
+        or not _is_install_location(location)
+        or not isinstance(chain, list)
+        or not 1 <= len(chain) <= 128
+        or not all(_is_package_name(part) for part in cast(list[object], chain))
+        or chain[-1] != package
+        or not isinstance(item_sha256, str)
+        or _SHA256.fullmatch(item_sha256) is None
+        or not isinstance(raw_date, str)
+        or len(raw_date) != 10
+        or not isinstance(source_url, str)
+        or len(source_url) > 2048
+        or not _is_evidence_source_url(source_url)
+        or not isinstance(observation, str)
+        or not 1 <= len(observation) <= 1000
+        or not observation.isprintable()
+        or observation != observation.strip()
+    ):
+        return None
+    try:
+        observed_date = date.fromisoformat(raw_date)
+    except ValueError:
+        return None
+    if observed_date > today or observed_date.isoformat() != raw_date:
+        return None
+    return NpmMaintenanceNote(
+        NpmDependencyPath(package, version, location, tuple(cast(list[str], chain))),
+        item_sha256,
+        observed_date,
+        source_url,
+        observation,
+    )
+
+
+def parse_npm_maintenance_evidence(
+    payload: object, *, today: date
+) -> NpmMaintenanceEvidence | None:
+    """Parse bounded maintenance notes from a decoded JSON object.
+
+    Args:
+        payload: Object with manifest_sha256, lock_sha256 and notes. Each note
+            supplies package, version, location, chain, item_sha256,
+            observed_date, source_url and observation.
+        today: Latest permitted observation date.
+
+    Returns:
+        The input identities and notes in input order, or None for invalid
+        fields, duplicate paths or item digests, or more than 512 notes.
+        Versions allow up to 256 characters, locations up to 4096, chains
+        1 to 128 package names, and HTTPS source URLs up to 2048 characters.
+        Observations allow 1 to 1000 printable characters without outer
+        whitespace. Each canonical chain ends with the note's package name.
+
+    A valid but stale item digest can be counted as unmatched after parsing.
+    Parsing performs no I/O and does not verify digests against current inputs,
+    verify claims or authorize an action.
+    """
+
+    if not isinstance(payload, dict):
+        return None
+    evidence = cast(dict[str, object], payload)
+    if evidence.keys() != _MAINTENANCE_EVIDENCE_FIELDS:
+        return None
+    manifest_sha256 = evidence["manifest_sha256"]
+    lock_sha256 = evidence["lock_sha256"]
+    raw_notes = evidence["notes"]
+    if (
+        not isinstance(manifest_sha256, str)
+        or _SHA256.fullmatch(manifest_sha256) is None
+        or not isinstance(lock_sha256, str)
+        or _SHA256.fullmatch(lock_sha256) is None
+        or not isinstance(raw_notes, list)
+        or len(raw_notes) > _MAX_MAINTENANCE_NOTES
+    ):
+        return None
+    notes: dict[NpmDependencyPath, NpmMaintenanceNote] = {}
+    item_digests: set[str] = set()
+    for raw_note in cast(list[object], raw_notes):
+        note = _parse_maintenance_note(raw_note, today=today)
+        if note is None or note.path in notes or note.item_sha256 in item_digests:
+            return None
+        notes[note.path] = note
+        item_digests.add(note.item_sha256)
+    return NpmMaintenanceEvidence(manifest_sha256, lock_sha256, tuple(notes.values()))
 
 
 def _parse_ghsa_id(url: object) -> str | None:
@@ -618,7 +785,7 @@ def _collect_lock_chains(
     edges: dict[str, tuple[str, ...]],
     instances: dict[str, NpmLockInstance],
     selected: set[str],
-) -> dict[str, set[tuple[str, ...]]] | None:
+) -> dict[str, dict[tuple[str, ...], set[str]]] | None:
     owners: dict[str, set[str]] = {}
     for owner, dependencies in edges.items():
         for dependency in dependencies:
@@ -634,7 +801,7 @@ def _collect_lock_chains(
         owner: tuple(location for location in edges[owner] if location in relevant)
         for owner in relevant
     }
-    chains: dict[str, set[tuple[str, ...]]] = {location: set() for location in selected}
+    chains: dict[str, dict[tuple[str, ...], set[str]]] = {location: {} for location in selected}
 
     path = [""]
     names: list[str] = []
@@ -662,7 +829,9 @@ def _collect_lock_chains(
             chain_components += len(names)
             if chain_components > _MAX_LOCK_CHAIN_COMPONENTS:
                 return None
-            chains[location].add(tuple(names))
+            # Root edges resolve by the declared name, including npm aliases.
+            root_dependency = path[1].removeprefix("node_modules/")
+            chains[location].setdefault(tuple(names), set()).add(root_dependency)
         stack.append(iter(relevant_edges[location]))
     return chains
 
@@ -670,14 +839,24 @@ def _collect_lock_chains(
 def parse_npm_lock_inventory(
     lock_payload: object, manifest_payload: object, *, focus_packages: frozenset[str]
 ) -> NpmLockInventory | None:
-    """Return checked-in v3 instances for focus packages and deprecation declarations.
+    """Resolve npm v3 lock paths and identify the declared roots that reach them.
 
-    Each chain starts with a direct dependency and ends at the instance's package.
-    An empty chain collection means the location has no verified path from the root.
-    Resolution uses lockfile locations and declarations without testing version
-    ranges or evaluating platform filters. Return None for incompatible manifest
-    declarations, unsupported layouts such as workspaces or links, malformed lock
-    metadata, or traversal over the bounded chain budget.
+    Args:
+        lock_payload: Decoded npm v3 lockfile with supported package locations.
+        manifest_payload: Decoded manifest whose root declarations match the lock.
+        focus_packages: Canonical package names to retain alongside deprecated installs.
+
+    Returns:
+        The retained installations and declared dependency kinds, or None for
+        incompatible declarations, unsupported workspaces or links, malformed
+        metadata, or an exceeded chain budget. Each owning chain contains
+        canonical package names from the root dependency to the installed
+        package and the sorted, distinct declaration names that reach it.
+        An empty chain collection identifies an unverified route from the root.
+
+    For example, lint-alias can be a declared root for a chain starting with
+    example-cli. Multiple aliases can reach the same canonical chain.
+    Resolution performs no I/O and checks neither version ranges nor OS filters.
     """
     if not isinstance(lock_payload, dict) or not isinstance(manifest_payload, dict):
         return None
@@ -754,7 +933,10 @@ def parse_npm_lock_inventory(
             instance.package,
             instance.version,
             instance.location,
-            tuple(sorted(chains[instance.location])),
+            tuple(
+                NpmOwningChain(packages, tuple(sorted(root_dependencies)))
+                for packages, root_dependencies in sorted(chains[instance.location].items())
+            ),
             instance.deprecated,
         )
         for instance in sorted(

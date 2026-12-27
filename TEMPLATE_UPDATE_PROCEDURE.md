@@ -1,13 +1,13 @@
 <!-- markdownlint-disable MD013 -->
 # Downstream Template Update Procedure
 
-**Version:** 1.3.20261223.1
+**Version:** 1.3.20261225.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-23
+- **Last Updated:** 2026-12-25
 - **Scope:** Defines the selective review procedure for downstream repositories that were created from, or adopted files from, this template repository. Covers manual and agent-assisted syncs from later upstream template changes, first-adoption preflight state, the first-adoption bootstrap command, the read-only first-adoption preflight/questionnaire mode, raw first-adoption state reporting, first-adoption quality-debt reports and suppressions, the adoption difficulties journal, one-shot first-adoption materialization, shell-safe first-adoption args files, package identity and collaboration-policy materialization, first-adoption structural convention assessment, first-adoption working-tree validation and doctor diagnostics, downstream local path ownership records, the human-readable view of the template sync manifest, required/recommended/deferred structural-change classification, protected-file decision records, the marker-aware retained-state validation helper command, the excluded-module cleanup report, the sync candidate table generator, post-adoption issue drafting, the generated adoption ledger review artifact, and the concise adoption summary for PR descriptions. Does not define an automated ongoing upstream sync tool.
 - **Related:**
   - [Optional Configurations](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/OPTIONAL_CONFIGURATIONS.md), [Getting Started for New Repositories](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/GETTING_STARTED_NEW_REPO.md), [Getting Started for Existing Repositories](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/GETTING_STARTED_EXISTING_REPO.md)
@@ -824,7 +824,7 @@ Manifest version 2 and version 3 rows MAY also use `requires_any`: the path is i
 | `.github/scripts/validate_instruction_profile.py`, `.github/instruction-profile.yml`, `.github/instruction-contracts.yml` | `agent-instructions`, `instruction-enforcement` |
 | `schemas/instruction-profile.schema.json`, `schemas/instruction-contracts.schema.json` | one of `instruction-enforcement`, `template-sync-support` |
 | `schemas/examples/instruction-contracts/**`, `schemas/examples/instruction-profile/**`, `docs/instruction-enforcement.md` | `agent-instructions`, `instruction-enforcement` |
-| `tests/test_instruction_profile.py`, `tests/test_instruction_profile_output.py`, `tests/test_instruction_profile_references.py`, `tests/test_instruction_yaml_duplicates.py` | `template-sync-support` |
+| `tests/test_instruction_profile.py`, `tests/test_instruction_profile_output.py`, `tests/test_instruction_profile_references.py`, `tests/_bounded_subprocess.py`, `tests/test_instruction_yaml_duplicates.py` | `template-sync-support` |
 | `tests/test_markdown_component_readings.py`, `tests/markdown_destination_oracle.py` | `python`, `template-sync-support` |
 | `.github/workflows/instruction-contracts.yml` | `agent-instructions`, `instruction-enforcement`, `github-actions` |
 | `.azuredevops/pipelines/instruction-contracts.yml` | `agent-instructions`, `instruction-enforcement`, `azure-pipelines` |
@@ -1602,9 +1602,11 @@ Add `--checklist-preview` to see proposed follow-ups and their item SHA-256 dige
 python .template-sync/scripts/first_adoption_quality_reports.py npm-dependencies --checklist-preview
 ```
 
-Review each resolved install location and owning chain. A path item proposes an owning-package Dependabot update to investigate or a separate maintenance issue, with the owner's disposition pending. A missing-evidence item leaves coverage unknown. New follow-ups start at `not yet asked`. Preserve any earlier owner decision when recording the new item. Run the read-only `--verify-checklist` with the same evidence to compare every known path against the live unchecked rows under `Unresolved Settings`. Missing, changed, duplicate, or checked rows remain outstanding. An earlier operator-recorded inspection date for the same lockfile deprecation still counts when all other details match.
+With a retained Markdown profile, add `--maintenance-evidence PATH` to `--checklist-preview` for optional dated item observations. The preview labels the supplied source and claim as unverified. A refused note file adds a preview diagnostic. It does not change checklist identities, audit coverage or verification's failure conditions. Other verification failures still apply. Notes authorize no dependency change, checklist write, network observation or risk acceptance. Run `python .template-sync/scripts/first_adoption_quality_reports.py npm-dependencies --help` for note fields and matching rules.
 
-Verification returns exit status 1 for an unavailable dependency inventory or supplied evidence that cannot be read or bound to the current lock. It still reports independently known paths when the inventory can be read. If known paths exist, it also returns 1 for an outstanding path or a missing or ambiguous checklist. A recorded path can carry a documented later owner follow-up state. That state does not establish that the owner accepted the risk. With an available inventory and no known paths, verification reports that there is nothing to compare. A skipped or unavailable audit can coexist with verified checklist paths. A request for missing audit evidence cannot satisfy a path check.
+Review each resolved install location and owning chain. A path item proposes an owning-package Dependabot update to investigate or a separate maintenance issue, with the owner's disposition pending. A missing-evidence item leaves coverage unknown. New follow-ups start at `not yet asked`. Preserve any earlier owner decision when recording the new item. Run the read-only `--verify-checklist` with the same audit and advisory evidence to compare every known path against the live unchecked rows under `Unresolved Settings`. If you retain `--maintenance-evidence`, also keep `--checklist-preview` in the verification command. Missing, changed, duplicate, or checked rows remain outstanding. An earlier operator-recorded inspection date for the same lockfile deprecation still counts when all other details match.
+
+Verification returns exit status 1 for an unavailable dependency inventory or supplied audit or advisory evidence that cannot be read or bound to the current lock. It still reports independently known paths when the inventory can be read. If known paths exist, it also returns 1 for an outstanding path or a missing or ambiguous checklist. A recorded path can carry a documented later owner follow-up state. That state does not establish that the owner accepted the risk. With an available inventory and no known paths, verification reports that there is nothing to compare. A skipped or unavailable audit can coexist with verified checklist paths. A request for missing audit evidence cannot satisfy a path check.
 
 Checklist verification and planning ignore content inside recognized HTML blocks. Put HTML examples in fenced code blocks and put multiline comments on their own lines. Leave a blank line between an example block and the next heading or checklist row. The checks stop when unsupported HTML or a disagreement about a relevant heading or row prevents verification. Put the first text of a list item on its marker line before adding indented content. If the tool cannot determine a numbered list boundary, put a blank line before the numbered list.
 
