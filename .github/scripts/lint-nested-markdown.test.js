@@ -164,6 +164,51 @@ function assertMutantDetected(result, label) {
     assert.match(result.stderr, /AssertionError|ERR_ASSERTION/, label);
 }
 
+function runPreloadedConfigCli(isolated, preload) {
+    const result = spawnSync(process.execPath, ['--require', preload, isolated.executable, 'input.md'], {
+        cwd: isolated.root,
+        encoding: 'utf8',
+        env: { ...linter.gitDiscoveryEnvironment(), NODE_PATH: path.join(repoRoot, 'node_modules') },
+        timeout: 30000
+    });
+    assert.ifError(result.error);
+    return result;
+}
+
+function assertSelectedConfigRejected(result, preferred, reason) {
+    assert.equal(result.status, 1, 'Selected configuration guard must reject input.');
+    assert.match(result.stderr, /Could not read config file/);
+    assert.ok(result.stderr.includes(preferred), result.stderr);
+    assert.ok(result.stderr.includes(reason), result.stderr);
+    assert.doesNotMatch(result.stdout, /Linting 1 specified file/);
+}
+
+function assertConfigMutantDetected(t, isolated, preload, preferred, reason, target, replacement, label) {
+    const source = fs.readFileSync(linterPath, 'utf8');
+    assert.equal(source.split(target).length - 1, 1, `Expected one mutation target for ${label}.`);
+    const mutant = createMutant(t, target, replacement, label);
+    fs.copyFileSync(mutant, isolated.executable);
+    const script = [
+        "const assert = require('node:assert/strict');",
+        "const { spawnSync } = require('node:child_process');",
+        assertSelectedConfigRejected.toString(),
+        'const [subject, root, preload, preferred, reason] = process.argv.slice(1);',
+        "const result = spawnSync(process.execPath, ['--require', preload, subject, 'input.md'], {",
+        "    cwd: root, encoding: 'utf8', env: process.env, timeout: 30000",
+        '});',
+        'assert.ifError(result.error);',
+        'console.log(JSON.stringify({ status: result.status, stdout: result.stdout, stderr: result.stderr }));',
+        'assertSelectedConfigRejected(result, preferred, reason);'
+    ].join('\n');
+    const result = runMutant(isolated.executable, script, [isolated.root, preload, preferred, reason]);
+    assertMutantDetected(result, label);
+    assert.match(result.stderr, /Selected configuration guard must reject input/);
+    const observed = JSON.parse(result.stdout);
+    assert.equal(observed.status, 0, 'The mutant must reach successful CLI linting, not a setup failure.');
+    assert.match(observed.stdout, /Linting 1 specified file/);
+    assert.match(observed.stdout, /Total nested Markdown blocks found: 1/);
+}
+
 test('runtime dependency failures retain the cause and actionable setup guidance', () => {
     const cause = Object.assign(new Error('synthetic missing package'), { code: 'MODULE_NOT_FOUND' });
     assert.throws(
@@ -273,6 +318,66 @@ test('CLI fails when the preferred config cannot be read even if fallback is val
     assert.match(result.stderr, /Could not read config file/);
     assert.ok(result.stderr.includes(preferred), result.stderr);
     assert.doesNotMatch(result.stdout, /Linting 1 specified file/);
+});
+
+test('CLI rejects selected linked config metadata before reading', (t) => {
+    const isolated = makeIsolatedCliRepository(t, 'nested-markdown-config-linked-metadata-');
+    writeFile(isolated.root, 'input.md', nestedDocument(1, '# Heading.\n'));
+    const preferred = writeFile(isolated.root, '.markdownlint.jsonc', '{"MD026": false}\n');
+    writeFile(isolated.root, '.markdownlint.json', '{"MD026": false}\n');
+    const positive = runCli(isolated, ['input.md']);
+    assert.equal(positive.status, 0, positive.stdout + positive.stderr);
+    const preload = writeFile(isolated.root, 'inject-linked-config.cjs', [
+        "const fs = require('node:fs');",
+        "const path = require('node:path');",
+        `const target = ${JSON.stringify(preferred)};`,
+        'const original = fs.lstatSync;',
+        'fs.lstatSync = function(candidate, ...args) {',
+        "    if (typeof candidate === 'string' && path.resolve(candidate) === target) {",
+        '        return { isFile: () => false, isSymbolicLink: () => true };',
+        '    }',
+        '    return original.call(this, candidate, ...args);',
+        '};',
+        ''
+    ].join('\n'));
+    assertSelectedConfigRejected(runPreloadedConfigCli(isolated, preload), preferred, 'non-symlink regular file');
+    assertConfigMutantDetected(
+        t, isolated, preload, preferred, 'non-symlink regular file',
+        'fileSystem.lstatSync(configPath, { throwIfNoEntry: false })',
+        'fileSystem.statSync(configPath, { throwIfNoEntry: false })',
+        'selected-config-link'
+    );
+});
+
+test('CLI fails after selected config metadata succeeds without fallback', (t) => {
+    const isolated = makeIsolatedCliRepository(t, 'nested-markdown-config-read-failure-');
+    writeFile(isolated.root, 'input.md', nestedDocument(1, '# Heading.\n'));
+    const preferred = writeFile(isolated.root, '.markdownlint.jsonc', '{"MD026": false}\n');
+    writeFile(isolated.root, '.markdownlint.json', '{"MD026": false}\n');
+    const positive = runCli(isolated, ['input.md']);
+    assert.equal(positive.status, 0, positive.stdout + positive.stderr);
+    const preload = writeFile(isolated.root, 'inject-config-read-failure.cjs', [
+        "const fs = require('node:fs');",
+        "const path = require('node:path');",
+        `const target = ${JSON.stringify(preferred)};`,
+        'const original = fs.readFileSync;',
+        'fs.readFileSync = function(candidate, ...args) {',
+        "    if (typeof candidate === 'string' && path.resolve(candidate) === target) {",
+        "        const error = new Error('synthetic selected config denied');",
+        "        error.code = 'EACCES';",
+        '        throw error;',
+        '    }',
+        '    return original.call(this, candidate, ...args);',
+        '};',
+        ''
+    ].join('\n'));
+    assertSelectedConfigRejected(runPreloadedConfigCli(isolated, preload), preferred, 'synthetic selected config denied');
+    assertConfigMutantDetected(
+        t, isolated, preload, preferred, 'synthetic selected config denied',
+        'throw new Error(`Could not read config file ${configPath}: ${error.message}`, { cause: error });',
+        'continue;',
+        'selected-config-read'
+    );
 });
 
 test('CLI fails when the selected config contains syntax errors', (t) => {
@@ -730,7 +835,7 @@ test('discovery includes hidden Markdown and mdc while pruning irrelevant trees'
     ];
     if (process.platform === 'win32' || process.platform === 'darwin') {
         included.push('docs/uppercase.MD');
-        excluded.push('NODE_MODULES/uppercase.MD');
+        excluded.push('case-only/NODE_MODULES/uppercase.MD');
     } else {
         excluded.push('docs/uppercase.MD');
     }
