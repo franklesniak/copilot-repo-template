@@ -29,7 +29,6 @@ from tests.instruction_contract_test_support import (
     _write_yaml,
 )
 
-anchor_validator = instruction_contract_test_support.anchor_validator
 rendered_source_core = instruction_contract_test_support.rendered_source_core
 
 
