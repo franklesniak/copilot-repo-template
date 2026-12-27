@@ -3200,6 +3200,12 @@ Before installing or importing PSScriptAnalyzer, the lint job classifies analyze
 
 Genuine module manifests are intentionally analyzed as `.psd1` inputs. If a repository has an unwanted non-manifest `.psd1` data file, exclude it through candidate discovery policy or path filtering rather than `PSScriptAnalyzerSettings.psd1`; PSScriptAnalyzer `ExcludeRules` is rule-level, not file-level. Scoped suppressions apply only where PSScriptAnalyzer supports them for the affected construct.
 
+The shared gate supports GitHub Actions annotations, Azure Pipelines issues and plain text. An enabled provider indicator has the value `true` in any letter case. With automatic detection, exactly one enabled indicator selects its native format; missing or contradictory indicators select plain output. Explicit format selections take precedence. In GitHubActions format, Information findings use notices; in AzurePipelines format, they use plain text without severity promotion.
+
+Plain gate diagnostics and the callers' console summaries keep dynamic values on one physical line: `%` displays as `%25`, `#` as `%23`, and physical line breaks and the other supported line separators as spaces. Percent signs are encoded first so literal escape text stays distinct. GitHub's console debt Markdown uses the same display boundary for dynamic rule and file values. The raw `SummaryLines`, `IssueReadyMarkdown`, findings, filesystem paths, counts, gate decisions and exits remain unchanged. Candidate-selection summary and progress lines use their separate helper and are outside this gate-diagnostic boundary.
+
+For example, the dynamic file value `src/Guide#1%23.ps1` appears as `src/Guide%231%2523.ps1` in a plain gate line; its raw finding path stays unchanged. Encoding percent signs first distinguishes literal `%23` text from an encoded `#`. If both `GITHUB_ACTIONS=true` and `TF_BUILD=True` are enabled, automatic detection selects Plain and the gate's diagnostics emit no provider-native commands.
+
 ### Choosing the PSScriptAnalyzer Gate Mode
 
 The lint job reads `PSSCRIPTANALYZER_GATE_MODE` before deciding whether analyzer findings fail CI. Supported values are:
