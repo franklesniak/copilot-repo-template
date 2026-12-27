@@ -7,13 +7,13 @@ description: "YAML authoring standards: explicit, conservative, schema-backed, a
 
 # YAML Writing Style
 
-**Version:** 1.11.20261226.1
+**Version:** 1.12.20261227.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-26
+- **Last Updated:** 2026-12-27
 - **Scope:** Defines authoring standards for all YAML files in this repository, including GitHub Actions workflows, Azure Pipelines YAML, pre-commit configuration, linter configuration, and any other human-authored YAML configuration. Does not cover JSON files (covered by the companion JSON guide, if present) or generated YAML artifacts that are owned by another tool's serializer.
 - **Related:** [Repository Copilot Instructions](../copilot-instructions.md)
 <!-- template-sync: begin baseline-reference-only -->
@@ -43,6 +43,7 @@ To keep YAML safe to edit, easy to diff, and portable across parsers, this repos
 - **[All]** **SHOULD NOT** use anchors, aliases, merge keys, custom tags, or multi-document files unless required and supported by the consumer.
 - **[All]** **MUST NOT** commit secrets in YAML.
 - **[Actions]** **MUST** apply least-privilege `permissions:` on GitHub Actions workflows.
+- **[Actions]** A privileged verifier that fetches a proposed pull request commit **MUST** check it against the exact expected event commit. A persistent local destination **MUST** reject non-fast-forward updates, and the fetch **MUST NOT** force the update. See [Fetching proposed pull request commits](#fetching-proposed-pull-request-commits).
 - **[Actions]** A `push` trigger that uses `paths` or `paths-ignore` **MUST** [define branch and tag intent explicitly](#github-actions-push-ref-and-path-scope). GitHub ignores path filters for tag pushes. A job-level `if` or shell guard acts after the trigger selects the event.
 - **[Actions]** `setup-*` action `with.*-version:` inputs (for example, `python-version`, `node-version`, `go-version`, and `dotnet-version`) in workflow files under `.github/workflows/` **MUST** resolve from checked-in release-line selectors and **MUST NOT** use a broad floating selector such as `'3.x'`, `'latest'`, or `'*'`. The required granularity follows each ecosystem's release model: Python and Go **MUST** use major.minor (for example, `"3.13"` or `"1.26"`); Node.js **MAY** use major for an LTS line (for example, `"24"`) or major.minor (for example, `"24.17"`); .NET **MAY** use the most specific stable SDK channel selector documented by `actions/setup-dotnet`, such as major.minor.x (for example, `"10.0.x"`); for other ecosystems, use the most specific stable release-line selector documented by the action's README.
 - **[Actions]** `actions/setup-node` **MAY** instead use the guarded [exact Node.js version-file exception](#exact-nodejs-version-file-exception). Its file, precedence, exactness, and verification conditions all apply.
@@ -632,6 +633,31 @@ When a GitHub Actions job can run on a self-hosted runner, the workflow or a doc
 - GitHub's runner software update requirement, including the deadline measured from when a newer runner version becomes available for updates when automatic updates are off, the minimum runner version that the runtime of each pinned action needs and the source that states it, and where a job log shows the runner version.
 
 The document MUST NOT present a check that runs inside a job on that image as proof of the interpreter and tool items. The change that adds or widens self-hosted routing MUST record the repository owner's acceptance of the exposure that these items describe, or name the control outside the workflow files that limits it, such as a runner-owned job-started script that blocks workflow steps after assignment. When it names a control, the document MUST state whether that control limits runner assignment or only workflow steps. Cite GitHub's [hardening guidance for self-hosted runners](https://docs.github.com/en/actions/reference/security/secure-use#hardening-for-self-hosted-runners), [self-hosted runner reference](https://docs.github.com/en/actions/reference/runners/self-hosted-runners), and [pull request event reference](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request) next to these statements. See also [repository Actions settings](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository) and [runner pre-job scripts](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/run-scripts).
+
+### Fetching proposed pull request commits
+
+When a privileged GitHub Actions job fetches proposed pull request data into a persistent local ref, the fetch **MUST NOT** use a leading `+` in the refspec or `--force`. Use a destination that rejects a non-fast-forward update, such as a dedicated, unchecked-out ref under `refs/heads/`. An unexpected non-fast-forward state **MUST** stop the job. Git documents namespace-dependent fetch behavior, so the lack of a force flag alone does not establish this guarantee for an arbitrary ref. See [Git fetch refspec rules](https://git-scm.com/docs/git-fetch).
+
+After fetching, the job **MUST** compare the fetched ref value for equality with the full expected commit from the event before reading candidate object contents. A fetch that writes only `FETCH_HEAD` has no persistent local destination to update. Omit the destination and use `--refmap=` to ignore configured tracking mappings for that case. The same exact comparison still applies before reading candidate data.
+
+This `pull_request_target` example uses a disposable verifier workspace initialized from the verified trusted base. Its `origin` points to the authenticated base repository. It retains the inert-data controls below. The local branch ref can store only a commit, so the comparison uses its value directly. The step passes event values through `env` and checks their shapes before constructing a ref. See the [GitHub Actions secure-use guidance](https://docs.github.com/en/actions/reference/security/secure-use#use-an-intermediate-environment-variable).
+
+```yaml
+- name: Fetch and verify the proposed pull request head
+  shell: bash
+  env:
+    PR_NUMBER: ${{ github.event.pull_request.number }}
+    PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+  run: |
+    set -euo pipefail
+    [[ "${PR_NUMBER}" =~ ^[1-9][0-9]*$ ]]
+    [[ "${PR_HEAD_SHA}" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]
+    destination="refs/heads/verification/pr-${PR_NUMBER}"
+    git fetch --no-tags --no-recurse-submodules --refmap= origin \
+      "refs/pull/${PR_NUMBER}/head:${destination}"
+    fetched_head="$(git rev-parse --verify "${destination}")"
+    test "${fetched_head}" = "${PR_HEAD_SHA}"
+```
 
 ### Privileged verification of proposed changes
 
