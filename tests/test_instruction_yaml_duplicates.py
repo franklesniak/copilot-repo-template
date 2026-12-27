@@ -520,7 +520,7 @@ def test_merge_preserves_typed_keys_and_overridden_value_errors() -> None:
 @pytest.mark.parametrize("tag", ["pairs", "omap"])
 def test_merge_preserves_marked_item_count_on_verified_runtime(tag: str, monkeypatch: Any) -> None:
     """The development pin exercises the current merge path and its bounded count."""
-    assert yaml.__version__ == "6.0.4"
+    assert yaml.__version__ in ("6.0.3", "6.0.4", "6.0.5")
     source = (
         "defaults: &defaults {<<: {group: shared}, team: tools, mode: review, label: fixture}\n"
         f"ordered: !!{tag} [*defaults]\n"
@@ -553,15 +553,50 @@ def test_merge_preserves_marked_item_count_on_verified_runtime(tag: str, monkeyp
         support.parse_yaml_mapping(source, "policy.yml")
     repaired = bounded.value.__cause__
     assert isinstance(repaired, yaml.constructor.ConstructorError)
-    assert repaired.problem == (
-        "expected a single mapping item, but found more than the supported item count"
+    # The legacy loader bypasses the projection and its simulated reporting limit.
+    expected = (
+        "expected a single mapping item, but found 4 items"
+        if yaml.__version__ == "6.0.3"
+        else "expected a single mapping item, but found more than the supported item count"
     )
+    assert repaired.problem == expected
     assert repaired.args[2] == repaired.problem
     assert original.context_mark is not None and original.problem_mark is not None
     assert repaired.context_mark is not None
     assert repaired.context_mark.line == original.context_mark.line
     assert repaired.problem_mark is not None
     assert repaired.problem_mark.column == original.problem_mark.column
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("reader", ["strict", "profile", "permissive"])
+def test_merge_keeps_first_source_value_for_shared_aliased_key(reverse: bool, reader: str) -> None:
+    """Distinct source values sharing one key node keep declared merge precedence."""
+    sources = "*second, *first" if reverse else "*first, *second"
+    text = (
+        "key: &key setting\n"
+        "first: &first {*key : first}\n"
+        "second: &second {*key : second}\n"
+        f"result: {{<<: [{sources}]}}\n"
+    )
+    if reader == "permissive":
+        result = support.load_permissive_yaml(text)
+    else:
+        result = support.parse_yaml_mapping(
+            text, "operator.yml", instruction_profile=reader == "profile"
+        )
+    assert result["first"] == {"setting": "first"}
+    assert result["second"] == {"setting": "second"}
+    assert result["result"] == {"setting": "second" if reverse else "first"}
+
+
+def test_permissive_merge_refuses_malformed_discarded_source() -> None:
+    """A later merge directive cannot hide an invalid original source."""
+    assert support.load_permissive_yaml("settings: {<<: {label: final}}\n") == {
+        "settings": {"label": "final"}
+    }
+    with pytest.raises(yaml.constructor.ConstructorError, match="expected a mapping.*scalar"):
+        support.load_permissive_yaml("settings: {<<: [ordinary], <<: {label: final}}\n")
 
 
 def test_merge_admission_keeps_one_plan_record_per_directive() -> None:
@@ -574,7 +609,7 @@ def test_merge_admission_keeps_one_plan_record_per_directive() -> None:
     mapping = root.value[0][1]
     assert isinstance(mapping, yaml.nodes.MappingNode)
     key, sources = mapping.value[0]
-    reader = support._Yaml604MergeLoader()
+    reader = support._YamlMergeCompatibilityLoader()
     reader._yaml = yaml
     reader._prepare_merges(root)
     own, directives = reader._merge_plans[mapping]
@@ -592,7 +627,7 @@ def test_merge_dependency_diagnostic_marks_abstract_graph_edge(monkeypatch: Any)
     first = yaml.error.Mark("fixture", 0, 0, 0, "", 0)
     second = yaml.error.Mark("fixture", 0, 1, 1, "", 0)
     owner, dependency = Vertex(first), Vertex(second)
-    reader = support._Yaml604MergeLoader()
+    reader = support._YamlMergeCompatibilityLoader()
     reader._yaml = yaml
     reader._merge_plans = {
         owner: ([], [(dependency, first)]),
@@ -728,9 +763,16 @@ def test_bounded_integer_public_reader_boundaries(
     # Interleave a later ordinary document and the unrelated global constructor.
     source.write_text("value: 61\n", encoding="utf-8")
     assert read("value: 61\n") == {"value": 61}
-    # The retained 6.0.3/6.0.4 pins deliberately leave this global parse uncapped.
-    # Requalify this behavioral canary when an upstream cap becomes supported.
-    assert yaml.safe_load("value: 1" + ":00" * 1000) == {"value": 60**1000}
+    # The unmodified global loader follows its actual installed package version.
+    global_text = "value: 1" + ":00" * 1000
+    if yaml.__version__ in ("6.0.3", "6.0.4"):
+        assert yaml.safe_load(global_text) == {"value": 60**1000}
+    else:
+        assert yaml.__version__ == "6.0.5"
+        with pytest.raises(
+            yaml.constructor.ConstructorError, match=r"exceeded maximum \(1000\) places"
+        ):
+            yaml.safe_load(global_text)
 
 
 @pytest.mark.parametrize("style", ["alias", "merge"])
@@ -821,6 +863,112 @@ def test_bounded_integer_marker_validation_keeps_its_own_loader(tmp_path: Path) 
         )["value"]
         == 2
     )
+
+
+def test_standalone_hook_merge_policy_matches_the_shared_reader() -> None:
+    """Baseline-only delivery must retain the exact bounded merge classes and constants."""
+    marker = "# BEGIN TEMPORARY PYYAML 6.0.4/6.0.5 COMPATIBILITY"
+    support_text = (ROOT / RUNTIME[1]).read_text(encoding="utf-8")
+    hook = ROOT / ".github/scripts/validate-placeholder-schema-examples.py"
+    hook_text = hook.read_text(encoding="utf-8")
+    assert support_text.count(marker) == hook_text.count(marker) == 1
+    policy = support_text.split(marker)[1].split("def _load_yaml_with_merge_compatibility(")[0]
+    hook_policy = hook_text.split(marker)[1].split("# END TEMPORARY PYYAML")[0]
+    assert "class _YamlMergeCompatibilityLoader" in policy
+    assert policy.rstrip() == hook_policy.rstrip()
+
+
+@pytest.mark.parametrize(
+    ("setting", "expected"),
+    [
+        ("always_run: true", True),
+        ("<<: [{&key always_run: true}, {*key : false}]", True),
+        ("<<: [{&key always_run: false}, {*key : true}]", False),
+        ("<<: [ordinary]\n        <<: {always_run: true}", False),
+        ('!!merge "<<": {always_run: true}', True),
+        ('"<<": {}\n        always_run: true', True),
+        ("<<: {always_run: false}\n        always_run: true", True),
+    ],
+)
+def test_hook_preserves_merge_results_and_qualifies_advice(
+    tmp_path: Path,
+    monkeypatch: Any,
+    integer_reader_modules: dict[str, Any],
+    setting: str,
+    expected: bool,
+) -> None:
+    """A different pre-commit parser cannot change the retained validator's answer."""
+    hook = integer_reader_modules["hook"]
+    monkeypatch.setattr(hook, "REPO_ROOT", tmp_path)
+    write(
+        tmp_path,
+        ".pre-commit-config.yaml",
+        "repos:\n"
+        "  - repo: local\n"
+        "    hooks:\n"
+        "      - id: validate-template-placeholders-invalid-examples\n"
+        "        name: Validate placeholder examples\n"
+        "        entry: python .github/scripts/validate-placeholder-schema-examples.py\n"
+        "        language: python\n"
+        "        additional_dependencies: [jsonschema>=4.18.0]\n"
+        "        pass_filenames: false\n"
+        f"        {setting}\n",
+    )
+    registry = yaml.SafeLoader.yaml_constructors
+    original = registry.copy()
+    assert hook.retains_invalid_examples_hook(tmp_path) is expected
+    advice = hook._jsonschema_install_steps(tmp_path)
+    assert "Install or upgrade with" in advice
+    assert ("pre-commit run validate-template-placeholders-invalid-examples" in advice) is expected
+    assert ("different merge rules or skips the hook" in advice) is expected
+    assert yaml.SafeLoader.yaml_constructors is registry
+    assert registry == original
+
+
+def test_hook_refuses_unverified_merges_and_propagates_parser_import_errors(
+    tmp_path: Path, monkeypatch: Any, integer_reader_modules: dict[str, Any]
+) -> None:
+    """Unreadable metadata allows ordinary hooks but cannot authorize a merge."""
+    hook = integer_reader_modules["hook"]
+    plain = (
+        "repos: [{repo: local, hooks: [{id: validate-template-placeholders-invalid-examples, "
+        "entry: python .github/scripts/validate-placeholder-schema-examples.py, "
+        "language: python, additional_dependencies: [jsonschema>=4.18.0], "
+        "pass_filenames: false, always_run: true}]}]\n"
+    )
+    path = write(tmp_path, ".pre-commit-config.yaml", plain)
+    assert hook.retains_invalid_examples_hook(tmp_path)
+    metadata_error = RuntimeError("unavailable version")
+
+    class UnknownYaml:
+        reads = 0
+
+        def __getattr__(self, name: str) -> Any:
+            if name == "__version__":
+                self.reads += 1
+                raise metadata_error
+            return getattr(yaml, name)
+
+    merged = plain.replace("always_run: true", "<<: {always_run: true}")
+    path.write_text(merged, encoding="utf-8")
+    assert hook.retains_invalid_examples_hook(tmp_path)
+    unknown = UnknownYaml()
+    with monkeypatch.context() as patch:
+        patch.setitem(sys.modules, "yaml", unknown)
+        assert not hook.retains_invalid_examples_hook(tmp_path)
+        path.write_text(plain, encoding="utf-8")
+        assert hook.retains_invalid_examples_hook(tmp_path)
+        assert unknown.reads == 2
+    assert hook.retains_invalid_examples_hook(tmp_path)
+    parser_error = ImportError("controlled failure after successful import")
+
+    def fail_parse(*args: Any, **kwargs: Any) -> Any:
+        raise parser_error
+
+    monkeypatch.setattr(yaml, "load", fail_parse)
+    with pytest.raises(ImportError) as caught:
+        hook.retains_invalid_examples_hook(tmp_path)
+    assert caught.value is parser_error
 
 
 def test_bounded_integer_optional_hook_keeps_false_failure_policy(
@@ -940,8 +1088,8 @@ def test_bounded_integer_constructor_copies_have_exact_ast_parity() -> None:
     assert copies[0] == copies[1] == copies[2]
 
 
-def test_bounded_integer_guard_removal_is_caught_by_refusal_oracle(tmp_path: Path) -> None:
-    """An isolated missing-guard mutant accepts the exact value that must be refused."""
+def test_bounded_integer_guard_and_upstream_cap_refusal_oracles(tmp_path: Path) -> None:
+    """Actual legacy packages expose guard removal; 6.0.5 retains its independent cap."""
     source = (ROOT / RUNTIME[1]).read_text(encoding="utf-8")
     guard = 'and len(value.split(":", maxsplit=1000)) > 1000'
     assert source.count(guard) == 1
@@ -957,8 +1105,15 @@ def test_bounded_integer_guard_removal_is_caught_by_refusal_oracle(tmp_path: Pat
     assert original.stdout == ""
     copy.write_text(source.replace(guard, "and False", 1), encoding="utf-8")
     mutant = run_test_command(command)
-    assert mutant.returncode == 0, mutant.stderr
-    assert mutant.stdout.strip() == "accepted"
+    if yaml.__version__ == "6.0.5":
+        # Removing our guard still delegates to the actual package's independent cap.
+        assert mutant.returncode == 1, (mutant.stdout, mutant.stderr)
+        assert "exceeded maximum (1000) places" in mutant.stderr
+        assert mutant.stdout == ""
+    else:
+        assert yaml.__version__ in ("6.0.3", "6.0.4")
+        assert mutant.returncode == 0, mutant.stderr
+        assert mutant.stdout.strip() == "accepted"
 
 
 @pytest.mark.parametrize("scalar", ['!!int ""', "!!int 0:01", "!!int abc", "!!int [one]"])
@@ -1122,9 +1277,9 @@ def test_required_integer_features_use_actual_caller_domain(
             read()
         message = str(caught.value)
         assert "PyYAML feature" in message
-        assert "6.0.3/6.0.4" in message
+        assert "6.0.3/6.0.4/6.0.5" in message
         assert repr(sys.executable) in message
-        assert "['-m', 'pip', 'install', 'PyYAML==6.0.4']" in message
+        assert "['-m', 'pip', 'install', 'PyYAML==6.0.5']" in message
         assert (
             "In a managed environment, restore the caller's retained PyYAML requirement." in message
         )
@@ -1159,9 +1314,9 @@ runpy.run_path(str(path),run_name="__main__")
     assert failure.stderr.startswith("ERROR: ")
     assert "Traceback" not in failure.stderr
     assert "integer constructor table entry" in failure.stderr
-    assert "PyYAML" in failure.stderr and "6.0.3/6.0.4" in failure.stderr
+    assert "PyYAML" in failure.stderr and "6.0.3/6.0.4/6.0.5" in failure.stderr
     assert repr(sys.executable) in failure.stderr
-    assert "['-m', 'pip', 'install', 'PyYAML==6.0.4']" in failure.stderr
+    assert "['-m', 'pip', 'install', 'PyYAML==6.0.5']" in failure.stderr
 
 
 @pytest.mark.parametrize("feature", ["loader", "resolvers"])
@@ -1197,17 +1352,17 @@ def test_required_workflow_composition_features_use_domain(
 
 
 @pytest.mark.parametrize("route", ["workflow", "marker"])
-def test_raw_owned_integer_reads_do_not_consult_merge_version(
+def test_owned_integer_reads_survive_unreadable_merge_version(
     tmp_path: Path, monkeypatch: Any, integer_reader_modules: dict[str, Any], route: str
 ) -> None:
-    """Actual raw-policy readers keep the cap without introducing metadata dependency."""
+    """Integer limits remain active when merge metadata cannot be read."""
     version_reads = []
 
     class UnreadableVersion:
         def __getattr__(self, name: str) -> Any:
             if name == "__version__":
                 version_reads.append(name)
-                raise RuntimeError("raw reader must not inspect merge metadata")
+                raise RuntimeError("merge metadata unavailable")
             return getattr(yaml, name)
 
     if route == "workflow":
@@ -1230,7 +1385,7 @@ def test_raw_owned_integer_reads_do_not_consult_merge_version(
     assert read(prefix + "61\n")["value"] == 61
     with pytest.raises(domain, match=r"exceeded maximum \(1000\) places"):
         read(prefix + "1" + ":00" * 1000 + "\n")
-    assert version_reads == []
+    assert version_reads == (["__version__", "__version__"] if route == "marker" else [])
 
 
 def run_test_command(
@@ -1429,3 +1584,66 @@ def test_capture_incomplete_collection_keeps_observed_prefix(
     assert all(not thread.is_alive() for thread in threads)
     assert len(owned_capture_children) == 2
     assert all(child.poll() is not None for child in owned_capture_children)
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("https://first.example", "https://second.example"),
+        ("https://second.example", "https://first.example"),
+    ],
+)
+def test_marker_default_schema_preserves_aliased_merge_source_order(
+    first: str, second: str
+) -> None:
+    """The actual marker schema retains the first source's repository value."""
+    text = (
+        f"template_sync: {{<<: [{{&key source_repo: '{first}'}}, "
+        f"{{*key : '{second}'}}], included_modules: []}}\n"
+    )
+    result = helpers.validate_marker_yaml_text(text, repo_root=ROOT)
+    assert result["template_sync"]["source_repo"] == first
+    if yaml.__version__ == "6.0.5":
+        # Independent stock control demonstrates that bypassing projection loses this value.
+        assert yaml.safe_load(text)["template_sync"]["source_repo"] == second
+
+
+def test_marker_default_schema_refuses_discarded_malformed_merge() -> None:
+    """A later valid directive must not conceal an earlier scalar source."""
+    valid = "template_sync: {<<: {source_repo: 'https://first.example', included_modules: []}}\n"
+    assert (
+        helpers.validate_marker_yaml_text(valid, repo_root=ROOT)["template_sync"]["source_repo"]
+        == "https://first.example"
+    )
+    malformed = valid.replace("{<<:", "{<<: [ordinary], <<:", 1)
+    with pytest.raises(
+        support.TemplateSyncMaterializationError, match="expected a mapping for merging"
+    ) as caught:
+        helpers.validate_marker_yaml_text(malformed, repo_root=ROOT)
+    assert isinstance(caught.value.__cause__, yaml.constructor.ConstructorError)
+
+
+def test_marker_default_schema_retains_duplicates_and_integrity_checks() -> None:
+    """Raw duplicate keys stay last-wins while protected-record integrity still applies."""
+    text = (
+        "template_sync: {source_repo: 'https://first.example', "
+        "source_repo: 'https://second.example', included_modules: []}\n"
+    )
+    assert (
+        helpers.validate_marker_yaml_text(text, repo_root=ROOT)["template_sync"]["source_repo"]
+        == "https://second.example"
+    )
+    record = {"path": "AGENTS.md", "decision": "DEFER", "reason": "Pending review"}
+    document: dict[str, Any] = {
+        "template_sync": {
+            "source_repo": "https://first.example",
+            "included_modules": [],
+            "protected_file_decisions": [record],
+        }
+    }
+    helpers.validate_marker_yaml_text(yaml.safe_dump(document), repo_root=ROOT)
+    document["template_sync"]["protected_file_decisions"] = [record, record]
+    with pytest.raises(
+        support.TemplateSyncMaterializationError, match="Duplicate protected_file_decisions"
+    ):
+        helpers.validate_marker_yaml_text(yaml.safe_dump(document), repo_root=ROOT)

@@ -4918,9 +4918,10 @@ def validate_placeholder_manifest_path_scopes(
 
 
 # Keep this block identical in the two standalone YAML readers.
-# BEGIN TEMPORARY PYYAML 6.0.4 COMPATIBILITY
+# BEGIN TEMPORARY PYYAML 6.0.4/6.0.5 COMPATIBILITY
 _YAML_MERGE_TAG = "tag:yaml.org,2002:merge"
 _YAML_604 = "6.0.4"
+_YAML_605 = "6.0.5"
 _YAML_LEGACY_VERSION = "6.0.3"
 _YAML_COUNT_OVERFLOW = sys.maxsize + 1
 _YAML_ORDERED_CONTEXTS = {
@@ -4987,8 +4988,26 @@ class _YamlMergeAdmission:
                             node,
                             key.start_mark,
                             f"YAML merge input uses unsupported PyYAML {runtime}; "
-                            f"install the verified {_YAML_604} runtime or use explicit mappings",
+                            f"install the verified {_YAML_605} runtime or use explicit mappings",
                         )
+                    if getattr(self, "_yaml_version", None) == _YAML_605 and not hasattr(
+                        self, "checked_mapping_nodes"
+                    ):
+                        candidates = (
+                            value.value if isinstance(value, nodes.SequenceNode) else [value]
+                        )
+                        for source in candidates:
+                            if not isinstance(source, nodes.MappingNode):
+                                sequence = isinstance(value, nodes.SequenceNode)
+                                expected = (
+                                    "a mapping" if sequence else "a mapping or list of mappings"
+                                )
+                                raise self._yaml.constructor.ConstructorError(
+                                    "while constructing a mapping",
+                                    node.start_mark,
+                                    f"expected {expected} for merging, but found {source.id}",
+                                    source.start_mark,
+                                )
                     directives.append((value, key.start_mark))
                 if directives:
                     self._merge_plans[node] = (own, directives)
@@ -5058,7 +5077,7 @@ class _YamlMergeAdmission:
             raise
 
 
-class _Yaml604MergeLoader(_YamlMergeAdmission):
+class _YamlMergeCompatibilityLoader(_YamlMergeAdmission):
     """Keep the stock flatten traversal and project before dict construction."""
 
     _merged = True
@@ -5176,10 +5195,10 @@ def _load_yaml_with_merge_compatibility(
     except (AttributeError, LookupError, TypeError) as error:
         raise dependency_error(
             f"PyYAML feature {feature} is unavailable. This reader requires the retained "
-            f"PyYAML 6.0.3/6.0.4 feature set. In a managed environment, restore "
+            f"PyYAML 6.0.3/6.0.4/6.0.5 feature set. In a managed environment, restore "
             f"the caller's retained PyYAML requirement. Otherwise use the running interpreter "
             f"{sys.executable!r} with argument list "
-            f"['-m', 'pip', 'install', 'PyYAML==6.0.4']."
+            f"['-m', 'pip', 'install', 'PyYAML==6.0.5']."
         ) from error
     loader_type = BoundedIntegerSafeLoader
     if merge_compatibility:
@@ -5190,7 +5209,11 @@ def _load_yaml_with_merge_compatibility(
             value = None
         version = value if type(value) is str else None
         if version != _YAML_LEGACY_VERSION:
-            mixin = _Yaml604MergeLoader if version == _YAML_604 else _YamlMergeAdmission
+            mixin = (
+                _YamlMergeCompatibilityLoader
+                if version in (_YAML_604, _YAML_605)
+                else _YamlMergeAdmission
+            )
             loader_type = type(
                 "TemporaryYamlMergeLoader",
                 (mixin, loader_type),
@@ -5203,7 +5226,7 @@ def _load_yaml_with_merge_compatibility(
         loader.dispose()
 
 
-# END TEMPORARY PYYAML 6.0.4 COMPATIBILITY
+# END TEMPORARY PYYAML 6.0.4/6.0.5 COMPATIBILITY
 
 
 def parse_unique_yaml(text: str, yaml_module: Any) -> Any:
@@ -5259,10 +5282,10 @@ def parse_unique_yaml(text: str, yaml_module: Any) -> Any:
     except (AttributeError, LookupError, TypeError) as error:
         raise PlaceholderError(
             f"PyYAML feature {feature} is unavailable. This reader requires the retained "
-            f"PyYAML 6.0.3/6.0.4 feature set. In a managed environment, restore "
+            f"PyYAML 6.0.3/6.0.4/6.0.5 feature set. In a managed environment, restore "
             f"the caller's retained PyYAML requirement. Otherwise use the running interpreter "
             f"{sys.executable!r} with argument list "
-            f"['-m', 'pip', 'install', 'PyYAML==6.0.4']."
+            f"['-m', 'pip', 'install', 'PyYAML==6.0.5']."
         ) from error
     return _load_yaml_with_merge_compatibility(
         text, yaml_module, UniqueKeySafeLoader, dependency_error=PlaceholderError

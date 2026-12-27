@@ -305,8 +305,8 @@ def test_temporary_yaml_fix_and_selectors_move_together() -> None:
     standalone = (ROOT / ".github/scripts/replace-template-placeholders.py").read_text(
         encoding="utf-8"
     )
-    start = "# BEGIN TEMPORARY PYYAML 6.0.4 COMPATIBILITY"
-    end = "# END TEMPORARY PYYAML 6.0.4 COMPATIBILITY"
+    start = "# BEGIN TEMPORARY PYYAML 6.0.4/6.0.5 COMPATIBILITY"
+    end = "# END TEMPORARY PYYAML 6.0.4/6.0.5 COMPATIBILITY"
     assert support.split(start)[1].split(end)[0] == standalone.split(start)[1].split(end)[0]
     assert "class InstructionProfileSafeLoader(UniqueKeySafeLoader):" in support
     assert (
@@ -333,7 +333,7 @@ def test_temporary_yaml_fix_and_selectors_move_together() -> None:
     ) in standalone
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     dev = project["optional-dependencies"]["dev"]
-    assert [dep for dep in dev if dep.lower().startswith("pyyaml")] == ["PyYAML==6.0.4"]
+    assert [dep for dep in dev if dep.lower().startswith("pyyaml")] == ["PyYAML==6.0.5"]
     config = read_yaml(".pre-commit-config.yaml")
     for name in (
         "validate-instruction-contracts-upstream",
@@ -341,5 +341,5 @@ def test_temporary_yaml_fix_and_selectors_move_together() -> None:
     ):
         dependencies = assert_hook(config, name)["additional_dependencies"]
         assert [dep for dep in dependencies if dep.lower().startswith("pyyaml")] == [
-            "PyYAML==6.0.4"
+            "PyYAML==6.0.5"
         ]

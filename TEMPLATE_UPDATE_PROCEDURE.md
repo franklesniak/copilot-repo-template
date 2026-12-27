@@ -1,13 +1,13 @@
 <!-- markdownlint-disable MD013 -->
 # Downstream Template Update Procedure
 
-**Version:** 1.3.20261223.1
+**Version:** 1.3.20261227.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-23
+- **Last Updated:** 2026-12-27
 - **Scope:** Defines the selective review procedure for downstream repositories that were created from, or adopted files from, this template repository. Covers manual and agent-assisted syncs from later upstream template changes, first-adoption preflight state, the first-adoption bootstrap command, the read-only first-adoption preflight/questionnaire mode, raw first-adoption state reporting, first-adoption quality-debt reports and suppressions, the adoption difficulties journal, one-shot first-adoption materialization, shell-safe first-adoption args files, package identity and collaboration-policy materialization, first-adoption structural convention assessment, first-adoption working-tree validation and doctor diagnostics, downstream local path ownership records, the human-readable view of the template sync manifest, required/recommended/deferred structural-change classification, protected-file decision records, the marker-aware retained-state validation helper command, the excluded-module cleanup report, the sync candidate table generator, post-adoption issue drafting, the generated adoption ledger review artifact, and the concise adoption summary for PR descriptions. Does not define an automated ongoing upstream sync tool.
 - **Related:**
   - [Optional Configurations](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/OPTIONAL_CONFIGURATIONS.md), [Getting Started for New Repositories](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/GETTING_STARTED_NEW_REPO.md), [Getting Started for Existing Repositories](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/GETTING_STARTED_EXISTING_REPO.md)
@@ -1654,7 +1654,9 @@ For shell-sensitive identity values, pass `--args-file PATH` instead of relying 
 
 The materializer and placeholder helper reject repeated YAML mapping keys and JSON object names in argument files, including nested objects. For example, two `included_modules` entries fail instead of allowing the second selection to replace the first. Marker-based placeholder classification and the host-setup report also reject repeated YAML keys before interpreting module selections. Safe YAML merge overrides remain supported; an explicit value may override an inherited value. The host-setup report remains advisory and does not establish hosted validation.
 
-Under the temporary PyYAML 6.0.4 compatibility path, merge dependencies must be acyclic. The affected readers report the location of a recursive merge anywhere in the composed document. Ordinary aliases and literal `<<` keys still work. On an unverified runtime, convert affected YAML merges to explicit mappings or use the verified environment. The template development requirements and floating instruction-contract hooks use the temporary exact pin. Check the resolved package separately for an adopter with customized development requirements. See [the retirement issue](https://github.com/franklesniak/copilot-repo-template/issues/961).
+The temporary PyYAML 6.0.4/6.0.5 compatibility layer requires acyclic merge dependencies, preserves first-source precedence for shared aliased keys and rejects malformed original merge sources. It reports the location of recursive merges anywhere in the composed document. Ordinary aliases and literal `<<` keys still work. Ambient 6.0.3 retains its existing loader; unverified runtimes require explicit mappings or the declared environment. Adopting 6.0.5 retains the compatibility layer and local integer guards. See [the separate retirement issue](https://github.com/franklesniak/copilot-repo-template/issues/961).
+
+When adopting this dependency update, align every retained PyYAML declaration: the development extra, four pre-commit hook dependencies, three GitHub workflow install commands and the Azure instruction-contracts install command. Update protected workflow command fingerprints only with explicit authorization. Recreate affected hook environments and verify the resolved package in each customized interpreter and both Copilot setup stages, including Python-omitted adoption. Rollback requires a separately qualified, supportable artifact and an explicit decision about any older-package exposure; lowering one selector alone is insufficient.
 
 When the `markdown` module is retained, the args file may include `package_name`, `package_description`, `package_author`, `package_keywords`, and, only when intentionally changing the package release version, `package_version`. Package identity edits update `package.json` and the root identity fields in `package-lock.json` deterministically without running `npm install`; lockfile version fields change only when `package_version` is explicitly supplied.
 

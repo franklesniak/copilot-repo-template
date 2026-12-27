@@ -83,14 +83,14 @@ except ImportError as error:
         raise
     if not isinstance(error, ModuleNotFoundError) or error.name != "yaml":
         error.add_note(
-            "validate_instruction_profile.py could not load required PyYAML==6.0.3 (import yaml)."
+            "validate_instruction_profile.py could not load required PyYAML==6.0.5 (import yaml)."
         )
         raise
     print(
         f"ERROR: validate_instruction_profile.py requires PyYAML (import yaml). "
         f"If this interpreter is externally managed, create a virtual environment and use "
         f"that environment's Python for both installation and this command. "
-        f"Install or upgrade with {_dependency_install_command('PyYAML==6.0.3')}",
+        f"Install or upgrade with {_dependency_install_command('PyYAML==6.0.5')}",
         file=sys.stderr,
     )
     raise SystemExit(1) from error

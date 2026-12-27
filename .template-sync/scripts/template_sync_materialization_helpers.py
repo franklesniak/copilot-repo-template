@@ -519,7 +519,6 @@ def validate_marker_yaml_text(
             yaml,
             getattr(yaml, "SafeLoader", None),
             dependency_error=TemplateSyncMaterializationError,
-            merge_compatibility=False,
         )
     except TemplateSyncMaterializationError:
         raise
