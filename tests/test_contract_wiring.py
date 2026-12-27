@@ -276,27 +276,6 @@ def test_marker_module_mismatch_fails_real_cli(tmp_path: Path, retained: bool) -
     assert ".template-sync/instruction-contracts.yml" in result.stdout
 
 
-@pytest.mark.parametrize("retained", [False, True])
-def test_excluded_parent_contract_does_not_require_missing_guide(
-    tmp_path: Path, retained: bool
-) -> None:
-    """A guide follows its parent module, while retained missing guides still fail."""
-    catalog = fixtures._contracts(required_headings=["## Required"])
-    catalog["protected_guide_section_obligations"] = [
-        {
-            "key": "claude-azure-section",
-            "path": "CLAUDE.md",
-            "target_modules": ["azure-devops-collaboration"],
-            "stale_headings": ["## Azure"],
-        }
-    ]
-    fixtures._write_common_contract_repo(tmp_path, catalog)
-    modules = ["agent-instructions"] if retained else ["template-sync-support"]
-    fixtures._write_yaml(tmp_path, ".template-sync/marker.yml", fixtures._marker(modules))
-    result = fixtures._run_validator(tmp_path, "--mode", "downstream", "--require-marker")
-    assert result.returncode == (1 if retained else 0), result.stdout + result.stderr
-
-
 # template-sync: begin github-actions-only
 def test_temporary_yaml_fix_and_selectors_move_together() -> None:
     """Check all nine install selectors and both self-contained loader implementations."""
@@ -394,3 +373,24 @@ def test_temporary_yaml_fix_and_selectors_move_together() -> None:
 
 
 # template-sync: end github-actions-only
+
+
+@pytest.mark.parametrize("retained", [False, True])
+def test_excluded_parent_contract_does_not_require_missing_guide(
+    tmp_path: Path, retained: bool
+) -> None:
+    """A guide follows its parent module, while retained missing guides still fail."""
+    catalog = fixtures._contracts(required_headings=["## Required"])
+    catalog["protected_guide_section_obligations"] = [
+        {
+            "key": "claude-azure-section",
+            "path": "CLAUDE.md",
+            "target_modules": ["azure-devops-collaboration"],
+            "stale_headings": ["## Azure"],
+        }
+    ]
+    fixtures._write_common_contract_repo(tmp_path, catalog)
+    modules = ["agent-instructions"] if retained else ["template-sync-support"]
+    fixtures._write_yaml(tmp_path, ".template-sync/marker.yml", fixtures._marker(modules))
+    result = fixtures._run_validator(tmp_path, "--mode", "downstream", "--require-marker")
+    assert result.returncode == (1 if retained else 0), result.stdout + result.stderr
