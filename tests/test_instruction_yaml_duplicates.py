@@ -571,8 +571,10 @@ def test_merge_preserves_marked_item_count_on_verified_runtime(tag: str, monkeyp
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-@pytest.mark.parametrize("reader", ["strict", "profile", "permissive"])
-def test_merge_keeps_first_source_value_for_shared_aliased_key(reverse: bool, reader: str) -> None:
+@pytest.mark.parametrize("reader", ["strict", "profile", "permissive", "replacement"])
+def test_merge_keeps_first_source_value_for_shared_aliased_key(
+    reverse: bool, reader: str, integer_reader_modules: dict[str, Any]
+) -> None:
     """Distinct source values sharing one key node keep declared merge precedence."""
     sources = "*second, *first" if reverse else "*first, *second"
     text = (
@@ -581,7 +583,9 @@ def test_merge_keeps_first_source_value_for_shared_aliased_key(reverse: bool, re
         "second: &second {*key : second}\n"
         f"result: {{<<: [{sources}]}}\n"
     )
-    if reader == "permissive":
+    if reader == "replacement":
+        result = integer_reader_modules["replacement"].parse_unique_yaml(text, yaml)
+    elif reader == "permissive":
         result = support.load_permissive_yaml(text)
     else:
         result = support.parse_yaml_mapping(
@@ -687,8 +691,7 @@ def test_unreadable_yaml_version_preserves_parse_error_precedence(
     assert module.reads == 3
 
 
-@pytest.fixture(scope="module")
-def integer_reader_modules() -> dict[str, Any]:
+def load_integer_reader_modules() -> dict[str, Any]:
     """Load real standalone readers without invoking their CLI entry points."""
     modules = {}
     for name, relative in {
@@ -703,6 +706,12 @@ def integer_reader_modules() -> dict[str, Any]:
         spec.loader.exec_module(module)
         modules[name] = module
     return modules
+
+
+@pytest.fixture(scope="module")
+def integer_reader_modules() -> dict[str, Any]:
+    """Share the ordinary module builder with isolated real-runtime checks."""
+    return load_integer_reader_modules()
 
 
 @pytest.mark.parametrize(
@@ -1604,17 +1613,31 @@ def test_real_legacy_yaml_runtime_compatibility(
         installed = Path(yaml.__file__).resolve().relative_to(Path(target).resolve())
         from pytest import MonkeyPatch
         from tests import test_instruction_yaml_duplicates as checks
+        readers = checks.load_integer_reader_modules()
         for tag in ("pairs", "omap"):
             with MonkeyPatch.context() as patch:
                 checks.test_merge_preserves_marked_item_count_on_verified_runtime(tag, patch)
         for reverse in (False, True):
-            for reader in ("strict", "profile", "permissive"):
-                checks.test_merge_keeps_first_source_value_for_shared_aliased_key(reverse, reader)
+            for reader in ("strict", "profile", "permissive", "replacement"):
+                checks.test_merge_keeps_first_source_value_for_shared_aliased_key(
+                    reverse, reader, readers)
         for first, second in (("first", "second"), ("second", "first")):
             checks.test_marker_default_schema_preserves_aliased_merge_source_order(
                 f"https://{first}.example", f"https://{second}.example")
         checks.test_permissive_merge_refuses_malformed_discarded_source()
         checks.test_marker_default_schema_refuses_discarded_malformed_merge()
+        fixtures = Path(mutant).parent / "routes"
+        fixtures.mkdir(exist_ok=True)
+        for setting, expected_hook in (
+            ("<<: [{&key always_run: true}, {*key : false}]", True),
+            ("<<: [{&key always_run: false}, {*key : true}]", False),
+            ("<<: [ordinary]\\n        <<: {always_run: true}", False),
+        ):
+            with MonkeyPatch.context() as patch:
+                checks.test_hook_preserves_merge_results_and_qualifies_advice(
+                    fixtures, patch, readers, setting, expected_hook)
+        checks.test_bounded_integer_optional_hook_keeps_false_failure_policy(fixtures, readers)
+        checks.test_bounded_integer_public_reader_boundaries(fixtures, readers, "replacement")
         oversized = "value: 1" + ":00" * 1000
         expected = {"value": 60**1000}
         assert yaml.safe_load(oversized) == expected
@@ -1631,7 +1654,7 @@ def test_real_legacy_yaml_runtime_compatibility(
         assert runpy.run_path(mutant)["load_permissive_yaml"](oversized) == expected
         assert yaml.safe_load(oversized) == expected
         print(f"Python {sys.version.split()[0]} PyYAML {version} from target/{installed}: "
-              "legacy merge, malformed refusal, count and guard controls passed")
+              "legacy shared/marker/hook/replacement merge, refusal and integer controls passed")
         """)
     result = run_test_command(
         [
@@ -1649,7 +1672,7 @@ def test_real_legacy_yaml_runtime_compatibility(
     assert result.returncode == 0, (result.stdout, result.stderr)
     assert f"PyYAML {version} from target/" in result.stdout
     assert result.stdout.endswith(
-        "legacy merge, malformed refusal, count and guard controls passed\n"
+        "legacy shared/marker/hook/replacement merge, refusal and integer controls passed\n"
     )
     assert result.stderr == ""
     with capsys.disabled():
