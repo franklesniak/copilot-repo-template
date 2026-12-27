@@ -139,10 +139,13 @@ def is_changelog_file(path: Path) -> bool:
 
 def is_scan_target(relative_path: Path) -> bool:
     """Return whether a repo-relative path is a docs Markdown scan target."""
+    # Apply the shared materialization basename rule without importing its dependencies.
+    name = relative_path.name.lower()
+    extensions = (".md", ".markdown")
     return (
         len(relative_path.parts) >= 2
         and relative_path.parts[0] == "docs"
-        and relative_path.suffix.lower() == ".md"
+        and any(len(name) > len(extension) and name.endswith(extension) for extension in extensions)
         and not is_changelog_file(relative_path)
     )
 

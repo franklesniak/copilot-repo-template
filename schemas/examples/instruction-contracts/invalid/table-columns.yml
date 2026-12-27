@@ -1,0 +1,14 @@
+instruction_contracts:
+  - path: AGENTS.md
+    requires_modules:
+      - agent-instructions
+    required_sections:
+      - heading: '## Stakeholders'
+        next_heading: '## Research'
+        required_table_columns:
+          - ID
+          - Stakeholder
+          - What they need
+          - ID
+        required_paragraphs:
+          - Agents MUST validate the stakeholder list.
