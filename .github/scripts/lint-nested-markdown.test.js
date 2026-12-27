@@ -301,6 +301,112 @@ test('CLI fails when the selected config contains syntax errors', (t) => {
     assert.ok(fallbackResult.stderr.includes(fallback), fallbackResult.stderr);
 });
 
+
+test('CLI rejects malformed UTF-8 in each selected configuration', async (context) => {
+    const malformedSequences = [
+        ['invalid leading byte', [0xff]],
+        ['stray continuation byte', [0x80]],
+        ['invalid continuation byte', [0xc3, 0x28]],
+        ['overlong encoding', [0xc0, 0xaf]],
+        ['encoded surrogate', [0xed, 0xa0, 0x80]],
+        ['code point beyond Unicode', [0xf4, 0x90, 0x80, 0x80]]
+    ];
+    for (const configName of ['.markdownlint.jsonc', '.markdownlint.json']) {
+        for (const [label, sequence] of malformedSequences) {
+            await context.test(configName + ': ' + label, (subtest) => {
+                const isolated = makeIsolatedCliRepository(subtest, 'nested-markdown-config-utf8-');
+                writeFile(isolated.root, 'input.md', nestedDocument(1, '# Heading.\n'));
+                if (configName.endsWith('jsonc')) {
+                    writeFile(isolated.root, '.markdownlint.json', '{"MD026": false}\n');
+                }
+                const selectedPath = writeFile(isolated.root, configName, Buffer.concat([
+                    Buffer.from('{"MD026":{"punctuation":"'),
+                    Buffer.from(sequence),
+                    Buffer.from('"}}\n')
+                ]));
+                const result = runCli(isolated, ['input.md']);
+                assert.equal(result.status, 1, result.stdout + result.stderr);
+                assert.match(result.stderr, /Could not read config file/);
+                assert.ok(result.stderr.includes(selectedPath), result.stderr);
+                assert.match(result.stderr, /Configuration is not valid UTF-8/);
+                assert.doesNotMatch(result.stdout, /Linting 1 specified file/);
+            });
+        }
+    }
+    for (const [label, prefix, sequence] of [
+        ['comment byte', '// ', [0xff]],
+        ['truncated sequence at EOF', '{}\n// ', [0xe2, 0x82]]
+    ]) {
+        await context.test(label, (subtest) => {
+            const isolated = makeIsolatedCliRepository(subtest, 'nested-markdown-config-comment-');
+            writeFile(isolated.root, 'input.md', nestedDocument(1, '# Heading.\n'));
+            writeFile(isolated.root, '.markdownlint.json', '{"MD026": false}\n');
+            const selectedPath = writeFile(isolated.root, '.markdownlint.jsonc', Buffer.concat([
+                Buffer.from(prefix),
+                Buffer.from(sequence),
+                Buffer.from(label === 'comment byte' ? '\n{"MD026":false}\n' : '')
+            ]));
+            const result = runCli(isolated, ['input.md']);
+            assert.equal(result.status, 1, result.stdout + result.stderr);
+            assert.match(result.stderr, /Could not read config file/);
+            assert.ok(result.stderr.includes(selectedPath), result.stderr);
+            assert.match(result.stderr, /Configuration is not valid UTF-8/);
+            assert.doesNotMatch(result.stdout, /Linting 1 specified file/);
+        });
+    }
+});
+
+test('selected config UTF-8 rejection retains its cause before parsing', (context) => {
+    const root = makeTempDir(context, 'nested-markdown-config-cause-');
+    const selectedPath = writeFile(root, '.markdownlint.jsonc', Buffer.from([0xff]));
+    let parserCalls = 0;
+    assert.throws(() => linter.loadMarkdownlintConfig(root, fs, {
+        parse() {
+            parserCalls += 1;
+            throw new Error('Parser must not receive malformed UTF-8');
+        }
+    }), (error) => {
+        assert.match(error.message, /Could not read config file/);
+        assert.ok(error.message.includes(selectedPath), error.message);
+        assert.ok(error.cause instanceof Error);
+        assert.equal(error.cause.message, 'Configuration is not valid UTF-8');
+        return true;
+    });
+    assert.equal(parserCalls, 0);
+});
+
+test('CLI preserves valid config Unicode and the exact leading BOM policy', async (context) => {
+    for (const configName of ['.markdownlint.jsonc', '.markdownlint.json']) {
+        for (const leadingMark of ['', '\uFEFF']) {
+            await context.test(configName + ': BOM count ' + leadingMark.length, (subtest) => {
+                const isolated = makeIsolatedCliRepository(subtest, 'nested-markdown-config-valid-utf8-');
+                writeFile(isolated.root, configName, leadingMark + '{"MD026":{"punctuation":"\u3002\uFFFD"}}\n');
+                for (const punctuation of ['\u3002', '\uFFFD']) {
+                    writeFile(isolated.root, 'input.md', nestedDocument(1, '# Heading' + punctuation + '\n'));
+                    const detected = runCli(isolated, ['input.md']);
+                    assert.equal(detected.status, 1, detected.stdout + detected.stderr);
+                    assert.match(detected.stdout, /MD026/);
+                    assert.doesNotMatch(detected.stderr, /Could not (?:read|parse) config file/);
+                }
+                writeFile(isolated.root, 'input.md', nestedDocument(1, '# Heading.\n'));
+                const accepted = runCli(isolated, ['input.md']);
+                assert.equal(accepted.status, 0, accepted.stdout + accepted.stderr);
+                assert.match(accepted.stdout, /Total nested Markdown blocks found: 1/);
+            });
+        }
+        await context.test(configName + ': two BOMs rejected', (subtest) => {
+            const isolated = makeIsolatedCliRepository(subtest, 'nested-markdown-config-double-bom-');
+            writeFile(isolated.root, 'input.md', nestedDocument(1, '# Heading\n'));
+            const selectedPath = writeFile(isolated.root, configName, '\uFEFF\uFEFF{"MD026":false}\n');
+            const result = runCli(isolated, ['input.md']);
+            assert.equal(result.status, 1, result.stdout + result.stderr);
+            assert.match(result.stderr, /Could not parse config file/);
+            assert.ok(result.stderr.includes(selectedPath), result.stderr);
+            assert.doesNotMatch(result.stdout, /Linting 1 specified file/);
+        });
+    }
+});
+
 test('CLI requires a Git work tree only for automatic discovery', (t) => {
     const isolated = makeIsolatedCliRepository(t, 'nested-markdown-without-git-');
     writeFile(isolated.root, 'input.md', nestedDocument(1, '# Heading\n'));

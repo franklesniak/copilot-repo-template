@@ -17,6 +17,7 @@
  */
 
 const fs = require('fs');
+const { isUtf8 } = require('node:buffer');
 const path = require('path');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
@@ -234,7 +235,11 @@ function loadMarkdownlintConfig(repoRoot = REPO_ROOT, fileSystem = fs, parser = 
             if (!metadata.isFile()) {
                 throw new Error('Configuration must be a non-symlink regular file');
             }
-            content = fileSystem.readFileSync(configPath, 'utf8');
+            const contentBytes = fileSystem.readFileSync(configPath);
+            if (!isUtf8(contentBytes)) {
+                throw new Error('Configuration is not valid UTF-8');
+            }
+            content = contentBytes.toString('utf8');
         } catch (error) {
             throw new Error(`Could not read config file ${configPath}: ${error.message}`, { cause: error });
         }
