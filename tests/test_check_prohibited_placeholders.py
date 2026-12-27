@@ -163,6 +163,42 @@ def test_changelog_markdown_files_are_not_flagged(tmp_path: Path) -> None:
     assert violations == []
 
 
+@pytest.mark.upstream_template_only
+@pytest.mark.parametrize(
+    ("relative_path", "is_flagged"),
+    [
+        ("docs/..md", True),
+        ("docs/GUIDE.MARKDOWN", True),
+        ("docs/.md", False),
+        ("docs/.markdown", False),
+        ("docs/a.md.bak", False),
+        ("docs/sub/.a.Markdown", True),
+        ("DOCS/..md", False),
+        ("docs-other/..md", False),
+        ("docs/CHANGELOG-Recent.md", False),
+        ("docs/changelog.MD", False),
+        ("docs/CHANGELOG.markdown", True),
+    ],
+)
+@pytest.mark.parametrize("absolute", [False, True])
+def test_main_scans_selected_basename_before_reading(
+    tmp_path: Path, monkeypatch: Any, relative_path: str, is_flagged: bool, absolute: bool
+) -> None:
+    """Selection reaches the actual reader while existing directory/exemption policy stays."""
+    path = write_file(tmp_path / relative_path, "The date is TBD.\n")
+    reads = []
+    original = Path.read_text
+
+    def record_read(file: Path, **kwargs: Any) -> str:
+        reads.append(file)
+        return original(file, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", record_read)
+    argument = str(path) if absolute else relative_path
+    assert placeholder_hook.main([argument], root=tmp_path) == int(is_flagged)
+    assert reads == ([path.resolve()] if is_flagged else [])
+
+
 def test_multiline_fenced_code_block_is_not_flagged(tmp_path: Path) -> None:
     """A genuine multi-line fenced code block is excluded from scanning."""
     path = write_file(
