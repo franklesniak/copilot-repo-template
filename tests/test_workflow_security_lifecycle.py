@@ -1143,9 +1143,14 @@ def test_omission_and_reviewed_removal_leave_no_policy_orphans(tmp_path: Path) -
     assert "github-actions" not in lifecycle.dependabot_update_ecosystems(
         target / ".github/dependabot.yml"
     )
-    assert "workflow-security" not in (target / "tests/test_contract_wiring.py").read_text(
-        encoding="utf-8"
-    )
+    rendered_wiring = (target / "tests/test_contract_wiring.py").read_text(encoding="utf-8")
+    assert "workflow-security" not in rendered_wiring
+    assert rendered_wiring.endswith("\n") and not rendered_wiring.endswith("\n\n")
+    for tree in (target, clean):
+        assert (tree / "tests/test_instruction_input_spellings.py").is_file()
+        for relative in (".pre-commit-config.yaml", "TEMPLATE_UPDATE_PROCEDURE.md"):
+            rendered = (tree / relative).read_text(encoding="utf-8")
+            assert rendered.endswith("\n") and not rendered.endswith("\n\n"), relative
 
 
 @pytest.mark.parametrize("relative", ["docs/workflow-security.md", CURSOR_EXAMPLE])

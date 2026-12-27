@@ -27,7 +27,7 @@ workflows:
               python-version: '3.14'
             action: actions/setup-python
           - name: Install shared validator dependencies
-            run_sha256: a789f19adf728f77afad280f08cbc2c77514d08e85ec1dfa3d8bfb22a486e165
+            run_sha256: 61a94398f2592ce10aea1c71d6bcc334642c78aa77e59ee0b01e447bea984a30
           - name: Install Python project validation dependencies
             run_sha256: ae73e34563cb1615cce077a49541fd1be889f4341ff9455ef585ae4387d81c6b
           - name: Install pre-commit
@@ -84,7 +84,7 @@ workflows:
               python-version: '3.14'
             action: actions/setup-python
           - name: Install validator dependencies
-            run_sha256: a789f19adf728f77afad280f08cbc2c77514d08e85ec1dfa3d8bfb22a486e165
+            run_sha256: 61a94398f2592ce10aea1c71d6bcc334642c78aa77e59ee0b01e447bea984a30
           - name: Install selected rendered phrase dependencies
             shell: bash
             run_sha256: fa9dd308b8f75142e4e044bf956c9a4826de31b03a9f0e8d010f9ffa1109b80f
@@ -782,7 +782,7 @@ workflows:
               python-version: '3.14'
             action: actions/setup-python
           - name: Install validator dependencies
-            run_sha256: a789f19adf728f77afad280f08cbc2c77514d08e85ec1dfa3d8bfb22a486e165
+            run_sha256: 61a94398f2592ce10aea1c71d6bcc334642c78aa77e59ee0b01e447bea984a30
           - name: Validate workflow security
             run_sha256: 787ad3997854fb62536c9858830d679b9c7121bb27a610dcf39ee0d6fdf72775
           - name: Verify Pester release watcher

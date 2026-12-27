@@ -4515,6 +4515,44 @@ def test_yaml_readers_preserve_merge_alias_and_scalar_key_semantics(
     assert result["literal"] == {"<<": "literal", "=": "equals"}
 
 
+@pytest.mark.parametrize("reader", ["classification", "args"])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_yaml_readers_keep_first_source_value_for_shared_aliased_key(
+    tmp_path: Path, reader: str, reverse: bool
+) -> None:
+    """Both standalone routes preserve precedence when source key nodes are shared."""
+    sources = "*second, *first" if reverse else "*first, *second"
+    path = write_file(
+        tmp_path / "operator.yml",
+        "key: &key setting\n"
+        "first: &first {*key : first}\n"
+        "second: &second {*key : second}\n"
+        f"result: {{<<: [{sources}]}}\n",
+    )
+    if reader == "classification":
+        result = placeholder_helper.load_yaml_mapping(path, "operator.yml")
+    else:
+        result = placeholder_helper.load_yaml_args_file(path)
+    assert result["first"] == {"setting": "first"}
+    assert result["second"] == {"setting": "second"}
+    assert result["result"] == {"setting": "second" if reverse else "first"}
+
+
+def test_standalone_merge_refuses_malformed_discarded_source() -> None:
+    """The standalone compatibility block preserves its permissive source check."""
+
+    # Public routes reject duplicate directives separately. Exercise this retained
+    # block's permissive policy directly so that rejection cannot mask a regression.
+    def load(text: str) -> object:
+        return placeholder_helper._load_yaml_with_merge_compatibility(
+            text, yaml, yaml.SafeLoader, dependency_error=placeholder_helper.PlaceholderError
+        )
+
+    assert load("settings: {<<: {label: final}}\n") == {"settings": {"label": "final"}}
+    with pytest.raises(yaml.constructor.ConstructorError, match="expected a mapping.*scalar"):
+        load("settings: {<<: [ordinary], <<: {label: final}}\n")
+
+
 @pytest.mark.parametrize("text", ["key: !unknown value\n", "? [a, b]\n: value\n", "[", "[]"])
 def test_yaml_reader_preserves_invalid_input_failures(tmp_path: Path, text: str) -> None:
     """Unsafe tags, nonhashable keys and malformed shapes remain domain failures."""

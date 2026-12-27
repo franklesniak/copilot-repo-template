@@ -22,7 +22,7 @@ jobs:
         with:
           python-version: '3.14'
       - name: Install validator dependencies
-        run: python -m pip install PyYAML==6.0.3 jsonschema==4.26.0
+        run: python -m pip install PyYAML==6.0.5 jsonschema==4.26.0
       - name: Validate workflow security
         run: python .github/scripts/validate_workflow_security.py
       - name: Verify Pester release watcher

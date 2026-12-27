@@ -2287,7 +2287,7 @@ def test_ci_yaml_required_features_use_report_domain_errors(
         assert isinstance(error.value.__cause__, quality_reports.TemplateSyncMaterializationError)
         assert str(error.value) == str(error.value.__cause__)
         assert "running interpreter" in str(error.value)
-        assert "PyYAML==6.0.4" in str(error.value)
+        assert "PyYAML==6.0.5" in str(error.value)
         assert "In a managed environment, restore the caller's retained PyYAML requirement." in str(
             error.value
         )

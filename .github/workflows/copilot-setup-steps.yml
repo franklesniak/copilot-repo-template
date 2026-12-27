@@ -27,7 +27,7 @@ jobs:
           python-version: "3.14"
 
       - name: Install shared validator dependencies
-        run: python -m pip install PyYAML==6.0.3 jsonschema==4.26.0
+        run: python -m pip install PyYAML==6.0.5 jsonschema==4.26.0
 
       # template-sync: begin python-only
       - name: Install Python project validation dependencies

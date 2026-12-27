@@ -11,9 +11,11 @@ import os
 import shlex
 import subprocess
 import sys
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
+from heapq import merge
+from operator import itemgetter
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_SCHEMA_PATH = "schemas/template-placeholders.schema.json"
@@ -136,6 +138,263 @@ def iter_invalid_examples(examples_dir: Path, repo_root: Path) -> tuple[Path, ..
     return tuple(examples)
 
 
+# The standalone validator cannot assume instruction enforcement is retained.
+# Keep the mixins identical to instruction_contract_support.py until retirement.
+# BEGIN TEMPORARY PYYAML 6.0.4/6.0.5 COMPATIBILITY
+_YAML_MERGE_TAG = "tag:yaml.org,2002:merge"
+_YAML_604 = "6.0.4"
+_YAML_605 = "6.0.5"
+_YAML_LEGACY_VERSION = "6.0.3"
+_YAML_COUNT_OVERFLOW = sys.maxsize + 1
+_YAML_ORDERED_CONTEXTS = {
+    "tag:yaml.org,2002:omap": "while constructing an ordered map",
+    "tag:yaml.org,2002:pairs": "while constructing pairs",
+}
+
+
+class YamlMergeCompatibilityError(Exception):
+    """Identify a marked merge diagnostic separately from other YAML errors."""
+
+
+class _YamlMergeAdmission:
+    """Inspect semantic merge dependencies on the original composed document."""
+
+    _yaml: Any
+    _yaml_version: str | None
+    _merged: bool = False
+
+    if TYPE_CHECKING:
+        # The other base of the assembled loader supplies these methods.
+        def get_single_node(self) -> Any: ...
+        def construct_document(self, node: Any) -> Any: ...
+        def flatten_mapping(self, node: Any) -> None: ...
+
+    def _merge_error(self, owner: Any, mark: Any, message: str) -> Exception:
+        error_type: type[Exception] = type(
+            "MarkedMergeError",
+            (self._yaml.constructor.ConstructorError, YamlMergeCompatibilityError),
+            {},
+        )
+        return error_type("while constructing a mapping", owner.start_mark, message, mark)
+
+    def _prepare_merges(self, root: Any) -> None:
+        nodes = self._yaml.nodes
+        seen: set[Any] = set()
+        pending = [root]
+        self._merge_plans: dict[Any, tuple[list[tuple[Any, Any]], list[tuple[Any, Any]]]] = {}
+        self._ordered_contexts: dict[Any, str] = {}
+        self._item_counts: dict[Any, tuple[int, int]] = {}
+        while pending:
+            node = pending.pop()
+            if node in seen:
+                continue
+            seen.add(node)
+            if isinstance(node, nodes.SequenceNode):
+                context = _YAML_ORDERED_CONTEXTS.get(node.tag)
+                if context is not None:
+                    self._ordered_contexts[node.start_mark] = context
+                pending.extend(reversed(node.value))
+            elif isinstance(node, nodes.MappingNode):
+                directives: list[tuple[Any, Any]] = []
+                own: list[tuple[Any, Any]] = []
+                # The stack visits sibling nodes in source order.
+                for key, value in reversed(node.value):
+                    pending.extend((value, key))
+                for key, value in node.value:
+                    if key.tag != _YAML_MERGE_TAG:
+                        own.append((key, value))
+                        continue
+                    if not self._merged:
+                        runtime = self._yaml_version or "unknown"
+                        raise self._merge_error(
+                            node,
+                            key.start_mark,
+                            f"YAML merge input uses unsupported PyYAML {runtime}; "
+                            f"install the verified {_YAML_605} runtime or use explicit mappings",
+                        )
+                    # Strict loaders own checked_mapping_nodes and reject repeated
+                    # semantic merge keys before stock flattening. The permissive
+                    # loader needs this check on the original merge sources.
+                    if getattr(self, "_yaml_version", None) == _YAML_605 and not hasattr(
+                        self, "checked_mapping_nodes"
+                    ):
+                        candidates = (
+                            value.value if isinstance(value, nodes.SequenceNode) else [value]
+                        )
+                        for source in candidates:
+                            if not isinstance(source, nodes.MappingNode):
+                                sequence = isinstance(value, nodes.SequenceNode)
+                                expected = (
+                                    "a mapping" if sequence else "a mapping or list of mappings"
+                                )
+                                raise self._yaml.constructor.ConstructorError(
+                                    "while constructing a mapping",
+                                    node.start_mark,
+                                    f"expected {expected} for merging, but found {source.id}",
+                                    source.start_mark,
+                                )
+                    directives.append((value, key.start_mark))
+                if directives:
+                    self._merge_plans[node] = (own, directives)
+
+        self._reject_recursive_merges()
+
+    def _merge_sources(self, directives: list[tuple[Any, Any]]) -> Iterator[tuple[Any, Any]]:
+        # Retain one plan entry per directive. A source sequence may be shared.
+        nodes = self._yaml.nodes
+        for value, mark in directives:
+            if isinstance(value, nodes.MappingNode):
+                yield value, mark
+            elif isinstance(value, nodes.SequenceNode):
+                # Stock flattening reports malformed sources. Use legacy insertion order here.
+                for source in reversed(value.value):
+                    if isinstance(source, nodes.MappingNode):
+                        yield source, mark
+
+    def _reject_recursive_merges(self) -> None:
+        active: set[Any] = set()
+        checked: set[Any] = set()
+        for start, (_, directives) in self._merge_plans.items():
+            if start in checked:
+                continue
+            active.add(start)
+            stack = [(start, self._merge_sources(directives))]
+            while stack:
+                owner, remaining = stack[-1]
+                edge = next(remaining, None)
+                if edge is None:
+                    active.remove(owner)
+                    checked.add(owner)
+                    stack.pop()
+                    continue
+                source, mark = edge
+                if source in active:
+                    raise self._merge_error(
+                        owner,
+                        mark,
+                        "recursive YAML merges require a verified corrected PyYAML release",
+                    )
+                if source not in checked and source in self._merge_plans:
+                    active.add(source)
+                    stack.append((source, self._merge_sources(self._merge_plans[source][1])))
+
+    def get_single_data(self) -> Any:
+        # Replace the stock introduction to construction, preserving its call depth.
+        node = self.get_single_node()
+        if node is None:
+            return None
+        self._prepare_merges(node)
+        try:
+            return self.construct_document(node)
+        except self._yaml.constructor.ConstructorError as error:
+            counts = self._item_counts.get(error.problem_mark)
+            context = self._ordered_contexts.get(error.context_mark)
+            if counts is not None and context is not None and error.context == context:
+                logical, retained = counts
+                problem = f"expected a single mapping item, but found {retained} items"
+                if logical != retained and error.problem == problem:
+                    if logical == _YAML_COUNT_OVERFLOW:
+                        error.problem = "expected a single mapping item, but found more than the supported item count"
+                    else:
+                        error.problem = f"expected a single mapping item, but found {logical} items"
+                    if len(error.args) >= 3 and error.args[2] == problem:
+                        error.args = (*error.args[:2], error.problem, *error.args[3:])
+            raise
+
+
+class _YamlMergeCompatibilityLoader(_YamlMergeAdmission):
+    """Keep the stock flatten traversal and project before dict construction."""
+
+    _merged = True
+
+    def construct_mapping(self, node: Any, deep: bool = False) -> Any:
+        if isinstance(node, self._yaml.nodes.MappingNode):
+            # Keep stock dispatch, checks and recursion depth. In particular, do
+            # not wrap flatten_mapping on every merge reference.
+            self.flatten_mapping(node)
+            if node in self._merge_plans:
+                self._install_merge_projection(node)
+        return self._yaml.constructor.BaseConstructor.construct_mapping(self, node, deep=deep)
+
+    def _install_merge_projection(self, root: Any) -> None:
+        # The released constructor already walked this subtree successfully.
+        # Restore the bounded legacy ordering bottom-up without recursion.
+        stack = [(root, self._merge_sources(self._merge_plans[root][1]))]
+        while stack:
+            node, remaining = stack[-1]
+            edge = next(remaining, None)
+            if edge is not None:
+                source, _ = edge
+                if source in self._merge_plans:
+                    stack.append((source, self._merge_sources(self._merge_plans[source][1])))
+                continue
+
+            own, directives = self._merge_plans.pop(node)
+            first: dict[tuple[Any, Any], tuple[int, tuple[Any, Any]]] = {}
+            last: dict[tuple[Any, Any], tuple[int, tuple[Any, Any]]] = {}
+            position = 0
+            logical = len(own)
+            for source, _ in self._merge_sources(directives):
+                count, _ = self._item_counts.get(
+                    source.start_mark, (len(source.value), len(source.value))
+                )
+                logical = min(logical + count, _YAML_COUNT_OVERFLOW)
+                for pair in source.value:
+                    # PyYAML caches construction by node. Preserve the first
+                    # evaluation of each distinct pair and its last assignment.
+                    occurrence = (position, pair)
+                    first.setdefault(pair, occurrence)
+                    last.pop(pair, None)
+                    last[pair] = occurrence
+                    position += 1
+
+            prefix = []
+            previous = -1
+            for index, pair in merge(first.values(), last.values(), key=itemgetter(0)):
+                if index != previous:
+                    prefix.append(pair)
+                    previous = index
+            node.value = prefix + own
+            self._item_counts[node.start_mark] = (logical, len(node.value))
+            stack.pop()
+
+
+# END TEMPORARY PYYAML 6.0.4/6.0.5 COMPATIBILITY
+
+
+def _hook_yaml_loader(yaml_module: Any, bounded: Any) -> Any:
+    """Preserve plain input in a standalone script and apply the bounded merge policy."""
+    try:
+        value = getattr(yaml_module, "__version__", None)
+    except Exception as error:
+        logging.getLogger(__name__).debug(
+            "Cannot identify the YAML runtime for merges (%s: %s).",
+            type(error).__name__,
+            error,
+            exc_info=True,
+        )
+        value = None
+    version = value if type(value) is str else None
+    if version == _YAML_LEGACY_VERSION:
+        return bounded
+    if version in (_YAML_604, _YAML_605):
+        return type(
+            "RetainedHookMergeLoader",
+            (_YamlMergeCompatibilityLoader, bounded),
+            {"_yaml": yaml_module, "_yaml_version": version},
+        )
+
+    class PlainHookLoader(bounded):
+        """Never use stock merge winners when the preserving policy is unavailable."""
+
+        def flatten_mapping(self, node: Any) -> None:
+            if any(key.tag == _YAML_MERGE_TAG for key, _ in node.value):
+                raise yaml_module.YAMLError("The installed hook merge policy is unavailable.")
+            super().flatten_mapping(node)
+
+    return PlainHookLoader
+
+
 def retains_invalid_examples_hook(repo_root: Path) -> bool:
     """Return whether repo_root retains the supported default invalid-example hook.
 
@@ -143,6 +402,11 @@ def retains_invalid_examples_hook(repo_root: Path) -> bool:
     entry, arguments and execution settings. This is not general hook validation.
     Return False for absent, symlinked, oversized or unsupported configuration,
     unavailable optional YAML, filesystem OSError, or handled decoding/parser errors.
+    Keep permissive handling of duplicate keys and PyYAML 6.0.3's original loader.
+    On 6.0.4 and 6.0.5, use a local copy of the placeholder reader's bounded merge
+    projection. If the PyYAML version is unverified or unreadable, configurations
+    containing semantic merge keys return False.
+    The installed pre-commit command can use different merge rules.
     Unexpected failures, such as RuntimeError while reading, propagate.
     """
     path = repo_root / ".pre-commit-config.yaml"
@@ -168,7 +432,7 @@ def retains_invalid_examples_hook(repo_root: Path) -> bool:
     # instruction_contract_support.py; standalone copies have an AST parity test.
     # The 1000-place bound follows PyYAML 6.0.5's SafeConstructor.
     try:
-        loader_type = yaml_module.SafeLoader
+        loader_type: Any = yaml_module.SafeLoader
         _ORIGINAL_INTEGER_CONSTRUCTOR = loader_type.yaml_constructors["tag:yaml.org,2002:int"]
         if not callable(_ORIGINAL_INTEGER_CONSTRUCTOR) or not callable(yaml_module.load):
             return False
@@ -217,8 +481,9 @@ def retains_invalid_examples_hook(repo_root: Path) -> bool:
         return False
     if len(content) > HOOK_CONFIG_LIMIT:
         return False
+    merge_loader = _hook_yaml_loader(yaml_module, BoundedIntegerSafeLoader)
     try:
-        config = yaml_module.load(content.decode("utf-8-sig"), Loader=BoundedIntegerSafeLoader)
+        config = yaml_module.load(content.decode("utf-8-sig"), Loader=merge_loader)
     except (
         AttributeError,
         LookupError,
@@ -297,9 +562,11 @@ def _jsonschema_install_steps(repo_root: Path | None) -> str:
     hook_remedy = ""
     if repo_root == REPO_ROOT and retains_invalid_examples_hook(REPO_ROOT):
         hook_remedy = (
-            "From this repository's root, you can also run the pre-commit hook with "
+            "From this repository's root, you can also try the pre-commit hook with "
             "`pre-commit run validate-template-placeholders-invalid-examples`; "
-            "that hook declares this dependency. "
+            "the validator sees this dependency in the hook configuration. "
+            "If pre-commit uses different merge rules or skips the hook, use the "
+            "interpreter command below. "
         )
     return (
         f"Invalid placeholder example validation requires jsonschema>=4.18.0. "

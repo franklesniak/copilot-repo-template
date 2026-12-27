@@ -1,13 +1,13 @@
 <!-- markdownlint-disable MD013 -->
 # Downstream Template Update Procedure
 
-**Version:** 1.3.20261223.1
+**Version:** 1.3.20261227.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-23
+- **Last Updated:** 2026-12-27
 - **Scope:** Defines the selective review procedure for downstream repositories that were created from, or adopted files from, this template repository. Covers manual and agent-assisted syncs from later upstream template changes, first-adoption preflight state, the first-adoption bootstrap command, the read-only first-adoption preflight/questionnaire mode, raw first-adoption state reporting, first-adoption quality-debt reports and suppressions, the adoption difficulties journal, one-shot first-adoption materialization, shell-safe first-adoption args files, package identity and collaboration-policy materialization, first-adoption structural convention assessment, first-adoption working-tree validation and doctor diagnostics, downstream local path ownership records, the human-readable view of the template sync manifest, required/recommended/deferred structural-change classification, protected-file decision records, the marker-aware retained-state validation helper command, the excluded-module cleanup report, the sync candidate table generator, post-adoption issue drafting, the generated adoption ledger review artifact, and the concise adoption summary for PR descriptions. Does not define an automated ongoing upstream sync tool.
 - **Related:**
   - [Optional Configurations](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/OPTIONAL_CONFIGURATIONS.md), [Getting Started for New Repositories](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/GETTING_STARTED_NEW_REPO.md), [Getting Started for Existing Repositories](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/GETTING_STARTED_EXISTING_REPO.md)
@@ -901,7 +901,7 @@ Manifest version 2 and version 3 rows MAY also use `requires_any`: the path is i
 | `tests/test_schema_examples.py` | one of `schema`, `template-sync-support` |
 | `tests/test_generate_sync_candidates.py`, `tests/test_bootstrap_first_adoption.py`, `tests/test_first_adoption_state.*`, `tests/test_initialize_adoption_journal.*`, `tests/test_report_excluded_module_references.py`, `tests/test_materialize_downstream_adoption.*`, `tests/test_run_first_adoption_checks.*`, `tests/test_first_adoption_quality_reports.*`, `tests/test_template_manifest.py` | `template-sync-support` |
 | `tests/test_vendored_style_guide_provenance.py` | `template-sync-support`, `agent-instructions` plus one of `powershell`, `terraform` |
-| `tests/test_template_sync_materialization_helpers.py`, `tests/test_validate_marker.py`, `tests/test_validate_downstream_adoption.py`, `tests/*instruction_rendered_reference*.py`, `tests/test_validate_instruction_contracts.py`, `tests/test_validate_instruction_contracts_claude.py`, `tests/test_validate_instruction_contracts_rendered.py`, `tests/instruction_contract_test_support.py`, `tests/test_instruction_input_limits.py`, `tests/test_precommit_runner.py` | `template-sync-support` |
+| `tests/test_template_sync_materialization_helpers.py`, `tests/test_validate_marker.py`, `tests/test_validate_downstream_adoption.py`, `tests/*instruction_rendered_reference*.py`, `tests/test_instruction_input_spellings.py`, `tests/test_validate_instruction_contracts.py`, `tests/test_validate_instruction_contracts_claude.py`, `tests/test_validate_instruction_contracts_rendered.py`, `tests/instruction_contract_test_support.py`, `tests/test_instruction_input_limits.py`, `tests/test_precommit_runner.py` | `template-sync-support` |
 | `.github/scripts/terraform_hooks.py`, `tests/test_terraform_hooks.py` | `terraform` |
 | `templates/python/**`, `pyproject.toml`, `pyrightconfig.json`, `src/copilot_repo_template/**`, `tests/*.py`, `tests/**/*.py` | `python` |
 | `templates/terraform/**`, `docs/terraform/**`, `modules/**`, `tests/**/*.tftest.hcl`, `.tflint.hcl`, `*.tf`, `*.tfvars`, `*.tftpl`, `*.tfbackend` | `terraform` |
@@ -1654,7 +1654,9 @@ For shell-sensitive identity values, pass `--args-file PATH` instead of relying 
 
 The materializer and placeholder helper reject repeated YAML mapping keys and JSON object names in argument files, including nested objects. For example, two `included_modules` entries fail instead of allowing the second selection to replace the first. Marker-based placeholder classification and the host-setup report also reject repeated YAML keys before interpreting module selections. Safe YAML merge overrides remain supported; an explicit value may override an inherited value. The host-setup report remains advisory and does not establish hosted validation.
 
-Under the temporary PyYAML 6.0.4 compatibility path, merge dependencies must be acyclic. The affected readers report the location of a recursive merge anywhere in the composed document. Ordinary aliases and literal `<<` keys still work. On an unverified runtime, convert affected YAML merges to explicit mappings or use the verified environment. The template development requirements and floating instruction-contract hooks use the temporary exact pin. Check the resolved package separately for an adopter with customized development requirements. See [the retirement issue](https://github.com/franklesniak/copilot-repo-template/issues/961).
+The temporary PyYAML 6.0.4/6.0.5 compatibility layer requires acyclic merge dependencies, preserves first-source precedence for shared aliased keys and rejects malformed original merge sources. It reports the location of recursive merges anywhere in the composed document. Ordinary aliases and literal `<<` keys still work. Ambient 6.0.3 retains its existing loader; unverified runtimes require explicit mappings or the declared environment. Adopting 6.0.5 retains the compatibility layer and local integer guards. See [the separate retirement issue](https://github.com/franklesniak/copilot-repo-template/issues/961).
+
+When adopting PyYAML 6.0.5, align every retained PyYAML declaration: the development extra, four pre-commit hook dependencies, three GitHub workflow install commands and the Azure instruction-contracts install command. Update protected workflow command fingerprints only with explicit authorization. Recreate affected hook environments and verify the resolved package in each customized interpreter and each retained Copilot setup stage. With Python retained, verify both the shared and editable-install stages. With Python omitted, verify the shared stage and confirm that the editable-install stage is absent. Rollback requires a separately qualified, supportable artifact and an explicit decision about any older-package exposure; lowering one selector alone is insufficient.
 
 When the `markdown` module is retained, the args file may include `package_name`, `package_description`, `package_author`, `package_keywords`, and, only when intentionally changing the package release version, `package_version`. Package identity edits update `package.json` and the root identity fields in `package-lock.json` deterministically without running `npm install`; lockfile version fields change only when `package_version` is explicitly supplied.
 
@@ -2137,3 +2139,5 @@ Removing GitHub Actions requires reviewed cleanup of excluded standalone files a
 See the [workflow security guide](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/docs/workflow-security.md) for the baseline/strict boundary, required authorization, exact command fingerprints, intentional failure-aggregation exceptions, and the SHA-pin vulnerability-alert limitation. Copilot prerequisite setup is available when `agent-instructions`, `agent-copilot`, and `github-actions` are selected together. Action-free acquisition remains a future opt-in profile.
 
 <!-- template-sync: end github-actions-only -->
+
+<!-- End of optional template sections. -->

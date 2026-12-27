@@ -949,6 +949,7 @@ def deploy_without_sync(tmp_path: Path, excluded: set[str]) -> None:
     assert "schemas/template-sync-marker.schema.json" in support_paths
     assert {
         "tests/instruction_contract_test_support.py",
+        "tests/test_instruction_input_spellings.py",
         "tests/test_validate_instruction_contracts.py",
         "tests/test_validate_instruction_contracts_claude.py",
         "tests/test_validate_instruction_contracts_rendered.py",

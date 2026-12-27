@@ -276,37 +276,17 @@ def test_marker_module_mismatch_fails_real_cli(tmp_path: Path, retained: bool) -
     assert ".template-sync/instruction-contracts.yml" in result.stdout
 
 
-@pytest.mark.parametrize("retained", [False, True])
-def test_excluded_parent_contract_does_not_require_missing_guide(
-    tmp_path: Path, retained: bool
-) -> None:
-    """A guide follows its parent module, while retained missing guides still fail."""
-    catalog = fixtures._contracts(required_headings=["## Required"])
-    catalog["protected_guide_section_obligations"] = [
-        {
-            "key": "claude-azure-section",
-            "path": "CLAUDE.md",
-            "target_modules": ["azure-devops-collaboration"],
-            "stale_headings": ["## Azure"],
-        }
-    ]
-    fixtures._write_common_contract_repo(tmp_path, catalog)
-    modules = ["agent-instructions"] if retained else ["template-sync-support"]
-    fixtures._write_yaml(tmp_path, ".template-sync/marker.yml", fixtures._marker(modules))
-    result = fixtures._run_validator(tmp_path, "--mode", "downstream", "--require-marker")
-    assert result.returncode == (1 if retained else 0), result.stdout + result.stderr
-
-
+# template-sync: begin github-actions-only
 def test_temporary_yaml_fix_and_selectors_move_together() -> None:
-    """Check exact dev/hook selectors and both self-contained loader implementations."""
+    """Check all nine install selectors and both self-contained loader implementations."""
     import tomllib
 
     support = (ROOT / ".github/scripts/instruction_contract_support.py").read_text(encoding="utf-8")
     standalone = (ROOT / ".github/scripts/replace-template-placeholders.py").read_text(
         encoding="utf-8"
     )
-    start = "# BEGIN TEMPORARY PYYAML 6.0.4 COMPATIBILITY"
-    end = "# END TEMPORARY PYYAML 6.0.4 COMPATIBILITY"
+    start = "# BEGIN TEMPORARY PYYAML 6.0.4/6.0.5 COMPATIBILITY"
+    end = "# END TEMPORARY PYYAML 6.0.4/6.0.5 COMPATIBILITY"
     assert support.split(start)[1].split(end)[0] == standalone.split(start)[1].split(end)[0]
     assert "class InstructionProfileSafeLoader(UniqueKeySafeLoader):" in support
     assert (
@@ -333,13 +313,84 @@ def test_temporary_yaml_fix_and_selectors_move_together() -> None:
     ) in standalone
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     dev = project["optional-dependencies"]["dev"]
-    assert [dep for dep in dev if dep.lower().startswith("pyyaml")] == ["PyYAML==6.0.4"]
+    declared = [dep for dep in dev if dep.lower().startswith("pyyaml")]
+    assert declared == ["PyYAML==6.0.5"]
+    selectors = {"development extra": declared}
     config = read_yaml(".pre-commit-config.yaml")
-    for name in (
-        "validate-instruction-contracts-upstream",
-        "validate-instruction-contracts-downstream",
+    for repo in config["repos"]:
+        for hook in repo["hooks"]:
+            dependencies = [
+                dep
+                for dep in hook.get("additional_dependencies", [])
+                if dep.lower().startswith("pyyaml")
+            ]
+            if dependencies:
+                key = f"hook:{hook['id']}"
+                assert key not in selectors, key
+                selectors[key] = dependencies
+    for path, job, name in (
+        (
+            ".github/workflows/copilot-setup-steps.yml",
+            "copilot-setup-steps",
+            "Install shared validator dependencies",
+        ),
+        (
+            ".github/workflows/instruction-contracts.yml",
+            "validate",
+            "Install validator dependencies",
+        ),
+        (".github/workflows/workflow-security.yml", "validate", "Install validator dependencies"),
     ):
-        dependencies = assert_hook(config, name)["additional_dependencies"]
-        assert [dep for dep in dependencies if dep.lower().startswith("pyyaml")] == [
-            "PyYAML==6.0.4"
+        steps = read_yaml(path)["jobs"][job]["steps"]
+        commands = [step["run"] for step in steps if step.get("name") == name]
+        assert len(commands) == 1, path
+        selectors[path] = [
+            arg for arg in shlex.split(commands[0]) if arg.lower().startswith("pyyaml")
         ]
+    azure = ".azuredevops/pipelines/instruction-contracts.yml"
+    jobs = read_yaml(azure)["jobs"]
+    steps = next(job["steps"] for job in jobs if job["job"] == "instruction_contracts")
+    commands = [
+        step["script"]
+        for step in steps
+        if step.get("displayName") == "Install validator dependencies"
+    ]
+    assert len(commands) == 1, azure
+    selectors[azure] = [arg for arg in shlex.split(commands[0]) if arg.lower().startswith("pyyaml")]
+    assert set(selectors) == {
+        "development extra",
+        "hook:validate-workflow-security",
+        "hook:validate-instruction-contracts-upstream",
+        "hook:validate-instruction-contracts-downstream",
+        "hook:validate-instruction-profile",
+        ".github/workflows/copilot-setup-steps.yml",
+        ".github/workflows/instruction-contracts.yml",
+        ".github/workflows/workflow-security.yml",
+        azure,
+    }
+    for owner, dependencies in selectors.items():
+        assert dependencies == declared, owner
+
+
+# template-sync: end github-actions-only
+
+
+@pytest.mark.parametrize("retained", [False, True])
+def test_excluded_parent_contract_does_not_require_missing_guide(
+    tmp_path: Path, retained: bool
+) -> None:
+    """A guide follows its parent module, while retained missing guides still fail."""
+    catalog = fixtures._contracts(required_headings=["## Required"])
+    catalog["protected_guide_section_obligations"] = [
+        {
+            "key": "claude-azure-section",
+            "path": "CLAUDE.md",
+            "target_modules": ["azure-devops-collaboration"],
+            "stale_headings": ["## Azure"],
+        }
+    ]
+    fixtures._write_common_contract_repo(tmp_path, catalog)
+    modules = ["agent-instructions"] if retained else ["template-sync-support"]
+    fixtures._write_yaml(tmp_path, ".template-sync/marker.yml", fixtures._marker(modules))
+    result = fixtures._run_validator(tmp_path, "--mode", "downstream", "--require-marker")
+    assert result.returncode == (1 if retained else 0), result.stdout + result.stderr
