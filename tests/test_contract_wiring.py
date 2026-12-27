@@ -297,6 +297,7 @@ def test_excluded_parent_contract_does_not_require_missing_guide(
     assert result.returncode == (1 if retained else 0), result.stdout + result.stderr
 
 
+# template-sync: begin github-actions-only
 def test_temporary_yaml_fix_and_selectors_move_together() -> None:
     """Check all nine install selectors and both self-contained loader implementations."""
     import tomllib
@@ -390,3 +391,6 @@ def test_temporary_yaml_fix_and_selectors_move_together() -> None:
     }
     for owner, dependencies in selectors.items():
         assert dependencies == declared, owner
+
+
+# template-sync: end github-actions-only

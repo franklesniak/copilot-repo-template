@@ -403,7 +403,9 @@ def retains_invalid_examples_hook(repo_root: Path) -> bool:
     Return False for absent, symlinked, oversized or unsupported configuration,
     unavailable optional YAML, filesystem OSError, or handled decoding/parser errors.
     Keep permissive handling of duplicate keys and PyYAML 6.0.3's original loader.
-    On 6.0.4 and 6.0.5, share the placeholder reader's bounded merge projection.
+    On 6.0.4 and 6.0.5, use a local copy of the placeholder reader's bounded merge
+    projection. If the PyYAML version is unverified or unreadable, configurations
+    containing semantic merge keys return False.
     The installed pre-commit command can use different merge rules.
     Unexpected failures, such as RuntimeError while reading, propagate.
     """

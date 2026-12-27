@@ -4918,7 +4918,7 @@ def validate_placeholder_manifest_path_scopes(
 
 
 # Keep this complete block identical in both standalone YAML readers.
-# validate-placeholder-schema-examples.py carries the constants/mixins only;
+# validate-placeholder-schema-examples.py carries the constants, exception and mixin classes only;
 # test_standalone_hook_merge_policy_matches_the_shared_reader checks that partial copy.
 # BEGIN TEMPORARY PYYAML 6.0.4/6.0.5 COMPATIBILITY
 _YAML_MERGE_TAG = "tag:yaml.org,2002:merge"
