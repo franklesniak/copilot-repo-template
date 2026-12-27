@@ -1175,3 +1175,84 @@ def test_strict_remove_local_phrasing_is_opt_in_and_token_configurable(
     assert strict_result.returncode == 1
     assert "GEMINI.md REMOVE-LOCAL authorization_basis must contain" in strict_result.stderr
     assert custom_result.returncode == 0, custom_result.stderr
+
+
+@pytest.mark.parametrize("require_marker", [False, True], ids=["optional", "required"])
+def test_fixed_marker_spelling_precedes_mode_selection(
+    tmp_path: Path, require_marker: bool
+) -> None:
+    """A misspelled present marker cannot select the ordinary no-marker route."""
+    _write_text(tmp_path, ".template-sync/Marker.yml", "unparsed marker\n")
+    result = _run_validator(tmp_path, *(["--require-marker"] if require_marker else []))
+    assert result.returncode == 1
+    assert "Incorrect spelling" in result.stderr
+    assert "nothing to validate" not in result.stdout
+    assert "Traceback" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    "input_index", range(4), ids=["marker", "manifest", "marker-schema", "manifest-schema"]
+)
+def test_direct_marker_inputs_are_checked_before_reads(
+    tmp_path: Path, monkeypatch: Any, input_index: int
+) -> None:
+    """Every direct-API configuration is checked before the first parser reads."""
+    import importlib
+
+    sys.path.insert(0, str(SCRIPT_PATH.parent))
+    validator = importlib.import_module("validate_marker")
+    paths = [
+        ".template-sync/marker.yml",
+        ".template-sync/manifest.yml",
+        "schemas/template-sync-marker.schema.json",
+        "schemas/template-sync-manifest.schema.json",
+    ]
+    for index, relative in enumerate(paths):
+        path = Path(relative)
+        actual = path.with_name(path.name.upper()) if index == input_index else path
+        _write_text(tmp_path, actual.as_posix(), "{}\n")
+
+    def forbidden(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("Parser read preceded fixed-input spelling validation.")
+
+    monkeypatch.setattr(validator, "load_yaml_mapping", forbidden)
+    monkeypatch.setattr(validator, "load_json_mapping", forbidden)
+    with pytest.raises(validator.MarkerValidationError, match="Incorrect spelling") as caught:
+        validator.validate_marker_state(tmp_path, *(tmp_path / relative for relative in paths))
+    assert type(caught.value.__cause__).__name__ == "FixedInputSpellingError"
+
+
+def test_marker_cli_retains_original_custom_spelling(tmp_path: Path) -> None:
+    """An explicit input remains checked before host resolution can erase its spelling."""
+    _write_text(tmp_path, ".template-sync/Custom.yml", "unparsed marker\n")
+    result = _run_validator(tmp_path, "--marker", str(tmp_path / ".template-sync/custom.yml"))
+    assert result.returncode == 1
+    assert "Incorrect spelling" in result.stderr
+    assert "Custom.yml" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
+def test_absent_marker_does_not_consult_unused_manifest_spelling(tmp_path: Path) -> None:
+    """Staged checks preserve the optional absent-marker no-op."""
+    _write_text(tmp_path, ".template-sync/Manifest.yml", "unused\n")
+    result = _run_validator(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert "nothing to validate" in result.stdout
+
+
+def test_direct_exact_marker_state_still_validates(marker_repo: Path) -> None:
+    """The receiving API accepts a valid correctly spelled untracked marker."""
+    import importlib
+
+    sys.path.insert(0, str(SCRIPT_PATH.parent))
+    validator = importlib.import_module("validate_marker")
+    _write_marker(marker_repo, ["template-sync-support"])
+    _write_text(marker_repo, ".template-sync/scripts/validate_marker.py")
+    report = validator.validate_marker_state(
+        marker_repo,
+        marker_repo / ".template-sync/marker.yml",
+        marker_repo / ".template-sync/manifest.yml",
+        marker_repo / "schemas/template-sync-marker.schema.json",
+        marker_repo / "schemas/template-sync-manifest.schema.json",
+    )
+    assert not report.has_failures

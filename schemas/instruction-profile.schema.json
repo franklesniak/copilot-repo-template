@@ -19,6 +19,9 @@
         "mode": {
           "const": "marker"
         },
+        "required_phrase_mode": {
+          "$ref": "#/$defs/requiredPhraseMode"
+        },
         "context": {
           "enum": [
             "upstream-template",
@@ -42,6 +45,9 @@
         },
         "mode": {
           "const": "standalone"
+        },
+        "required_phrase_mode": {
+          "$ref": "#/$defs/requiredPhraseMode"
         },
         "modules": {
           "type": "array",
@@ -152,6 +158,13 @@
     }
   ],
   "$defs": {
+    "requiredPhraseMode": {
+      "type": "string",
+      "enum": [
+        "structural",
+        "rendered"
+      ]
+    },
     "moduleName": {
       "type": "string",
       "enum": [

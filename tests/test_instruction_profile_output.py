@@ -66,10 +66,12 @@ def run_output_migration(
         "    raise SystemExit(1)\n"
     )
     return subprocess.run(
-        [sys.executable, "-c", program, str(stage), str(target), str(marker_path)],
+        # The embedded migration source can exceed Windows' argument limit.
+        [sys.executable, "-X", "utf8", "-", str(stage), str(target), str(marker_path)],
+        input=program,
         check=False,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
     )
 
 

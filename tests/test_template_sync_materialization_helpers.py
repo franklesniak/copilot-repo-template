@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sys
-from pathlib import Path
+from pathlib import Path, PurePath, PurePosixPath
 from typing import Any, cast
 
 import yaml  # type: ignore[import-untyped]
@@ -34,9 +34,13 @@ from template_sync_materialization_helpers import (  # noqa: E402
     TemplateSyncMaterializationError,
     UnclosedInlineBlockError,
     UnmatchedInlineBlockEndError,
+    apply_blank_line_hygiene,
+    blank_line_limit_for_path,
     classify_repository_file,
     ensure_regular_repository_file_target,
+    fence_context_for_path,
     format_marker_yaml,
+    has_file_extension,
     inline_block_families_to_prune,
     is_excluded_template_path,
     is_protected_instruction_path,
@@ -47,6 +51,7 @@ from template_sync_materialization_helpers import (  # noqa: E402
     lines_outside_markdown_fences,
     load_validated_manifest,
     load_validated_marker_decision_data,
+    markdown_fence_context_for_path,
     markdown_lines,
     parse_manifest_compatibility_groups,
     parse_manifest_mappings,
@@ -63,6 +68,70 @@ from template_sync_materialization_helpers import (  # noqa: E402
 
 SOURCE_REPO = "https://github.com/franklesniak/copilot-repo-template.git"
 FULL_SHA = "0123456789abcdef0123456789abcdef01234567"
+
+
+class _LeadingPeriodsSuffixPath(PurePosixPath):
+    """Apply the suffix selection that strips leading periods before searching."""
+
+    @property
+    def suffix(self) -> str:
+        return PurePosixPath(self.name.lstrip(".")).suffix
+
+
+def test_leading_periods_suffix_fixture_matches_controls() -> None:
+    """Confirm that the fixture reproduces the suffix-selection difference."""
+    assert _LeadingPeriodsSuffixPath("..md").suffix == ""
+    assert _LeadingPeriodsSuffixPath("a.md").suffix == ".md"
+
+
+@pytest.mark.parametrize("path_type", [str, Path, _LeadingPeriodsSuffixPath])
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("a.md", True),
+        ("..md", True),
+        ("GUIDE.MD", True),
+        (".a.Mdc", True),
+        (".md", False),
+        ("md", False),
+        ("a.md.bak", False),
+        ("a.mdx", False),
+        ("docs.v2/.md", False),
+        ("docs.v2/..md", True),
+        ("docs.v2/README", False),
+    ],
+)
+def test_has_file_extension_uses_only_the_basename(
+    path_type: type[str | PurePath],
+    name: str,
+    expected: bool,
+) -> None:
+    """Match a named file and ignore periods that only appear in its directory."""
+    assert has_file_extension(path_type(name), (".md", ".mdc")) is expected
+
+
+@pytest.mark.parametrize(
+    ("name", "is_markdown"),
+    [
+        ("docs/..md", True),
+        ("docs/GUIDE.MD", True),
+        ("docs/.md", False),
+        (".cursor/rules/..mdc", True),
+        ("a.md.bak", False),
+    ],
+)
+def test_basename_extension_selects_shared_fence_contexts(name: str, is_markdown: bool) -> None:
+    """Apply the correct live-marker context and the embedded fallback."""
+    expected_marker = MARKDOWN_FENCE_CONTEXT if is_markdown else None
+    expected_opaque = MARKDOWN_FENCE_CONTEXT if is_markdown else EMBEDDED_MARKDOWN_FENCE_CONTEXT
+    assert markdown_fence_context_for_path(name) == expected_marker
+    assert fence_context_for_path(name) == expected_opaque
+
+
+@pytest.mark.parametrize(("name", "expected"), [("..yml", 1), ("A.YAML", 1), (".yml", 2)])
+def test_basename_extension_selects_yaml_blank_line_limit(name: str, expected: int) -> None:
+    """Use the YAML limit only when the basename contains a name."""
+    assert blank_line_limit_for_path(name) == expected
 
 
 def _manifest(path_mappings: list[dict[str, Any]]) -> dict[str, Any]:
@@ -383,6 +452,8 @@ def test_protected_file_classification_uses_shared_rules() -> None:
     assert not is_protected_instruction_path("README.md")
     for path in (
         ".github/copilot-instructions.md",
+        ".github/decision-making-process.md",
+        ".github/decision-making-stakeholders.md",
         ".hermes.md",
         "AGENTS.md",
         "CLAUDE.md",
@@ -538,6 +609,85 @@ def test_non_ascii_blank_hygiene_and_marker_guard_mutants() -> None:
     ):
         content = "top\n" + (literal + "\n") * 4 + "bottom\n"
         assert helpers.apply_blank_line_hygiene(content, max_consecutive_blank_lines=1) == content
+
+
+@pytest.mark.parametrize("header", ["", "---\ndescription: |\n  <pre>\n---\n"])
+def test_footnote_fence_preserves_its_internal_blank_rows(header: str) -> None:
+    """Blank-line hygiene uses the physical bounds of later footnote fences."""
+    from template_sync_materialization_helpers import apply_blank_line_hygiene
+
+    text = "Ref [^é].\n\n[^é]:\n    ```text\n    value\n\n\n\n    ```\n\n\n\nTail.\n"
+    expected = text.replace("    ```\n\n\n\nTail.", "    ```\n\nTail.")
+    assert (
+        apply_blank_line_hygiene(header + text, max_consecutive_blank_lines=1) == header + expected
+    )
+
+
+def test_tabbed_list_fence_preserves_internal_blank_rows() -> None:
+    """Normal list fences preserve sample bytes and permit outside blank-line cleanup."""
+    from template_sync_materialization_helpers import apply_blank_line_hygiene
+
+    text = "- \t~~~text\n    Orchard.\n\n\n\n    ~~~\n\n\n\nA path.\n"
+    expected = text.replace("    ~~~\n\n\n\nA path.", "    ~~~\n\nA path.")
+    assert apply_blank_line_hygiene(text, max_consecutive_blank_lines=1) == expected
+
+
+def test_marker_reader_preserves_raw_document_rows(monkeypatch: Any) -> None:
+    """The marker reader passes physical line endings and document fence state through."""
+    import template_sync_materialization_helpers as helpers
+
+    lines = [
+        "---\r\n",
+        "description: |\r\n",
+        "  <pre>\r\n",
+        "---\r\n",
+        "\r\n",
+        "[^a]: ~~~text\r\n",
+        "    Violet\r\n",
+        "    ~~~\r\n",
+        "Tail.\r\n",
+    ]
+    seen: list[tuple[int, str, bool]] = []
+
+    def observe(line: str, *, line_number: int, relative_path: str, is_fenced: bool) -> None:
+        assert relative_path == "guide.md"
+        seen.append((line_number, line, is_fenced))
+
+    monkeypatch.setattr(helpers, "live_inline_marker_for_line", observe)
+    helpers.live_inline_marker_lines("".join(lines), relative_path="guide.md")
+    assert seen == [(number, line, 6 <= number <= 8) for number, line in enumerate(lines, 1)]
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n"])
+def test_ordered_fence_lookalike_does_not_preserve_extra_blank_lines(ending: str) -> None:
+    """Markdown hygiene keeps extended blanks only inside actual fences."""
+    false_opener = "2.\t~~~trace"
+    lines = ["Opening paragraph.", false_opener, "", "", "", "", "    Following text.", ""]
+    expected = ending.join(["Opening paragraph.", false_opener, "", "", "    Following text.", ""])
+    assert apply_blank_line_hygiene(ending.join(lines)) == expected
+    fenced = ending.join([false_opener, "", "", "", "", "    Literal text.", "    ~~~", ""])
+    assert apply_blank_line_hygiene(fenced) == fenced
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n"])
+def test_ordinary_ordered_fence_keeps_following_module_marker_live(ending: str) -> None:
+    """An ordered lookalike inside HTML must not leave a fence masking later markers."""
+    prefix = ending.join(("<details>", "1. ~~~text", "   Literal.", "   ~~~", "</details>", "", ""))
+    suffix = ending.join(
+        (
+            "<!-- template-sync: begin python-reference-only -->",
+            "A Python-only reference.",
+            "<!-- template-sync: end python-reference-only -->",
+            "An outside paragraph.",
+            "",
+        )
+    )
+    assert (
+        remove_inline_block_family(
+            prefix + suffix, "python-reference-only", relative_path="fixture.md"
+        )
+        == prefix + "An outside paragraph." + ending
+    )
 
 
 def test_inline_block_removal_uses_yaml_blank_line_limit() -> None:

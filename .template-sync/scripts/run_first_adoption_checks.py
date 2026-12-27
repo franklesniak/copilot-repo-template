@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import importlib.util
 import json
 import os
 import re
@@ -14,8 +15,12 @@ import sys
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import lru_cache
 from pathlib import Path
+from types import ModuleType
 from typing import Any, NoReturn, TextIO, cast
+
+SPELLING_SCRIPT_DIR = Path(__file__).resolve().parents[2] / ".github" / "scripts"
 
 DEFAULT_MAX_COMMAND_LENGTH = 30000 if os.name == "nt" else 100000
 DEFAULT_PROBE_TIMEOUT_SECONDS = 10.0
@@ -43,6 +48,9 @@ PLACEHOLDER_SCRIPT = ".github/scripts/replace-template-placeholders.py"
 MARKER_PATH = ".template-sync/marker.yml"
 MARKER_VALIDATOR_SCRIPT = ".template-sync/scripts/validate_marker.py"
 QUALITY_REPORT_SCRIPT = ".template-sync/scripts/first_adoption_quality_reports.py"
+VENDORED_GUIDE_REPORT_MODULE = ".template-sync/scripts/vendored_guide_adoption_report.py"
+NPM_EVIDENCE_SUPPORT = ".template-sync/scripts/first_adoption_npm_evidence.py"
+NPM_CHECKLIST_SUPPORT = ".template-sync/scripts/first_adoption_checklist.py"
 MARKDOWN_PACKAGE_SCRIPTS = ("lint:md", "lint:md:links", "lint:md:nested")
 AZURE_DEVOPS_MODULES = frozenset(
     ("azure-devops-platform", "azure-pipelines", "azure-devops-collaboration")
@@ -112,6 +120,68 @@ ProbeExecutor = Callable[[Sequence[str], Path, float], "ProbeExecution"]
 
 class FirstAdoptionCheckError(RuntimeError):
     """Raised when first-adoption checks cannot be planned or run."""
+
+
+@lru_cache(maxsize=1)
+def installed_spelling_provider() -> ModuleType:
+    """Load the exact trusted installation file without consulting module-name caches."""
+    path = SPELLING_SCRIPT_DIR / "fixed_input_spelling.py"
+    try:
+        if path.resolve(strict=True) != path or not path.is_file():
+            raise FirstAdoptionCheckError(
+                "Installed fixed-input spelling helper is not a regular local file."
+            )
+        spec = importlib.util.spec_from_file_location(
+            "_installed_run_first_adoption_checks_fixed_input_spelling", path
+        )
+        if spec is None or spec.loader is None:
+            raise FirstAdoptionCheckError("Cannot load the installed fixed-input spelling helper.")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    except (FileNotFoundError, NotADirectoryError) as error:
+        raise FirstAdoptionCheckError(
+            "Installed fixed-input spelling helper is missing: "
+            ".github/scripts/fixed_input_spelling.py."
+        ) from error
+    except OSError as error:
+        reason = os.strerror(error.errno) if isinstance(error.errno, int) else "I/O error"
+        raise FirstAdoptionCheckError(
+            f"Cannot inspect installed input helper .github/scripts: {type(error).__name__}: {reason}."
+        ) from error
+    return module
+
+
+def check_fixed_input_spelling(repo_root: Path, raw_path: str | Path) -> None:
+    """Check fixed inputs using only the installed standard-library provider."""
+    spelling = installed_spelling_provider()
+    try:
+        spelling.refuse_misspelled_input(repo_root, raw_path)
+    except spelling.FixedInputSpellingError as error:
+        raise FirstAdoptionCheckError(str(error)) from error
+
+
+def read_designated_data_input(repo_root: Path, relative_path: str) -> str | None:
+    """Acquire only the manifest/marker through the installed checked reader.
+
+    Return None for ordinary absence. Other unexpected provider errors propagate.
+
+    Raises:
+        FirstAdoptionCheckError: The input is not designated, the installed
+            provider is unavailable or refused, or checked acquisition refuses.
+        UnicodeDecodeError: Acquired content is not UTF-8.
+    """
+    if relative_path not in {MANIFEST_PATH, MARKER_PATH}:
+        raise FirstAdoptionCheckError("Not a designated runner data input.")
+    spelling = installed_spelling_provider()
+    try:
+        return cast(
+            str | None,
+            spelling.read_checked_input_text(
+                repo_root, relative_path, allow_contained_junctions=True
+            ),
+        )
+    except spelling.FixedInputSpellingError as error:
+        raise FirstAdoptionCheckError(str(error)) from error
 
 
 @dataclass(frozen=True)
@@ -328,6 +398,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
             "Pre-marker retained module decision. May be repeated. "
             "Ignored when .template-sync/marker.yml is present."
         ),
+    )
+    parser.add_argument("--guide-evidence", type=Path, help="Independent vendored guide evidence.")
+    parser.add_argument("--guide-task", help="Current vendored guide task identifier.")
+    parser.add_argument(
+        "--expected-guide-evidence-sha256",
+        help="Expected SHA-256 supplied separately by the operator who verified the evidence.",
     )
     return parser.parse_args(argv)
 
@@ -866,6 +942,7 @@ def pre_commit_commands(
 
 def require_regular_script(repo_root: Path, relative_path: str) -> None:
     """Raise if a required helper script is missing or unsafe to execute."""
+    check_fixed_input_spelling(repo_root, relative_path)
     path = repo_root / relative_path
     if not path.exists():
         raise FirstAdoptionCheckError(f"Required helper script is missing: {relative_path}")
@@ -877,6 +954,7 @@ def require_regular_script(repo_root: Path, relative_path: str) -> None:
 
 def optional_regular_file_exists(repo_root: Path, relative_path: str) -> bool:
     """Return whether an optional repository file exists as a regular file."""
+    check_fixed_input_spelling(repo_root, relative_path)
     path = repo_root / relative_path
     if not path.exists():
         return False
@@ -887,6 +965,7 @@ def optional_regular_file_exists(repo_root: Path, relative_path: str) -> bool:
 
 def load_package_scripts(repo_root: Path) -> dict[str, object]:
     """Return the root package.json scripts mapping when package.json exists."""
+    check_fixed_input_spelling(repo_root, "package.json")
     package_path = repo_root / "package.json"
     if not package_path.exists():
         return {}
@@ -1054,18 +1133,9 @@ def parse_manifest_path_mappings_text(manifest_text: str) -> tuple[ManifestPathM
 
 def load_manifest_path_mappings(repo_root: Path) -> tuple[ManifestPathMapping, ...]:
     """Return path mapping relations from ``.template-sync/manifest.yml``."""
-    manifest_path = repo_root / MANIFEST_PATH
-    if not manifest_path.exists():
+    manifest_text = read_designated_data_input(repo_root, MANIFEST_PATH)
+    if manifest_text is None:
         return ()
-    if not is_present_regular_file(manifest_path):
-        raise FirstAdoptionCheckError(f"Expected a regular file: {MANIFEST_PATH}")
-    try:
-        manifest_text = manifest_path.read_text(encoding="utf-8-sig")
-    except OSError as error:
-        error_summary = f"{type(error).__name__}: {error.strerror or 'I/O error'}"
-        raise FirstAdoptionCheckError(
-            f"Unable to read {MANIFEST_PATH} ({error_summary})."
-        ) from error
     return parse_manifest_path_mappings_text(manifest_text)
 
 
@@ -1408,40 +1478,29 @@ def marker_text_includes_markdown_module(marker_text: str) -> bool:
 
 def marker_included_modules(repo_root: Path) -> frozenset[str] | None:
     """Return marker-listed modules, or ``None`` when no marker is present."""
-    marker_path = repo_root / MARKER_PATH
-    if not marker_path.exists():
+    marker_text = read_designated_data_input(repo_root, MARKER_PATH)
+    if marker_text is None:
         return None
-    if not is_present_regular_file(marker_path):
-        raise FirstAdoptionCheckError(f"Expected a regular file: {MARKER_PATH}")
-    try:
-        marker_text = marker_path.read_text(encoding="utf-8-sig")
-    except OSError as error:
-        error_summary = f"{type(error).__name__}: {error.strerror or 'I/O error'}"
-        raise FirstAdoptionCheckError(f"Unable to read {MARKER_PATH} ({error_summary}).") from error
     return included_modules_from_marker_text(marker_text)
 
 
 def marker_includes_markdown_module(repo_root: Path) -> bool:
     """Return whether the downstream marker appears to retain the markdown module."""
-    marker_path = repo_root / MARKER_PATH
-    if not marker_path.exists():
+    marker_text = read_designated_data_input(repo_root, MARKER_PATH)
+    if marker_text is None:
         return False
-    if not is_present_regular_file(marker_path):
-        raise FirstAdoptionCheckError(f"Expected a regular file: {MARKER_PATH}")
-    try:
-        marker_text = marker_path.read_text(encoding="utf-8-sig")
-    except OSError as error:
-        error_summary = f"{type(error).__name__}: {error.strerror or 'I/O error'}"
-        raise FirstAdoptionCheckError(f"Unable to read {MARKER_PATH} ({error_summary}).") from error
     return marker_text_includes_markdown_module(marker_text)
 
 
 def has_powershell_files(files: Sequence[str]) -> bool:
     """Return whether collected files include PowerShell-owned extensions."""
-    return any(
-        Path(relative_path).suffix.casefold() in {".ps1", ".psd1", ".psm1"}
-        for relative_path in files
-    )
+    # Apply the shared materialization basename rule without importing its dependencies.
+    extensions = (".ps1", ".psd1", ".psm1")
+    for relative_path in files:
+        name = Path(relative_path).name.lower()
+        if any(len(name) > len(extension) and name.endswith(extension) for extension in extensions):
+            return True
+    return False
 
 
 def markdown_commands_and_notes(repo_root: Path) -> CheckPlan:
@@ -1476,6 +1535,10 @@ def quality_report_commands(
     files: Sequence[str],
     *,
     run_mode: str = CHECK_MODE,
+    retained_modules: Sequence[str] | None = None,
+    guide_evidence: Path | None = None,
+    guide_task: str | None = None,
+    expected_guide_evidence_sha256: str | None = None,
 ) -> tuple[PlannedCommand, ...]:
     """Build first-adoption quality report commands when the helper is available."""
     if not optional_regular_file_exists(repo_root, QUALITY_REPORT_SCRIPT):
@@ -1492,6 +1555,16 @@ def quality_report_commands(
             command=(sys.executable, QUALITY_REPORT_SCRIPT, "path-references"),
         ),
     ]
+    if optional_regular_file_exists(repo_root, VENDORED_GUIDE_REPORT_MODULE):
+        command = [sys.executable, "-B", QUALITY_REPORT_SCRIPT, "vendored-guides"]
+        if marker_modules is None and retained_modules is not None:
+            for module in retained_modules:
+                command.extend(("--retained-module", module))
+        if guide_evidence is not None and guide_task is not None:
+            command.extend(("--guide-evidence", str(guide_evidence), "--guide-task", guide_task))
+            if expected_guide_evidence_sha256 is not None:
+                command.extend(("--expected-guide-evidence-sha256", expected_guide_evidence_sha256))
+        commands.append(PlannedCommand(group_label=QUALITY_REPORT_GROUP, command=tuple(command)))
     if marker_modules is not None and marker_modules & AZURE_DEVOPS_MODULES:
         commands.append(
             PlannedCommand(
@@ -1504,6 +1577,22 @@ def quality_report_commands(
             PlannedCommand(
                 group_label=QUALITY_REPORT_GROUP,
                 command=(sys.executable, QUALITY_REPORT_SCRIPT, "powershell"),
+            )
+        )
+
+    if all(
+        optional_regular_file_exists(repo_root, helper)
+        for helper in (NPM_EVIDENCE_SUPPORT, NPM_CHECKLIST_SUPPORT)
+    ):
+        commands.append(
+            PlannedCommand(
+                group_label=QUALITY_REPORT_GROUP,
+                command=(
+                    sys.executable,
+                    QUALITY_REPORT_SCRIPT,
+                    "npm-dependencies",
+                    "--checklist-preview",
+                ),
             )
         )
 
@@ -1529,14 +1618,37 @@ def build_check_plan(
     max_command_length: int = DEFAULT_MAX_COMMAND_LENGTH,
     run_mode: str = CHECK_MODE,
     retained_modules: Sequence[str] | None = None,
+    guide_evidence: Path | None = None,
+    guide_task: str | None = None,
+    expected_guide_evidence_sha256: str | None = None,
 ) -> CheckPlan:
     """Build the first-adoption check command plan."""
     commands: list[PlannedCommand] = []
     notes: list[str] = []
 
-    commands.extend(quality_report_commands(repo_root, files, run_mode=run_mode))
+    # Reach designated data boundaries before optional helper probes can stop
+    # planning. Keep helper policy and final command/note ordering unchanged.
+    pytest_plan = pytest_gate_plan(
+        repo_root,
+        files,
+        explicit_retained_modules=retained_modules,
+    )
+    markdown_plan = markdown_commands_and_notes(repo_root)
+
+    commands.extend(
+        quality_report_commands(
+            repo_root,
+            files,
+            run_mode=run_mode,
+            retained_modules=retained_modules,
+            guide_evidence=guide_evidence,
+            guide_task=guide_task,
+            expected_guide_evidence_sha256=expected_guide_evidence_sha256,
+        )
+    )
 
     if files:
+        check_fixed_input_spelling(repo_root, PRE_COMMIT_CONFIG_PATH)
         commands.extend(
             PlannedCommand(group_label=PRE_COMMIT_GROUP, command=command)
             for command in pre_commit_commands(
@@ -1567,15 +1679,9 @@ def build_check_plan(
             )
         )
 
-    markdown_plan = markdown_commands_and_notes(repo_root)
     commands.extend(markdown_plan.commands)
     notes.extend(markdown_plan.notes)
 
-    pytest_plan = pytest_gate_plan(
-        repo_root,
-        files,
-        explicit_retained_modules=retained_modules,
-    )
     commands.extend(pytest_plan.commands)
     notes.extend(pytest_plan.notes)
 
@@ -1670,6 +1776,7 @@ def print_doctor_probe_results(
 
 def pre_commit_managed_hook_ids(repo_root: Path) -> tuple[str, ...]:
     """Return hook IDs declared in the pre-commit config, best effort."""
+    check_fixed_input_spelling(repo_root, PRE_COMMIT_CONFIG_PATH)
     config_path = repo_root / PRE_COMMIT_CONFIG_PATH
     if not config_path.exists():
         return ()
@@ -2139,6 +2246,9 @@ def run_first_adoption_checks(
     run_mode: str = CHECK_MODE,
     plan_only: bool = False,
     retained_modules: Sequence[str] | None = None,
+    guide_evidence: Path | None = None,
+    guide_task: str | None = None,
+    expected_guide_evidence_sha256: str | None = None,
     command_runner: CommandRunner = run_external_command,
     git_status_reader: GitStatusReader = git_status_lines,
     time_source: TimeSource = default_time_source,
@@ -2160,6 +2270,9 @@ def run_first_adoption_checks(
         max_command_length=max_command_length,
         run_mode=run_mode,
         retained_modules=retained_modules,
+        guide_evidence=guide_evidence,
+        guide_task=guide_task,
+        expected_guide_evidence_sha256=expected_guide_evidence_sha256,
     )
     notes = list(plan.notes)
     if plan_only and any(command.group_label == PYTEST_GROUP for command in plan.commands):
@@ -2289,6 +2402,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     try:
         repo_root = resolve_repo_root(args.repo_root)
+        if (args.guide_evidence is None) != (args.guide_task is None):
+            raise FirstAdoptionCheckError("Select both --guide-evidence and --guide-task.")
+        if args.expected_guide_evidence_sha256 is not None and args.guide_evidence is None:
+            raise FirstAdoptionCheckError(
+                "An expected guide evidence digest needs an evidence file and task."
+            )
         if args.run_mode == DOCTOR_MODE:
             if args.plan_only:
                 raise FirstAdoptionCheckError("--plan-only cannot be combined with --doctor.")
@@ -2304,6 +2423,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             run_mode=args.run_mode,
             plan_only=args.plan_only,
             retained_modules=args.retained_modules,
+            guide_evidence=args.guide_evidence.absolute() if args.guide_evidence else None,
+            guide_task=args.guide_task,
+            expected_guide_evidence_sha256=args.expected_guide_evidence_sha256,
         )
     except FirstAdoptionCheckError as error:
         fail(str(error))
