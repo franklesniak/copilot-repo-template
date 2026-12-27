@@ -70,7 +70,7 @@ test('removing each extraction budget is caught by independent negative inputs',
 function makeTempDir(t, prefix = 'nested-markdown-') {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
     t.after(() => fs.rmSync(directory, { force: true, recursive: true }));
-    return directory;
+    return fs.realpathSync(directory);
 }
 
 function makeIsolatedCliRepository(t, prefix) {
@@ -900,6 +900,176 @@ test('actual discovery rejects a leaf symbolic link when supported', async (t) =
         throw error;
     }
     await assert.rejects(linter.findMarkdownFiles(root), /non-symlink regular file/);
+});
+
+function gitInventoryCommand(inventory) {
+    return async (command, args, options) => {
+        assert.equal(command, 'git');
+        assert.equal(options.encoding, 'buffer');
+        if (args[0] === '--version') {
+            return { stdout: Buffer.from('git version 2.56.1\n') };
+        }
+        assert.deepEqual(args.slice(0, 2), ['-c', 'core.fsmonitor=false']);
+        if (args[2] === 'config') {
+            return { stdout: Buffer.from('false\0') };
+        }
+        assert.equal(args[2], 'ls-files');
+        return { stdout: inventory };
+    };
+}
+
+async function assertGitInventoryNames(subject, root) {
+    const names = ['\uFEFFhead.md', '\uFFFD.md', 'caf\u00E9.md'];
+    const metadataPaths = [];
+    const fileSystem = {
+        lstatSync(candidate) {
+            metadataPaths.push(candidate);
+            return { isFile: () => true, isDirectory: () => false, isSymbolicLink: () => false };
+        },
+        realpathSync: (candidate) => path.resolve(candidate)
+    };
+    const inventory = Buffer.from(names.join('\0') + '\0');
+    const files = await subject.findMarkdownFiles(root, gitInventoryCommand(inventory), fileSystem);
+    assert.deepEqual(files, names.map((name) => path.join(root, name)));
+    assert.ok(metadataPaths.includes(path.join(root, names[0])));
+    assert.ok(!metadataPaths.includes(path.join(root, 'head.md')));
+}
+
+async function assertGitInventoryMalformed(subject, root, inventory) {
+    let metadataCalls = 0;
+    const fileSystem = {
+        lstatSync() {
+            metadataCalls++;
+            return { isFile: () => true, isDirectory: () => false, isSymbolicLink: () => false };
+        },
+        realpathSync: (candidate) => path.resolve(candidate)
+    };
+    await assert.rejects(subject.findMarkdownFiles(root, gitInventoryCommand(inventory), fileSystem), (error) => {
+        assert.match(error.message, /Could not discover Markdown files/);
+        assert.ok(error.message.includes(root));
+        assert.ok(error.cause instanceof TypeError);
+        return true;
+    });
+    assert.equal(metadataCalls, 0, 'Malformed inventory reached filesystem metadata.');
+}
+
+test('Git inventory preserves valid UTF-8, literal leading BOM and replacement characters', async () => {
+    await assertGitInventoryNames(linter, path.resolve('projected-byte-discovery-root'));
+});
+
+test('Git inventory rejects malformed UTF-8 before filesystem metadata', async (t) => {
+    for (const [label, sequence] of [
+        ['invalid leading byte', [0xff]],
+        ['stray continuation byte', [0x80]],
+        ['invalid continuation byte', [0xc3, 0x28]],
+        ['overlong encoding', [0xc0, 0xaf]],
+        ['encoded surrogate', [0xed, 0xa0, 0x80]],
+        ['code point beyond Unicode', [0xf4, 0x90, 0x80, 0x80]]
+    ]) {
+        await t.test(label, async () => {
+            const inventory = Buffer.concat([Buffer.from('valid.md\0'), Buffer.from(sequence), Buffer.from('.md\0')]);
+            await assertGitInventoryMalformed(linter, path.resolve('projected-byte-discovery-root'), inventory);
+        });
+    }
+});
+
+test('both Git inventory decoder mutants are detected by the byte contracts', (t) => {
+    const target = "new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })";
+    assert.equal(fs.readFileSync(linterPath, 'utf8').split(target).length - 1, 1);
+    for (const [label, replacement, assertion] of [
+        ['nonfatal', target.replace('fatal: true', 'fatal: false'),
+            'assertGitInventoryMalformed(subject, root, Buffer.from([255, 46, 109, 100, 0]))'],
+        ['stripped-bom', target.replace('ignoreBOM: true', 'ignoreBOM: false'),
+            'assertGitInventoryNames(subject, root)']
+    ]) {
+        const mutant = createMutant(t, target, replacement, 'git-inventory-' + label);
+        const script = [
+            "const assert = require('node:assert/strict');",
+            "const path = require('node:path');",
+            'const subject = require(process.argv[1]);',
+            "const root = path.resolve('projected-byte-discovery-root');",
+            gitInventoryCommand.toString(),
+            assertGitInventoryNames.toString(),
+            assertGitInventoryMalformed.toString(),
+            assertion + '.catch((error) => { console.error(error); process.exitCode = 1; });'
+        ].join('\n');
+        assertMutantDetected(runMutant(mutant, script), 'Git inventory ' + label);
+    }
+});
+
+test('real Git and ordinary CLI preserve a literal leading BOM filename', (t) => {
+    const isolated = makeIsolatedCliRepository(t, 'nested-markdown-git-bom-');
+    initGitRepository(isolated.root);
+    writeFile(isolated.root, '.markdownlint.jsonc', '{}\n');
+    writeFile(isolated.root, '\uFEFFhead.md', nestedDocument(1, '# Heading\n'));
+    const result = runCli(isolated);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /Found 1 Markdown file\(s\) to scan/);
+    assert.match(result.stdout, /Total nested Markdown blocks found: 1/);
+});
+
+test('real Git malformed filename fails the ordinary CLI and exposes the nonfatal mutant', (t) => {
+    const isolated = makeIsolatedCliRepository(t, 'nested-markdown-git-invalid-');
+    initGitRepository(isolated.root);
+    writeFile(isolated.root, '.markdownlint.jsonc', '{}\n');
+    const leaf = Buffer.from([0xff, 46, 109, 100]);
+    const filename = Buffer.concat([Buffer.from(isolated.root + path.sep), leaf]);
+    try {
+        fs.writeFileSync(filename, nestedDocument(1, '# Heading\n'));
+    } catch (error) {
+        if (error.code !== 'EINVAL' && error.code !== 'ENOENT' && error.code !== 'ENOTSUP') {
+            throw error;
+        }
+        t.skip(`Raw malformed filename bytes are unavailable: ${error.code}`);
+        return;
+    }
+    if (!fs.readdirSync(isolated.root, { encoding: 'buffer' }).some((entry) => entry.equals(leaf))) {
+        t.skip('The filesystem does not preserve raw malformed filename bytes.');
+        return;
+    }
+    const inventory = spawnSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '*.md'], {
+        cwd: isolated.root, env: linter.gitDiscoveryEnvironment(), timeout: 30000
+    });
+    assert.ifError(inventory.error);
+    assert.equal(inventory.status, 0, inventory.stderr.toString());
+    assert.deepEqual(inventory.stdout, Buffer.concat([leaf, Buffer.from([0])]));
+    const result = runCli(isolated);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stderr, /Could not discover Markdown files/);
+    assert.doesNotMatch(result.stdout, /Found \d+ Markdown file|Total nested Markdown blocks/);
+
+    const target = "new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })";
+    const mutant = createMutant(t, target, target.replace('fatal: true', 'fatal: false'), 'real-git-nonfatal');
+    fs.copyFileSync(mutant, isolated.executable);
+    const weakened = runCli(isolated);
+    assert.equal(weakened.status, 0, weakened.stdout + weakened.stderr);
+    assert.match(weakened.stdout, /Found 0 Markdown file\(s\) to scan/);
+    assert.match(weakened.stdout, /Total nested Markdown blocks found: 0/);
+});
+
+test('temporary-root aliases preserve selected configuration CLI controls', (t) => {
+    const physical = makeTempDir(t, 'nested-markdown-alias-target-');
+    const alias = path.join(makeTempDir(t, 'nested-markdown-alias-parent-'), 'alias');
+    const linkError = tryDirectoryLink(physical, alias);
+    if (linkError) {
+        t.skip(`Directory aliases are unavailable: ${linkError.code}`);
+        return;
+    }
+    const environment = { ...process.env, TMPDIR: alias, TEMP: alias, TMP: alias };
+    delete environment.NODE_TEST_CONTEXT;
+    const result = spawnSync(process.execPath, [
+        '--test', '--test-reporter=tap',
+        '--test-name-pattern=^CLI (rejects selected linked config metadata before reading|fails after selected config metadata succeeds without fallback)$',
+        __filename
+    ], {
+        cwd: repoRoot, encoding: 'utf8', timeout: 30000,
+        env: environment
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /# pass 2\b/);
+    assert.match(result.stdout, /# fail 0\b/);
+    assert.match(result.stdout, /# skipped 0\b/);
 });
 
 test('every injected discovery result passes through the input boundary', async () => {

@@ -1788,7 +1788,7 @@ npm run lint:md:nested
 node .github/scripts/lint-nested-markdown.js file1.md file2.md
 ```
 
-When file arguments are provided, only those files are linted (useful for pre-commit hooks). When no arguments are provided, all `.md` files are scanned via glob (excluding `node_modules` and `.pytest_cache`).
+When file arguments are provided, only those files are linted after validation (useful for pre-commit hooks). Without arguments, the script requires a Git working tree and uses Git's tracked and nonignored-untracked inventory of `.md` and `.mdc` files, then applies repository-containment and excluded-directory checks. Git's outer-repository inventory determines which paths under nested repositories or submodules are listed; the script does not recursively enumerate a separate inner repository. Malformed 8-bit Unicode Transformation Format (UTF-8) filename bytes abort discovery.
 
 ### Automatic Rule Adjustments
 

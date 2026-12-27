@@ -1619,7 +1619,7 @@ If your project already has a `package.json`:
 
 2. **Merge devDependencies** — Add the Markdown tooling packages used by the retained scripts. Use the repository's `package.json` as the source of truth for exact current versions so adopted dependency pins do not drift from the template.
 
-   > **Note:** If adopting the nested markdown linting script, also add the package entries it uses, such as `glob`, `jsonc-parser`, and `markdown-it`.
+   > **Note:** If adopting the nested Markdown linting script, also add its runtime package entries: `markdown-it`, `markdownlint`, and `jsonc-parser`. Keep `glob` when retaining `.github/scripts/check-toolchain-eol.js`, which uses it separately.
 
 3. Run `npm install --ignore-scripts` to intentionally update dependencies and the lockfile. Review both files and validate the merged tooling. Subsequent ordinary setup uses `npm ci --ignore-scripts` with that committed lockfile.
 
