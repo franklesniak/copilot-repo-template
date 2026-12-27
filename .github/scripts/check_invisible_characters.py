@@ -21,6 +21,7 @@ of the runtime unicodedata database; the portable test entry reports its version
 
 from __future__ import annotations
 
+import inspect
 import sys
 import unicodedata
 from bisect import bisect_right
@@ -28,7 +29,7 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from io import TextIOWrapper
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, TypedDict, Unpack, overload
 
 from invisible_unicode_data import BASIC_EMOJI_FE0F_BASES, DEFAULT_IGNORABLE_RANGES
 from markdown_explicit_files import check_files
@@ -69,16 +70,16 @@ def load_unicode_policy() -> UnicodePolicy:
 def escape_filename(name: str, policy: UnicodePolicy) -> str:
     """Render a file name on one line without invisible display characters."""
     parts: list[str] = []
-    for char in name:
-        point = ord(char)
-        if char == "\\":
+    for character in name:
+        point = ord(character)
+        if character == "\\":
             parts.append("\\\\")
-        elif unicodedata.category(char) in _PROHIBITED_CATEGORIES or policy.is_default_ignorable(
-            point
-        ):
+        elif unicodedata.category(
+            character
+        ) in _PROHIBITED_CATEGORIES or policy.is_default_ignorable(point):
             parts.append(f"\\u{point:04X}" if point <= 0xFFFF else f"\\U{point:08X}")
         else:
-            parts.append(char)
+            parts.append(character)
     return "".join(parts)
 
 
@@ -100,7 +101,7 @@ class CharacterFinding:
         else:
             description = f" {name} (Unicode category {self.category})"
         property_note = "Rejected by Default_Ignorable_Code_Point. " if self.property_only else ""
-        bom_note = (
+        byte_order_mark_note = (
             "Save the file as UTF-8 without a byte order mark. "
             if self.character == "\ufeff" and (self.line, self.column) == (1, 1)
             else ""
@@ -108,7 +109,7 @@ class CharacterFinding:
         return (
             f"{displayed_path}:{self.line}:{self.column}: invisible character "
             f"U+{ord(self.character):04X}{description}; "
-            f"{property_note}{_REMEDY}{bom_note}{_GUIDE}"
+            f"{property_note}{_REMEDY}{byte_order_mark_note}{_GUIDE}"
         )
 
 
@@ -116,27 +117,29 @@ def iter_findings(text: str, policy: UnicodePolicy) -> Iterator[CharacterFinding
     """Yield a distinct finding for each prohibited character in source order."""
     line = column = 1
     previous = ""
-    for char in text:
-        if char == "\r":
+    for character in text:
+        if character == "\r":
             line += 1
             column = 1
-        elif char == "\n":
+        elif character == "\n":
             if previous != "\r":
                 line += 1
             column = 1
         else:
-            category = unicodedata.category(char)
-            rejected_category = category in _PROHIBITED_CATEGORIES and char not in _ALLOWED_CONTROLS
-            rejected_property = policy.is_default_ignorable(ord(char))
+            category = unicodedata.category(character)
+            rejected_category = (
+                category in _PROHIBITED_CATEGORIES and character not in _ALLOWED_CONTROLS
+            )
+            rejected_property = policy.is_default_ignorable(ord(character))
             allowed_selector = (
-                char == _VARIATION_SELECTOR_16
+                character == _VARIATION_SELECTOR_16
                 and bool(previous)
                 and ord(previous) in policy.emoji_bases
             )
             if (rejected_category or rejected_property) and not allowed_selector:
-                yield CharacterFinding(char, line, column, category, not rejected_category)
+                yield CharacterFinding(character, line, column, category, not rejected_category)
             column += 1
-        previous = char
+        previous = character
 
 
 def scan_bytes(content: bytes, filename: str, policy: UnicodePolicy) -> Iterator[str]:
@@ -151,9 +154,9 @@ def scan_bytes(content: bytes, filename: str, policy: UnicodePolicy) -> Iterator
         yield finding.format(displayed_path)
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def _main(argument_values: Sequence[str] | None = None) -> int:
     """Check literal file arguments beneath the trusted detector installation root."""
-    arguments = sys.argv[1:] if argv is None else argv
+    arguments = sys.argv[1:] if argument_values is None else argument_values
     for stream in (sys.stdout, sys.stderr):
         if isinstance(stream, TextIOWrapper):
             stream.reconfigure(errors="backslashreplace")
@@ -172,5 +175,47 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
 
 
+_MainKeywordArguments = TypedDict(
+    "_MainKeywordArguments", {"argv": Sequence[str] | None}, total=False
+)
+_MAIN_IMPLEMENTATION_SIGNATURE = inspect.signature(_main, eval_str=False)
+_LEGACY_MAIN_SIGNATURE = _MAIN_IMPLEMENTATION_SIGNATURE.replace(
+    parameters=[
+        parameter.replace(name="argv") if parameter.name == "argument_values" else parameter
+        for parameter in _MAIN_IMPLEMENTATION_SIGNATURE.parameters.values()
+    ]
+)
+
+
+@overload
+def main(argument_values: Sequence[str] | None, /) -> int: ...
+
+
+@overload
+def main(**keyword_arguments: Unpack[_MainKeywordArguments]) -> int: ...
+
+
+def main(*positional_arguments: object, **keyword_arguments: object) -> int:
+    """Bind the public call before checking literal Markdown operands."""
+    bound_arguments = _LEGACY_MAIN_SIGNATURE.bind(*positional_arguments, **keyword_arguments)
+    bound_arguments.apply_defaults()
+    return _main(bound_arguments.arguments["argv"])
+
+
+main.__dict__["__signature__"] = _LEGACY_MAIN_SIGNATURE
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    exit_status = main()
+    for standard_stream in (sys.stdout, sys.stderr):
+        try:
+            standard_stream.flush()
+        except OSError, ValueError:
+            # Assess each sink after checked cleanup; preserve a terminal failure independently.
+            exit_status = 1
+            try:
+                standard_stream.close()
+            except OSError, ValueError:
+                # Closing can repeat the terminal buffered-write failure.
+                pass
+    raise SystemExit(exit_status)

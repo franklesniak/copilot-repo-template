@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import inspect
 import ntpath
 import os
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import BinaryIO, TextIO
+from typing import BinaryIO, TextIO, TypedDict, Unpack
 
 from markdown_checked_files import (
     CheckedFile,
@@ -133,18 +134,30 @@ def _input_diagnostic(argument: str, error: Exception, display: _PathDisplay) ->
         return f"{path}: {error!s}{component}"
     if isinstance(error, UnicodeEncodeError):
         return f"{path}: cannot represent this filename in the Git index at character {error.start + 1}"
+    if isinstance(error, ValueError):
+        return f"{path}: unable to read file ({type(error).__name__})"
+
     reason = (error.strerror or "I/O error") if isinstance(error, OSError) else str(error)
     return f"{path}: unable to read file ({type(error).__name__}: {display(reason)})"
 
 
-def check_files(
+def _safe_failure_summary(error: InputPathError | OSError | ValueError) -> str:
+    """Keep known I/O and domain causes without exception-carried path or value text."""
+    if isinstance(error, OSError):
+        return f"{type(error).__name__}: {error.strerror or 'I/O error'}"
+    if isinstance(error, ValueError):
+        return type(error).__name__
+    return str(error)
+
+
+def _check_files(
     arguments: Sequence[str],
     trusted_root: Path,
     *,
     scan: _ScanFile,
     display: _PathDisplay,
-    stdout: TextIO,
-    stderr: TextIO,
+    output_stream: TextIO,
+    error_stream: TextIO,
 ) -> int:
     """Resolve and classify arguments before dispatching any checked content reader."""
     if not callable(getattr(Path, "is_junction", None)) or not callable(
@@ -152,12 +165,14 @@ def check_files(
     ):
         print(
             "Explicit Markdown checks require Python with Path.is_junction and ntpath.isreserved.",
-            file=stderr,
+            file=error_stream,
             flush=True,
         )
         return 1
     if not arguments:
-        print("Explicit Markdown checks require at least one filename.", file=stderr, flush=True)
+        print(
+            "Explicit Markdown checks require at least one filename.", file=error_stream, flush=True
+        )
         return 1
 
     entry_base = Path.cwd()
@@ -192,15 +207,18 @@ def check_files(
             if request.error is not None:
                 print(
                     _input_diagnostic(request.spelling, request.error, display),
-                    file=stderr,
+                    file=error_stream,
                     flush=True,
                 )
-        reason = (error.strerror or "I/O error") if isinstance(error, OSError) else str(error)
+        if isinstance(error, ValueError):
+            reason = type(error).__name__
+        else:
+            reason = (error.strerror or "I/O error") if isinstance(error, OSError) else str(error)
         if isinstance(error, OSError):
             reason = f"{type(error).__name__}: {reason}"
         print(
             f"Unable to classify explicit Markdown files: {display(reason)}",
-            file=stderr,
+            file=error_stream,
             flush=True,
         )
         return 1
@@ -209,23 +227,89 @@ def check_files(
     for index, request in enumerate(requests):
         if request.error is not None:
             print(
-                _input_diagnostic(request.spelling, request.error, display), file=stderr, flush=True
+                _input_diagnostic(request.spelling, request.error, display),
+                file=error_stream,
+                flush=True,
             )
             failed = True
         elif index in skipped:
             print(
                 f"{display(request.spelling)}: skipped checkout placeholder (Git index symbolic link)",
-                file=stderr,
+                file=error_stream,
                 flush=True,
             )
         else:
             assert request.checked is not None
+            output_failure: OSError | ValueError | None = None
+            close_failure: InputPathError | OSError | ValueError | None = None
             try:
                 with open_checked_file(trusted_root, request.checked) as content:
                     for finding in scan(content, request.spelling):
-                        print(finding, file=stdout, flush=True)
+                        try:
+                            print(finding, file=output_stream, flush=True)
+                        except (OSError, ValueError) as error:
+                            output_failure = error
+                            break
                         failed = True
             except (InputPathError, OSError, ValueError) as error:
-                print(_input_diagnostic(request.spelling, error, display), file=stderr, flush=True)
-                failed = True
+                if output_failure is None:
+                    print(
+                        _input_diagnostic(request.spelling, error, display),
+                        file=error_stream,
+                        flush=True,
+                    )
+                    failed = True
+                else:
+                    close_failure = error
+            if output_failure is not None:
+                diagnostic = (
+                    f"Unable to write findings: {display(_safe_failure_summary(output_failure))}"
+                )
+                if close_failure is not None:
+                    diagnostic += "; unable to close checked input: " + display(
+                        _safe_failure_summary(close_failure)
+                    )
+                try:
+                    print(diagnostic, file=error_stream, flush=True)
+                except OSError, ValueError:
+                    # An unusable diagnostic sink cannot replace the terminal output failure.
+                    return 1
+                return 1
     return int(failed)
+
+
+_FileStreamKeywords = TypedDict("_FileStreamKeywords", {"stdout": TextIO, "stderr": TextIO})
+_FILE_IMPLEMENTATION_SIGNATURE = inspect.signature(_check_files, eval_str=False)
+_LEGACY_FILE_PARAMETER_NAMES = {"output_stream": "stdout", "error_stream": "stderr"}
+_LEGACY_FILE_SIGNATURE = _FILE_IMPLEMENTATION_SIGNATURE.replace(
+    parameters=[
+        parameter.replace(name=_LEGACY_FILE_PARAMETER_NAMES.get(parameter.name, parameter.name))
+        for parameter in _FILE_IMPLEMENTATION_SIGNATURE.parameters.values()
+    ]
+)
+
+
+def check_files(
+    arguments: Sequence[str],
+    trusted_root: Path,
+    *,
+    scan: _ScanFile,
+    display: _PathDisplay,
+    **destination_streams: Unpack[_FileStreamKeywords],
+) -> int:
+    """Bind the existing stream keywords before classifying explicit files."""
+    bound_arguments = _LEGACY_FILE_SIGNATURE.bind(
+        arguments, trusted_root, scan=scan, display=display, **destination_streams
+    )
+    bound_arguments.apply_defaults()
+    return _check_files(
+        bound_arguments.arguments["arguments"],
+        bound_arguments.arguments["trusted_root"],
+        scan=bound_arguments.arguments["scan"],
+        display=bound_arguments.arguments["display"],
+        output_stream=bound_arguments.arguments["stdout"],
+        error_stream=bound_arguments.arguments["stderr"],
+    )
+
+
+check_files.__dict__["__signature__"] = _LEGACY_FILE_SIGNATURE

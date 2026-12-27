@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
 
-_NO_ENTRY_ERRNOS = frozenset({errno.ELOOP, errno.ENAMETOOLONG})
+_NO_ENTRY_ERROR_NUMBERS = frozenset({errno.ELOOP, errno.ENAMETOOLONG})
 _WINDOWS_INVALID_NAME = 123
 
 
@@ -86,7 +86,7 @@ def _status(path: Path, component: str) -> os.stat_result:
         raise InputPathError("no filesystem entry", component) from error
     except OSError as error:
         if (
-            error.errno in _NO_ENTRY_ERRNOS
+            error.errno in _NO_ENTRY_ERROR_NUMBERS
             or getattr(error, "winerror", None) == _WINDOWS_INVALID_NAME
         ):
             raise InputPathError("no filesystem entry", component) from error
@@ -200,10 +200,10 @@ def _posix_entry_name(parent: int, spelling: str, opened: os.stat_result) -> str
     return candidates[0]
 
 
-def _checked_posix_entry_parts(root_fd: int, checked: CheckedFile) -> tuple[str, ...]:
+def _checked_posix_entry_parts(root_descriptor: int, checked: CheckedFile) -> tuple[str, ...]:
     """Report actual case-preserved components from guarded directory lookups."""
     names: list[str] = []
-    current = root_fd
+    current = root_descriptor
     directory_only, no_follow, nonblocking = _posix_open_flags()
     *parents, leaf = checked.parts
     with ExitStack() as stack:
@@ -218,9 +218,9 @@ def _checked_posix_entry_parts(root_fd: int, checked: CheckedFile) -> tuple[str,
                 and not stat.S_ISREG(observed.st_mode)
             ):
                 raise InputPathError("filesystem entry changed during name comparison", spelling)
-            fd = os.open(spelling, os.O_RDONLY | no_follow | flags, dir_fd=current)
-            stack.callback(os.close, fd)
-            opened = os.fstat(fd)
+            descriptor = os.open(spelling, os.O_RDONLY | no_follow | flags, dir_fd=current)
+            stack.callback(os.close, descriptor)
+            opened = os.fstat(descriptor)
             if not opened.st_ino:
                 raise InputPathError("POSIX did not provide a usable file identity", spelling)
             if not os.path.samestat(opened, observed):
@@ -230,7 +230,7 @@ def _checked_posix_entry_parts(root_fd: int, checked: CheckedFile) -> tuple[str,
                     "file changed between resolution and name comparison", spelling
                 )
             names.append(_posix_entry_name(current, spelling, opened))
-            current = fd
+            current = descriptor
     return tuple(names)
 
 
@@ -249,10 +249,10 @@ def same_checked_entry(trusted_root: Path, left: CheckedFile, right: CheckedFile
         raise InputPathError("descriptor-relative directory entry proof is unavailable")
     with ExitStack() as stack:
         directory_only, no_follow, _ = _posix_open_flags()
-        fd = os.open(trusted_root, os.O_RDONLY | directory_only | no_follow)
-        stack.callback(os.close, fd)
-        left_actual = _checked_posix_entry_parts(fd, left)
-        right_actual = _checked_posix_entry_parts(fd, right)
+        descriptor = os.open(trusted_root, os.O_RDONLY | directory_only | no_follow)
+        stack.callback(os.close, descriptor)
+        left_actual = _checked_posix_entry_parts(descriptor, left)
+        right_actual = _checked_posix_entry_parts(descriptor, right)
         return (
             left_actual == right_actual
             and alias_key(left_actual) == alias_key(left.parts)

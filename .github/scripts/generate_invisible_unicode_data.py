@@ -81,8 +81,8 @@ def generate_data(properties: str, emoji: str) -> bytes:
         'EMOJI_VERSION = "17.0"',
         "SOURCES = (",
     ]
-    for url, digest in SOURCES:
-        lines.extend(["    (", f'        "{url}",', f'        "{digest}",', "    ),"])
+    for source_address, digest in SOURCES:
+        lines.extend(["    (", f'        "{source_address}",', f'        "{digest}",', "    ),"])
     lines.extend([")", "", "DEFAULT_IGNORABLE_RANGES = ("])
     lines.extend(f"    (0x{first:04X}, 0x{last:04X})," for first, last in ranges)
     lines.extend([")", "", "BASIC_EMOJI_FE0F_BASES = ("])

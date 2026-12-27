@@ -27,13 +27,13 @@ _OPEN_EXISTING = 3
 _FILE_OPEN = 1
 _FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
 _FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
-_FILE_SYNCHRONOUS_IO_NONALERT = 0x0020
+_FILE_SYNCHRONOUS_INPUT_OUTPUT_NONALERT = 0x0020
 _FILE_ATTRIBUTE_DIRECTORY = 0x0010
 _FILE_ATTRIBUTE_REPARSE_POINT = 0x0400
-_FILE_ATTRIBUTE_TAG_INFO = 9
+_FILE_ATTRIBUTE_TAG_INFORMATION = 9
 _FILE_TYPE_DISK = 1
 _VOLUME_NAME_NT = 0x0002
-_OBJ_CASE_INSENSITIVE = 0x0040
+_OBJECT_CASE_INSENSITIVE = 0x0040
 _LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x0800
 _INVALID_HANDLE = ctypes.c_void_p(-1).value
 
@@ -107,8 +107,8 @@ class _WindowsFileApi:
             wintypes.DWORD,
         ]
         self.read_attributes.restype = wintypes.BOOL
-        self.nt_create_file = native.NtCreateFile
-        self.nt_create_file.argtypes = [
+        self.native_create_file = native.NtCreateFile
+        self.native_create_file.argtypes = [
             ctypes.POINTER(wintypes.HANDLE),
             wintypes.ULONG,
             ctypes.POINTER(_ObjectAttributes),
@@ -121,10 +121,10 @@ class _WindowsFileApi:
             ctypes.c_void_p,
             wintypes.ULONG,
         ]
-        self.nt_create_file.restype = wintypes.LONG
-        self.nt_to_win_error = native.RtlNtStatusToDosError
-        self.nt_to_win_error.argtypes = [wintypes.LONG]
-        self.nt_to_win_error.restype = wintypes.ULONG
+        self.native_create_file.restype = wintypes.LONG
+        self.native_status_to_windows_error = native.RtlNtStatusToDosError
+        self.native_status_to_windows_error.argtypes = [wintypes.LONG]
+        self.native_status_to_windows_error.restype = wintypes.ULONG
 
     def open_root(self, path: Path) -> int:
         """Acquire a handle for the trusted root itself."""
@@ -158,14 +158,14 @@ class _WindowsFileApi:
             ctypes.sizeof(_ObjectAttributes),
             parent,
             ctypes.pointer(name),
-            _OBJ_CASE_INSENSITIVE,
+            _OBJECT_CASE_INSENSITIVE,
             None,
             None,
         )
         status = _IoStatus()
         handle = wintypes.HANDLE()
         access = _FILE_TRAVERSE if directory else (0 if metadata_only else _FILE_READ_DATA)
-        rc = self.nt_create_file(
+        native_status_code = self.native_create_file(
             ctypes.byref(handle),
             access | _FILE_READ_ATTRIBUTES | _SYNCHRONIZE,
             ctypes.byref(attributes),
@@ -174,12 +174,12 @@ class _WindowsFileApi:
             0,
             _SHARE_READ_WRITE_DELETE,
             _FILE_OPEN,
-            _FILE_FLAG_OPEN_REPARSE_POINT | _FILE_SYNCHRONOUS_IO_NONALERT,
+            _FILE_FLAG_OPEN_REPARSE_POINT | _FILE_SYNCHRONOUS_INPUT_OUTPUT_NONALERT,
             None,
             0,
         )
-        if rc < 0:
-            raise ctypes.WinError(self.nt_to_win_error(rc))
+        if native_status_code < 0:
+            raise ctypes.WinError(self.native_status_to_windows_error(native_status_code))
         if handle.value is None:
             raise InputPathError("Windows returned no file handle", component)
         return handle.value
@@ -188,7 +188,10 @@ class _WindowsFileApi:
         """Refuse reparse points and verify the requested disk-object type."""
         attributes = _FileAttributeTagInfo()
         if not self.read_attributes(
-            handle, _FILE_ATTRIBUTE_TAG_INFO, ctypes.byref(attributes), ctypes.sizeof(attributes)
+            handle,
+            _FILE_ATTRIBUTE_TAG_INFORMATION,
+            ctypes.byref(attributes),
+            ctypes.sizeof(attributes),
         ):
             raise ctypes.WinError(ctypes.get_last_error())
         if attributes.attributes & _FILE_ATTRIBUTE_REPARSE_POINT:
@@ -216,32 +219,36 @@ class _WindowsFileApi:
 
 
 @contextmanager
-def _windows_root(api: _WindowsFileApi, trusted_root: Path) -> Iterator[int]:
-    directory = api.open_root(trusted_root)
+def _windows_root(windows_file_operations: _WindowsFileApi, trusted_root: Path) -> Iterator[int]:
+    directory = windows_file_operations.open_root(trusted_root)
     try:
-        api.validate(directory, None, directory=True)
+        windows_file_operations.validate(directory, None, directory=True)
         yield directory
     finally:
-        api.close_handle(directory)
+        windows_file_operations.close_handle(directory)
 
 
 @contextmanager
 def _checked_descriptor(
-    api: _WindowsFileApi, root_handle: int, checked: CheckedFile, *, metadata_only: bool
+    windows_file_operations: _WindowsFileApi,
+    root_handle: int,
+    checked: CheckedFile,
+    *,
+    metadata_only: bool,
 ) -> Iterator[int]:
     *directories, filename = checked.parts
     directory = root_handle
     with ExitStack() as parents:
         for component in directories:
-            directory = api.open_child(directory, component, directory=True)
-            parents.callback(api.close_handle, directory)
-            api.validate(directory, component, directory=True)
+            directory = windows_file_operations.open_child(directory, component, directory=True)
+            parents.callback(windows_file_operations.close_handle, directory)
+            windows_file_operations.validate(directory, component, directory=True)
         with ExitStack() as file_handle:
-            handle = api.open_child(
+            handle = windows_file_operations.open_child(
                 directory, filename, directory=False, metadata_only=metadata_only
             )
-            file_handle.callback(api.close_handle, handle)
-            api.validate(handle, filename, directory=False)
+            file_handle.callback(windows_file_operations.close_handle, handle)
+            windows_file_operations.validate(handle, filename, directory=False)
             descriptor = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
             file_handle.pop_all()
         try:
@@ -265,10 +272,12 @@ def open_checked_windows(trusted_root: Path, checked: CheckedFile) -> Iterator[B
     can select a different root. This read-only operation checks the opened
     file identity without recording an earlier identity for the root.
     """
-    api = _WindowsFileApi()
+    windows_file_operations = _WindowsFileApi()
     with (
-        _windows_root(api, trusted_root) as directory,
-        _checked_descriptor(api, directory, checked, metadata_only=False) as descriptor,
+        _windows_root(windows_file_operations, trusted_root) as directory,
+        _checked_descriptor(
+            windows_file_operations, directory, checked, metadata_only=False
+        ) as descriptor,
         os.fdopen(descriptor, "rb", closefd=False) as stream,
     ):
         yield stream
@@ -276,21 +285,29 @@ def open_checked_windows(trusted_root: Path, checked: CheckedFile) -> Iterator[B
 
 def same_entry_windows(trusted_root: Path, left: CheckedFile, right: CheckedFile) -> bool:
     """Compare actual entry spellings and object IDs from guarded open handles."""
-    api = _WindowsFileApi()
-    with _windows_root(api, trusted_root) as directory:
-        root_name = api.normalized_parts(directory)
+    windows_file_operations = _WindowsFileApi()
+    with _windows_root(windows_file_operations, trusted_root) as directory:
+        root_name = windows_file_operations.normalized_parts(directory)
         with (
-            _checked_descriptor(api, directory, left, metadata_only=True) as left_fd,
-            _checked_descriptor(api, directory, right, metadata_only=True) as right_fd,
+            _checked_descriptor(
+                windows_file_operations, directory, left, metadata_only=True
+            ) as left_descriptor,
+            _checked_descriptor(
+                windows_file_operations, directory, right, metadata_only=True
+            ) as right_descriptor,
         ):
-            left_opened = os.fstat(left_fd)
-            right_opened = os.fstat(right_fd)
+            left_opened = os.fstat(left_descriptor)
+            right_opened = os.fstat(right_descriptor)
             if not left_opened.st_ino or not right_opened.st_ino:
                 raise InputPathError("Windows did not provide a usable file identity")
             if not os.path.samestat(left_opened, right_opened):
                 return False
-            left_name = api.normalized_parts(msvcrt.get_osfhandle(left_fd))
-            right_name = api.normalized_parts(msvcrt.get_osfhandle(right_fd))
+            left_name = windows_file_operations.normalized_parts(
+                msvcrt.get_osfhandle(left_descriptor)
+            )
+            right_name = windows_file_operations.normalized_parts(
+                msvcrt.get_osfhandle(right_descriptor)
+            )
             if any(name[: len(root_name)] != root_name for name in (left_name, right_name)):
                 raise InputPathError("opened entry name did not match the checked root")
             left_relative = left_name[len(root_name) :]

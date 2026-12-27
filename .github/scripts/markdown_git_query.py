@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import os
 import re
 import shutil
@@ -10,7 +11,7 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, NotRequired, TypedDict, Unpack, overload
 
 from markdown_git_records import MarkdownGitError
 
@@ -34,8 +35,10 @@ def find_git_program() -> Path:
 
 def git_environment(index: Path | None = None) -> dict[str, str]:
     """Set only the repository-independent Git environment and a checked index."""
-    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
-    env.update(
+    environment = {
+        key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")
+    }
+    environment.update(
         GIT_CONFIG_GLOBAL=os.devnull,
         GIT_CONFIG_NOSYSTEM="1",
         GIT_CONFIG_SYSTEM=os.devnull,
@@ -48,18 +51,18 @@ def git_environment(index: Path | None = None) -> dict[str, str]:
     if index is not None:
         if not index.is_absolute():
             raise MarkdownGitError("checked Git index path must be absolute")
-        env["GIT_INDEX_FILE"] = str(index)
-    return env
+        environment["GIT_INDEX_FILE"] = str(index)
+    return environment
 
 
 def _cause(error: OSError) -> str:
     return f"{type(error).__name__}: {error.strerror or 'I/O error'}"
 
 
-def run_git_query(
+def _run_git_query(
     program: Path,
     trusted_root: Path,
-    args: list[str],
+    command_arguments: list[str],
     *,
     index: Path | None = None,
     accepted_exits: tuple[int, ...] = (0,),
@@ -74,7 +77,7 @@ def run_git_query(
     """
     try:
         process = subprocess.Popen(
-            [str(program), *args],
+            [str(program), *command_arguments],
             cwd=trusted_root,
             env=git_environment(index),
             stdin=subprocess.DEVNULL,
@@ -157,7 +160,11 @@ def run_git_query(
         ) from failure
     if process.returncode not in accepted_exits:
         lines = diagnostics.decode("utf-8", errors="backslashreplace").splitlines()
-        if lines and lines[0].startswith("fatal: detected dubious ownership"):
+        if lines and re.fullmatch(
+            r"fatal: (?:detected dubious ownership in repository at '.+'|"
+            r"unsafe repository \('.+' is owned by someone else\))",
+            lines[0],
+        ):
             raise MarkdownGitError(
                 f"Git exited with status {process.returncode} because of dubious ownership. "
                 "The checker disables global and system Git configuration. "
@@ -189,3 +196,62 @@ def safe_index_prefix(program: Path, trusted_root: Path) -> list[str]:
     if configured != value.encode("ascii") + b"\0":
         raise MarkdownGitError("Git could not verify the command-scoped fsmonitor override")
     return prefix
+
+
+_QueryKeywordArguments = TypedDict(
+    "_QueryKeywordArguments",
+    {
+        "args": list[str],
+        "index": NotRequired[Path | None],
+        "accepted_exits": NotRequired[tuple[int, ...]],
+        "reject_stderr": NotRequired[bool],
+        "receive_stdout": NotRequired[Callable[[bytes], None] | None],
+    },
+)
+_QUERY_IMPLEMENTATION_SIGNATURE = inspect.signature(_run_git_query, eval_str=False)
+_LEGACY_QUERY_SIGNATURE = _QUERY_IMPLEMENTATION_SIGNATURE.replace(
+    parameters=[
+        parameter.replace(name="args") if parameter.name == "command_arguments" else parameter
+        for parameter in _QUERY_IMPLEMENTATION_SIGNATURE.parameters.values()
+    ]
+)
+
+
+@overload
+def run_git_query(
+    program: Path,
+    trusted_root: Path,
+    command_arguments: list[str],
+    /,
+    *,
+    index: Path | None = None,
+    accepted_exits: tuple[int, ...] = (0,),
+    reject_stderr: bool = False,
+    receive_stdout: Callable[[bytes], None] | None = None,
+) -> bytes: ...
+
+
+@overload
+def run_git_query(
+    program: Path,
+    trusted_root: Path,
+    **keyword_arguments: Unpack[_QueryKeywordArguments],
+) -> bytes: ...
+
+
+def run_git_query(*positional_arguments: object, **keyword_arguments: object) -> bytes:
+    """Bind legacy Git-call keywords before starting any query work."""
+    bound_arguments = _LEGACY_QUERY_SIGNATURE.bind(*positional_arguments, **keyword_arguments)
+    bound_arguments.apply_defaults()
+    return _run_git_query(
+        bound_arguments.arguments["program"],
+        bound_arguments.arguments["trusted_root"],
+        bound_arguments.arguments["args"],
+        index=bound_arguments.arguments["index"],
+        accepted_exits=bound_arguments.arguments["accepted_exits"],
+        reject_stderr=bound_arguments.arguments["reject_stderr"],
+        receive_stdout=bound_arguments.arguments["receive_stdout"],
+    )
+
+
+run_git_query.__dict__["__signature__"] = _LEGACY_QUERY_SIGNATURE
