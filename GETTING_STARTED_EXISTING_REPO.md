@@ -2146,11 +2146,14 @@ Name and comment the workflow so it is clearly repository hygiene tooling, not P
 
 **Location:** `.github/workflows/markdownlint.yml`
 
-**Purpose:** Enforces consistent Markdown formatting in CI.
+**Purpose:** The source template's workflow checks outer Markdown, nested code fences, local links, and nested-linter/toolchain regressions. The primary job uses Node.js 24; a separate job runs the complete nested-linter suite at the exact declared minimum, currently Node.js `22.0.0`. See [Changing Node.js Version](OPTIONAL_CONFIGURATIONS.md#changing-nodejs-version) for customization and minimum-job maintenance.
+
+This section applies when the GitHub Actions and Markdown workflow assets are retained.
 
 **Prerequisites:**
 
-- `markdownlint-cli2` in `package.json`
+- Retained Markdown npm scripts and their dependencies in `package.json` and `package-lock.json`
+- The nested-linter script and its adjacent regression test
 - `.markdownlint.jsonc` configuration file
 
 **Steps:**

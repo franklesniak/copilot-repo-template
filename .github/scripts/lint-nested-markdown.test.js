@@ -208,10 +208,31 @@ function tryDirectoryLink(target, linkPath) {
     }
 }
 
-function createMutant(t, pattern, replacement, label) {
-    const source = fs.readFileSync(linterPath, 'utf8');
+function replaceMutationTarget(source, pattern, replacement, label) {
+    if (typeof pattern === 'string') {
+        assert.equal(source.split(pattern).length - 1, 1,
+            `Expected one literal mutation target for ${label}.`);
+    }
     const changed = source.replace(pattern, replacement);
     assert.notEqual(changed, source, `Mutation did not match for ${label}.`);
+    return changed;
+}
+
+test('literal mutation targets reject duplicate and missing guards', () => {
+    const target = "error?.code !== 'ERR_REQUIRE_ESM'";
+    const first = `function first(error) { return ${target}; }\n`;
+    const second = `function second(error) { return ${target}; }\n`;
+    assert.equal(replaceMutationTarget(first, target, 'false', 'single'),
+        'function first(error) { return false; }\n');
+    assert.throws(() => replaceMutationTarget(first + second, target, 'false', 'duplicate'),
+        /Expected one literal mutation target for duplicate/);
+    assert.throws(() => replaceMutationTarget('function first() {}', target, 'false', 'missing'),
+        /Expected one literal mutation target for missing/);
+});
+
+function createMutant(t, pattern, replacement, label) {
+    const source = fs.readFileSync(linterPath, 'utf8');
+    const changed = replaceMutationTarget(source, pattern, replacement, label);
     const directory = makeTempDir(t, `nested-markdown-mutant-${label}-`);
     return writeFile(directory, 'lint-nested-markdown.js', changed);
 }
