@@ -7,9 +7,11 @@ import importlib.util
 import json
 import locale
 import os
+import platform
 import shutil
 import subprocess
 import sys
+import textwrap
 import threading
 import time
 from collections.abc import Sequence
@@ -519,7 +521,7 @@ def test_merge_preserves_typed_keys_and_overridden_value_errors() -> None:
 
 @pytest.mark.parametrize("tag", ["pairs", "omap"])
 def test_merge_preserves_marked_item_count_on_verified_runtime(tag: str, monkeypatch: Any) -> None:
-    """The development pin exercises the current merge path and its bounded count."""
+    """Preserve marked counts through the 6.0.3 bypass and 6.0.4/6.0.5 projection."""
     assert yaml.__version__ in ("6.0.3", "6.0.4", "6.0.5")
     source = (
         "defaults: &defaults {<<: {group: shared}, team: tools, mode: review, label: fixture}\n"
@@ -1116,6 +1118,69 @@ def test_bounded_integer_guard_and_upstream_cap_refusal_oracles(tmp_path: Path) 
         assert mutant.stdout.strip() == "accepted"
 
 
+def test_bounded_integer_public_callback_detects_guard_removal(tmp_path: Path) -> None:
+    """A sentinel callback exposes guard removal independently of the package's cap."""
+    source = (ROOT / ".github/scripts/replace-template-placeholders.py").read_text(encoding="utf-8")
+    guard = 'and len(value.split(":", maxsplit=1000)) > 1000'
+    assert source.count(guard) == 1
+    copy = write(tmp_path, ".github/scripts/replace-template-placeholders.py", source)
+    for relative in (
+        ".github/scripts/fixed_input_spelling.py",
+        ".github/template-placeholders.json",
+        "schemas/template-placeholders.schema.json",
+    ):
+        target = tmp_path / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / relative, target)
+    driver = textwrap.dedent("""\
+        import runpy, sys, yaml
+        reader = runpy.run_path(sys.argv[1])["parse_unique_yaml"]
+        calls = []
+        class CountedLoader(yaml.SafeLoader):
+            '''Keep the sentinel in a loader-local constructor registry.'''
+        def sentinel(loader, node):
+            '''Return a distinctive value without invoking numeric conversion.'''
+            calls.append(node.start_mark.line)
+            return "callback-sentinel"
+        CountedLoader.add_constructor("tag:yaml.org,2002:int", sentinel)
+        class CountedYaml:
+            SafeLoader = CountedLoader
+            def __getattr__(self, name):
+                return getattr(yaml, name)
+        bounded = "value: 1" + ":00" * 999
+        oversized = bounded + ":00"
+        expected = {"value": "callback-sentinel"}
+        assert yaml.load(oversized, Loader=CountedLoader) == expected
+        assert calls == [0]
+        calls.clear()
+        assert reader(bounded, CountedYaml()) == expected
+        assert calls == [0]
+        calls.clear()
+        if sys.argv[2] == "original":
+            try:
+                reader(oversized, CountedYaml())
+            except yaml.constructor.ConstructorError as error:
+                assert error.problem == "exceeded maximum (1000) places"
+            else:
+                raise AssertionError("Unchanged local guard accepted oversized input")
+            assert calls == []
+        else:
+            assert reader(oversized, CountedYaml()) == expected
+            assert calls == [0]
+        print(sys.argv[2] + "-pass")
+        """)
+    command = [sys.executable, "-I", "-c", driver, str(copy)]
+    control = run_test_command([*command, "original"])
+    assert control.returncode == 0, (control.stdout, control.stderr)
+    assert control.stdout == "original-pass\n"
+    assert control.stderr == ""
+    copy.write_text(source.replace(guard, "and False", 1), encoding="utf-8")
+    mutant = run_test_command([*command, "mutant"])
+    assert mutant.returncode == 0, (mutant.stdout, mutant.stderr)
+    assert mutant.stdout == "mutant-pass\n"
+    assert mutant.stderr == ""
+
+
 @pytest.mark.parametrize("scalar", ['!!int ""', "!!int 0:01", "!!int abc", "!!int [one]"])
 def test_bounded_integer_preserves_malformed_explicit_tag_errors(
     integer_reader_modules: dict[str, Any], scalar: str
@@ -1389,7 +1454,11 @@ def test_owned_integer_reads_survive_unreadable_merge_version(
 
 
 def run_test_command(
-    command: Sequence[str], *, timeout: float = 15, limit: int = 64 * 1024
+    command: Sequence[str],
+    *,
+    timeout: float = 15,
+    limit: int = 64 * 1024,
+    environment: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Capture owned test drivers with per-stream bounds and finite waits.
 
@@ -1398,7 +1467,9 @@ def run_test_command(
     """
     if not 0 < timeout <= 60 or not 0 < limit <= 1024 * 1024:
         raise ValueError("Test capture requires finite positive execution/output limits.")
-    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
+    process = subprocess.Popen(
+        command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0, env=environment
+    )
     assert process.stdout is not None and process.stderr is not None
     buffers = (bytearray(), bytearray())
     exceeded = threading.Event()
@@ -1467,6 +1538,122 @@ def run_test_command(
         return data.decode(encoding).replace("\r\n", "\n").replace("\r", "\n")
 
     return subprocess.CompletedProcess(command, returncode, text(output), text(diagnostic))
+
+
+@pytest.mark.network_integration
+@pytest.mark.skipif(
+    os.environ.get("GITHUB_ACTIONS") != "true"
+    or sys.platform != "linux"
+    or platform.machine() != "x86_64"
+    or sys.version_info[:2] != (3, 14),
+    reason="Real legacy wheels run in Python CI's upstream Linux x86_64 Python 3.14 job.",
+)
+@pytest.mark.parametrize(
+    ("version", "wheel_hash"),
+    [
+        ("6.0.3", "c458b6d084f9b935061bc36216e8a69a7e293a2f1e68bf956dcd9e6cbcd143f5"),
+        ("6.0.4", "c604dc2613c417130479cdd6e55c2faa691b6365aa82b3dafddfcecc2eaf1ac7"),
+    ],
+    ids=["6.0.3", "6.0.4"],
+)
+def test_real_legacy_yaml_runtime_compatibility(
+    tmp_path: Path, capsys: Any, version: str, wheel_hash: str
+) -> None:
+    """Keep actual legacy constructors enforced without downgrading the parent runtime."""
+    # These are the immutable cp314 manylinux x86_64 wheels published by PyPI.
+    requirement = write(tmp_path, "legacy.txt", f"PyYAML=={version} --hash=sha256:{wheel_hash}\n")
+    target = tmp_path / "package"
+    environment = {key: value for key, value in os.environ.items() if not key.startswith("PIP_")}
+    environment["PIP_CONFIG_FILE"] = os.devnull
+    install = run_test_command(
+        [
+            sys.executable,
+            "-I",
+            "-m",
+            "pip",
+            "install",
+            "--disable-pip-version-check",
+            "--no-input",
+            "--keyring-provider",
+            "disabled",
+            "--index-url",
+            "https://pypi.org/simple",
+            "--retries",
+            "0",
+            "--timeout",
+            "15",
+            "--only-binary=:all:",
+            "--no-deps",
+            "--require-hashes",
+            "--target",
+            str(target),
+            "-r",
+            str(requirement),
+        ],
+        timeout=60,
+        environment=environment,
+    )
+    assert install.returncode == 0, (install.stdout, install.stderr)
+    driver = textwrap.dedent("""\
+        import os, runpy, sys
+        from pathlib import Path
+        target, version, root, mutant = sys.argv[1:]
+        sys.path[:0] = [target, root]
+        import yaml
+        assert yaml.__version__ == version
+        installed = Path(yaml.__file__).resolve().relative_to(Path(target).resolve())
+        from pytest import MonkeyPatch
+        from tests import test_instruction_yaml_duplicates as checks
+        for tag in ("pairs", "omap"):
+            with MonkeyPatch.context() as patch:
+                checks.test_merge_preserves_marked_item_count_on_verified_runtime(tag, patch)
+        for reverse in (False, True):
+            for reader in ("strict", "profile", "permissive"):
+                checks.test_merge_keeps_first_source_value_for_shared_aliased_key(reverse, reader)
+        for first, second in (("first", "second"), ("second", "first")):
+            checks.test_marker_default_schema_preserves_aliased_merge_source_order(
+                f"https://{first}.example", f"https://{second}.example")
+        checks.test_permissive_merge_refuses_malformed_discarded_source()
+        checks.test_marker_default_schema_refuses_discarded_malformed_merge()
+        oversized = "value: 1" + ":00" * 1000
+        expected = {"value": 60**1000}
+        assert yaml.safe_load(oversized) == expected
+        try:
+            checks.support.load_permissive_yaml(oversized)
+        except yaml.constructor.ConstructorError as error:
+            assert error.problem == "exceeded maximum (1000) places"
+        else:
+            raise AssertionError("Unchanged guard accepted oversized input")
+        source = Path(checks.support.__file__).read_text(encoding="utf-8")
+        guard = 'and len(value.split(":", maxsplit=1000)) > 1000'
+        assert source.count(guard) == 1
+        Path(mutant).write_text(source.replace(guard, "and False", 1), encoding="utf-8")
+        assert runpy.run_path(mutant)["load_permissive_yaml"](oversized) == expected
+        assert yaml.safe_load(oversized) == expected
+        print(f"Python {sys.version.split()[0]} PyYAML {version} from target/{installed}: "
+              "legacy merge, malformed refusal, count and guard controls passed")
+        """)
+    result = run_test_command(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            driver,
+            str(target),
+            version,
+            str(ROOT),
+            str(tmp_path / "mutant.py"),
+        ],
+        timeout=60,
+    )
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert f"PyYAML {version} from target/" in result.stdout
+    assert result.stdout.endswith(
+        "legacy merge, malformed refusal, count and guard controls passed\n"
+    )
+    assert result.stderr == ""
+    with capsys.disabled():
+        print(result.stdout, end="")
 
 
 @pytest.fixture

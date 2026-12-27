@@ -298,7 +298,7 @@ def test_excluded_parent_contract_does_not_require_missing_guide(
 
 
 def test_temporary_yaml_fix_and_selectors_move_together() -> None:
-    """Check exact dev/hook selectors and both self-contained loader implementations."""
+    """Check all nine install selectors and both self-contained loader implementations."""
     import tomllib
 
     support = (ROOT / ".github/scripts/instruction_contract_support.py").read_text(encoding="utf-8")
@@ -333,13 +333,60 @@ def test_temporary_yaml_fix_and_selectors_move_together() -> None:
     ) in standalone
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     dev = project["optional-dependencies"]["dev"]
-    assert [dep for dep in dev if dep.lower().startswith("pyyaml")] == ["PyYAML==6.0.5"]
+    declared = [dep for dep in dev if dep.lower().startswith("pyyaml")]
+    assert declared == ["PyYAML==6.0.5"]
+    selectors = {"development extra": declared}
     config = read_yaml(".pre-commit-config.yaml")
-    for name in (
-        "validate-instruction-contracts-upstream",
-        "validate-instruction-contracts-downstream",
+    for repo in config["repos"]:
+        for hook in repo["hooks"]:
+            dependencies = [
+                dep
+                for dep in hook.get("additional_dependencies", [])
+                if dep.lower().startswith("pyyaml")
+            ]
+            if dependencies:
+                key = f"hook:{hook['id']}"
+                assert key not in selectors, key
+                selectors[key] = dependencies
+    for path, job, name in (
+        (
+            ".github/workflows/copilot-setup-steps.yml",
+            "copilot-setup-steps",
+            "Install shared validator dependencies",
+        ),
+        (
+            ".github/workflows/instruction-contracts.yml",
+            "validate",
+            "Install validator dependencies",
+        ),
+        (".github/workflows/workflow-security.yml", "validate", "Install validator dependencies"),
     ):
-        dependencies = assert_hook(config, name)["additional_dependencies"]
-        assert [dep for dep in dependencies if dep.lower().startswith("pyyaml")] == [
-            "PyYAML==6.0.5"
+        steps = read_yaml(path)["jobs"][job]["steps"]
+        commands = [step["run"] for step in steps if step.get("name") == name]
+        assert len(commands) == 1, path
+        selectors[path] = [
+            arg for arg in shlex.split(commands[0]) if arg.lower().startswith("pyyaml")
         ]
+    azure = ".azuredevops/pipelines/instruction-contracts.yml"
+    jobs = read_yaml(azure)["jobs"]
+    steps = next(job["steps"] for job in jobs if job["job"] == "instruction_contracts")
+    commands = [
+        step["script"]
+        for step in steps
+        if step.get("displayName") == "Install validator dependencies"
+    ]
+    assert len(commands) == 1, azure
+    selectors[azure] = [arg for arg in shlex.split(commands[0]) if arg.lower().startswith("pyyaml")]
+    assert set(selectors) == {
+        "development extra",
+        "hook:validate-workflow-security",
+        "hook:validate-instruction-contracts-upstream",
+        "hook:validate-instruction-contracts-downstream",
+        "hook:validate-instruction-profile",
+        ".github/workflows/copilot-setup-steps.yml",
+        ".github/workflows/instruction-contracts.yml",
+        ".github/workflows/workflow-security.yml",
+        azure,
+    }
+    for owner, dependencies in selectors.items():
+        assert dependencies == declared, owner

@@ -1261,7 +1261,9 @@ def load_json_mapping(
     )
 
 
-# Keep this block identical in the two standalone YAML readers.
+# Keep this complete block identical in both standalone YAML readers.
+# validate-placeholder-schema-examples.py carries the constants/mixins only;
+# test_standalone_hook_merge_policy_matches_the_shared_reader checks that partial copy.
 # BEGIN TEMPORARY PYYAML 6.0.4/6.0.5 COMPATIBILITY
 _YAML_MERGE_TAG = "tag:yaml.org,2002:merge"
 _YAML_604 = "6.0.4"
@@ -1334,6 +1336,9 @@ class _YamlMergeAdmission:
                             f"YAML merge input uses unsupported PyYAML {runtime}; "
                             f"install the verified {_YAML_605} runtime or use explicit mappings",
                         )
+                    # Strict loaders own checked_mapping_nodes and reject repeated
+                    # semantic merge keys before stock flattening. The permissive
+                    # loader needs this check on the original merge sources.
                     if getattr(self, "_yaml_version", None) == _YAML_605 and not hasattr(
                         self, "checked_mapping_nodes"
                     ):

@@ -212,6 +212,9 @@ class _YamlMergeAdmission:
                             f"YAML merge input uses unsupported PyYAML {runtime}; "
                             f"install the verified {_YAML_605} runtime or use explicit mappings",
                         )
+                    # Strict loaders own checked_mapping_nodes and reject repeated
+                    # semantic merge keys before stock flattening. The permissive
+                    # loader needs this check on the original merge sources.
                     if getattr(self, "_yaml_version", None) == _YAML_605 and not hasattr(
                         self, "checked_mapping_nodes"
                     ):

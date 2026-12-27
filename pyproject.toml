@@ -99,4 +99,5 @@ markers = [
     "upstream_template_only: tests that rely on the upstream template repository's complete optional module set, protected governance files, unreplaced placeholders, or maintainer-only context",
     "downstream_template_support: tests useful for downstream template-support validation; the official downstream gate uses negative upstream_template_only selection instead",
     "slow: tests that run slower integration scenarios and may be isolated during local iteration",
+    "network_integration: explicitly network-dependent tests; legacy PyYAML wheels run in the upstream Linux Python 3.14 Actions job",
 ]
