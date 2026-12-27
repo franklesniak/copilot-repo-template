@@ -349,7 +349,7 @@ test('CLI rejects selected linked config metadata before reading', (t) => {
     );
 });
 
-test('CLI fails after selected config metadata succeeds without fallback', (t) => {
+test('CLI rejects a selected read error despite a valid fallback', (t) => {
     const isolated = makeIsolatedCliRepository(t, 'nested-markdown-config-read-failure-');
     writeFile(isolated.root, 'input.md', nestedDocument(1, '# Heading.\n'));
     const preferred = writeFile(isolated.root, '.markdownlint.jsonc', '{"MD026": false}\n');
@@ -406,6 +406,61 @@ test('CLI fails when the selected config contains syntax errors', (t) => {
     assert.ok(fallbackResult.stderr.includes(fallback), fallbackResult.stderr);
 });
 
+
+
+test('selected configuration roots preserve objects and reject other parsed types', async (context) => {
+    const roots = [
+        ['array', '[]', false],
+        ['null', 'null', false],
+        ['number', '42', false],
+        ['boolean true', 'true', false],
+        ['boolean false', 'false', false],
+        ['string', '"x"', false],
+        ['object', '{"MD026":false}', true]
+    ];
+    const guard = "!config || typeof config !== 'object' || Array.isArray(config)";
+    for (const configName of ['.markdownlint.jsonc', '.markdownlint.json']) {
+        for (const [label, content, isObject] of roots) {
+            await context.test(configName + ': ' + label, (subtest) => {
+                const isolated = makeIsolatedCliRepository(subtest, 'nested-markdown-config-root-');
+                writeFile(isolated.root, 'input.md', nestedDocument(1, isObject ? '# Heading.\n' : '# Heading\n'));
+                if (configName.endsWith('jsonc')) {
+                    writeFile(isolated.root, '.markdownlint.json', '{"MD026":true}\n');
+                }
+                const selected = writeFile(isolated.root, configName, content + '\n');
+                if (isObject) {
+                    assert.deepEqual(linter.loadMarkdownlintConfig(isolated.root), { MD026: false });
+                    const accepted = runCli(isolated, ['input.md']);
+                    assert.equal(accepted.status, 0, accepted.stdout + accepted.stderr);
+                    assert.match(accepted.stdout, /Total nested Markdown blocks found: 1/);
+                    return;
+                }
+                assert.throws(() => linter.loadMarkdownlintConfig(isolated.root), (error) => {
+                    assert.match(error.message, /Could not parse config file/);
+                    assert.ok(error.message.includes(selected), error.message);
+                    assert.ok(error.cause instanceof Error);
+                    assert.equal(error.cause.message, 'Expected a configuration object');
+                    return true;
+                });
+                const assertRejected = (result) => {
+                    assert.equal(result.status, 1, result.stdout + result.stderr);
+                    assert.match(result.stderr, /Could not parse config file/);
+                    assert.ok(result.stderr.includes(selected), result.stderr);
+                    assert.match(result.stderr, /Expected a configuration object/);
+                    assert.doesNotMatch(result.stdout, /Linting 1 specified file|Total nested Markdown blocks/);
+                };
+                assertRejected(runCli(isolated, ['input.md']));
+                const source = fs.readFileSync(isolated.executable, 'utf8');
+                assert.equal(source.split(guard).length, 2);
+                fs.writeFileSync(isolated.executable, source.replace(guard, 'false'));
+                const weakened = runCli(isolated, ['input.md']);
+                assert.equal(weakened.status, 0, weakened.stdout + weakened.stderr);
+                assert.match(weakened.stdout, /Total nested Markdown blocks found: 1/);
+                assert.throws(() => assertRejected(weakened), (error) => error.code === 'ERR_ASSERTION');
+            });
+        }
+    }
+});
 
 test('CLI rejects malformed UTF-8 in each selected configuration', async (context) => {
     const malformedSequences = [
@@ -1008,19 +1063,67 @@ test('real Git and ordinary CLI preserve a literal leading BOM filename', (t) =>
     assert.match(result.stdout, /Total nested Markdown blocks found: 1/);
 });
 
+function writeRawFilenameFixture(context, filename, content, fileSystem = fs) {
+    try {
+        fileSystem.writeFileSync(filename, content);
+    } catch (error) {
+        if (!['EINVAL', 'ENOENT', 'ENOTSUP', 'EILSEQ'].includes(error.code)) {
+            throw error;
+        }
+        context.skip('Raw malformed filename bytes are unavailable: ' + error.code);
+        return false;
+    }
+    return true;
+}
+
+test('raw filename creation recognizes only explicit capability refusals', async (context) => {
+    const filename = Buffer.from([0x66, 0xff, 0x2e, 0x6d, 0x64]);
+    const content = 'fixture';
+    const writes = [];
+    const skips = [];
+    assert.equal(writeRawFilenameFixture(
+        { skip: (reason) => skips.push(reason) }, filename, content,
+        { writeFileSync: (...args) => writes.push(args) }
+    ), true);
+    assert.deepEqual(writes, [[filename, content]]);
+    assert.deepEqual(skips, []);
+    for (const code of ['EINVAL', 'ENOENT', 'ENOTSUP', 'EILSEQ']) {
+        await context.test(code, () => {
+            const refusal = Object.assign(new Error('synthetic filename refusal'), { code });
+            const reasons = [];
+            let writeCalls = 0;
+            assert.equal(writeRawFilenameFixture(
+                { skip: (reason) => reasons.push(reason) }, filename, content,
+                { writeFileSync() { writeCalls++; throw refusal; } }
+            ), false);
+            assert.equal(writeCalls, 1);
+            assert.deepEqual(reasons, ['Raw malformed filename bytes are unavailable: ' + code]);
+        });
+    }
+    for (const code of ['EACCES', 'EIO', 'ENOSPC', 'ERR_ASSERTION', undefined]) {
+        await context.test(code || 'uncoded error', () => {
+            const failure = code === 'ERR_ASSERTION'
+                ? new assert.AssertionError({ message: 'synthetic assertion failure' })
+                : Object.assign(new Error('synthetic unrelated failure'), code ? { code } : {});
+            const reasons = [];
+            let writeCalls = 0;
+            assert.throws(() => writeRawFilenameFixture(
+                { skip: (reason) => reasons.push(reason) }, filename, content,
+                { writeFileSync() { writeCalls++; throw failure; } }
+            ), (error) => error === failure);
+            assert.equal(writeCalls, 1);
+            assert.deepEqual(reasons, []);
+        });
+    }
+});
+
 test('real Git malformed filename fails the ordinary CLI and exposes the nonfatal mutant', (t) => {
     const isolated = makeIsolatedCliRepository(t, 'nested-markdown-git-invalid-');
     initGitRepository(isolated.root);
     writeFile(isolated.root, '.markdownlint.jsonc', '{}\n');
     const leaf = Buffer.from([0xff, 46, 109, 100]);
     const filename = Buffer.concat([Buffer.from(isolated.root + path.sep), leaf]);
-    try {
-        fs.writeFileSync(filename, nestedDocument(1, '# Heading\n'));
-    } catch (error) {
-        if (error.code !== 'EINVAL' && error.code !== 'ENOENT' && error.code !== 'ENOTSUP') {
-            throw error;
-        }
-        t.skip(`Raw malformed filename bytes are unavailable: ${error.code}`);
+    if (!writeRawFilenameFixture(t, filename, nestedDocument(1, '# Heading\n'))) {
         return;
     }
     if (!fs.readdirSync(isolated.root, { encoding: 'buffer' }).some((entry) => entry.equals(leaf))) {
@@ -1059,7 +1162,7 @@ test('temporary-root aliases preserve selected configuration CLI controls', (t) 
     delete environment.NODE_TEST_CONTEXT;
     const result = spawnSync(process.execPath, [
         '--test', '--test-reporter=tap',
-        '--test-name-pattern=^CLI (rejects selected linked config metadata before reading|fails after selected config metadata succeeds without fallback)$',
+        '--test-name-pattern=^CLI (rejects selected linked config metadata before reading|rejects a selected read error despite a valid fallback)$',
         __filename
     ], {
         cwd: repoRoot, encoding: 'utf8', timeout: 30000,

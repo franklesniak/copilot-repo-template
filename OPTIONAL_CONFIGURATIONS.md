@@ -1788,7 +1788,9 @@ npm run lint:md:nested
 node .github/scripts/lint-nested-markdown.js file1.md file2.md
 ```
 
-When file arguments are provided, only those files are linted after validation (useful for pre-commit hooks). Without arguments, the script requires a Git working tree and uses Git's tracked and nonignored-untracked inventory of `.md` and `.mdc` files, then applies repository-containment and excluded-directory checks. Git's outer-repository inventory determines which paths under nested repositories or submodules are listed; the script does not recursively enumerate a separate inner repository. Malformed 8-bit Unicode Transformation Format (UTF-8) filename bytes abort discovery.
+When file arguments are provided, only those files are linted after validation (useful for pre-commit hooks). Without arguments, the script requires a Git working tree and uses Git's tracked and nonignored-untracked inventory of `.md` and `.mdc` files, then applies repository-containment and excluded-directory checks. Git's outer-repository inventory determines which paths under nested repositories or submodules are listed; the script does not recursively enumerate a separate inner repository. Malformed 8-bit Unicode Transformation Format (UTF-8) filename bytes abort discovery. Automatic discovery skips candidates beneath directory links. It rejects symbolic-link files among the remaining candidates.
+
+When the nested Markdown script is retained, it selects `.markdownlint.jsonc` before `.markdownlint.json`. It tries the next file only when the preferred path is absent. An existing selection that is unreadable, nonregular or a symbolic link stops linting and identifies the selected path. Malformed content or a non-object root has the same result.
 
 ### Automatic Rule Adjustments
 
