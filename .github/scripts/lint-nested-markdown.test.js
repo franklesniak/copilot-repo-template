@@ -81,12 +81,17 @@ function makeIsolatedCliRepository(t, prefix) {
     return { executable, root };
 }
 
-function git(root, ...args) {
-    const result = spawnSync('git', args, {
-        cwd: root, encoding: 'utf8', timeout: 30000, env: linter.gitDiscoveryEnvironment()
+function fixtureGit(root, args, { encoding = 'utf8', env = linter.gitDiscoveryEnvironment() } = {}) {
+    const result = spawnSync('git', ['-c', 'core.fsmonitor=', ...args], {
+        cwd: root, encoding, timeout: 30000, env
     });
     assert.ifError(result.error);
-    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.status, 0, String(result.stderr));
+    return result;
+}
+
+function git(root, ...args) {
+    fixtureGit(root, args);
 }
 
 function initGitRepository(root) {
@@ -94,6 +99,41 @@ function initGitRepository(root) {
     const excludesFile = writeFile(root, '.git/global-excludes', '');
     git(root, 'config', '--local', 'core.excludesFile', excludesFile);
 }
+
+test('fixture Git overrides ambient monitors without changing configuration', (t) => {
+    const root = makeTempDir(t, 'nested-markdown-git-fixture-');
+    initGitRepository(root);
+    const globalConfig = writeFile(root, 'ambient-global.cfg', '');
+    const systemConfig = writeFile(root, 'ambient-system.cfg', '');
+    const localConfig = path.join(root, '.git/config');
+    const localBefore = fs.readFileSync(localConfig);
+    for (const scope of ['global', 'system']) {
+        writeFile(root, 'ambient-global.cfg', scope === 'global' ? '[core]\nfsmonitor = fixture-monitor\n' : '');
+        writeFile(root, 'ambient-system.cfg', scope === 'system' ? '[core]\nfsmonitor = fixture-monitor\n' : '');
+        const globalBefore = fs.readFileSync(globalConfig);
+        const systemBefore = fs.readFileSync(systemConfig);
+        const env = {
+            ...linter.gitDiscoveryEnvironment(),
+            GIT_CONFIG_GLOBAL: globalConfig,
+            GIT_CONFIG_SYSTEM: systemConfig,
+            GIT_CONFIG_NOSYSTEM: '0'
+        };
+        // Read-only control: prove that the owned ambient value is present.
+        const ambient = spawnSync('git', ['config', '-z', '--get', 'core.fsmonitor'], {
+            cwd: root, encoding: 'utf8', timeout: 30000, env
+        });
+        assert.ifError(ambient.error);
+        assert.equal(ambient.status, 0, ambient.stderr);
+        assert.equal(ambient.stdout, 'fixture-monitor\0', scope);
+        for (const encoding of ['utf8', null]) {
+            const result = fixtureGit(root, ['config', '-z', '--get', 'core.fsmonitor'], { encoding, env });
+            assert.deepEqual(result.stdout, encoding === null ? Buffer.from([0]) : '\0', scope);
+        }
+        assert.deepEqual(fs.readFileSync(globalConfig), globalBefore);
+        assert.deepEqual(fs.readFileSync(systemConfig), systemBefore);
+        assert.deepEqual(fs.readFileSync(localConfig), localBefore);
+    }
+});
 
 function runCli(isolated, args = [], cwd = isolated.root) {
     const result = spawnSync(process.execPath, [isolated.executable, ...args], {
@@ -228,6 +268,189 @@ test('runtime dependency loader does not relabel unrelated module errors', () =>
         () => linter.loadRuntimeDependencies(() => { throw cause; }, repoRoot),
         (error) => error === cause
     );
+});
+
+
+function esmOnlyRuntimeLoader() {
+    const loader = (name) => {
+        if (name === 'markdownlint/promise') {
+            throw Object.assign(new Error('synthetic require-only module boundary'), { code: 'ERR_REQUIRE_ESM' });
+        }
+        return require(name);
+    };
+    loader.resolve = require.resolve;
+    return loader;
+}
+
+test('synchronous runtime loading retains the existing dependency interfaces', async () => {
+    const lint = async () => ({ content: [] });
+    const modules = {
+        'markdown-it': require('markdown-it'),
+        'markdownlint/promise': { lint },
+        'jsonc-parser': require('jsonc-parser')
+    };
+    const dependencies = linter.loadRuntimeDependencies((name) => modules[name], repoRoot);
+    assert.equal(dependencies.MarkdownIt, modules['markdown-it']);
+    assert.equal(dependencies.jsoncParser, modules['jsonc-parser']);
+    assert.equal(dependencies.lint, lint);
+    await dependencies.initialize();
+    assert.deepEqual(await dependencies.lint({}), { content: [] });
+});
+
+test('ESM-only loading imports the real lint API through CommonJS resolution', async () => {
+    const dependencies = linter.loadRuntimeDependencies(esmOnlyRuntimeLoader(), repoRoot);
+    await dependencies.initialize();
+    const result = await dependencies.lint({ strings: { content: '# Heading\n' }, config: { default: true } });
+    assert.deepEqual(result.content, []);
+});
+
+test('ESM initialization preserves resolved filename characters and runs once', async (t) => {
+    const root = makeTempDir(t, 'nested-markdown-runtime-url-');
+    const modulePath = writeFile(root, '# lint module.mjs', [
+        'let calls = 0;',
+        'export async function lint(options) {',
+        '    return { calls: ++calls, marker: options.marker };',
+        '}',
+        ''
+    ].join('\n'));
+    const loader = esmOnlyRuntimeLoader();
+    let resolutions = 0;
+    loader.resolve = (name) => {
+        assert.equal(name, 'markdownlint/promise');
+        resolutions++;
+        return modulePath;
+    };
+    const dependencies = linter.loadRuntimeDependencies(loader, repoRoot);
+    const [, first] = await Promise.all([
+        dependencies.initialize(), dependencies.lint({ marker: 'first' })
+    ]);
+    assert.deepEqual(first, { calls: 1, marker: 'first' });
+    assert.deepEqual(await dependencies.lint({ marker: 'second' }), { calls: 2, marker: 'second' });
+    assert.equal(resolutions, 1);
+});
+
+test('ESM loading retains missing-package causes and unrelated error identity', async () => {
+    for (const code of ['MODULE_NOT_FOUND', 'ERR_MODULE_NOT_FOUND', 'EINIT', undefined]) {
+        const cause = new Error('synthetic asynchronous dependency failure');
+        if (code !== undefined) {
+            cause.code = code;
+        }
+        let imports = 0;
+        const dependencies = linter.loadRuntimeDependencies(esmOnlyRuntimeLoader(), repoRoot, async () => {
+            imports++;
+            throw cause;
+        });
+        const expected = (error) => {
+            if (code === 'MODULE_NOT_FOUND' || code === 'ERR_MODULE_NOT_FOUND') {
+                assert.equal(error.cause, cause);
+                assert.match(error.message, /npm ci --ignore-scripts/);
+                assert.ok(error.message.includes(repoRoot));
+                assert.match(error.message, /synthetic asynchronous dependency failure/);
+                return true;
+            }
+            return error === cause;
+        };
+        await assert.rejects(dependencies.initialize(), expected);
+        await assert.rejects(dependencies.lint({}), expected);
+        assert.equal(imports, 1, 'A rejected initialization remains rejected without a hidden retry.');
+    }
+});
+
+test('ESM startup rejects a namespace without the required lint export', async () => {
+    const dependencies = linter.loadRuntimeDependencies(esmOnlyRuntimeLoader(), repoRoot, async () => ({}));
+    await assert.rejects(dependencies.initialize(), /markdownlint\/promise does not export a lint function/);
+});
+
+function runtimePreload(root, modulePath) {
+    return writeFile(root, 'runtime-preload.cjs', [
+        "const Module = require('node:module');",
+        'const originalLoad = Module._load;',
+        'const originalResolve = Module._resolveFilename;',
+        'Module._load = function(name, ...args) {',
+        "    if (name === 'markdownlint/promise') {",
+        "        throw Object.assign(new Error('synthetic require-only module boundary'), { code: 'ERR_REQUIRE_ESM' });",
+        '    }',
+        '    return originalLoad.call(this, name, ...args);',
+        '};',
+        'Module._resolveFilename = function(name, ...args) {',
+        `    if (name === 'markdownlint/promise') return ${JSON.stringify(modulePath)};`,
+        '    return originalResolve.call(this, name, ...args);',
+        '};',
+        ''
+    ].join('\n'));
+}
+
+test('zero-block CLI success still requires successful asynchronous dependency startup', (t) => {
+    const isolated = makeIsolatedCliRepository(t, 'nested-markdown-runtime-startup-');
+    writeFile(isolated.root, 'input.md', '# Heading\n');
+    const positive = runCli(isolated, ['input.md']);
+    assert.equal(positive.status, 0, positive.stderr);
+    assert.match(positive.stdout, /Total nested Markdown blocks found: 0/);
+    for (const kind of ['missing', 'initialization', 'export']) {
+        const modulePath = path.join(isolated.root, kind + ' runtime.mjs');
+        if (kind === 'initialization') {
+            writeFile(isolated.root, kind + ' runtime.mjs', "throw new Error('synthetic asynchronous runtime failure');\n");
+        } else if (kind === 'export') {
+            writeFile(isolated.root, kind + ' runtime.mjs', 'export const unrelated = true;\n');
+        }
+        const preload = runtimePreload(isolated.root, modulePath);
+        const result = runPreloadedConfigCli(isolated, preload);
+        assert.equal(result.status, 1, 'Runtime startup must fail before zero-block lint success.');
+        assert.doesNotMatch(result.stdout, /No issues found|Nested Markdown linting passed|Total nested Markdown/);
+        if (kind === 'missing') {
+            assert.match(result.stderr, /npm ci --ignore-scripts/);
+            assert.match(result.stderr, /Cannot find module/);
+        } else {
+            assert.doesNotMatch(result.stderr, /npm ci --ignore-scripts/);
+            assert.match(result.stderr, kind === 'export'
+                ? /markdownlint\/promise does not export a lint function/
+                : /synthetic asynchronous runtime failure/);
+        }
+    }
+});
+
+test('removing asynchronous startup or its lint-export guard exposes false success', (t) => {
+    const isolated = makeIsolatedCliRepository(t, 'nested-markdown-runtime-mutant-');
+    writeFile(isolated.root, 'input.md', '# Heading\n');
+    const modulePath = writeFile(isolated.root, 'failed runtime.mjs', "throw new Error('synthetic runtime failure');\n");
+    const preload = runtimePreload(isolated.root, modulePath);
+    const mutant = createMutant(t,
+        '        await initializeRuntimeDependencies();',
+        '        // Required dependency startup removed.', 'runtime-startup');
+    fs.copyFileSync(mutant, isolated.executable);
+    const script = [
+        "const assert = require('node:assert/strict');",
+        "const { spawnSync } = require('node:child_process');",
+        'const [subject, preload, root] = process.argv.slice(1);',
+        "const result = spawnSync(process.execPath, ['--require', preload, subject, 'input.md'], {",
+        "    cwd: root, encoding: 'utf8', env: process.env, timeout: 30000",
+        '});',
+        'assert.ifError(result.error);',
+        'console.log(JSON.stringify({ status: result.status, stdout: result.stdout }));',
+        "assert.equal(result.status, 1, 'Runtime startup must fail before zero-block lint success.');"
+    ].join('\n');
+    const result = runMutant(isolated.executable, script, [preload, isolated.root]);
+    assertMutantDetected(result, 'runtime startup');
+    const observed = JSON.parse(result.stdout);
+    assert.equal(observed.status, 0, 'The omitted-startup mutant reaches actual zero-block success.');
+    assert.match(observed.stdout, /Total nested Markdown blocks found: 0/);
+    assert.match(observed.stdout, /Nested Markdown linting passed/);
+
+    const exportMutant = createMutant(t, "typeof imported.lint !== 'function'", 'false', 'runtime-export');
+    const exportScript = [
+        "const assert = require('node:assert/strict');",
+        'const subject = require(process.argv[1]);',
+        '(async () => {',
+        '    const loader = (name) => {',
+        "        if (name === 'markdownlint/promise') throw Object.assign(new Error('ESM only'), { code: 'ERR_REQUIRE_ESM' });",
+        '        return require(name);',
+        '    };',
+        '    loader.resolve = require.resolve;',
+        '    const dependencies = subject.loadRuntimeDependencies(loader, process.cwd(), async () => ({}));',
+        '    await assert.rejects(dependencies.initialize(), /does not export a lint function/);',
+        '})().catch((error) => { console.error(error); process.exit(1); });'
+    ].join('\n');
+    assertMutantDetected(runMutant(exportMutant, exportScript), 'runtime lint export');
 });
 
 test('direct execution reports dependency setup guidance when packages are unavailable', (t) => {
@@ -1130,11 +1353,9 @@ test('real Git malformed filename fails the ordinary CLI and exposes the nonfata
         t.skip('The filesystem does not preserve raw malformed filename bytes.');
         return;
     }
-    const inventory = spawnSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '*.md'], {
-        cwd: isolated.root, env: linter.gitDiscoveryEnvironment(), timeout: 30000
-    });
-    assert.ifError(inventory.error);
-    assert.equal(inventory.status, 0, inventory.stderr.toString());
+    const inventory = fixtureGit(isolated.root, [
+        'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '*.md'
+    ], { encoding: null });
     assert.deepEqual(inventory.stdout, Buffer.concat([leaf, Buffer.from([0])]));
     const result = runCli(isolated);
     assert.equal(result.status, 1, result.stdout + result.stderr);

@@ -21,6 +21,7 @@ const { isUtf8 } = require('node:buffer');
 const path = require('path');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
+const { pathToFileURL } = require('node:url');
 
 // Repository root is two levels up from this script's location in .github/scripts/
 const REPO_ROOT = path.resolve(__dirname, '../..');
@@ -49,27 +50,61 @@ const EXCLUDED_DIRECTORIES = new Set([
  * Load the external packages required by the nested-Markdown linter.
  * @param {NodeRequire} moduleLoader - CommonJS module loader
  * @param {string} repoRoot - Repository root used in setup guidance
- * @returns {object} Loaded runtime dependencies
+ * @param {Function} moduleImporter - Native ECMAScript module importer
+ * @returns {object} Runtime dependencies and an awaited startup initializer
  */
-function loadRuntimeDependencies(moduleLoader = require, repoRoot = REPO_ROOT) {
-    try {
-        const MarkdownIt = moduleLoader('markdown-it');
-        const { lint } = moduleLoader('markdownlint/promise');
-        const jsoncParser = moduleLoader('jsonc-parser');
-        return { MarkdownIt, lint, jsoncParser };
-    } catch (error) {
-        if (error.code !== 'MODULE_NOT_FOUND') {
-            throw error;
+function loadRuntimeDependencies(
+    moduleLoader = require, repoRoot = REPO_ROOT, moduleImporter = (specifier) => import(specifier)
+) {
+    const setupError = (error) => {
+        if (error.code !== 'MODULE_NOT_FOUND' && error.code !== 'ERR_MODULE_NOT_FOUND') {
+            return error;
         }
-        throw new Error(
+        return new Error(
             `Unable to load nested-Markdown dependencies. Run ` +
             `\`npm ci --ignore-scripts\` from ${repoRoot}. Cause: ${error.message}`,
             { cause: error }
         );
+    };
+
+    try {
+        const MarkdownIt = moduleLoader('markdown-it');
+        let lint;
+        let initialize = () => Promise.resolve();
+        try {
+            ({ lint } = moduleLoader('markdownlint/promise'));
+        } catch (error) {
+            if (error.code !== 'ERR_REQUIRE_ESM') {
+                throw error;
+            }
+            // Resolve with CommonJS first so copied CLI fixtures retain NODE_PATH support.
+            const moduleUrl = pathToFileURL(moduleLoader.resolve('markdownlint/promise')).href;
+            let pending;
+            let importedLint;
+            initialize = () => {
+                pending ??= Promise.resolve().then(() => moduleImporter(moduleUrl)).then((imported) => {
+                    if (typeof imported.lint !== 'function') {
+                        throw new TypeError('markdownlint/promise does not export a lint function');
+                    }
+                    importedLint = imported.lint;
+                }, (cause) => { throw setupError(cause); });
+                return pending;
+            };
+            lint = async (options) => {
+                await initialize();
+                return importedLint(options);
+            };
+        }
+        const jsoncParser = moduleLoader('jsonc-parser');
+        return { MarkdownIt, lint, jsoncParser, initialize };
+    } catch (error) {
+        throw setupError(error);
     }
 }
 
-const { MarkdownIt, lint, jsoncParser } = loadRuntimeDependencies();
+const {
+    MarkdownIt, lint, jsoncParser, initialize: initializeRuntimeDependencies
+} = loadRuntimeDependencies();
 
 // Initialize markdown-it parser
 const md = new MarkdownIt();
@@ -435,6 +470,7 @@ function displayResults(allResults) {
  */
 async function main() {
     try {
+        await initializeRuntimeDependencies();
         console.log(`${colors.bold}Linting nested Markdown in code fences...${colors.reset}\n`);
 
         // Load markdownlint configuration
