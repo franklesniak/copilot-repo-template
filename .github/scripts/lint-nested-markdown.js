@@ -57,7 +57,7 @@ function loadRuntimeDependencies(
     moduleLoader = require, repoRoot = REPO_ROOT, moduleImporter = (specifier) => import(specifier)
 ) {
     const setupError = (error) => {
-        if (error.code !== 'MODULE_NOT_FOUND' && error.code !== 'ERR_MODULE_NOT_FOUND') {
+        if (error?.code !== 'MODULE_NOT_FOUND' && error?.code !== 'ERR_MODULE_NOT_FOUND') {
             return error;
         }
         return new Error(
@@ -74,7 +74,7 @@ function loadRuntimeDependencies(
         try {
             ({ lint } = moduleLoader('markdownlint/promise'));
         } catch (error) {
-            if (error.code !== 'ERR_REQUIRE_ESM') {
+            if (error?.code !== 'ERR_REQUIRE_ESM') {
                 throw error;
             }
             // Resolve with CommonJS first so copied CLI fixtures retain NODE_PATH support.
@@ -543,8 +543,11 @@ async function main() {
         }
 
     } catch (error) {
-        console.error(`${colors.red}Error:${colors.reset}`, error.message);
-        console.error(error.stack);
+        console.error(`${colors.red}Error:${colors.reset}`,
+            error?.message ?? `Nested Markdown check failed: ${String(error)}`);
+        if (error != null) {
+            console.error(error.stack);
+        }
         process.exit(1);
     }
 }
