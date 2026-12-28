@@ -240,8 +240,8 @@ def test_bounded_capture_rejects_incomplete_collection(monkeypatch: Any) -> None
     assert len(streams) == 2 and all(stream.closed for stream in streams)
 
 
-def test_git_fixture_suppresses_monitors_and_preserves_owned_local_choices(tmp_path: Path) -> None:
-    """Every child inherits safe defaults while deliberate local settings still work."""
+def test_git_fixture_preserves_unrelated_settings_and_explicit_overrides(tmp_path: Path) -> None:
+    """The monitor guard preserves unrelated settings and deliberate command overrides."""
     _run_git(tmp_path, "init")
     _run_git(tmp_path, "config", "--local", "core.fsmonitor", "owned-local-monitor")
     _run_git(tmp_path, "config", "--local", "core.useBuiltinFSMonitor", "true")
@@ -2949,13 +2949,37 @@ def test_report_encoding_preserves_values_and_reports_actual_writes(
 @pytest.mark.parametrize("write", (False, True))
 def test_unrepresentable_operative_preview_refuses_before_any_write(
     tmp_path: Path,
+    tmp_path_factory: Any,
     monkeypatch: Any,
     capsys: Any,
     surface: str,
     write: bool,
 ) -> None:
     """An encoding refusal leaves all adopter artifacts unchanged in both modes."""
+    valid_root = tmp_path_factory.mktemp("valid-operative-preview")
+    _init_fixture_repo(valid_root)
+    valid_options = [
+        "--repo-root",
+        str(valid_root),
+        "--source-repo",
+        SOURCE_REPO,
+        "--draft-marker",
+        "always",
+    ]
+    if write:
+        valid_options.extend(("--write", "--write-draft-marker"))
+    valid_output = io.BytesIO()
+    with io.TextIOWrapper(valid_output, encoding="cp1252") as stdout:
+        assert bootstrap.main(valid_options, stdout=stdout) == 0
+        stdout.flush()
+        assert valid_output.getvalue()
+    assert capsys.readouterr().err == ""
+    for name in (CHECKLIST, "_ADOPTION-DIFFICULTIES.md", ".template-sync/marker.yml"):
+        assert (valid_root / name).is_file() is write
+
     _init_fixture_repo(tmp_path)
+    calls: list[str] = []
+    name = ""
     if surface == "journal":
         _write_text(tmp_path, "templates/adoption/_TEMPLATE-ADOPTION-DIFFICULTIES.md", "# 雪\n")
     else:
@@ -2967,6 +2991,7 @@ def test_unrepresentable_operative_preview_refuses_before_any_write(
         original = getattr(bootstrap, name)
 
         def append_unicode(*args: Any, **kwargs: Any) -> str:
+            calls.append(name)
             return cast(str, original(*args, **kwargs)) + "\n# 雪\n"
 
         monkeypatch.setattr(bootstrap, name, append_unicode)
@@ -2993,6 +3018,8 @@ def test_unrepresentable_operative_preview_refuses_before_any_write(
         stdout.flush()
         assert captured.getvalue() == b""
     diagnostic = capsys.readouterr().err
+    if surface != "journal":
+        assert name in calls
     assert diagnostic.startswith("ERROR: The output encoding cannot represent")
     assert "No writes were attempted." in diagnostic
     assert "雪" not in diagnostic
@@ -3001,6 +3028,185 @@ def test_unrepresentable_operative_preview_refuses_before_any_write(
         for path in tmp_path.rglob("*")
         if path.is_file() and ".git" not in path.relative_to(tmp_path).parts
     } == before
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    (
+        ("", '`""` (JSON-escaped literal)'),
+        ('""', '`""`'),
+        ("A | B", "`A | B`"),
+        (r"A \| B", r"`A \| B`"),
+        ("`A | B`", "`` `A | B` ``"),
+        (" A | B ", "`  A | B  `"),
+        ("line\n|next", r"`line\n|next`"),
+    ),
+)
+def test_decision_span_preserves_literal_non_table_values(value: str, expected: str) -> None:
+    """Values keep literal spelling or an explicit empty-string representation."""
+    assert bootstrap.decision_code_span(value) == expected
+
+
+def test_decision_bullets_preserve_literals_and_stored_values() -> None:
+    """The report's decision fields use non-table spans without changing the record."""
+    decision = {
+        "key": "custom|choice",
+        "category": "custom",
+        "question": "A | B",
+        "status": "asked_and_deferred",
+        "dependent_files": ["docs/A | B.md"],
+        "dependent_file_status": "draft",
+        "answer": r"A \| B",
+        "evidence": "`proof`",
+    }
+    before = json.dumps(decision, sort_keys=True)
+    output = bootstrap.format_decision_list([decision])
+    assert "`A | B`" in output
+    assert "`docs/A | B.md`" in output
+    assert r"`A \| B`" in output
+    assert "`` `proof` ``" in output
+    assert json.dumps(decision, sort_keys=True) == before
+    assert bootstrap.sync_candidates.markdown_code_span("A | B") == r"`A \| B`"
+
+
+@pytest.mark.parametrize(
+    ("dependent_files", "dependent_status"),
+    (([], ""), ([""], "draft"), (["", ""], "")),
+)
+def test_decision_empty_fields_preserve_state_and_later_fields(
+    dependent_files: list[str], dependent_status: str
+) -> None:
+    """Admitted empty fields stay distinct and survive a hidden-state round trip."""
+    decision = bootstrap.normalize_decision(
+        {
+            "key": "custom.choice",
+            "category": "custom",
+            "question": "Q?",
+            "status": "resolved",
+            "dependent_files": dependent_files,
+            "dependent_file_status": dependent_status,
+            "answer": "yes",
+            "evidence": "`proof`",
+        }
+    )
+    state = {"schema_version": 1, "decisions": [decision]}
+    before = json.dumps(state, sort_keys=True)
+    output = bootstrap.format_decision_list([decision])
+    empty_literal = '`""` (JSON-escaped literal)'
+    if dependent_files:
+        assert (
+            "dependent files/settings: " + ", ".join(empty_literal for _ in dependent_files) + ";"
+            in output
+        )
+    if dependent_status == "":
+        assert f"dependent-file status: {empty_literal};" in output
+    assert output.count("(JSON-escaped literal)") == len(dependent_files) + (dependent_status == "")
+    assert "answer field: `yes`;" in output
+    assert output.endswith("evidence field: `` `proof` ``.")
+    assert bootstrap.find_existing_state(bootstrap.state_block_text(state)).state == state
+    assert json.dumps(state, sort_keys=True) == before
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    ((False, "`false`"), (0, "`0`"), (None, "`null`"), ([], "`[]`"), ({}, "`{}`")),
+)
+def test_decision_false_like_values_keep_their_types(value: object, expected: str) -> None:
+    """Non-string false-like values never use the empty-string display marker."""
+    assert bootstrap.decision_code_span(value) == expected
+
+
+@pytest.mark.parametrize("row_count", (1, 2))
+@pytest.mark.parametrize(
+    ("status", "status_text"),
+    (
+        ("not_yet_asked", ""),
+        ("asked_and_deferred", "asked and deferred"),
+        (
+            "unavailable_manual_review_required",
+            "unavailable through current safe tooling / manual review required",
+        ),
+    ),
+)
+def test_protected_prompt_punctuation_and_literals(
+    row_count: int, status: str, status_text: str
+) -> None:
+    """Each rendered question has one final period and keeps the stored question."""
+    rows = tuple(
+        bootstrap.sync_candidates.LedgerRow(
+            path="docs/rules.md",
+            manifest_modules="",
+            decision=decision,
+            reason=reason,
+            protected_file="Yes",
+            requires_maintainer_decision="Yes",
+            adoption_mode=mode,
+            todo_link="",
+            validation_commands="",
+        )
+        for decision, mode, reason in (
+            ("SKIP", "minimal-preservation", "row | A"),
+            ("DEFER", "tailored", "row B"),
+        )
+    )[:row_count]
+    state = {
+        "decisions": [
+            {
+                "key": "protected_file_authorization:docs/rules.md",
+                "category": "protected_file_authorization",
+                "question": "Saved question.",
+                "status": status,
+            }
+        ]
+    }
+    before = json.dumps(state, sort_keys=True)
+    expected = "- [ ] Does the maintainer authorize the selected action for `docs/rules.md`? "
+    if row_count == 1:
+        expected += (
+            "Ledger decision: `SKIP`; adoption mode: `minimal-preservation`; reason: `row | A`"
+        )
+    else:
+        expected += (
+            "Ledger rows in source order: `SKIP` (adoption mode: `minimal-preservation`; "
+            "reason: `row | A`); `DEFER` (adoption mode: `tailored`; reason: `row B`)"
+        )
+    if status_text:
+        expected += f"; Status: `{status_text}`"
+    assert (
+        bootstrap.format_filtered_protected_questions(ledger_rows=rows, state=state)
+        == expected + "."
+    )
+    assert json.dumps(state, sort_keys=True) == before
+
+
+def test_suppressed_protected_path_keeps_literal_pipe() -> None:
+    """Resolved-path bullets use the same faithful non-table representation."""
+    path = "docs/A | B.md"
+    row = bootstrap.sync_candidates.LedgerRow(
+        path=path,
+        manifest_modules="",
+        decision="SKIP",
+        reason="row A",
+        protected_file="Yes",
+        requires_maintainer_decision="Yes",
+        adoption_mode="minimal-preservation",
+        todo_link="",
+        validation_commands="",
+    )
+    state = {
+        "decisions": [
+            {
+                "key": "protected_file_authorization:docs/A | B.md",
+                "category": "protected_file_authorization",
+                "question": "Saved question.",
+                "status": "resolved",
+            }
+        ]
+    }
+    before = json.dumps(state, sort_keys=True)
+    output = bootstrap.format_filtered_protected_questions(ledger_rows=(row,), state=state)
+    assert output.endswith("- `docs/A | B.md`")
+    assert json.dumps(state, sort_keys=True) == before
 
 
 def test_validation_commands_are_frozen_before_mutation(tmp_path: Path, monkeypatch: Any) -> None:

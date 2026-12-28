@@ -1239,8 +1239,10 @@ def format_decision_list(decisions: list[dict[str, Any]]) -> str:
 def decision_code_span(value: object) -> str:
     """Display a recorded value as single-line Markdown without raw control characters."""
     text = value if isinstance(value, str) else json.dumps(value)
+    if text == "":
+        return sync_candidates.checklist_literal(text)
     printable = "".join(char if char.isprintable() else ascii(char)[1:-1] for char in text)
-    return sync_candidates.markdown_code_span(printable)
+    return sync_candidates.markdown_code_span(printable, table_cell=False)
 
 
 def format_filtered_protected_questions(
@@ -1261,10 +1263,10 @@ def format_filtered_protected_questions(
         if status == RESOLVED_STATUS:
             suppressed_paths.append(path)
             continue
-        line = "- [ ] " + protected_question(path, rows, markdown=True)
+        line = "- [ ] " + protected_question(path, rows, markdown=True).removesuffix(".")
         if status in EXPLICIT_UNRESOLVED_STATUSES:
-            line += f"; Status: `{STATUS_DISPLAY[status]}`."
-        lines.append(line)
+            line += f"; Status: `{STATUS_DISPLAY[status]}`"
+        lines.append(line + ".")
 
     if not lines:
         lines.append("No unresolved protected-file authorization questions remain.")

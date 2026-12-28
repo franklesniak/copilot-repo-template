@@ -195,6 +195,39 @@ def test_privacy_state_rejects_stray_text_before_closing_marker() -> None:
         first_adoption_state.find_bootstrap_state(checklist)
 
 
+def test_public_reader_enforces_reported_nesting_budget(monkeypatch: Any) -> None:
+    """Real shallow JSON reaches the post-decode guard without changing runtime limits."""
+    payload = (
+        first_adoption_state.BOOTSTRAP_STATE_BEGIN
+        + "\n"
+        + '{"schema_version":1,"decisions":[],"nested":[[[]]]}'
+        + "\n"
+        + first_adoption_state.BOOTSTRAP_STATE_END
+        + "\n"
+    )
+    observed: list[int] = []
+    original = first_adoption_state.sys.getrecursionlimit
+    budget = 4
+
+    def reported_budget() -> int:
+        observed.append(budget)
+        return budget
+
+    with monkeypatch.context() as controlled:
+        controlled.setattr(first_adoption_state.sys, "getrecursionlimit", reported_budget)
+        assert first_adoption_state.find_bootstrap_state(payload).state["nested"] == [[[]]]
+    budget = 3
+    with (
+        pytest.raises(first_adoption_state.BootstrapStateError) as caught,
+        monkeypatch.context() as controlled,
+    ):
+        controlled.setattr(first_adoption_state.sys, "getrecursionlimit", reported_budget)
+        first_adoption_state.find_bootstrap_state(payload)
+    assert str(caught.value) == "Bootstrap state block is not valid JSON: nesting exceeds 3 levels."
+    assert observed == [4, 3]
+    assert first_adoption_state.sys.getrecursionlimit is original
+
+
 @pytest.mark.parametrize("exception", (ValueError, RecursionError))
 def test_bootstrap_state_reports_decoder_runtime_failures_safely(
     monkeypatch: Any, exception: type[Exception]
@@ -289,7 +322,7 @@ def _git(repo_root: Path, *args: str) -> str:
 
 
 def test_git_fixture_monitor_guard_and_local_override(tmp_path: Path) -> None:
-    """The actual state-test fixture protects children without losing local settings."""
+    """The guard preserves unrelated local settings and explicit command overrides."""
 
     def fixture_git(*arguments: str) -> bytes:
         result = _run_process_bytes(["git", *arguments], cwd=tmp_path)

@@ -275,7 +275,7 @@ def _validate_state_nesting(value: object) -> None:
 def _decode_state_block(
     text: str, begin: re.Match[str]
 ) -> tuple[ExistingBootstrapState, tuple[str, str | None] | None]:
-    """Read one framed JSON object and retain its first ordinary duplicate."""
+    """Read one framed JSON object and retain an ordinary duplicate from the decoder."""
     if begin.end() == len(text):
         raise BootstrapStateError("Bootstrap state block begin marker is incomplete.")
     leading_space = _JSON_WHITESPACE.match(text, begin.end() + 1)

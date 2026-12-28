@@ -115,6 +115,10 @@ python .template-sync/scripts/bootstrap_first_adoption.py --write
 
 Write mode is idempotent. It creates `_TODO-repo-init.md` when absent, creates `_ADOPTION-DIFFICULTIES.md` when absent, and preserves existing checklist, journal, and marker content. Use `--update-existing-todo-state` only to insert or refresh the existing checklist's bootstrap-owned structured state block. The command preserves free-form Markdown notes outside that block.
 
+Checklist refresh uses atomic replacement after a byte snapshot check. The replacement keeps ordinary mode bits. It does not guarantee preservation of ownership, access-control lists, extended attributes, alternate streams or hard-link identity. Ownership can become the running user's. Hard-linked siblings still refer to the old inode and can contain stale content.
+
+Read-only behavior depends on the host and filesystem. Parent-directory permissions can permit replacement of a read-only file on some systems. Other hosts or filesystems can refuse replacement. Use manual editing when the checklist's metadata or link relationships must survive. The snapshot check does not prevent an edit after the comparison.
+
 If the command reports `Checklist changed during bootstrap`, use these steps:
 
 1. Review the current file.
@@ -125,6 +129,8 @@ Use `--write-draft-marker` only to create a missing validated draft marker. Exis
 The hidden checklist block contains one JavaScript Object Notation (JSON) object. Set `schema_version` to the JSON integer `1`. Give each field a unique name within its object. If a block has two fields named `answer` in the same object, the command reports the duplicate and leaves the checklist intact. Correct the duplicate before retrying.
 
 Refresh preserves maintainer answers and annotations, including custom fields at the top level and on decisions. `asked_and_deferred` and `unavailable_manual_review_required` keep the recorded response and leave the decision unresolved. To resume automatic evaluation, set its status to `not_yet_asked`. The command updates eligible generated responses and empty answer placeholders from the current marker and ledger. For example, if the marker records an empty module list, the module answer becomes `Recorded modules: []`. A maintainer answer survives the reset.
+
+For an eligible generated response, refresh replaces evidence only when it is empty or matches the previous generated evidence. Other recorded evidence stays unchanged.
 
 A protected path resolves automatically only when every ledger row for that path records that a maintainer decision is unnecessary. An exact marker authorization records an authorized status. When the ledger alone resolves the question, the response records that source. The materializer still requires its independent per-path write authorization for protected changes. Refresh removes an obsolete protected decision only when all these conditions hold:
 
