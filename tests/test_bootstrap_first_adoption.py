@@ -2967,7 +2967,7 @@ def test_unrepresentable_operative_preview_refuses_before_any_write(
         original = getattr(bootstrap, name)
 
         def append_unicode(*args: Any, **kwargs: Any) -> str:
-            return original(*args, **kwargs) + "\n# 雪\n"
+            return cast(str, original(*args, **kwargs)) + "\n# 雪\n"
 
         monkeypatch.setattr(bootstrap, name, append_unicode)
     before = {
