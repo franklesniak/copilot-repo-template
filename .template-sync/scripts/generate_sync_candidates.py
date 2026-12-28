@@ -1832,7 +1832,7 @@ def load_preflight_inputs(
 
 
 def iter_repo_files(repo_root: Path) -> tuple[Path, ...]:
-    """Return regular repository files without following symlinks."""
+    """Return regular files while pruning symlinks and junctions below the root."""
     trusted_root = repo_root.resolve()
     discovered: list[Path] = []
     for dirpath, dirnames, filenames in os.walk(repo_root, followlinks=False):
@@ -1840,7 +1840,7 @@ def iter_repo_files(repo_root: Path) -> tuple[Path, ...]:
         kept_dirs: list[str] = []
         for dirname in dirnames:
             child_dir = current_dir / dirname
-            if dirname in DISCOVERY_SKIP_DIRS or child_dir.is_symlink():
+            if dirname in DISCOVERY_SKIP_DIRS or child_dir.is_symlink() or child_dir.is_junction():
                 continue
             try:
                 child_dir.resolve().relative_to(trusted_root)
