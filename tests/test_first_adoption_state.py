@@ -124,6 +124,7 @@ def test_privacy_state_rejects_a_valid_record_in_a_later_block(
 
 @pytest.mark.parametrize("later", (False, True))
 def test_privacy_errors_precede_ordinary_duplicate_diagnostics(later: bool) -> None:
+    """Report privacy failures before ordinary duplicate-name diagnostics."""
     record = first_adoption_state.default_privacy_checkpoint()
     record["notes"] = "placeholder outside the allowed privacy shape"
     primary = _privacy_input("[]" if later else json.dumps([record]))

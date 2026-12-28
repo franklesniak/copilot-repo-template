@@ -63,12 +63,20 @@ MODULE_ANSWER_PATTERN = re.compile(
 PROTECTED_CATEGORY = "protected_file_authorization"
 PROTECTED_SINGLE_ROW = "Ledger decision: "
 PROTECTED_MULTIPLE_ROWS = "Ledger rows in source order: "
+PROTECTED_ROW_MODE = " (adoption mode: "
+PROTECTED_ROW_REASON = "; reason: "
+PROTECTED_ROW_SEPARATOR = "; "
 PROTECTED_LEDGER_DECISIONS = frozenset(
     {"needs maintainer decision", "local override", "local ownership"}
 )
 PROTECTED_MARKER_DECISION_PREFIX = "protected decision: "
 PROTECTED_MARKER_ACTIONS = frozenset(
     {"TAKE", "MERGE", "SKIP", "REMOVE-LOCAL", "DEFER", "PROTECTED-REVIEW"}
+)
+PROTECTED_ORDERED_ROW_START = re.compile(
+    re.escape(")" + PROTECTED_ROW_SEPARATOR)
+    + r"(?P<decision>[^();]+)"
+    + re.escape(PROTECTED_ROW_MODE)
 )
 MARKER_ANSWER = "Recorded in template_sync.protected_file_decisions."
 LEDGER_ANSWER = "Recorded in the template adoption ledger."
@@ -218,6 +226,10 @@ QUESTION_KEY_PHRASES = (
 
 class FirstAdoptionBootstrapError(RuntimeError):
     """Raised when the bootstrap command cannot safely complete."""
+
+
+class ChecklistCleanupError(FirstAdoptionBootstrapError):
+    """Report failed staging cleanup after a confirmed checklist replacement."""
 
 
 @dataclass(frozen=True)
@@ -518,20 +530,31 @@ def protected_question(
     markdown: bool = False,
 ) -> str:
     """Describe every row that contributes to an authorization question."""
+    return protected_question_from_details(
+        path,
+        [(row.decision, row.adoption_mode, row.reason) for row in rows],
+        markdown=markdown,
+    )
+
+
+def protected_question_from_details(
+    path: str, rows: list[tuple[str, str, str]], *, markdown: bool = False
+) -> str:
+    """Share exact question construction with obsolete-record recognition."""
     display = decision_code_span if markdown else str
     prefix = protected_question_prefix(display(path))
     if len(rows) == 1:
-        row = rows[0]
+        decision, mode, reason = rows[0]
         if not markdown:
-            return f"{prefix}{PROTECTED_SINGLE_ROW}{row.decision}."
+            return f"{prefix}{PROTECTED_SINGLE_ROW}{decision}."
         return (
-            f"{prefix}{PROTECTED_SINGLE_ROW}{display(row.decision)}; "
-            f"adoption mode: {display(row.adoption_mode)}; reason: {display(row.reason)}"
+            f"{prefix}{PROTECTED_SINGLE_ROW}{display(decision)}; "
+            f"adoption mode: {display(mode)}; reason: {display(reason)}"
         )
-    details = "; ".join(
-        f"{display(row.decision)} (adoption mode: {display(row.adoption_mode)}; "
-        f"reason: {display(row.reason)})"
-        for row in rows
+    details = PROTECTED_ROW_SEPARATOR.join(
+        f"{display(decision)}{PROTECTED_ROW_MODE}{display(mode)}"
+        f"{PROTECTED_ROW_REASON}{display(reason)})"
+        for decision, mode, reason in rows
     )
     return f"{prefix}{PROTECTED_MULTIPLE_ROWS}{details}."
 
@@ -658,7 +681,7 @@ def generated_answer_evidence(decision: dict[str, Any]) -> str | None:
 
 
 def is_obsolete_generated_decision(decision: dict[str, Any]) -> bool:
-    """Recognize complete obsolete records with a fixed generated question."""
+    """Recognize complete obsolete records with an exact generated question form."""
     prefix = f"{PROTECTED_CATEGORY}:"
     key = decision["key"]
     if not key.startswith(prefix) or decision["category"] != PROTECTED_CATEGORY:
@@ -676,11 +699,15 @@ def is_obsolete_generated_decision(decision: dict[str, Any]) -> bool:
         return False
 
     question = decision["question"]
-    question_prefix = protected_question_prefix(path) + PROTECTED_SINGLE_ROW
-    if not question.startswith(question_prefix):
-        return False
     response = tuple(decision[field] for field in RESPONSE_FIELDS)
-    return matches_generated_single_row(path, question[len(question_prefix) :], response)
+    prefix = protected_question_prefix(path)
+    single_prefix = prefix + PROTECTED_SINGLE_ROW
+    if question.startswith(single_prefix):
+        return matches_generated_single_row(path, question[len(single_prefix) :], response)
+    ordered_prefix = prefix + PROTECTED_MULTIPLE_ROWS
+    return question.startswith(ordered_prefix) and matches_generated_ordered_rows(
+        path, question[len(ordered_prefix) :], response
+    )
 
 
 def matches_generated_single_row(path: str, detail: str, response: tuple[object, ...]) -> bool:
@@ -712,6 +739,66 @@ def matches_generated_single_row(path: str, detail: str, response: tuple[object,
         for mode in ("minimal-preservation", "tailored")
         for reason in LEGACY_PROTECTED_PLACEHOLDER_REASONS
     )
+
+
+def is_generated_ordered_decision(decision: str) -> bool:
+    """Recognize emitted decision labels and the required raw SKIP/DEFER forms."""
+    if decision in PROTECTED_LEDGER_DECISIONS or decision in {"SKIP", "DEFER"}:
+        return True
+    if not decision.startswith(PROTECTED_MARKER_DECISION_PREFIX):
+        return False
+    actions = decision[len(PROTECTED_MARKER_DECISION_PREFIX) :].split(", ")
+    return all(action in PROTECTED_MARKER_ACTIONS for action in actions)
+
+
+def matches_generated_ordered_rows(path: str, detail: str, response: tuple[object, ...]) -> bool:
+    """Recognize the whole writer form without inventing removed row boundaries.
+
+    Row fields are not escaped, and reasons are unrestricted. Two rows can
+    reconstruct a longer question because later row-like text can be reason text.
+    This establishes form membership, not historical authorship or row identity.
+    """
+    if response not in (PENDING_RESPONSE, MARKER_RESPONSE, LEDGER_RESPONSE):
+        return False
+    if path.endswith("/") and response == MARKER_RESPONSE:
+        return False
+    if not detail.endswith(")."):
+        return False
+    text = detail[:-2]
+    first_mode = text.find(PROTECTED_ROW_MODE, 1)
+    if first_mode < 0 or not is_generated_ordered_decision(text[:first_mode]):
+        return False
+    first_reason = text.find(PROTECTED_ROW_REASON, first_mode + len(PROTECTED_ROW_MODE) + 1)
+    if first_reason < 0:
+        return False
+    # Candidate labels contain no parentheses or semicolons. Scan their disjoint
+    # spans once, skipping delimiter-like reason fragments with unknown labels.
+    for row_start in PROTECTED_ORDERED_ROW_START.finditer(
+        text, first_reason + len(PROTECTED_ROW_REASON)
+    ):
+        if is_generated_ordered_decision(row_start["decision"]):
+            break
+    else:
+        return False
+    split = row_start.start()
+    second_mode_end = row_start.end()
+    second_reason = text.find(PROTECTED_ROW_REASON, second_mode_end + 1)
+    if second_reason < 0:
+        return False
+    rows = [
+        (
+            text[:first_mode],
+            text[first_mode + len(PROTECTED_ROW_MODE) : first_reason],
+            text[first_reason + len(PROTECTED_ROW_REASON) : split],
+        ),
+        (
+            row_start["decision"],
+            text[second_mode_end:second_reason],
+            text[second_reason + len(PROTECTED_ROW_REASON) :],
+        ),
+    ]
+    expected = protected_question_prefix(path) + PROTECTED_MULTIPLE_ROWS + detail
+    return protected_question_from_details(path, rows) == expected
 
 
 def merge_bootstrap_state(
@@ -1051,30 +1138,52 @@ def write_draft_marker_if_requested(
 
 def persist_checklist(todo_path: Path, text: str, *, expected_text: str | None) -> None:
     """Stage the bytes beside the checklist and replace it only after a full write."""
-    with tempfile.TemporaryDirectory(prefix=".bootstrap-", dir=todo_path.parent) as staging:
-        # Regular creation honors the umask. The directory keeps staged bytes private.
-        pending_path = Path(staging) / "state"
-        pending_path.write_text(text, encoding="utf-8", newline="")
-        if todo_path.is_symlink():
-            raise FirstAdoptionBootstrapError(f"Checklist became a symlink: {todo_path.name}")
-        current_mode: int | None = None
-        try:
-            current_mode = todo_path.stat().st_mode
-            if not stat.S_ISREG(current_mode):
-                raise FirstAdoptionBootstrapError(
-                    f"Checklist is no longer a regular file: {todo_path.name}"
+    replaced = False
+    primary: BaseException | None = None
+    try:
+        with tempfile.TemporaryDirectory(prefix=".bootstrap-", dir=todo_path.parent) as staging:
+            try:
+                # Regular creation honors the umask; staging keeps the bytes private.
+                pending_path = Path(staging) / "state"
+                pending_path.write_text(text, encoding="utf-8", newline="")
+                if todo_path.is_symlink():
+                    raise FirstAdoptionBootstrapError(
+                        f"Checklist became a symlink: {todo_path.name}"
+                    )
+                current_mode: int | None = None
+                try:
+                    current_mode = todo_path.stat().st_mode
+                    if not stat.S_ISREG(current_mode):
+                        raise FirstAdoptionBootstrapError(
+                            f"Checklist is no longer a regular file: {todo_path.name}"
+                        )
+                    current_bytes = todo_path.read_bytes()
+                except FileNotFoundError:
+                    current_bytes = None
+                expected_bytes = (
+                    expected_text.encode("utf-8") if expected_text is not None else None
                 )
-            current_bytes = todo_path.read_bytes()
-        except FileNotFoundError:
-            current_bytes = None
-        expected_bytes = expected_text.encode("utf-8") if expected_text is not None else None
-        if current_bytes != expected_bytes:
-            raise FirstAdoptionBootstrapError(
-                f"Checklist changed during bootstrap: {todo_path.name}. Review it and retry."
-            )
-        if expected_text is not None and current_mode is not None:
-            pending_path.chmod(stat.S_IMODE(current_mode))
-        os.replace(pending_path, todo_path)
+                if current_bytes != expected_bytes:
+                    raise FirstAdoptionBootstrapError(
+                        f"Checklist changed during bootstrap: {todo_path.name}. Review it and retry."
+                    )
+                if expected_text is not None and current_mode is not None:
+                    pending_path.chmod(stat.S_IMODE(current_mode))
+                os.replace(pending_path, todo_path)
+                replaced = True
+            finally:
+                if not replaced:
+                    # Observe an unwinding failure without catching cancellations.
+                    primary = sys.exception()
+    except OSError as error:
+        if primary is not None and error is not primary:
+            raise primary from error
+        if replaced:
+            raise ChecklistCleanupError(
+                "The checklist was replaced, but staging cleanup failed: "
+                f"{os_error_summary(error)}"
+            ) from error
+        raise
 
 
 def write_todo_if_requested(
@@ -1159,16 +1268,21 @@ def perform_writes(
     existing_state: ExistingBootstrapState,
 ) -> BootstrapWriteResult:
     """Apply explicit write-mode changes and return their statuses."""
-    todo_status = write_todo_if_requested(
-        todo_path=inputs.todo_path,
-        todo_text=todo_text,
-        existing_todo_text=existing_todo_text,
-        merged_state=merged_state,
-        repo_root=inputs.repo_root,
-        write=write,
-        update_existing_todo_state=update_existing_todo_state,
-        existing_state=existing_state,
-    )
+    try:
+        todo_status = write_todo_if_requested(
+            todo_path=inputs.todo_path,
+            todo_text=todo_text,
+            existing_todo_text=existing_todo_text,
+            merged_state=merged_state,
+            repo_root=inputs.repo_root,
+            write=write,
+            update_existing_todo_state=update_existing_todo_state,
+            existing_state=existing_state,
+        )
+    except ChecklistCleanupError as error:
+        raise FirstAdoptionBootstrapError(
+            f"{error}. Journal and marker writes were not attempted."
+        ) from error
     journal_status = write_journal_if_requested(
         repo_root=inputs.repo_root,
         journal_path=inputs.journal_path,

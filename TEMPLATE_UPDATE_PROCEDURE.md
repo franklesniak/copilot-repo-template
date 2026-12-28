@@ -117,6 +117,8 @@ Write mode is idempotent. It creates `_TODO-repo-init.md` when absent, creates `
 
 Checklist refresh uses atomic replacement after a byte snapshot check. The replacement keeps ordinary mode bits. It does not guarantee preservation of ownership, access-control lists, extended attributes, alternate streams or hard-link identity. Ownership can become the running user's. Hard-linked siblings still refer to the old inode and can contain stale content.
 
+A staging cleanup error can occur after the checklist replacement. The error identifies that completed change. Bootstrap then stops before journal or marker writes. Those files can remain missing or older. Inspect the actual checklist before retrying.
+
 Read-only behavior depends on the host and filesystem. Parent-directory permissions can permit replacement of a read-only file on some systems. Other hosts or filesystems can refuse replacement. Use manual editing when the checklist's metadata or link relationships must survive. The snapshot check does not prevent an edit after the comparison.
 
 If the command reports `Checklist changed during bootstrap`, use these steps:
@@ -124,9 +126,22 @@ If the command reports `Checklist changed during bootstrap`, use these steps:
 1. Review the current file.
 2. Retry the command.
 
+An interrupted bootstrap can leave a private `.bootstrap-*` staging directory beside the checklist. A matching prefix proves neither abandonment nor permission to remove it. Bootstrap does not share the lock protocol used by other writers. Use these recovery steps:
+
+1. Inspect the actual checklist state.
+2. Confirm that no writer is active.
+3. Inspect one exact suspected staging directory.
+4. Confirm that the directory belongs to the interrupted bootstrap.
+5. Confirm that the directory is abandoned.
+6. Remove only that confirmed directory.
+
+Do not remove matching directories as a group. Cleanup is not guaranteed after an interruption.
+
 Use `--write-draft-marker` only to create a missing validated draft marker. Existing marker content is never overwritten.
 
 The hidden checklist block contains one JavaScript Object Notation (JSON) object. Set `schema_version` to the JSON integer `1`. Give each field a unique name within its object. If a block has two fields named `answer` in the same object, the command reports the duplicate and leaves the checklist intact. Correct the duplicate before retrying.
+
+The decoder also accepts Python's nonstandard `NaN`, `Infinity` and `-Infinity` number extensions. The serializer can emit those extensions. Large exponents can overflow Python's floating-point representation into an infinity. These behaviors do not guarantee interchange with strict JSON consumers. Bootstrap does not coerce those values or reject those extensions. Review stored values before using another JSON consumer.
 
 Refresh preserves maintainer answers and annotations, including custom fields at the top level and on decisions. `asked_and_deferred` and `unavailable_manual_review_required` keep the recorded response and leave the decision unresolved. To resume automatic evaluation, set its status to `not_yet_asked`. The command updates eligible generated responses and empty answer placeholders from the current marker and ledger. For example, if the marker records an empty module list, the module answer becomes `Recorded modules: []`. A maintainer answer survives the reset.
 
@@ -138,7 +153,9 @@ A protected path resolves automatically only when every ledger row for that path
 - The record has no maintainer annotations.
 - The record has no extensions.
 
-The report lists retained obsolete protected decisions separately. A legacy single-row or ordered multi-row question may contain free-form text that came from the ledger or from a maintainer edit. Refresh keeps those records when it cannot distinguish the two. It also keeps records when the same generated question could have more than one response. For a wildcard question that lists several marker actions, the obsolete record alone cannot establish which source paths supplied the actions. Use these steps for retained records:
+Obsolete cleanup recognizes the closed single-row question forms and the complete ordered multi-row writer form. It does not require removed ledger rows. Matching a writer form is an inference about generated state. It cannot distinguish a form-conforming maintainer edit from text that a previous ledger could generate. The exact record, annotation and extension guards still apply.
+
+The report lists retained obsolete protected decisions separately. Unrecognized legacy single-row questions and nonconforming ordered questions remain available for manual review. The single-row matcher also preserves known response ambiguities. For a wildcard single-row question that lists several marker actions, the obsolete record alone cannot establish which source paths supplied the actions. Use these steps for retained records:
 
 1. Review the retained records.
 2. Remove the retained records that you no longer need.
