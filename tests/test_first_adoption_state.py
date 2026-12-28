@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import importlib
+import json
+import os
 import subprocess
 import sys
+import textwrap
 from pathlib import Path
 from typing import Any, cast
 
 from tests._pytest_compat import pytest
+from tests.test_bootstrap_first_adoption import _run_process_bytes
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT_PATH = REPO_ROOT / ".template-sync" / "scripts" / "first_adoption_state.py"
@@ -18,6 +22,252 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 first_adoption_state = cast(Any, importlib.import_module("first_adoption_state"))
+
+
+@pytest.fixture(autouse=True)
+def _isolate_git_configuration(monkeypatch: Any, tmp_path_factory: Any) -> None:
+    """Exclude ambient Git configuration throughout each fixture and its children."""
+    for name in tuple(os.environ):
+        if name.upper().startswith("GIT_"):
+            monkeypatch.delenv(name, raising=False)
+    home = tmp_path_factory.mktemp("state-git-home")
+    xdg = home / "xdg"
+    xdg.mkdir()
+    for name, value in {
+        "HOME": str(home),
+        "XDG_CONFIG_HOME": str(xdg),
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_SYSTEM": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_ALLOW_PROTOCOL": "file",
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_CONFIG_PARAMETERS": "'core.fsmonitor=' 'core.useBuiltinFSMonitor=false'",
+    }.items():
+        monkeypatch.setenv(name, value)
+
+
+def _privacy_input(decisions: str) -> str:
+    """Build a raw owned state block without the production validator."""
+    return (
+        f"{first_adoption_state.BOOTSTRAP_STATE_BEGIN}\n"
+        f'{{"schema_version":1,"decisions":{decisions}}}\n'
+        f"{first_adoption_state.BOOTSTRAP_STATE_END}\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "field",
+    (
+        "key",
+        "category",
+        "question",
+        "status",
+        "dependent_files",
+        "notes",
+        "answer",
+        "evidence",
+        "owner",
+        "updated_utc",
+        "dependent_file_status",
+        "synthetic-private-field",
+    ),
+)
+def test_privacy_state_rejects_each_unsafe_field_without_echoing_it(field: str) -> None:
+    """Every closed field rejects unapproved text through the same diagnostic."""
+    record = first_adoption_state.default_privacy_checkpoint()
+    record[field] = f"synthetic-private-value {first_adoption_state.BOOTSTRAP_STATE_BEGIN}"
+
+    with pytest.raises(first_adoption_state.PrivacyCheckpointError) as exc:
+        first_adoption_state.find_bootstrap_state(_privacy_input(json.dumps([record])))
+
+    assert str(exc.value) == "Invalid first-adoption privacy checkpoint."
+
+
+def test_privacy_state_rejects_duplicates_before_last_value_can_win() -> None:
+    """A valid final value cannot erase an earlier privacy field or record."""
+    record = first_adoption_state.default_privacy_checkpoint()
+    data = json.dumps(record)
+    cases = (
+        f'[{{"notes":"synthetic-private-value",{data[1:]}]',
+        f"[{data},{data}]",
+        f'[{data}],"decisions":[]',
+    )
+
+    for case in cases:
+        with pytest.raises(first_adoption_state.PrivacyCheckpointError) as exc:
+            first_adoption_state.find_bootstrap_state(_privacy_input(case))
+        assert str(exc.value) == "Invalid first-adoption privacy checkpoint."
+
+
+@pytest.mark.parametrize("has_prior_privacy_block", (False, True))
+@pytest.mark.parametrize("indentation", ("", "  ", "\t"))
+def test_privacy_state_rejects_a_valid_record_in_a_later_block(
+    has_prior_privacy_block: bool, indentation: str
+) -> None:
+    """A later privacy record cannot replace or duplicate the primary decision."""
+    record = first_adoption_state.default_privacy_checkpoint()
+    first_decisions = [record] if has_prior_privacy_block else []
+    input_text = (
+        _privacy_input(json.dumps(first_decisions))
+        + textwrap.indent(
+            _privacy_input(json.dumps([{"key": "custom.intervening.choice"}])), "    "
+        )
+        + textwrap.indent(_privacy_input(json.dumps([record])), indentation)
+        + f"Maintainer prose mentions `{first_adoption_state.BOOTSTRAP_STATE_END}`.\n"
+    )
+
+    with pytest.raises(first_adoption_state.PrivacyCheckpointError) as exc:
+        first_adoption_state.find_bootstrap_state(input_text)
+
+    assert str(exc.value) == "Invalid first-adoption privacy checkpoint."
+
+
+@pytest.mark.parametrize("later", (False, True))
+def test_privacy_errors_precede_ordinary_duplicate_diagnostics(later: bool) -> None:
+    record = first_adoption_state.default_privacy_checkpoint()
+    record["notes"] = "placeholder outside the allowed privacy shape"
+    primary = _privacy_input("[]" if later else json.dumps([record]))
+    primary = primary.replace('"decisions":', '"sample": 1, "sample": 2, "decisions":', 1)
+    following = _privacy_input(json.dumps([record])) if later else ""
+
+    with pytest.raises(first_adoption_state.PrivacyCheckpointError) as exc:
+        first_adoption_state.find_bootstrap_state(primary + following)
+
+    assert str(exc.value) == "Invalid first-adoption privacy checkpoint."
+
+
+def test_privacy_state_ignores_unrelated_later_blocks_and_marker_literals() -> None:
+    """Preserve ordinary legacy state and the primary block's replacement offsets."""
+    record = first_adoption_state.default_privacy_checkpoint()
+    legacy = {
+        "key": "custom.downstream.choice",
+        "notes": f"Literal {first_adoption_state.BOOTSTRAP_STATE_BEGIN} in an ordinary answer.",
+    }
+    primary = _privacy_input(json.dumps([record, legacy]))
+    later = _privacy_input(json.dumps([{"key": "custom.other.choice", "extra": "legacy"}]))
+    prefix = "Maintainer-owned prose.\n\n"
+    input_text = f"{prefix}{primary}\n{later}"
+
+    parsed = first_adoption_state.find_bootstrap_state(input_text)
+
+    assert parsed.state["decisions"] == [record, legacy]
+    assert parsed.start == len(prefix)
+    assert parsed.end == len(prefix) + len(primary.rstrip("\n"))
+
+
+@pytest.mark.parametrize("later_prefix", ("    ", "\t", "> "))
+def test_privacy_state_preserves_its_boundaries_before_later_examples(
+    later_prefix: str,
+) -> None:
+    """Preserve exact offsets in a legacy checklist containing illustrated state."""
+    begin = first_adoption_state.BOOTSTRAP_STATE_BEGIN
+    end = first_adoption_state.BOOTSTRAP_STATE_END
+    record = {
+        "key": "custom.choice",
+        "notes": f"An ordinary example uses {begin} and {end}.",
+    }
+    primary = _privacy_input(json.dumps([record]))
+    later_record = (
+        first_adoption_state.default_privacy_checkpoint()
+        if later_prefix == "> "
+        else {"key": "custom.illustrated.choice"}
+    )
+    later = _privacy_input(json.dumps([later_record]))
+    prefix = "# Maintainer notes\n\n"
+    suffix = textwrap.indent(later, later_prefix) + f"Copied closing text: {end}\n"
+    checklist = prefix + primary + "\n" + suffix
+
+    parsed = first_adoption_state.find_bootstrap_state(checklist)
+
+    assert parsed.state["decisions"] == [record]
+    assert checklist[parsed.start : parsed.end] == primary.rstrip("\n")
+    assert checklist[: parsed.start] == prefix
+    assert checklist[parsed.end :] == "\n\n" + suffix
+
+
+def test_privacy_state_rejects_stray_text_before_closing_marker() -> None:
+    """Require the real closer immediately after the primary JSON object."""
+    begin = first_adoption_state.BOOTSTRAP_STATE_BEGIN
+    end = first_adoption_state.BOOTSTRAP_STATE_END
+    checklist = f'{begin}\n{{"schema_version":1,"decisions":[]}}\nUnexpected text\n{end}\n'
+
+    with pytest.raises(first_adoption_state.BootstrapStateError, match="has intervening text"):
+        first_adoption_state.find_bootstrap_state(checklist)
+
+
+@pytest.mark.parametrize("exception", (ValueError, RecursionError))
+def test_bootstrap_state_reports_decoder_runtime_failures_safely(
+    monkeypatch: Any, exception: type[Exception]
+) -> None:
+    """Translate failures from the authoritative decoder into a fixed diagnostic."""
+    state = _privacy_input("[]")
+
+    def fail_decode(*args: object, **kwargs: object) -> None:
+        raise exception("synthetic decoder detail")
+
+    monkeypatch.setattr(first_adoption_state.json.JSONDecoder, "raw_decode", fail_decode)
+    with pytest.raises(first_adoption_state.BootstrapStateError) as outcome:
+        first_adoption_state.find_bootstrap_state(state)
+    assert (
+        str(outcome.value) == "Bootstrap state block is not valid JSON: JSON could not be decoded."
+    )
+    assert isinstance(outcome.value.__cause__, exception)
+
+
+def test_privacy_state_preserves_generic_extensions() -> None:
+    """The closed privacy shape does not constrain ordinary checklist decisions."""
+    original = {
+        "key": "custom.downstream.choice",
+        "extra": {"example": "examples/tile-game"},
+    }
+    input_text = _privacy_input(
+        json.dumps([original, first_adoption_state.default_privacy_checkpoint()])
+    )
+
+    parsed = first_adoption_state.find_bootstrap_state(input_text)
+
+    assert parsed.state["decisions"][0] == original
+    assert first_adoption_state.privacy_checkpoint(parsed.state)["status"] == "not_yet_asked"
+
+
+def test_privacy_resolution_preserves_optional_attribution_fields() -> None:
+    """Blank optional fields do not establish the maintainer's authorization."""
+    record = first_adoption_state.default_privacy_checkpoint()
+    record.update(status="resolved", answer="reviewed", dependent_file_status="reviewed")
+    parsed = first_adoption_state.find_bootstrap_state(_privacy_input(json.dumps([record])))
+
+    assert first_adoption_state.privacy_checkpoint(parsed.state) == record
+    report = first_adoption_state.format_privacy_checkpoint(parsed.state)
+    assert report.isascii()
+    assert "A saved resolution is historical" in report
+    assert "verify maintainer attribution before finalizing" in report
+
+
+@pytest.mark.parametrize(
+    ("stamp", "valid"),
+    (
+        ("2024-02-29T12:30:05.25Z", True),
+        ("2026-12-03t01:02:03+00:00", True),
+        ("2026-12-03T01:02:03-00:00", True),
+        ("2016-12-31T23:59:60.1Z", True),
+        ("2025-12-31T23:59:60Z", False),
+        ("2016-12-31T12:30:60Z", False),
+        ("2026-02-29T12:30:05Z", False),
+        ("2026-12-03T01:02:03+01:00", False),
+        ("2026-12-03 01:02:03Z", False),
+    ),
+)
+def test_privacy_state_checks_calendar_and_utc_timestamp(stamp: str, valid: bool) -> None:
+    """Only calendar-valid UTC timestamps pass the field validator."""
+    record = first_adoption_state.default_privacy_checkpoint()
+    record["updated_utc"] = stamp
+    payload = _privacy_input(json.dumps([record]))
+    if valid:
+        parsed = first_adoption_state.find_bootstrap_state(payload)
+        assert first_adoption_state.privacy_checkpoint(parsed.state)["updated_utc"] == stamp
+    else:
+        with pytest.raises(first_adoption_state.PrivacyCheckpointError):
+            first_adoption_state.find_bootstrap_state(payload)
 
 
 def _run(command: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
@@ -36,6 +286,39 @@ def _git(repo_root: Path, *args: str) -> str:
     result = _run(["git", *args], repo_root)
     assert result.returncode == 0, result.stderr
     return result.stdout.strip()
+
+
+def test_git_fixture_monitor_guard_and_local_override(tmp_path: Path) -> None:
+    """The actual state-test fixture protects children without losing local settings."""
+
+    def fixture_git(*arguments: str) -> bytes:
+        result = _run_process_bytes(["git", *arguments], cwd=tmp_path)
+        assert result.returncode == 0, result.stderr
+        return result.stdout
+
+    fixture_git("init")
+    fixture_git("config", "--local", "core.fsmonitor", "owned-local-monitor")
+    fixture_git("config", "--local", "core.useBuiltinFSMonitor", "true")
+    fixture_git("config", "--local", "fixture.retained", "owned-value")
+    assert fixture_git("config", "--get", "core.fsmonitor") in (b"\n", b"\r\n")
+    assert fixture_git("config", "--get", "core.useBuiltinFSMonitor") in (b"false\n", b"false\r\n")
+    assert fixture_git("config", "--get", "fixture.retained") in (
+        b"owned-value\n",
+        b"owned-value\r\n",
+    )
+    assert fixture_git(
+        "-c",
+        "core.fsmonitor=owned-explicit-monitor",
+        "config",
+        "--get",
+        "core.fsmonitor",
+    ) in (b"owned-explicit-monitor\n", b"owned-explicit-monitor\r\n")
+    assert not Path(os.environ["HOME"]).resolve().is_relative_to(tmp_path.resolve())
+    assert not Path(os.environ["XDG_CONFIG_HOME"]).resolve().is_relative_to(tmp_path.resolve())
+    assert os.environ["GIT_CONFIG_GLOBAL"] == os.devnull
+    assert os.environ["GIT_CONFIG_NOSYSTEM"] == "1"
+    assert not any(name.startswith("GIT_CONFIG_KEY_") for name in os.environ)
+    assert "GIT_CONFIG_COUNT" not in os.environ
 
 
 def _write_text(repo_root: Path, relative_path: str, text: str = "content\n") -> None:
@@ -193,7 +476,9 @@ def test_directory_state_paths_are_reported_absent(tmp_path: Path) -> None:
     assert "_ADOPTION-DIFFICULTIES.md" in missing
 
 
-def test_marker_evidence_matches_missing_state_for_symlinked_marker(tmp_path: Path) -> None:
+def test_marker_evidence_matches_missing_state_for_symlinked_marker(
+    tmp_path: Path,
+) -> None:
     """A symlinked marker is reported consistently as not a regular file."""
     marker_path, todo_path, journal_path = _state_paths(tmp_path)
     marker_path.parent.mkdir(parents=True, exist_ok=True)
@@ -201,7 +486,7 @@ def test_marker_evidence_matches_missing_state_for_symlinked_marker(tmp_path: Pa
     target.write_text("marker: true\n", encoding="utf-8")
     try:
         marker_path.symlink_to(target)
-    except (OSError, NotImplementedError):
+    except OSError, NotImplementedError:
         pytest.skip("Filesystem does not support symlink creation")
 
     evidence = first_adoption_state.marker_evidence_entries(marker_path, tmp_path)

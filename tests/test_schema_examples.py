@@ -178,7 +178,7 @@ def _is_within_root(candidate: Path, root: Path) -> bool:
             if parent == cur:
                 return False
             cur = parent
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return False
 
 
@@ -251,7 +251,7 @@ def _iter_safe_files(directory: Path, root: Path) -> list[Path]:
                 continue
             try:
                 file_path.resolve().relative_to(base)
-            except (OSError, ValueError):
+            except OSError, ValueError:
                 continue
             discovered.append(file_path)
     return discovered

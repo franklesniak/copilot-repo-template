@@ -1,11 +1,16 @@
-"""Inspect raw first-adoption Git and filesystem state without mutating it."""
+"""Inspect first-adoption repository state and read the checklist decision record."""
 
 from __future__ import annotations
 
+import json
+import re
 import subprocess
-from collections.abc import Callable
+import sys
+from calendar import monthrange
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, cast
 
 from template_sync_materialization_helpers import (
     DEFAULT_MARKER_PATH,
@@ -15,6 +20,66 @@ from template_sync_materialization_helpers import (
 DEFAULT_ADOPTION_TODO_PATH = "_TODO-repo-init.md"
 DEFAULT_ADOPTION_JOURNAL_PATH = "_ADOPTION-DIFFICULTIES.md"
 DEFAULT_STATE_SAMPLE_LIMIT = 8
+BOOTSTRAP_STATE_SCHEMA_VERSION = 1
+BOOTSTRAP_STATE_BEGIN = "<!-- first-adoption-bootstrap-state: begin v1"
+BOOTSTRAP_STATE_END = "first-adoption-bootstrap-state: end -->"
+_BOOTSTRAP_STATE_BEGIN_LINE = re.compile(
+    rf"^[ \t]*{re.escape(BOOTSTRAP_STATE_BEGIN)}[^\n]*", re.MULTILINE
+)
+_JSON_WHITESPACE = re.compile(r"[ \t\r\n]*")
+PRIVACY_KEY = "privacy.private_context_quarantine"
+PRIVACY_CATEGORY = "privacy_review"
+PRIVACY_QUESTION = "Has the maintainer reviewed the intended public artifacts for private context?"
+PRIVACY_GUIDE_URL = (
+    "https://github.com/franklesniak/copilot-repo-template/blob/HEAD/"
+    "GETTING_STARTED_EXISTING_REPO.md#review-intended-public-artifacts-for-private-context"
+)
+PRIVACY_STATUS_TEXT = {
+    "not_yet_asked": "The maintainer review has not been requested. Keep affected work unfinalized.",
+    "asked_and_deferred": "The maintainer deferred review. Keep affected work unfinalized.",
+    "unavailable_manual_review_required": (
+        "The maintainer must complete a manual review. Keep affected work unfinalized."
+    ),
+    "resolved": (
+        "A saved resolution is historical. Confirm that the review covers the current intended "
+        "public artifacts and verify maintainer attribution before finalizing."
+    ),
+}
+_UTC_TIMESTAMP = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:[Zz]|[+-]00:00)"
+)
+# UTC insertions published in https://data.iana.org/time-zones/tzdb/leapseconds.
+_UTC_LEAP_DATES = frozenset(
+    [
+        "1972-06-30",
+        "1972-12-31",
+        "1973-12-31",
+        "1974-12-31",
+        "1975-12-31",
+        "1976-12-31",
+        "1977-12-31",
+        "1978-12-31",
+        "1979-12-31",
+        "1981-06-30",
+        "1982-06-30",
+        "1983-06-30",
+        "1985-06-30",
+        "1987-12-31",
+        "1989-12-31",
+        "1990-12-31",
+        "1992-06-30",
+        "1993-06-30",
+        "1994-06-30",
+        "1995-12-31",
+        "1997-06-30",
+        "1998-12-31",
+        "2005-12-31",
+        "2008-12-31",
+        "2012-06-30",
+        "2015-06-30",
+        "2016-12-31",
+    ]
+)
 UNAVAILABLE_STATE_MARKER = " unavailable: "
 SPECIAL_STATE_PATHS = (
     ".template-sync/",
@@ -48,6 +113,297 @@ EMPTY_TREE_SKIP_DIRS = frozenset(
 
 
 GitRunner = Callable[[Path, list[str]], subprocess.CompletedProcess[str]]
+
+
+class BootstrapStateError(RuntimeError):
+    """Raised when an owned checklist state block cannot be read."""
+
+
+class PrivacyCheckpointError(BootstrapStateError):
+    """Reject a privacy record without reporting user-supplied field names or values."""
+
+    def __init__(self) -> None:
+        """Use the same safe diagnostic for every rejected privacy record."""
+        super().__init__("Invalid first-adoption privacy checkpoint.")
+
+
+@dataclass(frozen=True)
+class ExistingBootstrapState:
+    """Parsed checklist state and the offsets of its owned block."""
+
+    state: dict[str, Any] | None
+    start: int | None
+    end: int | None
+
+
+def default_privacy_checkpoint() -> dict[str, object]:
+    """Return the unanswered record for a first run or a checklist without this item."""
+    return {
+        "key": PRIVACY_KEY,
+        "category": PRIVACY_CATEGORY,
+        "question": PRIVACY_QUESTION,
+        "status": "not_yet_asked",
+        "dependent_files": [],
+        "notes": "",
+        "answer": "",
+        "evidence": "",
+        "owner": "",
+        "updated_utc": "",
+        "dependent_file_status": "not_finalized",
+    }
+
+
+def _is_privacy_identity(field: str, value: object) -> bool:
+    return (
+        (field == "key" and value == PRIVACY_KEY)
+        or (field == "category" and value == PRIVACY_CATEGORY)
+        or (field == "question" and value == PRIVACY_QUESTION)
+    )
+
+
+class _DecodedStateObject(dict[str, object]):
+    """Keep duplicate-field evidence until the privacy record is validated."""
+
+    def __init__(self, pairs: list[tuple[str, object]]) -> None:
+        super().__init__(pairs)
+        self.has_duplicates = len(self) != len(pairs)
+        self.is_privacy_record = any(_is_privacy_identity(key, value) for key, value in pairs)
+        decision_lists = [value for key, value in pairs if key == "decisions"]
+        self.has_duplicate_privacy_lists = len(decision_lists) > 1 and any(
+            _contains_privacy_record(items) for items in decision_lists
+        )
+
+
+def _is_privacy_record(record: object) -> bool:
+    if isinstance(record, _DecodedStateObject):
+        return record.is_privacy_record
+    return isinstance(record, dict) and (
+        record.get("key") == PRIVACY_KEY
+        or record.get("category") == PRIVACY_CATEGORY
+        or record.get("question") == PRIVACY_QUESTION
+    )
+
+
+def _contains_privacy_record(records: object) -> bool:
+    return _is_privacy_record(records) or (
+        isinstance(records, list) and any(_is_privacy_record(record) for record in records)
+    )
+
+
+def _is_utc_timestamp(value: object) -> bool:
+    if not isinstance(value, str) or not _UTC_TIMESTAMP.fullmatch(value):
+        return False
+    year, month, day = map(int, value[:10].split("-"))
+    hour, minute, second = map(int, value[11:19].split(":"))
+    if not 1 <= month <= 12 or not 1 <= day <= monthrange(year, month)[1]:
+        return False
+    if hour >= 24 or minute >= 60:
+        return False
+    if second == 60:
+        return (hour, minute) == (23, 59) and value[:10] in _UTC_LEAP_DATES
+    return second < 60
+
+
+def recorded_privacy_checkpoint(
+    state: dict[str, Any] | None,
+) -> dict[str, object] | None:
+    """Return a validated stored decision, or None when no privacy decision is recorded."""
+    if isinstance(state, _DecodedStateObject) and state.has_duplicate_privacy_lists:
+        raise PrivacyCheckpointError()
+    raw_records = [] if state is None else state.get("decisions", [])
+    if not isinstance(raw_records, list):
+        if _is_privacy_record(raw_records):
+            raise PrivacyCheckpointError()
+        return None
+    matches = [record for record in raw_records if _is_privacy_record(record)]
+    if not matches:
+        return None
+    if len(matches) != 1:
+        raise PrivacyCheckpointError()
+    record = cast(dict[str, object], matches[0])
+    if isinstance(record, _DecodedStateObject) and record.has_duplicates:
+        raise PrivacyCheckpointError()
+    if record.keys() != default_privacy_checkpoint().keys():
+        raise PrivacyCheckpointError()
+
+    status = record["status"]
+    resolved = status == "resolved"
+    updated_utc = record["updated_utc"]
+    if (
+        record["key"] != PRIVACY_KEY
+        or record["category"] != PRIVACY_CATEGORY
+        or record["question"] != PRIVACY_QUESTION
+        or not isinstance(status, str)
+        or status not in PRIVACY_STATUS_TEXT
+        or record["dependent_files"] != []
+        or record["notes"] != ""
+        or record["answer"] != ("reviewed" if resolved else "")
+        or record["evidence"] not in ("", "manual_content_review")
+        or record["owner"] not in ("", "maintainer")
+        or (updated_utc != "" and not _is_utc_timestamp(updated_utc))
+        or record["dependent_file_status"] != ("reviewed" if resolved else "not_finalized")
+    ):
+        raise PrivacyCheckpointError()
+    return dict(record)
+
+
+def privacy_checkpoint(state: dict[str, Any] | None) -> dict[str, object]:
+    """Return the recorded privacy decision or the default for the generating views."""
+    return recorded_privacy_checkpoint(state) or default_privacy_checkpoint()
+
+
+def _validate_state_nesting(value: object) -> None:
+    """Apply the runtime nesting budget even when the decoder accepts a deeper value."""
+    limit = sys.getrecursionlimit()
+    pending = [(value, 1)]
+    while pending:
+        item, depth = pending.pop()
+        children: Iterable[object]
+        if isinstance(item, dict):
+            children = cast(dict[str, object], item).values()
+        elif isinstance(item, list):
+            children = cast(list[object], item)
+        else:
+            continue
+        if depth > limit:
+            raise BootstrapStateError(
+                f"Bootstrap state block is not valid JSON: nesting exceeds {limit} levels."
+            )
+        pending.extend((child, depth + 1) for child in children if isinstance(child, (dict, list)))
+
+
+def _decode_state_block(
+    text: str, begin: re.Match[str]
+) -> tuple[ExistingBootstrapState, tuple[str, str | None] | None]:
+    """Read one framed JSON object and retain its first ordinary duplicate."""
+    if begin.end() == len(text):
+        raise BootstrapStateError("Bootstrap state block begin marker is incomplete.")
+    leading_space = _JSON_WHITESPACE.match(text, begin.end() + 1)
+    assert leading_space is not None
+    json_start = leading_space.end()
+    if json_start == len(text) or text.startswith(BOOTSTRAP_STATE_END, json_start):
+        raise BootstrapStateError("Bootstrap state block begin marker is incomplete.")
+
+    duplicate: tuple[str, str | None] | None = None
+
+    def decode_object(pairs: list[tuple[str, object]]) -> _DecodedStateObject:
+        nonlocal duplicate
+        item = _DecodedStateObject(pairs)
+        if duplicate is None and item.has_duplicates:
+            seen: set[str] = set()
+            for name, _ in pairs:
+                if name in seen:
+                    key = next(
+                        (
+                            value
+                            for field, value in pairs
+                            if field == "key" and isinstance(value, str)
+                        ),
+                        None,
+                    )
+                    duplicate = (name, key)
+                    break
+                seen.add(name)
+        return item
+
+    try:
+        parsed, json_end = json.JSONDecoder(object_pairs_hook=decode_object).raw_decode(
+            text, json_start
+        )
+    except json.JSONDecodeError as error:
+        raise BootstrapStateError(f"Bootstrap state block is not valid JSON: {error}") from error
+    except (ValueError, RecursionError) as error:
+        raise BootstrapStateError(
+            "Bootstrap state block is not valid JSON: JSON could not be decoded."
+        ) from error
+
+    trailing_space = _JSON_WHITESPACE.match(text, json_end)
+    assert trailing_space is not None
+    end = trailing_space.end()
+    if not text.startswith(BOOTSTRAP_STATE_END, end):
+        next_begin = _BOOTSTRAP_STATE_BEGIN_LINE.search(text, end)
+        block_limit = next_begin.start() if next_begin is not None else len(text)
+        if text.find(BOOTSTRAP_STATE_END, end, block_limit) != -1:
+            raise BootstrapStateError(
+                "Bootstrap state block has intervening text between its JSON and end marker."
+            )
+        raise BootstrapStateError("Bootstrap state block end marker is missing.")
+
+    if not isinstance(parsed, dict):
+        raise BootstrapStateError("Bootstrap state block must contain a JSON object.")
+    return (
+        ExistingBootstrapState(
+            state=cast(dict[str, Any], parsed),
+            start=begin.start(),
+            end=end + len(BOOTSTRAP_STATE_END),
+        ),
+        duplicate,
+    )
+
+
+def _reject_later_privacy_blocks(text: str, start: int) -> None:
+    """Reject a later owned privacy decision and leave unrelated blocks alone."""
+    for begin in _BOOTSTRAP_STATE_BEGIN_LINE.finditer(text, start):
+        try:
+            parsed, _ = _decode_state_block(text, begin)
+        except BootstrapStateError:
+            # An unrelated malformed block does not replace the authoritative state.
+            continue
+        state = parsed.state
+        if isinstance(state, _DecodedStateObject) and (
+            state.has_duplicate_privacy_lists or _contains_privacy_record(state.get("decisions"))
+        ):
+            raise PrivacyCheckpointError()
+
+
+def find_bootstrap_state(text: str) -> ExistingBootstrapState:
+    """Read the authoritative block and validate privacy before ordinary diagnostics."""
+    # Treat lone CR as a line boundary without changing the original text offsets.
+    text = re.sub(r"\r(?!\n)", "\n", text)
+    begin = _BOOTSTRAP_STATE_BEGIN_LINE.search(text)
+    if begin is None:
+        return ExistingBootstrapState(state=None, start=None, end=None)
+
+    parsed, duplicate = _decode_state_block(text, begin)
+    assert parsed.state is not None and parsed.end is not None
+    recorded_privacy_checkpoint(parsed.state)
+    _reject_later_privacy_blocks(text, parsed.end)
+    if duplicate is not None:
+        name, key = duplicate
+        context = f" in object with key {key!r}" if key is not None else ""
+        raise BootstrapStateError(
+            f"Bootstrap state block has duplicate JSON object name {name!r}{context}."
+        )
+
+    _validate_state_nesting(parsed.state)
+    version = parsed.state.get("schema_version")
+    if type(version) is not int or version != BOOTSTRAP_STATE_SCHEMA_VERSION:
+        raise BootstrapStateError("Unsupported bootstrap state schema_version.")
+    return parsed
+
+
+def format_privacy_checkpoint(state: dict[str, Any] | None) -> str:
+    """Render only the approved status and fixed guidance, with no arbitrary input."""
+    record = recorded_privacy_checkpoint(state)
+    if record is None:
+        status_line = (
+            "- Status: unrecorded in structured state. Confirm the maintainer's current decision. "
+            "If starting a new checkpoint, use `not_yet_asked`. "
+            "Keep affected work unfinalized while review is unresolved."
+        )
+    else:
+        status = cast(str, record["status"])
+        status_line = f"- Status: `{status}`. {PRIVACY_STATUS_TEXT[status]}"
+    return "\n".join(
+        [
+            "## First-Adoption Privacy Review",
+            "",
+            f"- `{PRIVACY_KEY}` - {PRIVACY_QUESTION}",
+            status_line,
+            f"- Follow the [first-adoption privacy review procedure]({PRIVACY_GUIDE_URL}).",
+            "- Review pre-existing state and free text before sharing this output.",
+        ]
+    )
 
 
 @dataclass(frozen=True)
@@ -194,7 +550,7 @@ def collect_empty_directory_trees(repo_root: Path) -> tuple[str, ...]:
             if child.is_dir():
                 try:
                     child.resolve().relative_to(root)
-                except (OSError, ValueError):
+                except OSError, ValueError:
                     has_entry = True
                     all_children_empty = False
                     continue

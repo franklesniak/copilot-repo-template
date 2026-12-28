@@ -7,13 +7,13 @@ description: "YAML authoring standards: explicit, conservative, schema-backed, a
 
 # YAML Writing Style
 
-**Version:** 1.7.20260923.0
+**Version:** 1.13.20261228.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-09-23
+- **Last Updated:** 2026-12-28
 - **Scope:** Defines authoring standards for all YAML files in this repository, including GitHub Actions workflows, Azure Pipelines YAML, pre-commit configuration, linter configuration, and any other human-authored YAML configuration. Does not cover JSON files (covered by the companion JSON guide, if present) or generated YAML artifacts that are owned by another tool's serializer.
 - **Related:** [Repository Copilot Instructions](../copilot-instructions.md)
 <!-- template-sync: begin baseline-reference-only -->
@@ -43,16 +43,20 @@ To keep YAML safe to edit, easy to diff, and portable across parsers, this repos
 - **[All]** **SHOULD NOT** use anchors, aliases, merge keys, custom tags, or multi-document files unless required and supported by the consumer.
 - **[All]** **MUST NOT** commit secrets in YAML.
 - **[Actions]** **MUST** apply least-privilege `permissions:` on GitHub Actions workflows.
+- **[Actions]** A privileged `pull_request_target` verifier **MUST** keep executable inputs on the trusted revision and verify proposed trust-root inputs as bounded inert Git data. See [GitHub Actions trust roots for proposed content](#github-actions-trust-roots-for-proposed-content).
+- **[Actions]** A privileged verifier that fetches a proposed pull request commit **MUST** check it against the exact expected event commit. A persistent local destination **MUST** reject non-fast-forward updates, and the fetch **MUST NOT** force the update. See [Fetching proposed pull request commits](#fetching-proposed-pull-request-commits).
+- **[Actions]** A `push` trigger that uses `paths` or `paths-ignore` **MUST** [define branch and tag intent explicitly](#github-actions-push-ref-and-path-scope). GitHub ignores path filters for tag pushes. A job-level `if` or shell guard acts after the trigger selects the event.
 - **[Actions]** `setup-*` action `with.*-version:` inputs (for example, `python-version`, `node-version`, `go-version`, and `dotnet-version`) in workflow files under `.github/workflows/` **MUST** resolve from checked-in release-line selectors and **MUST NOT** use a broad floating selector such as `'3.x'`, `'latest'`, or `'*'`. The required granularity follows each ecosystem's release model: Python and Go **MUST** use major.minor (for example, `"3.13"` or `"1.26"`); Node.js **MAY** use major for an LTS line (for example, `"24"`) or major.minor (for example, `"24.17"`); .NET **MAY** use the most specific stable SDK channel selector documented by `actions/setup-dotnet`, such as major.minor.x (for example, `"10.0.x"`); for other ecosystems, use the most specific stable release-line selector documented by the action's README.
 - **[Actions]** `actions/setup-node` **MAY** instead use the guarded [exact Node.js version-file exception](#exact-nodejs-version-file-exception). Its file, precedence, exactness, and verification conditions all apply.
 - **[AzurePipelines]** Repositories that use Azure Pipelines language/runtime/SDK tool-installer tasks **MUST** explicitly provide checked-in compliant selectors for in-scope `version` or `versionSpec` inputs and **MUST NOT** rely on broad task defaults, queue-time-only values, `"latest"`, bare `"*"`, comparator/operator ranges, or composite ranges.
 - **[AzurePipelines]** Azure Pipelines YAML **MUST** pass retained host-neutral local YAML hooks, and pipeline schema/branch-policy validation **MUST** be treated as Azure DevOps Services-backed validation rather than `actionlint`.
+- **[CI]** CI jobs that cache the same path with different intended contents **MUST** use distinct keys. See [CI cache keys](#ci-cache-keys).
 - **[Actions]** Documentation/navigation comments above `uses:` lines **MUST** use versionless upstream URLs; the `uses:` line remains the authoritative action version.
 - **[Actions]** Comments documenting where a GitHub Actions `with:` tool-version input is pinned, or that such a value must stay aligned across files, **SHOULD** describe the membership criterion instead of a hardcoded workflow-file list; if a concrete file list is included for convenience, it **SHOULD** be labeled as a non-authoritative snapshot.
 - **[Actions]** Optional `workflow_dispatch` string inputs that also need defaults on non-dispatch triggers **SHOULD** derive the effective value from a single source, using a fallback only in keys where the needed contexts are available, rather than duplicating an unmarked input `default:` and `env:` literal.
 - **[Schemas]** Schema-backed YAML **MUST** pass any schema validator wired into pre-commit or CI; where no validator is wired up for a particular file family, authors **SHOULD** run the appropriate validator locally before committing.
 - **[Naming]** YAML filenames **SHOULD** be lowercase kebab-case; GitHub Actions workflows **MUST** use the `.yml` extension; project-owned YAML **MUST** choose `.yml` or `.yaml` and use it consistently.
-- **[IssueForms]** In `.github/ISSUE_TEMPLATE/*.yml`, repo-internal targets in both issue-form `value:` Markdown links (e.g., `bug_report.yml`) and `config.yml` `contact_links` `url:` fields **MUST** use absolute GitHub URLs such as `https://github.com/<owner>/<repo>/blob/HEAD/<path>` for file links; relative paths **MUST NOT** be used. Template repositories MAY ship unresolved live URLs using literal `OWNER/REPO`; other placeholder spellings MUST NOT serve that live role. Angle-bracket URL shapes here are schematic after substitution, and the final rendered URL still needs the real host, owner, and repository. The two file types fail for different reasons: `value:` Markdown blocks render at `/{owner}/{repo}/issues/new?...` so relative paths resolve against that URL and 404, while `contact_links` `url:` fields are not Markdown at all — GitHub validates them as absolute URLs at form-load time and rejects relative values outright.
+- **[IssueForms]** In `.github/ISSUE_TEMPLATE/*.yml`, repo-internal targets in both issue-form `value:` Markdown links (e.g., `bug_report.yml`) and `config.yml` `contact_links` `url:` fields **MUST** use absolute GitHub URLs. A schematic post-substitution file URL has the form `https://github.com/<owner>/<repo>/blob/HEAD/<path>`. Unresolved live adopter tokens **MUST** follow the documented repository-local convention. The final rendered URL **MUST** use the real host, owner, and repository. Relative paths **MUST NOT** be used. The two file types fail for different reasons: `value:` Markdown blocks render at `/{owner}/{repo}/issues/new?...` so relative paths resolve against that URL and 404, while `contact_links` `url:` fields are not Markdown at all — GitHub validates them as absolute URLs at form-load time and rejects relative values outright. Authors **MUST** use only absolute `http://` or `https://` URLs in `config.yml` `contact_links[].url`. For email contact through these fields, authors **MUST** link to an HTTPS page such as `SECURITY.md` that lists the email channel.
 
 ## Dialect and Consumer Policy
 
@@ -154,6 +158,14 @@ on:
 
 This rule applies to GitHub Actions push events only. It does not prescribe GitHub trigger syntax for Azure Pipelines or require adding path filters, tag triggers, or a workflow-policy engine. Preserve the separate completeness requirements for privileged verification.
 
+## GitHub Actions Runs for Both Push and Pull Request Events
+
+The two-run case below assumes that the push and pull request each match the workflow's configured event conditions.
+
+When a workflow runs on both `push` and `pull_request`, a push to the head branch of a same-repository pull request starts two runs for one commit. Authors SHOULD limit `push` to the default branch and other long-lived branches that receive commits without a pull request, and SHOULD keep `pull_request` for review branches. Authors MUST NOT remove the duplicate with a job-level `if:` that skips a required job, because GitHub reports a skipped job as successful for a required check. When a workflow keeps both events, it SHOULD declare a workflow-level `concurrency` group that includes the workflow name and, for pull request runs, the pull request ref, and SHOULD set `cancel-in-progress` only for pull request runs.
+
+A push to the head branch of a same-repository pull request can trigger both runs when their event filters match and the pull request has no merge conflicts. For that update, `github.sha` identifies the pushed head commit in the push run and the test merge commit in the pull request run. For a push that advances a branch or creates a tag, `github.ref` is the branch or tag ref. For a `pull_request` run triggered by `opened`, `reopened`, or `synchronize`, it is the pull request merge ref. Grouping by workflow name and `github.ref` puts the head-branch push and pull request runs in separate groups, so both can proceed. If the workflow also handles `closed`, a merged pull request uses the base branch ref and can cancel an in-progress push run on that branch if they share a group and the pull request run enables `cancel-in-progress`. Including `github.event_name` in the group separates those events. By default, a group permits at most one in-progress run and one pending run, and a newly queued run can replace the pending run even when `cancel-in-progress` is `false`. To keep separately triggered push runs independent, the workflow-level group expression can include `github.run_id` for `push` runs only. This removes serialization by that workflow-level group. Giving each pull request run its own group would also prevent later runs from canceling earlier ones for the same pull request through that group.
+
 ## GitHub Actions Setup Version Pins
 
 Except for the guarded [exact Node.js version-file exception](#exact-nodejs-version-file-exception) below, GitHub Actions workflow files under `.github/workflows/` that use `setup-*` actions **MUST** pass checked-in release-line selectors to `with.*-version:` inputs such as `python-version`, `node-version`, `go-version`, and `dotnet-version`. Broad floating selectors such as `'3.x'`, `'latest'`, and `'*'` **MUST NOT** be used for these inputs. When a setup action input is fed by indirection, such as a checked-in matrix value, every checked-in value that can feed the selector **MUST** satisfy the same rule.
@@ -181,6 +193,8 @@ The required selector granularity follows each ecosystem's release model. These 
 - Other ecosystems **MUST** use the most specific stable release-line selector documented by the setup action or tool-installer task.
 
 Selectors narrower than the coarsest acceptable form are also compliant for ecosystems where exact versions are covered by the task or action behavior, because they are at least as deterministic. For Microsoft-hosted Azure Pipelines agents, tool-cache tasks such as `UseNode@1`, `NodeTool@0`, `UsePythonVersion@0`, and `GoTool@0` resolve the newest installed or available version matching the selector, and an exact patch that is not pre-installed may need to be downloaded or may be unavailable. Prefer the release-line granularity above for those tasks unless an exact pin is specifically required. On self-hosted agents, `UsePythonVersion@0` cannot download missing Python versions, so exact Python pins require the desired version to be present in the agent tool cache. `UseDotNet@2` is less dependent on preinstalled hosted-agent contents because it is designed to acquire the requested SDK or runtime from the internet or local cache.
+
+A GitHub Actions setup action on a self-hosted runner can depend on the runner's contents in the same way as `UsePythonVersion@0` on a self-hosted agent. For example, `actions/setup-python` downloads a missing version only when a build exists for the runner's platform and the job can write the folder where the action installs that build. When a checked-in selector, such as a `python-version` matrix value, feeds a job that can run on a self-hosted runner, the workflow or a document that it links MUST state where that runner gets each selected version. When a job on that runner cannot install a missing version, the runner image MUST provide each selected version before the selector changes.
 
 The distinction between allowed and prohibited selectors is granularity per ecosystem, not `.x` spelling by itself. For Node.js selectors whose task or action uses SemVer X-range rules, `"24"`, `"24.x"`, and `"24.*"` all select the Node.js 24 line. Prefer bare-major `"24"` for readability, but do not classify `"24.x"` as prohibited when a Node major selector is allowed. By contrast, `"3.x"` is prohibited for Python because Python selectors must be at least major.minor.
 
@@ -342,6 +356,32 @@ Non-compliant cases include a file containing `24`, `24.x`, `>=24`, `lts/*`, or 
 
 Instruction contracts and focused example tests protect this guidance. They do not validate every downstream workflow or prove agent compliance. When a repository retains a toolchain inventory scanner, its selected-file parsing MUST agree with the action. The inventory does not replace checks of tracked provenance, exactness, or verification ordering. This rule does not require retaining an optional scanner or its module.
 
+## CI cache keys
+
+When CI jobs cache the same path with different intended contents, they **MUST** use distinct keys. A cache key **SHOULD** identify every input that determines the intended reusable contents or their compatibility. Jobs with the same intended contents and compatible restore requirements **MAY** share a key.
+
+Choose the inputs for the cache being described. They can include the job or purpose, dependency and configuration files, and interpreter or tool identity when those affect what the job can reuse. Check any restore-key prefixes against the same content and compatibility requirements. Apply the existing workflow security and cache access rules to each save and restore, whether the key is shared or distinct. Apply this rule only to caching already selected by the profile, within its retained CI provider, dependencies and modules.
+
+With the inspected `actions/cache` version `6.1.0`, a successful exact-key restore with downloading enabled restores the saved entry available in the matching cache scope and version, and the save step leaves that entry unchanged. An eligible successful job can save a new entry on a miss. Check partial matching and restore-key prefixes for compatibility with the job's intended contents. See [GitHub cache key matching](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#cache-key-matching) and [the inspected save implementation](https://github.com/actions/cache/blob/55cc8345863c7cc4c66a329aec7e433d2d1c52a9/src/saveImpl.ts#L46-L58).
+
+**Distinct pre-commit caches.** These key fields are partial illustrations; review any other content and compatibility inputs needed by the selected job. The examples below give the full and data-only jobs distinct keys for the same cache path. Evaluate each illustrative key after checkout and successful `actions/setup-python` version `6.3.0` setup in the same job, with environment updates enabled so setup exports `pythonLocation`. Each key includes an explicit job component, the interpreter location and one combined hash of `.pre-commit-config.yaml` and `requirements-pre-commit.txt`. [Pinned setup-python documentation](https://github.com/actions/setup-python/blob/ece7cb06caefa5fff74198d8649806c4678c61a1/docs/advanced-usage.md#environment-variables)
+
+Full pre-commit job
+
+```yaml
+key: pre-commit|precommit-ci|${{ env.pythonLocation }}|${{ hashFiles('.pre-commit-config.yaml', 'requirements-pre-commit.txt') }}
+```
+
+Data-only job
+
+```yaml
+key: pre-commit|data-ci|${{ env.pythonLocation }}|${{ hashFiles('.pre-commit-config.yaml', 'requirements-pre-commit.txt') }}
+```
+
+**Noncompliant shared key.** Two jobs reuse the same pre-commit cache key in the same cache scope and version when one job is intended to cache all hook environments and the other only the data hooks. The matching path and dependency hashes leave the distinction between the two intended cache contents unrepresented.
+
+**Compatible shared cache.** Two jobs may share a package-download cache when both are intended to reuse the same downloads and their package inputs and relevant compatibility requirements match.
+
 ## GitHub Actions Documentation Comment URLs
 
 Comments of the form `# see: https://github.com/<owner>/<repo>/...` (or equivalent navigation-aid comments) placed above a `uses:` line in any GitHub Actions workflow file under `.github/workflows/` **MUST** use a versionless URL. Prefer `https://github.com/<owner>/<repo>/releases/latest` when the action publishes GitHub Releases; otherwise use another versionless upstream project, documentation, or changelog URL, such as the action's README on the default branch (`https://github.com/<owner>/<repo>#readme`) or the upstream project's documentation site.
@@ -500,16 +540,18 @@ The non-compliant example is non-compliant because the two defaults are independ
 
 GitHub issue forms render their `value:` Markdown blocks at the URL `/{owner}/{repo}/issues/new?...`, **not** at the source-file path. As a result, relative links inside those blocks resolve against the rendering URL and frequently produce 404s. For example, `[SECURITY.md](blob/HEAD/SECURITY.md)` resolves to `/{owner}/{repo}/issues/blob/HEAD/SECURITY.md` (404), and `[Security tab](security)` resolves to `/{owner}/{repo}/issues/security` (404). The same hazard applies to `contact_links` URLs in `.github/ISSUE_TEMPLATE/config.yml`, which GitHub itself rejects when given a relative path.
 
-To make these links robust across non-GitHub.com renderers, GitHub Mobile, email notifications, and copied/quoted content, the following rules apply to all files matching `.github/ISSUE_TEMPLATE/*.yml` (including `config.yml`):
+To make these links robust across non-GitHub.com renderers, GitHub Mobile, email notifications, and copied/quoted content, the following rules apply to all files matching `.github/ISSUE_TEMPLATE/*.yml` (including `config.yml`). The angle-bracket URL shapes in this list are schematic post-substitution examples.
 
 - Markdown links to repo-internal files (for example, `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `README.md`) **MUST** use full absolute URLs of the form `https://github.com/<owner>/<repo>/blob/HEAD/<path>` after any template placeholders are substituted.
 - Repo-internal references that are not file paths (for example, the GitHub Security tab) **MUST** likewise use absolute URLs, such as `https://github.com/<owner>/<repo>/security`.
 - Relative paths such as `../blob/HEAD/<file>`, `blob/HEAD/<file>`, `./<file>`, or bare relative refs such as `(security)` **MUST NOT** be used in issue-form `value:` Markdown blocks or in `contact_links` URLs.
 - Use `blob/HEAD` rather than `blob/main` so file URLs work regardless of the repository's default branch name.
 - Repositories hosted on GitHub Enterprise Server **MUST** use their own host instead of `github.com` (for example, `https://github.company.com/<owner>/<repo>/blob/HEAD/<path>`).
-- Template repositories that intentionally ship unresolved URL placeholders **MUST** follow the live-placeholder convention below. Placeholder validation, if any, is a repository-specific safety net; authors and adopters MUST still review the final rendered URLs.
+- Template repositories that intentionally ship unresolved live adopter tokens **MUST** document a repository-local placeholder convention and use it consistently. Placeholder validation is optional. Authors and adopters **MUST** verify that each final rendered URL contains the real host, owner, and repository.
 
 If the repository also keeps Markdown documentation rules for issue templates or pull request templates, those rules SHOULD restate this behavior in their own scope so YAML and Markdown guidance remain independently understandable.
+
+**Template documentation profile.** The literal-token rule in the first paragraph under **Live template URL placeholders** applies to repositories that retain this template's documented `OWNER/REPO` convention.
 
 ### Live template URL placeholders
 
@@ -551,7 +593,7 @@ Choose the indicator that matches the consumer's expectations. When passing a mu
 
 - YAML comments (lines beginning with `#` after optional whitespace) are **allowed and encouraged** for non-obvious configuration choices.
 - Comments **SHOULD** explain **why** a value is set the way it is, not **what** the value is. Restating the literal value adds noise without information.
-- Comments **MUST NOT** be the only place where behavior is described. If a configuration value's correctness depends on context, that context **MUST** also be captured somewhere a reader will see (in linked documentation, in the surrounding configuration block, or in the consuming code).
+- Comments **MUST NOT** be the only place where behavior is described. If a configuration value's correctness depends on context, that context **MUST** also be captured somewhere a reader will see (in linked documentation, in the surrounding configuration block, or in the consuming code). When that context lives in another document, the YAML file **SHOULD** name that document in a comment next to the value. A link only from the document to the YAML file does not show the context to a reader of the YAML file. A value that keeps an external identity, such as a matrix value that forms a required status check name, **SHOULD** have a comment next to it that names that identity or the document that explains it.
 
 ## Schema-backed YAML
 
@@ -579,6 +621,116 @@ Additional ecosystem-specific validators (for example, `kubeval`/`kubeconform` f
 - YAML loaded by application code **MUST** use a **safe loader**. In Python, this means `yaml.safe_load` (or `yaml.load(..., Loader=yaml.SafeLoader)`); authors **MUST NOT** call `yaml.load` with `Loader=yaml.FullLoader` or `Loader=yaml.UnsafeLoader` on untrusted input, and **MUST NOT** call `yaml.load` without an explicit safe `Loader=` argument (calling `yaml.load` without `Loader=` raises a warning in modern PyYAML and historically defaulted to the unsafe full loader). Equivalent safe-loading APIs **MUST** be used in other languages.
 - Custom or unsafe deserialization tags (for example, `!!python/object`, `!!python/object/apply`, `!ruby/object`) **MUST NOT** appear in YAML files in this repository, and the loaders that read those files **MUST NOT** be configured to honor such tags.
 
+### Self-hosted runners
+
+When a GitHub Actions job can run on a self-hosted runner, the workflow or a document that it links MUST state the items below. The workflow SHOULD name that document in a comment next to the runner selector.
+
+- who can start a run on that runner with their own code, for example each account or app that can push a branch, and automated pull requests such as Dependabot;
+- which repository or organization settings keep fork pull request code off that runner, including the relevant repository visibility and the "Run workflows from fork pull requests" setting for private repositories;
+- which settings or approvals gate execution and which checks gate only merges. A job, condition, or check in a workflow that a pull request can change does not enforce the execution boundary for that pull request;
+- the steps required before widening those settings, including removing affected runner registrations so a pull request-controlled workflow cannot select them;
+- for each interpreter and tool that the runner image adds to the base operating system: its publisher and release (a binary of that release or a build from its source), the check of the publisher's digest or signature before installation, and the image record that lists its publisher, release, and digest;
+- where the runner gets each version that a setup action selects (see "GitHub Actions Setup Version Pins");
+- GitHub's runner software update requirement, including the deadline measured from when a newer runner version becomes available for updates when automatic updates are off, the minimum runner version that the runtime of each pinned action needs and the source that states it, and where a job log shows the runner version.
+
+The document MUST NOT present a check that runs inside a job on that image as proof of the interpreter and tool items. The change that adds or widens self-hosted routing MUST record the repository owner's acceptance of the exposure that these items describe, or name the control outside the workflow files that limits it, such as a runner-owned job-started script that blocks workflow steps after assignment. When it names a control, the document MUST state whether that control limits runner assignment or only workflow steps. Cite GitHub's [hardening guidance for self-hosted runners](https://docs.github.com/en/actions/reference/security/secure-use#hardening-for-self-hosted-runners), [self-hosted runner reference](https://docs.github.com/en/actions/reference/runners/self-hosted-runners), and [pull request event reference](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request) next to these statements. See also [repository Actions settings](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository) and [runner pre-job scripts](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/run-scripts).
+
+### Fetching proposed pull request commits
+
+When a privileged GitHub Actions job fetches proposed pull request data into a persistent local ref, the fetch **MUST NOT** use a leading `+` in the refspec or `--force`. Use a destination that rejects a non-fast-forward update, such as a dedicated, unchecked-out ref under `refs/heads/`. An unexpected non-fast-forward state **MUST** stop the job. Git documents namespace-dependent fetch behavior, so the lack of a force flag alone does not establish this guarantee for an arbitrary ref. See [Git fetch refspec rules](https://git-scm.com/docs/git-fetch).
+
+After fetching, the job **MUST** compare the fetched ref value for equality with the full expected commit from the event before reading candidate object contents. A fetch that writes only `FETCH_HEAD` has no persistent local destination to update. Omit the destination and use `--refmap=` to ignore configured tracking mappings for that case. The same exact comparison still applies before reading candidate data.
+
+This `pull_request_target` example uses a disposable verifier workspace initialized from the verified trusted base. Its `origin` points to the authenticated base repository. It retains the inert-data controls below. The local branch ref can store only a commit, so the comparison uses its value directly. The step passes event values through `env` and checks their shapes before constructing a ref. See the [GitHub Actions secure-use guidance](https://docs.github.com/en/actions/reference/security/secure-use#use-an-intermediate-environment-variable).
+
+```yaml
+- name: Fetch and verify the proposed pull request head
+  shell: bash
+  env:
+    PR_NUMBER: ${{ github.event.pull_request.number }}
+    PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+  run: |
+    set -euo pipefail
+    [[ "${PR_NUMBER}" =~ ^[1-9][0-9]*$ ]]
+    [[ "${PR_HEAD_SHA}" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]
+    destination="refs/heads/verification/pr-${PR_NUMBER}"
+    git fetch --no-tags --no-recurse-submodules --refmap= origin \
+      "refs/pull/${PR_NUMBER}/head:${destination}"
+    fetched_head="$(git rev-parse --verify "${destination}")"
+    test "${fetched_head}" = "${PR_HEAD_SHA}"
+```
+
+### GitHub Actions trust roots for proposed content
+
+A `pull_request_target` workflow runs in the base repository's context. Its **executable trust root** includes every input that determines which bytes run or how they are loaded. Run the workflow, local actions, helpers, interpreters, package managers, and installed packages from a pinned and verified trusted revision or reviewed immutable tool identity. Treat proposed content as inert data. Keep checkout credentials from persisting in the workspace. Apply the general [privileged verification rules](#privileged-verification-of-proposed-changes), including their Git tree entry mode and object identity checks. [GitHub event behavior](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request_target) · [GitHub secure-use reference](https://docs.github.com/en/actions/reference/security/secure-use#mitigating-the-risks-of-untrusted-code-checkout)
+
+- **Inventory the inputs.** Include workflow YAML and reusable or local actions, scripts and helpers, runtime and package-manager selectors, manifests, lockfiles and shrinkwrap, package-manager configuration, container build inputs, and Git attribute files that can transform executable or installation inputs. The verifier MUST enumerate relevant changes completely. Any event path filters MUST cover the inventoried paths, including additions and deletions, and MUST NOT be the only applicability check.
+- **Read exact objects.** Obtain the proposed PR-head commit as Git objects and verify it against the expected head from trusted event data before use. Do not check it out over the trusted workspace. Read the allowed files by exact tree path as bounded regular Git blobs, without checkout filters. Fail closed when an input is missing, malformed, ambiguous, oversized, wrongly encoded, or indeterminate. Check semantic identity as well as syntax and shape. When the same validator also runs on trusted pushes, pass the event commit explicitly and use the same object reader for governed data. Apply the proposed trust-root comparison when the governed input revision differs from the trusted revision. Keep event-range checks independent.
+- **Keep parser installation stable.** If a privileged job uses a trusted parser to validate a proposal, it MUST separately establish that the proposed manifests preserve the exact parser identity and the runtime dependency closure used by that job. Bind direct declarations, lock-root identity, resolved artifact and integrity, transitive dependencies, and dependency placement. Reject changed executable trust roots unless an independently reviewed trusted rule can validate them as inert data. A deliberate parser or runtime migration needs explicit trust-root review. Install only from the trusted checkout. `--ignore-scripts` does not make proposed packages safe to import.
+- **Bind installer and setup inputs.** Follow the official behavior of the pinned action and package-manager revisions. Apply the [exact Node.js version-file rules](#exact-nodejs-version-file-exception) when used, including all supported precedence paths and inherited files. For the unchanged-runtime contract, require the proposed `engines.node`, `volta.node`, `devEngines.runtime` and `volta.extends` presence and values to match the trusted manifest. Apply that identity comparison to the relevant selectors and paths in every inherited runtime-selector input. The separately reviewed deliberate-migration route remains as described above. When the lock root records the selected runtime metadata, such as `engines.node`, require it to match the manifest's value. Bind or reject alternate inputs such as `npm-shrinkwrap.json` and `.npmrc`. If the contract has no reviewed semantics for npm root `overrides`, require the field to be absent on both sides. In both trusted and proposed manifests, require `devEngines` to be absent or a JSON object. Compare the proposed field's complete canonical JSON tree and presence with the trusted field, allowing object-key reordering and preserving array order. Check root `os`, `cpu`, and `libc` separately in the trusted and proposed manifests and lock roots. A present selector **MUST** be a nonempty string or a nonempty array of nonempty strings. Compare every proposed selector with its corresponding trusted selector on the same surface, including whether it is absent. Preserve array order in the exact JSON comparison. For lockfiles with the behavior observed in npm 11.7.0, require `os` and `cpu` presence and values to agree within the trusted manifest and lock-root pair and within the proposed pair. The lock root can omit `libc`. Compare the manifest and lock-root `libc` snapshots separately with their corresponding trusted values. Identify the failed selector and surface in diagnostics. Disable automatic dependency caching unless required and separately reviewed for key scope, restore, save, and provenance. [npm manifest reference](https://docs.npmjs.com/cli/v11/configuring-npm/package-json/) · [npm lockfile reference](https://docs.npmjs.com/cli/v11/configuring-npm/package-lock-json/) · [setup-node cache behavior](https://github.com/actions/setup-node/blob/949feb2413d6458794dcd2491c4babbbce0c15c1/README.md#caching-global-packages-data)
+- **Test independent failure cases.** Cover direct or transitive dependency removal, identity or integrity drift, resolution shadowing, malformed or oversized data, incorrect object modes or types, precedence and configuration additions, selector addition and deletion, direct or inherited selector-value drift, inherited selector-path changes, and manifest/lock disagreement. Include a clean baseline and use independent expected results. Accept reordered `devEngines` object keys and unchanged lock-root `libc` absence where the installer permits it. Reject changes in selector presence or array order and malformed selectors, including empty strings, empty arrays, and non-string members.
+
+When validating governed documents, capture the trusted UTC clock once. Reject a **Last Updated** date in the current or any parent revision if it exceeds that UTC date. In the event's checked Git history range, reject a commit whose committer timestamp exceeds the captured instant plus the small clock-skew allowance documented by the validator policy. Apply the allowance only to commit timestamps. Check each bound before early returns or inheritance exemptions and report the offending date or timestamp, its revision when applicable, and the maximum.
+
+**Compliant schematic workflow.** The trusted checkout in this example supplies the three `.mjs` helpers and an exact, verified Node version file. `verify-node-runtime.mjs` checks the selected version against the running interpreter and validates the trusted install inputs before npm runs. `validate-proposed-trust-roots.mjs` verifies the event identities, fetches the exact head as objects, checks the bounded trust-root and parser contracts, and stores the proposed files only as Git objects. `validate-content-objects.mjs` reads governed files at the exact input revision as Git objects. It derives parent identities from verified commit objects and the event range from validated event data. It obtains missing required commits from the trusted repository as Git objects. It verifies parent/range identities and completeness before applying the UTC checks. It refuses missing, ambiguous or indeterminate evidence. The example accepts pushes and proposals targeting only protected `main`. Adapt both trusted event scopes to the repository. The first two helpers run before `npm ci` and depend only on trusted Node built-ins and Git. The hosted example assumes the reviewed runner environment supplies Git. Each helper that acquires Git objects **MUST** enforce the trusted repository and ref policy and reject missing or ambiguous event identities. In private repositories, scope any read credential to that helper's acquisition. Keep it out of the workspace and unavailable to unrelated steps.
+
+Use this pattern in repositories whose reviewed workflow policy permits privileged proposed-content verification. In this template, the baseline workflow policy rejects `pull_request_target`. Enabling the schematic requires a separately reviewed policy extension.
+
+```yaml
+name: Validate proposed documents
+
+on:
+  push:
+    branches:
+      - main
+  pull_request_target:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out trusted event revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Set up the trusted Node.js runtime
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: package.json
+          package-manager-cache: false
+      - name: Verify the trusted runtime and install inputs
+        run: node .github/scripts/verify-node-runtime.mjs
+      - name: Verify proposed executable trust roots without checkout
+        if: github.event_name == 'pull_request_target'
+        env:
+          TRUSTED_REVISION: ${{ github.sha }}
+          PROPOSED_REVISION: ${{ github.event.pull_request.head.sha }}
+          PULL_REQUEST_NUMBER: ${{ github.event.pull_request.number }}
+        run: node .github/scripts/validate-proposed-trust-roots.mjs
+      - name: Install trusted parser dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Validate pushed document objects
+        if: github.event_name == 'push'
+        env:
+          INPUT_REVISION: ${{ github.sha }}
+        run: node .github/scripts/validate-content-objects.mjs
+      - name: Validate proposed document objects
+        if: github.event_name == 'pull_request_target'
+        env:
+          INPUT_REVISION: ${{ github.event.pull_request.head.sha }}
+        run: node .github/scripts/validate-content-objects.mjs
+```
+
+**Non-compliant workflow patterns.** Checking out the proposed head in the privileged job crosses the execution boundary. Replacing trusted manifests with proposed ones and running `npm ci` crosses it even with lifecycle scripts disabled. Validating documents with a base parser alone fails to verify that the proposed dependency graph preserves it. Covering only `package-lock.json` leaves alternate lock and project configuration inputs outside the check. An ordinary read-only `pull_request` job can test the proposed installation for defense in depth. Isolate its credentials and keep its caches and outputs outside privileged workflow inputs.
+
 ### Privileged verification of proposed changes
 
 When a workflow uses privileged events or credentials to validate proposed policy, instructions, configuration, or artifacts, it MUST execute verifier code from a verified trusted base. Proposed files and supporting artifacts MUST remain bounded inert data. Do not check out and execute proposed scripts, install proposed dependencies, or let the candidate define its own acceptance oracle in that privileged context. This rule does not require adding a privileged workflow to a repository that has none.
@@ -602,7 +754,9 @@ A YAML change is "done" when **all** of the following are true:
 - All booleans are lowercase `true` / `false`; no `yes`/`no`/`on`/`off` as boolean values.
 - The conservative subset is respected (no anchors, aliases, merge keys, custom tags, multi-document files, or flow style except where necessary and justified).
 - Comments explain **why**, not **what**; behavior is not documented only in comments.
+- Each GitHub Actions `push` trigger with a path filter defines its branch and tag intent explicitly. Any restrictions on tag pushes use ref filters.
 - The repository's configured YAML syntax and style validators pass.
 - Any schema or ecosystem validator wired into pre-commit or CI passes for the affected files (for example, `actionlint` for GitHub Actions workflow files, `check-jsonschema` for schema-backed YAML covered by an active hook). When no such validator is wired up for the file family being changed, authors **SHOULD** run the applicable validator locally before committing. For Azure Pipelines YAML, service-backed validation through Azure DevOps Services pipeline creation, queued runs, or Azure Repos branch-policy build validation should be recorded when it cannot be performed in the current task.
 - When pre-commit is retained, its hooks pass locally (`pre-commit run --all-files`) and in the repository's configured CI.
 - No secrets are committed; GitHub Actions workflows declare least-privilege `permissions:`.
+- Privileged GitHub Actions verification inventories executable trust roots, validates proposed inputs as bounded Git objects, and has passing positive, negative, and targeted mutation tests for that boundary.

@@ -1,0 +1,389 @@
+# Adapted from franklesniak/PSStyleGuide#267. See docs/pester-release-watch.md for source and license.
+name: Pester release watch
+
+on:
+  schedule:
+    - cron: '37 14 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  compare:
+    if: >-
+      github.repository == 'franklesniak/copilot-repo-template'
+      && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      current: ${{ steps.versions.outputs.current }}
+      candidate: ${{ steps.versions.outputs.candidate }}
+    steps:
+      - name: Compare Pester releases
+        id: versions
+        shell: pwsh
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $WarningPreference = 'Stop'
+
+          function Get-PowerShellCiContent {
+              param([string]$Revision)
+
+              # Read only the fixed workflow at the event commit. Bound the buffered response.
+              $objHandler = [System.Net.Http.HttpClientHandler]::new()
+              $objHandler.AllowAutoRedirect = $false
+              $objClient = [System.Net.Http.HttpClient]::new($objHandler)
+              try {
+                  $objClient.Timeout = [timespan]::FromSeconds(20)
+                  $objClient.MaxResponseContentBufferSize = 128KB
+                  $strRoot = 'https://raw.githubusercontent.com/franklesniak/copilot-repo-template'
+                  return $objClient.GetStringAsync(
+                      "$strRoot/$Revision/.github/workflows/powershell-ci.yml"
+                  ).GetAwaiter().GetResult()
+              }
+              finally {
+                  $objClient.Dispose()
+              }
+          }
+
+          $enumOrdinal = [StringComparison]::Ordinal
+          $strResult = 'Failed'
+          $strDiagnostic = 'Refusing comparison outside the canonical repository, main branch, or allowed events.'
+          try {
+              if (-not [string]::Equals($env:GITHUB_REPOSITORY, 'franklesniak/copilot-repo-template', $enumOrdinal) -or
+                  -not [string]::Equals($env:GITHUB_REF, 'refs/heads/main', $enumOrdinal) -or
+                  $env:GITHUB_EVENT_NAME -cnotmatch '\A(?:schedule|workflow_dispatch)\z') {
+                  throw $strDiagnostic
+              }
+
+              $strDiagnostic = 'Expected an exact event commit ID.'
+              $strRevision = $env:GITHUB_SHA
+              if ($strRevision -cnotmatch '\A[0-9a-f]{40}\z') {
+                  throw $strDiagnostic
+              }
+
+              $strDiagnostic = 'Could not read the PowerShell CI workflow at the event commit.'
+              $strWorkflow = Get-PowerShellCiContent -Revision $strRevision
+
+              $strDiagnostic = 'Expected exactly one PESTER_VERSION line in the supported PowerShell CI format.'
+              $strComponent = '(?:0|[1-9][0-9]{0,8})'
+              $strVersionPattern = "$strComponent(?:\.$strComponent){2}"
+              $objSelectors = [regex]::Matches(
+                  $strWorkflow, '(?m)^[ \t]*(?:PESTER_VERSION|''PESTER_VERSION''|"PESTER_VERSION")[ \t]*:'
+              )
+              $objPins = [regex]::Matches($strWorkflow, "(?m)^ {6}PESTER_VERSION: '($strVersionPattern)'\r?$")
+              if ($objSelectors.Count -ne 1 -or $objPins.Count -ne 1) {
+                  throw $strDiagnostic
+              }
+              $strCurrent = $objPins[0].Groups[1].Value
+
+              $strDiagnostic = 'Could not verify the exact official PowerShell Gallery registration.'
+              $strGalleryUri = 'https://www.powershellgallery.com/api/v2'
+              $arrRepositories = @(Get-PSResourceRepository -Name PSGallery -ErrorAction Stop)
+              if ($arrRepositories.Count -ne 1 -or $arrRepositories[0].Name -cnotmatch '\APSGallery\z' -or
+                  -not [string]::Equals($arrRepositories[0].Uri.OriginalString, $strGalleryUri, $enumOrdinal)) {
+                  throw $strDiagnostic
+              }
+
+              $strDiagnostic = 'PowerShell Gallery did not return exactly one recognizable stable Pester version.'
+              $arrPackages = @(Find-PSResource -Name Pester -Repository PSGallery -ErrorAction Stop)
+              if ($arrPackages.Count -ne 1 -or $arrPackages[0].Name -cnotmatch '\APester\z' -or
+                  $arrPackages[0].Repository -cnotmatch '\APSGallery\z' -or
+                  -not [string]::IsNullOrEmpty($arrPackages[0].Prerelease)) {
+                  throw $strDiagnostic
+              }
+              $strLatest = [string]$arrPackages[0].Version
+              if ($strLatest -cnotmatch "\A$strVersionPattern\z") {
+                  throw $strDiagnostic
+              }
+
+              if ([version]$strLatest -gt [version]$strCurrent) {
+                  $strDiagnostic = 'Could not publish the validated comparison outputs.'
+                  Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8 -Value @(
+                      "current=$strCurrent"
+                      "candidate=$strLatest"
+                  )
+                  $strResult = 'Newer stable release'
+              }
+              else {
+                  $strResult = 'No newer stable release'
+              }
+              $strDiagnostic = "CI pin $strCurrent. Newest stable Pester observed in PowerShell Gallery $strLatest."
+          }
+          catch {
+              # Provider failures can contain untrusted response text. Report only the local diagnostic.
+              throw $strDiagnostic
+          }
+          finally {
+              $strCheckedAt = [datetime]::UtcNow.ToString('u')
+              Write-Output "$strResult. $strDiagnostic"
+              Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Value @(
+                  "### Pester comparison ($strCheckedAt)"
+                  ''
+                  "**$strResult.** $strDiagnostic"
+              )
+          }
+
+  open-issue:
+    if: >-
+      github.repository == 'franklesniak/copilot-repo-template'
+      && github.ref == 'refs/heads/main'
+      && github.event_name == 'schedule'
+      && needs.compare.result == 'success'
+      && needs.compare.outputs.candidate != ''
+    needs: compare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    concurrency:
+      group: pester-release-watch
+      cancel-in-progress: false
+    steps:
+      - name: Open Pester release issue
+        id: create-issue
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PESTER_BASELINE: ${{ needs.compare.outputs.current }}
+          PESTER_CANDIDATE: ${{ needs.compare.outputs.candidate }}
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+
+          function Invoke-GitHubIssuesRequest {
+              param(
+                  [ValidateSet('GET', 'POST')]
+                  [string]$Method,
+                  [int]$Page,
+                  [string]$Body
+              )
+
+              # Keep the token on this endpoint even when a response provides a Link header.
+              $strRoute = 'https://api.github.com/repos/franklesniak/copilot-repo-template/issues'
+              $objHandler = [System.Net.Http.HttpClientHandler]::new()
+              $objHandler.AllowAutoRedirect = $false
+              $objClient = [System.Net.Http.HttpClient]::new($objHandler)
+              try {
+                  $objClient.Timeout = [timespan]::FromSeconds(20)
+                  $objClient.MaxResponseContentBufferSize = 16MB
+                  $objClient.DefaultRequestHeaders.UserAgent.ParseAdd('copilot-repo-template-pester-release-watch')
+                  $objClient.DefaultRequestHeaders.Accept.ParseAdd('application/vnd.github+json')
+                  $objClient.DefaultRequestHeaders.Add('X-GitHub-Api-Version', '2022-11-28')
+                  $objAuthorization = [System.Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer', $env:GH_TOKEN)
+                  $objClient.DefaultRequestHeaders.Authorization = $objAuthorization
+
+                  if ($Method -ceq 'GET') {
+                      $strList = "$($strRoute)?state=all&per_page=100&sort=created&direction=asc&page=$Page"
+                      $objResponse = $objClient.GetAsync($strList).GetAwaiter().GetResult()
+                  }
+                  else {
+                      $objBody = [System.Net.Http.StringContent]::new(
+                          $Body, [System.Text.Encoding]::UTF8, 'application/json'
+                      )
+                      try {
+                          $objResponse = $objClient.PostAsync($strRoute, $objBody).GetAwaiter().GetResult()
+                      }
+                      finally {
+                          $objBody.Dispose()
+                      }
+                  }
+
+                  try {
+                      $strLink = ''
+                      if ($objResponse.Headers.Contains('Link')) {
+                          $strLink = $objResponse.Headers.GetValues('Link') -join ','
+                      }
+                      return @{
+                          StatusCode = [int]$objResponse.StatusCode
+                          Content = $objResponse.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+                          Link = $strLink
+                      }
+                  }
+                  finally {
+                      $objResponse.Dispose()
+                  }
+              }
+              finally {
+                  $objClient.Dispose()
+              }
+          }
+
+          $enumOrdinal = [StringComparison]::Ordinal
+          $strResult = 'Failed'
+          $strDiagnostic = 'Refusing an issue write outside a canonical main-branch scheduled run.'
+          try {
+              if (-not [string]::Equals($env:GITHUB_REPOSITORY, 'franklesniak/copilot-repo-template', $enumOrdinal) -or
+                  -not [string]::Equals($env:GITHUB_REF, 'refs/heads/main', $enumOrdinal) -or
+                  -not [string]::Equals($env:GITHUB_EVENT_NAME, 'schedule', $enumOrdinal)) {
+                  throw $strDiagnostic
+              }
+
+              $strDiagnostic = 'Expected an exact event commit ID and two canonical versions in ascending order.'
+              $strRevision = $env:GITHUB_SHA
+              $strCurrent = $env:PESTER_BASELINE
+              $strCandidate = $env:PESTER_CANDIDATE
+              $strComponent = '(?:0|[1-9][0-9]{0,8})'
+              $strVersionPattern = "\A$strComponent(?:\.$strComponent){2}\z"
+              if ($strRevision -cnotmatch '\A[0-9a-f]{40}\z' -or
+                  $strCurrent -cnotmatch $strVersionPattern -or $strCandidate -cnotmatch $strVersionPattern -or
+                  [version]$strCandidate -le [version]$strCurrent) {
+                  throw $strDiagnostic
+              }
+
+              $strDiagnostic = 'The scheduled writer is missing its GitHub job token.'
+              if ([string]::IsNullOrWhiteSpace($env:GH_TOKEN)) {
+                  throw $strDiagnostic
+              }
+
+              $strMarker = "<!-- pester-update:$strCandidate -->"
+              $strMarkerPattern = "(?m)^$([regex]::Escape($strMarker))\r?$"
+              $strIssueRoot = 'https://github.com/franklesniak/copilot-repo-template/issues'
+              $lngExistingNumber = 0L
+              $objSeenNumbers = [System.Collections.Generic.HashSet[long]]::new()
+              $intPage = 1
+              do {
+                  $strDiagnostic = "Unable to verify the complete GitHub issue list at page $intPage."
+                  $objList = Invoke-GitHubIssuesRequest -Method GET -Page $intPage
+                  if ($objList.StatusCode -ne 200) {
+                      $strDiagnostic += " HTTP $([int]$objList.StatusCode)."
+                      throw $strDiagnostic
+                  }
+                  $arrIssues = ConvertFrom-Json -InputObject $objList.Content -AsHashtable -NoEnumerate
+                  if ($arrIssues -isnot [array] -or $arrIssues.Count -gt 100 -or
+                      ($intPage -gt 1 -and $arrIssues.Count -eq 0)) {
+                      throw $strDiagnostic
+                  }
+
+                  foreach ($objIssue in $arrIssues) {
+                      if ($objIssue -isnot [System.Collections.IDictionary] -or
+                          ($objIssue.number -isnot [long] -and $objIssue.number -isnot [int]) -or
+                          $objIssue.number -lt 1 -or -not $objSeenNumbers.Add($objIssue.number)) {
+                          throw $strDiagnostic
+                      }
+                      if ($objIssue.Contains('pull_request') -or $null -eq $objIssue.user) {
+                          continue
+                      }
+                      if (($objIssue.user.id -is [long] -or $objIssue.user.id -is [int]) -and
+                          $objIssue.user.id -eq 41898282 -and
+                          [string]::Equals($objIssue.user.login, 'github-actions[bot]', $enumOrdinal) -and
+                          $objIssue.body -is [string] -and [regex]::IsMatch($objIssue.body, $strMarkerPattern) -and
+                          $lngExistingNumber -eq 0) {
+                          $lngExistingNumber = $objIssue.number
+                      }
+                  }
+
+                  # Check advancement without sending a request to any server-supplied URL.
+                  $boolNext = $false
+                  if ($objList.Link) {
+                      $objRelations = [System.Collections.Generic.HashSet[string]]::new()
+                      foreach ($strLink in ($objList.Link -split ',')) {
+                          $objLink = [regex]::Match($strLink.Trim(), '\A<([^<>]+)>; rel="(first|prev|next|last)"\z')
+                          if (-not $objLink.Success -or -not $objRelations.Add($objLink.Groups[2].Value)) {
+                              throw $strDiagnostic
+                          }
+                          if ($objLink.Groups[2].Value -ceq 'next') {
+                              $strNextUrl = $objLink.Groups[1].Value
+                              $strPaths = '(?:repos/franklesniak/copilot-repo-template|repositories/1132324336)'
+                              $strNextPattern = "\Ahttps://api\.github\.com/$strPaths/issues\?[^# ]+\z"
+                              $objPage = [regex]::Matches($strNextUrl, '[?&]page=([1-9][0-9]{0,2})(?=&|\z)')
+                              if ($strNextUrl -cnotmatch $strNextPattern -or $objPage.Count -ne 1 -or
+                                  [int]$objPage[0].Groups[1].Value -ne $intPage + 1 -or
+                                  $arrIssues.Count -eq 0 -or $intPage -ge 100) {
+                                  throw $strDiagnostic
+                              }
+                              $boolNext = $true
+                          }
+                      }
+                      if (-not $boolNext -and $objRelations.Contains('last')) {
+                          throw $strDiagnostic
+                      }
+                  }
+                  $intPage++
+              } while ($boolNext)
+
+              if ($lngExistingNumber -gt 0) {
+                  $strResult = 'Issue already exists'
+                  $strDiagnostic = "Pester $strCandidate was already reported at $strIssueRoot/$lngExistingNumber."
+                  return
+              }
+
+              $strRepoCommit = "https://github.com/franklesniak/copilot-repo-template/blob/$strRevision"
+              $strTitle = "Evaluate Pester $strCandidate for the template"
+              $strAudit = "git grep -n -F -e '$strCurrent' -- .github .azuredevops tests templates docs '*.md'"
+              $strLinks = @(
+                  "[PowerShell Gallery](https://www.powershellgallery.com/packages/Pester/$strCandidate)"
+                  "[Pester release notes](https://github.com/pester/Pester/releases/tag/$strCandidate)"
+                  "[PowerShell CI pin ($strCurrent)]($strRepoCommit/.github/workflows/powershell-ci.yml)"
+                  "[Pester release watch runbook]($strRepoCommit/docs/pester-release-watch.md)"
+              ) -join ' · '
+              $strBody = @(
+                  ("@franklesniak, the template pins Pester $strCurrent. " +
+                      "PowerShell Gallery now offers stable Pester $strCandidate.")
+                  ''
+                  $strLinks
+                  ''
+                  $strMarker
+                  ''
+                  '### Update checklist'
+                  ''
+                  ('- [ ] Review engine and .NET support, installation and import, security, test discovery, ' +
+                      'and failure behavior in the release notes.')
+                  ('- [ ] Update the GitHub `jobs.test.env.PESTER_VERSION` pin and its purpose comment in ' +
+                      '`.github/workflows/powershell-ci.yml`, and the exact version in the Azure `pester` job ' +
+                      'script in `.azuredevops/pipelines/powershell-ci.yml`.')
+                  ('- [ ] Obtain specific authorization to update the Testing Tools PowerShell entry in ' +
+                      '`.github/copilot-instructions.md` and the matching job environment and affected ' +
+                      'fingerprints in `.github/workflow-security-contract.yml`.')
+                  ('- [ ] Coordinate the testing guidance and generated artifacts in `franklesniak/PSStyleGuide`. ' +
+                      'With specific authorization, import the accepted snapshot into ' +
+                      '`.github/instructions/powershell.instructions.md` and record its provenance in ' +
+                      '`docs/upstream-style-guides.md`.')
+                  ('- [ ] Review `.github/workflows/copilot-setup-steps.yml` and `docs/copilot-setup.md` ' +
+                      'when retained. Audit old-version matches for affected pins, examples, and guidance.')
+                  ('- [ ] Verify supported hosts, exact installs and imports, test discovery, failure propagation, ' +
+                      'pre-commit, and workflow security. Link the evidence in the update PR and request review ' +
+                      'from @franklesniak.')
+                  ''
+                  '```bash'
+                  $strAudit
+                  '```'
+                  ''
+                  'This automated notice grants no approval to edit protected files or merge a PR.'
+              ) -join "`n"
+              $strPayload = ConvertTo-Json -InputObject @{ title = $strTitle; body = $strBody } -Compress
+
+              $strDiagnostic = 'GitHub did not confirm issue creation. Check the issue list before rerunning.'
+              $objCreated = Invoke-GitHubIssuesRequest -Method POST -Body $strPayload
+              if ($objCreated.StatusCode -ne 201) {
+                  $strDiagnostic += " HTTP $([int]$objCreated.StatusCode)."
+                  throw $strDiagnostic
+              }
+
+              $objIssue = ConvertFrom-Json -InputObject $objCreated.Content -AsHashtable -NoEnumerate
+              if ($objIssue -isnot [System.Collections.IDictionary] -or
+                  ($objIssue.number -isnot [long] -and $objIssue.number -isnot [int]) -or $objIssue.number -lt 1 -or
+                  -not [string]::Equals($objIssue.title, $strTitle, $enumOrdinal) -or
+                  -not [string]::Equals($objIssue.body, $strBody, $enumOrdinal)) {
+                  throw $strDiagnostic
+              }
+
+              $strResult = 'Created issue'
+              $strDiagnostic = "Pester $strCandidate was reported at $strIssueRoot/$($objIssue.number)."
+          }
+          catch {
+              # Never echo the token, response body, or provider error details.
+              throw $strDiagnostic
+          }
+          finally {
+              $strCheckedAt = [datetime]::UtcNow.ToString('u')
+              Write-Output "$strResult. $strDiagnostic"
+              Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Value @(
+                  "### Pester issue writer ($strCheckedAt)"
+                  ''
+                  "**$strResult.** $strDiagnostic"
+              )
+          }
