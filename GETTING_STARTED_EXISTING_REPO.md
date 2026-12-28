@@ -2129,7 +2129,7 @@ Before adopting workflows, understand their requirements:
 
 | Workflow | Dependencies | Prerequisites |
 | --- | --- | --- |
-| `markdownlint.yml` | `package.json` with markdownlint-cli2 | Node.js |
+| `markdownlint.yml` | Partial: `package.json`, `package-lock.json`; see [Markdown Lint Workflow](#markdown-lint-workflow) | Inspect the retained workflow and npm scripts for other prerequisites and runtime selectors |
 | `auto-fix-precommit.yml` | `.pre-commit-config.yaml`, `requirements-pre-commit.txt` | Python |
 | `check-placeholders.yml` | None | Template placeholders in files |
 | `python-ci.yml` | Python project structure, `pyproject.toml` | Python |
