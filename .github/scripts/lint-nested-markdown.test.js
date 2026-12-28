@@ -84,7 +84,9 @@ function makeIsolatedCliRepository(t, prefix) {
 function fixtureGit(root, args, {
     encoding = 'utf8', env = linter.gitDiscoveryEnvironment(), spawn = spawnSync
 } = {}) {
-    const result = spawn('git', ['-c', 'core.fsmonitor=', ...args], {
+    const result = spawn('git', [
+        '-c', 'core.fsmonitor=', '-c', 'core.useBuiltinFSMonitor=false', ...args
+    ], {
         cwd: root, encoding, timeout: 30000, env
     });
     assert.ifError(result.error);
@@ -110,7 +112,10 @@ test('fixture Git applies its monitor prefix independently of native override su
         const spawn = (command, args, options) => {
             calls++;
             assert.equal(command, 'git');
-            assert.deepEqual(args, ['-c', 'core.fsmonitor=', 'config', '-z', '--get', 'core.fsmonitor']);
+            assert.deepEqual(args, [
+                '-c', 'core.fsmonitor=', '-c', 'core.useBuiltinFSMonitor=false',
+                'config', '-z', '--get', 'core.fsmonitor'
+            ]);
             assert.deepEqual(options, { cwd: root, encoding, timeout: 30000, env });
             return { status: 0, stdout: encoding === null ? Buffer.from([0]) : '\0', stderr: '' };
         };
@@ -134,8 +139,9 @@ test('fixture Git overrides ambient monitors without changing configuration', (t
     const localConfig = path.join(root, '.git/config');
     const localBefore = fs.readFileSync(localConfig);
     for (const scope of ['global', 'system']) {
-        writeFile(root, 'ambient-global.cfg', scope === 'global' ? '[core]\nfsmonitor = fixture-monitor\n' : '');
-        writeFile(root, 'ambient-system.cfg', scope === 'system' ? '[core]\nfsmonitor = fixture-monitor\n' : '');
+        const monitorConfig = '[core]\nfsmonitor = fixture-monitor\nuseBuiltinFSMonitor = true\n';
+        writeFile(root, 'ambient-global.cfg', scope === 'global' ? monitorConfig : '');
+        writeFile(root, 'ambient-system.cfg', scope === 'system' ? monitorConfig : '');
         const globalBefore = fs.readFileSync(globalConfig);
         const systemBefore = fs.readFileSync(systemConfig);
         const env = {
@@ -144,16 +150,23 @@ test('fixture Git overrides ambient monitors without changing configuration', (t
             GIT_CONFIG_SYSTEM: systemConfig,
             GIT_CONFIG_NOSYSTEM: '0'
         };
-        // Read-only control: prove that the owned ambient value is present.
-        const ambient = spawnSync('git', ['config', '-z', '--get', 'core.fsmonitor'], {
-            cwd: root, encoding: 'utf8', timeout: 30000, env
-        });
-        assert.ifError(ambient.error);
-        assert.equal(ambient.status, 0, ambient.stderr);
-        assert.equal(ambient.stdout, 'fixture-monitor\0', scope);
-        for (const encoding of ['utf8', null]) {
-            const result = fixtureGit(root, ['config', '-z', '--get', 'core.fsmonitor'], { encoding, env });
-            assert.deepEqual(result.stdout, encoding === null ? Buffer.from([0]) : '\0', scope);
+        for (const [setting, ambientValue, expectedValue] of [
+            ['core.fsmonitor', 'fixture-monitor', ''],
+            ['core.useBuiltinFSMonitor', 'true', 'false']
+        ]) {
+            // Read-only control: prove that each owned ambient value is present.
+            const ambient = spawnSync('git', ['config', '-z', '--get', setting], {
+                cwd: root, encoding: 'utf8', timeout: 30000, env
+            });
+            assert.ifError(ambient.error);
+            assert.equal(ambient.status, 0, ambient.stderr);
+            assert.equal(ambient.stdout, `${ambientValue}\0`, `${scope}/${setting}`);
+            for (const encoding of ['utf8', null]) {
+                const result = fixtureGit(root, ['config', '-z', '--get', setting], { encoding, env });
+                const expected = `${expectedValue}\0`;
+                assert.deepEqual(result.stdout, encoding === null ? Buffer.from(expected) : expected,
+                    `${scope}/${setting}`);
+            }
         }
         assert.deepEqual(fs.readFileSync(globalConfig), globalBefore);
         assert.deepEqual(fs.readFileSync(systemConfig), systemBefore);
@@ -1371,11 +1384,11 @@ function gitInventoryCommand(inventory) {
         if (args[0] === '--version') {
             return { stdout: Buffer.from('git version 2.56.1\n') };
         }
-        assert.deepEqual(args.slice(0, 2), ['-c', 'core.fsmonitor=false']);
-        if (args[2] === 'config') {
+        assert.deepEqual(args.slice(0, 4), ['-c', 'core.fsmonitor=false', '-c', 'core.useBuiltinFSMonitor=false']);
+        if (args[4] === 'config') {
             return { stdout: Buffer.from('false\0') };
         }
-        assert.equal(args[2], 'ls-files');
+        assert.equal(args[4], 'ls-files');
         return { stdout: inventory };
     };
 }
@@ -1565,12 +1578,14 @@ test('temporary-root aliases preserve selected configuration CLI controls', (t) 
     }
     const environment = { ...process.env, TMPDIR: alias, TEMP: alias, TMP: alias };
     delete environment.NODE_TEST_CONTEXT;
+    // The two selected controls contain six sequential 30-second subprocess stages.
+    // Keep those limits and allow startup within this outer runner's bounded budget.
     const result = spawnSync(process.execPath, [
         '--test', '--test-reporter=tap',
         '--test-name-pattern=^CLI (rejects selected linked config metadata before reading|rejects a selected read error despite a valid fallback)$',
         __filename
     ], {
-        cwd: repoRoot, encoding: 'utf8', timeout: 30000,
+        cwd: repoRoot, encoding: 'utf8', timeout: 210000,
         env: environment
     });
     assert.ifError(result.error);
@@ -1590,7 +1605,7 @@ test('every injected discovery result passes through the input boundary', async 
         if (args[0] === '--version') {
             return { stdout: Buffer.from('git version 2.56.1\n') };
         }
-        if (args[2] === 'config') {
+        if (args[4] === 'config') {
             return { stdout: Buffer.from('false\0') };
         }
         return { stdout: Buffer.from('linked.mdc\0') };
@@ -1603,10 +1618,11 @@ test('every injected discovery result passes through the input boundary', async 
         linter.findMarkdownFiles(root, gitCommand, fileSystem),
         /non-symlink regular file/
     );
-    assert.deepEqual(commands.map((args) => args.slice(0, 8)), [
+    assert.deepEqual(commands.map((args) => args.slice(0, 10)), [
         ['--version'],
-        ['-c', 'core.fsmonitor=false', 'config', '-z', '--get', 'core.fsmonitor'],
-        ['-c', 'core.fsmonitor=false', 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--']
+        ['-c', 'core.fsmonitor=false', '-c', 'core.useBuiltinFSMonitor=false', 'config', '-z', '--get', 'core.fsmonitor'],
+        ['-c', 'core.fsmonitor=false', '-c', 'core.useBuiltinFSMonitor=false', 'config', '-z', '--get', 'core.useBuiltinFSMonitor'],
+        ['-c', 'core.fsmonitor=false', '-c', 'core.useBuiltinFSMonitor=false', 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--']
     ]);
 });
 
@@ -1641,11 +1657,130 @@ test('Git discovery uses its own worktree and pathspec settings', async () => {
         if (args[0] === '--version') {
             return { stdout: Buffer.from('git version 2.56.1\n') };
         }
-        return { stdout: Buffer.from(args[2] === 'config' ? 'false\0' : '') };
+        return { stdout: Buffer.from(args[4] === 'config' ? 'false\0' : '') };
     };
     assert.deepEqual(await linter.findMarkdownFiles(repoRoot, gitCommand, fs, environment), []);
-    assert.equal(commands.length, 3);
+    assert.equal(commands.length, 4);
     assert.deepEqual(environment, original);
+});
+
+async function legacyMonitorActivations(subject, ambientEnabled) {
+    let activations = 0;
+    const gitCommand = async (_command, args) => {
+        if (args[0] === '--version') {
+            return { stdout: Buffer.from('git version 2.35.1.windows.2\n') };
+        }
+        // Model the independently enabled legacy mode in the inspected 2.35 source.
+        const settings = new Map([
+            ['core.fsmonitor', 'fixture-monitor'],
+            ['core.useBuiltinFSMonitor', ambientEnabled ? 'true' : 'false']
+        ]);
+        let commandIndex = 0;
+        while (args[commandIndex] === '-c') {
+            const assignment = args[commandIndex + 1];
+            const separator = assignment.indexOf('=');
+            settings.set(assignment.slice(0, separator), assignment.slice(separator + 1));
+            commandIndex += 2;
+        }
+        if (args[commandIndex] === 'config') {
+            return { stdout: Buffer.from(`${settings.get(args.at(-1))}\0`) };
+        }
+        assert.equal(args[commandIndex], 'ls-files');
+        if (settings.get('core.useBuiltinFSMonitor') === 'true') {
+            activations++;
+        }
+        return { stdout: Buffer.alloc(0) };
+    };
+    assert.deepEqual(await subject.findMarkdownFiles(repoRoot, gitCommand), []);
+    return activations;
+}
+
+async function legacyReadbackOutcome(subject, version, legacyReadback) {
+    let indexReads = 0;
+    const gitCommand = async (_command, args) => {
+        if (args[0] === '--version') {
+            return { stdout: Buffer.from(version + '\n') };
+        }
+        if (args.includes('config')) {
+            if (args.at(-1) === 'core.useBuiltinFSMonitor') {
+                return { stdout: Buffer.from(legacyReadback) };
+            }
+            return { stdout: Buffer.from(args.includes('core.fsmonitor=false') ? 'false\0' : '\0') };
+        }
+        indexReads++;
+        return { stdout: Buffer.alloc(0) };
+    };
+    let error = null;
+    try {
+        await subject.findMarkdownFiles(repoRoot, gitCommand);
+    } catch (failure) {
+        error = failure.message;
+    }
+    return { indexReads, error };
+}
+
+function assertLegacyReadbackRejected(outcome) {
+    assert.equal(outcome.indexReads, 0, 'Legacy confirmation must stop before the index.');
+    assert.equal(typeof outcome.error, 'string', 'Legacy confirmation must fail discovery.');
+    assert.match(outcome.error, /core\.useBuiltinFSMonitor/);
+}
+
+test('legacy monitor suppression preserves enabled and disabled owned configurations', async () => {
+    for (const ambientEnabled of [true, false]) {
+        assert.equal(await legacyMonitorActivations(linter, ambientEnabled), 0,
+            'Command-scoped suppression must prevent modeled legacy activation.');
+    }
+});
+
+test('legacy monitor confirmation stops discovery before the index on each version path', async () => {
+    for (const version of [
+        'git version 2.35.1.windows.2', 'git version 2.36.0', 'git version 2.36.0.windows.1'
+    ]) {
+        for (const readback of ['', 'true\0', 'false', 'false\0extra']) {
+            assertLegacyReadbackRejected(await legacyReadbackOutcome(linter, version, readback));
+        }
+    }
+});
+
+test('removing legacy monitor suppression or confirmation is detected', (t) => {
+    const suppression = createMutant(t,
+        "            ['core.useBuiltinFSMonitor', 'false']", '', 'legacy-suppression');
+    const positive = [
+        "const assert = require('node:assert/strict');",
+        "const path = require('node:path');",
+        'const subject = require(process.argv[1]);',
+        "const repoRoot = path.resolve('legacy-monitor-fixture');",
+        legacyMonitorActivations.toString(),
+        '(async () => {',
+        '    const activations = await legacyMonitorActivations(subject, true);',
+        '    console.log(JSON.stringify({ activations }));',
+        "    assert.equal(activations, 0, 'Legacy suppression must prevent activation.');",
+        '})().catch((error) => { console.error(error); process.exitCode = 1; });'
+    ].join('\n');
+    const suppressionResult = runMutant(suppression, positive);
+    assertMutantDetected(suppressionResult, 'legacy-suppression');
+    assert.match(suppressionResult.stderr, /Legacy suppression must prevent activation/);
+    assert.equal(JSON.parse(suppressionResult.stdout).activations, 1);
+
+    const confirmation = createMutant(t,
+        'if (!configured.equals(Buffer.from(`${expectedValue}\\0`)))', 'if (false)', 'legacy-confirmation');
+    const negative = [
+        "const assert = require('node:assert/strict');",
+        "const path = require('node:path');",
+        'const subject = require(process.argv[1]);',
+        "const repoRoot = path.resolve('legacy-monitor-fixture');",
+        legacyReadbackOutcome.toString(),
+        assertLegacyReadbackRejected.toString(),
+        '(async () => {',
+        "    const outcome = await legacyReadbackOutcome(subject, 'git version 2.35.1.windows.2', 'true\\0');",
+        '    console.log(JSON.stringify(outcome));',
+        '    assertLegacyReadbackRejected(outcome);',
+        '})().catch((error) => { console.error(error); process.exitCode = 1; });'
+    ].join('\n');
+    const confirmationResult = runMutant(confirmation, negative);
+    assertMutantDetected(confirmationResult, 'legacy-confirmation');
+    assert.match(confirmationResult.stderr, /Legacy confirmation must stop before the index/);
+    assert.deepEqual(JSON.parse(confirmationResult.stdout), { indexReads: 1, error: null });
 });
 
 test('older Git discovery stops before the index when its fsmonitor override is unconfirmed', async () => {
@@ -1660,7 +1795,7 @@ test('older Git discovery stops before the index when its fsmonitor override is 
     );
     assert.deepEqual(commands, [
         ['--version'],
-        ['-c', 'core.fsmonitor=', 'config', '-z', '--get', 'core.fsmonitor']
+        ['-c', 'core.fsmonitor=', '-c', 'core.useBuiltinFSMonitor=false', 'config', '-z', '--get', 'core.fsmonitor']
     ]);
 });
 
@@ -1671,16 +1806,17 @@ test('older Git discovery uses the confirmed empty fsmonitor override for its in
         if (args[0] === '--version') {
             return { stdout: Buffer.from('git version 2.34.1\n') };
         }
-        if (args[2] === 'config') {
-            return { stdout: Buffer.from('\0') };
+        if (args[4] === 'config') {
+            return { stdout: Buffer.from(args.at(-1) === 'core.fsmonitor' ? '\0' : 'false\0') };
         }
         return { stdout: Buffer.alloc(0) };
     };
     assert.deepEqual(await linter.findMarkdownFiles(repoRoot, gitCommand), []);
-    assert.deepEqual(commands.map((args) => args.slice(0, 8)), [
+    assert.deepEqual(commands.map((args) => args.slice(0, 10)), [
         ['--version'],
-        ['-c', 'core.fsmonitor=', 'config', '-z', '--get', 'core.fsmonitor'],
-        ['-c', 'core.fsmonitor=', 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--']
+        ['-c', 'core.fsmonitor=', '-c', 'core.useBuiltinFSMonitor=false', 'config', '-z', '--get', 'core.fsmonitor'],
+        ['-c', 'core.fsmonitor=', '-c', 'core.useBuiltinFSMonitor=false', 'config', '-z', '--get', 'core.useBuiltinFSMonitor'],
+        ['-c', 'core.fsmonitor=', '-c', 'core.useBuiltinFSMonitor=false', 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--']
     ]);
 });
 

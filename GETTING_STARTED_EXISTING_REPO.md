@@ -2150,11 +2150,15 @@ Name and comment the workflow so it is clearly repository hygiene tooling, not P
 
 This section applies when the GitHub Actions and Markdown workflow assets are retained.
 
-**Prerequisites:**
+**Prerequisites for the nested Markdown steps (partial workflow list):**
 
 - Retained Markdown npm scripts and their dependencies in `package.json` and `package-lock.json`
 - The nested-linter script and its adjacent regression test
-- `.markdownlint.jsonc` configuration file
+- `.markdownlint.jsonc` when retaining the template's Markdown policy
+
+The nested linter uses defaults if configuration is absent. It also supports `.markdownlint.json` as a fallback.
+
+For other steps' prerequisites, inspect `.github/workflows/markdownlint.yml` and the npm scripts in `package.json`.
 
 **Steps:**
 

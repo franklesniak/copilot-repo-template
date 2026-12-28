@@ -198,14 +198,20 @@ async function findMarkdownFiles(
         const major = Number(parts?.[1]);
         const minor = Number(parts?.[2]);
         const modernGit = major > 2 || (major === 2 && minor >= 36);
-        // Older Git needs an empty override to suppress the configured monitor.
+        // Older Git needs an empty hook override; built-in monitoring has a separate legacy key.
         const value = modernGit ? 'false' : '';
-        const prefix = ['-c', `core.fsmonitor=${value}`];
-        const { stdout: configured } = await gitCommand('git', [
-            ...prefix, 'config', '-z', '--get', 'core.fsmonitor'
-        ], options);
-        if (!configured.equals(Buffer.from(`${value}\0`))) {
-            throw new Error('Git did not confirm the command-scoped fsmonitor setting');
+        const monitorSettings = [
+            ['core.fsmonitor', value],
+            ['core.useBuiltinFSMonitor', 'false']
+        ];
+        const prefix = monitorSettings.flatMap(([setting, settingValue]) => ['-c', `${setting}=${settingValue}`]);
+        for (const [setting, expectedValue] of monitorSettings) {
+            const { stdout: configured } = await gitCommand('git', [
+                ...prefix, 'config', '-z', '--get', setting
+            ], options);
+            if (!configured.equals(Buffer.from(`${expectedValue}\0`))) {
+                throw new Error(`Git did not confirm the command-scoped fsmonitor setting (${setting})`);
+            }
         }
 
         const { stdout } = await gitCommand('git', [
