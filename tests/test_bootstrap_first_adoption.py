@@ -1469,7 +1469,7 @@ def test_cleanup_failure_reports_replacement_and_stops_later_writes(
             existing_state=bootstrap.find_existing_state(old_text or ""),
         )
     message = str(observed.value)
-    assert "The checklist was replaced, but staging cleanup failed:" in message
+    assert "The checklist write completed, but staging cleanup failed:" in message
     assert "Journal and marker writes were not attempted." in message
     assert "owned cleanup failure" not in message
     assert isinstance(observed.value.__cause__, bootstrap.ChecklistCleanupError)
@@ -1493,23 +1493,48 @@ def test_cleanup_failure_preserves_the_primary_replacement_failure(
 ) -> None:
     """Retain the original failure identity when cleanup also raises an OS error."""
     checklist = tmp_path / CHECKLIST
-    primary: BaseException = {
-        "io": OSError("owned primary failure"),
-        "domain": bootstrap.FirstAdoptionBootstrapError("owned primary failure"),
-        "runtime": RuntimeError("owned primary failure"),
-        "cancellation": KeyboardInterrupt("owned primary failure"),
-    }[kind]
+    primary_types: dict[str, type[BaseException]] = {
+        "io": OSError,
+        "domain": bootstrap.FirstAdoptionBootstrapError,
+        "runtime": RuntimeError,
+        "cancellation": KeyboardInterrupt,
+    }
+    primary_type = primary_types[kind]
+    primary = primary_type("owned primary failure")
+    root = LookupError("owned original root")
+    prior_context = ValueError("owned original context")
+    primary.__context__ = prior_context
+    primary.add_note("owned original note")
+    original_tracebacks: list[Any] = []
 
     def reject_replace(*_args: Any) -> None:
-        """Raise the selected primary failure before any replacement."""
-        raise primary
+        """Raise the selected chained primary before any replacement."""
+        try:
+            raise primary from root
+        except primary_type:
+            original_tracebacks.append(primary.__traceback__)
+            raise
 
     monkeypatch.setattr(bootstrap.os, "replace", reject_replace)
     cleanup = _fail_staging_cleanup(monkeypatch, tmp_path)
-    with pytest.raises(type(primary)) as observed:
+    with pytest.raises(primary_type) as observed:
         bootstrap.persist_checklist(checklist, "new", expected_text=None)
     assert observed.value is primary
-    assert observed.value.__cause__ is cleanup
+    assert primary.__cause__ is root
+    assert primary.__context__ is prior_context
+    assert cleanup is not primary.__cause__
+    assert primary.__notes__ == [
+        "owned original note",
+        "Checklist staging cleanup also failed: OSError: I/O error",
+    ]
+    trace = primary.__traceback__
+    for _ in range(16):
+        if trace is original_tracebacks[0]:
+            break
+        assert trace is not None
+        trace = trace.tb_next
+    else:
+        pytest.fail("The original traceback frames were lost.")
     assert list(tmp_path.iterdir()) == []
 
 
@@ -1526,6 +1551,79 @@ def test_cleanup_failure_does_not_capture_an_unrelated_handled_exception(
             bootstrap.persist_checklist(checklist, "new", expected_text=None)
     assert observed.value.__cause__ is cleanup
     assert checklist.read_text(encoding="utf-8") == "new"
+
+
+@pytest.mark.parametrize("refresh", [False, True])
+@pytest.mark.parametrize("kind", ["io", "domain"])
+def test_cleanup_secondary_context_reaches_the_real_command_error_boundary(
+    tmp_path: Path, monkeypatch: Any, capsys: Any, refresh: bool, kind: str
+) -> None:
+    """Report safe secondary context through both write branches without raw notes."""
+    _init_fixture_repo(tmp_path)
+    checklist = tmp_path / CHECKLIST
+    if refresh:
+        checklist.write_text("Owned note\n", encoding="utf-8")
+    before = checklist.read_bytes() if checklist.exists() else None
+    root = LookupError("PRIVATE_ROOT_SENTINEL")
+    primary = (
+        OSError(13, "owned primary refusal", "PRIVATE_FILENAME_SENTINEL")
+        if kind == "io"
+        else bootstrap.FirstAdoptionBootstrapError("owned primary refusal")
+    )
+    primary.add_note("PRIVATE_PRIOR_NOTE_SENTINEL")
+    primary.__dict__["_bootstrap_checklist_cleanup_context"] = "PRIVATE_FOREIGN_SENTINEL"
+
+    def reject_replace(*_args: Any) -> None:
+        """Keep the owned original chain independent of the cleanup fault."""
+        raise primary from root
+
+    monkeypatch.setattr(bootstrap.os, "replace", reject_replace)
+    cleanup = _fail_staging_cleanup(monkeypatch, tmp_path)
+    cleanup.filename = "PRIVATE_CLEANUP_FILENAME_SENTINEL"
+    with pytest.raises(SystemExit) as observed:
+        _run_bootstrap(
+            tmp_path, "--write", "--update-existing-todo-state", "--draft-marker", "never"
+        )
+    assert observed.value.code == 1
+    stderr = capsys.readouterr().err
+    assert "owned primary refusal" in stderr
+    assert "Checklist staging cleanup also failed: OSError: I/O error" in stderr
+    assert "PRIVATE_" not in stderr
+    assert primary.__cause__ is root
+    assert primary.__notes__[0] == "PRIVATE_PRIOR_NOTE_SENTINEL"
+    assert (checklist.read_bytes() if checklist.exists() else None) == before
+    assert not (tmp_path / "_ADOPTION-DIFFICULTIES.md").exists()
+    assert not (tmp_path / ".template-sync/marker.yml").exists()
+    assert not list(tmp_path.glob(".bootstrap-*"))
+
+
+def test_command_ignores_foreign_cleanup_attributes_and_unrelated_notes(
+    tmp_path: Path, monkeypatch: Any, capsys: Any
+) -> None:
+    """A primary's arbitrary attributes or note prefixes must not become CLI output."""
+    _init_fixture_repo(tmp_path)
+    primary = bootstrap.FirstAdoptionBootstrapError("owned primary refusal")
+    primary.add_note("Checklist staging cleanup also failed: PRIVATE_FOREIGN_NOTE")
+    primary.__dict__["_bootstrap_checklist_cleanup_context"] = "PRIVATE_FOREIGN_ATTRIBUTE"
+
+    def reject_replace(*_args: Any) -> None:
+        """Fail before commit without any cleanup failure."""
+        raise primary
+
+    monkeypatch.setattr(bootstrap.os, "replace", reject_replace)
+    with pytest.raises(SystemExit) as observed:
+        _run_bootstrap(tmp_path, "--write", "--draft-marker", "never")
+    assert observed.value.code == 1
+    assert capsys.readouterr().err == "ERROR: owned primary refusal\n"
+    assert not (tmp_path / CHECKLIST).exists()
+
+
+def test_cleanup_context_cannot_be_reused_for_another_failure() -> None:
+    """An owned carrier still applies only to its original failure or wrapper."""
+    first = OSError("first owned failure")
+    second = bootstrap.FirstAdoptionBootstrapError("second owned failure")
+    context = bootstrap._ChecklistCleanupContext(first, "PRIVATE_FOREIGN_CONTEXT")
+    assert bootstrap._format_checklist_failure(second, context) == "second owned failure"
 
 
 def test_readonly_staging_is_removed_if_replacement_fails(tmp_path: Path, monkeypatch: Any) -> None:
@@ -1939,6 +2037,119 @@ def _protected_row(path: str, decision: str, mode: str, reason: str, requires_de
         todo_link="",
         validation_commands="",
     )
+
+
+@pytest.mark.parametrize(
+    ("specifications", "expected_label", "expected_mode"),
+    [
+        (
+            (("TAKE", "tailored"),),
+            "protected decision: TAKE",
+            "tailored (authorized protected-file decision)",
+        ),
+        (
+            (("MERGE", "minimal-preservation"),),
+            "protected decision: MERGE",
+            "minimal-preservation (protected-file decision)",
+        ),
+        (
+            (("REMOVE-LOCAL", None),),
+            "protected decision: REMOVE-LOCAL",
+            "not applicable (authorized removal)",
+        ),
+        ((("SKIP", None),), "protected decision: SKIP", "not applicable"),
+        (
+            (("TAKE", "tailored"), ("MERGE", "minimal-preservation")),
+            "protected decision: TAKE, MERGE",
+            (
+                "tailored (authorized protected-file decision); "
+                "minimal-preservation (protected-file decision)"
+            ),
+        ),
+    ],
+)
+def test_real_annotated_mode_producer_survives_persistence_obsolete_refresh_and_restoration(
+    tmp_path: Path,
+    monkeypatch: Any,
+    specifications: tuple[tuple[str, str | None], ...],
+    expected_label: str,
+    expected_mode: str,
+) -> None:
+    """Bridge actual modes to real writes with independent literal state and byte oracles."""
+    _init_fixture_repo(tmp_path)
+    path = "AGENTS.md"
+    decisions = tuple(
+        bootstrap.sync_candidates.ProtectedFileDecision(
+            path=path,
+            decision=decision,
+            adoption_mode=mode,
+            authorization_basis="Owned fixture authorization",
+            authorized_scope=path,
+            tailored_authorization_basis="Owned tailored fixture authorization",
+            reason="Owned fixture reason",
+        )
+        for decision, mode in specifications
+    )
+    actual_mode = bootstrap.sync_candidates.protected_decision_adoption_mode(decisions)
+    actual_label = "protected decision: " + ", ".join(item.decision for item in decisions)
+    original_rows = (
+        _protected_row(path, actual_label, actual_mode, "first row", "No"),
+        _protected_row(path, "protected decision: SKIP", "plain mode", "last row", "No"),
+    )
+    rows: tuple[Any, ...] = original_rows
+    monkeypatch.setattr(bootstrap.sync_candidates, "build_adoption_ledger_rows", lambda **_: rows)
+    expected = {
+        "key": "protected_file_authorization:AGENTS.md",
+        "category": "protected_file_authorization",
+        "question": (
+            "Does the maintainer authorize the selected action for AGENTS.md? "
+            f"Ledger rows in source order: {expected_label} (adoption mode: {expected_mode}; "
+            "reason: first row); protected decision: SKIP "
+            "(adoption mode: plain mode; reason: last row)."
+        ),
+        "status": "resolved",
+        "answer": "Recorded in the template adoption ledger.",
+        "owner": "",
+        "evidence": "Template Adoption Ledger",
+        "dependent_files": ["AGENTS.md"],
+        "dependent_file_status": "recorded",
+        "updated_utc": "",
+        "notes": "",
+    }
+    flags = ("--write", "--update-existing-todo-state", "--draft-marker", "never")
+    _run_bootstrap(tmp_path, *flags)
+    checklist = tmp_path / CHECKLIST
+    _, first_state = _written_state(checklist.read_text(encoding="utf-8"))
+    assert (
+        next(item for item in first_state["decisions"] if item["key"] == expected["key"])
+        == expected
+    )
+    note = "Owned free-form note.\n\n"
+    checklist.write_bytes(note.encode() + checklist.read_bytes())
+
+    rows = ()
+    _run_bootstrap(tmp_path, *flags)
+    obsolete_bytes = checklist.read_bytes()
+    assert obsolete_bytes.startswith(note.encode())
+    _, obsolete_state = _written_state(obsolete_bytes.decode())
+    assert all(item["key"] != expected["key"] for item in obsolete_state["decisions"])
+    assert obsolete_state == {
+        **first_state,
+        "decisions": [item for item in first_state["decisions"] if item["key"] != expected["key"]],
+    }
+    _run_bootstrap(tmp_path, *flags)
+    assert checklist.read_bytes() == obsolete_bytes
+
+    rows = original_rows
+    _run_bootstrap(tmp_path, *flags)
+    restored_bytes = checklist.read_bytes()
+    assert restored_bytes.startswith(note.encode())
+    _, restored = _written_state(restored_bytes.decode())
+    assert (
+        next(item for item in restored["decisions"] if item["key"] == expected["key"]) == expected
+    )
+    _run_bootstrap(tmp_path, *flags)
+    assert checklist.read_bytes() == restored_bytes
 
 
 @pytest.mark.parametrize(
@@ -2390,36 +2601,54 @@ def _ordered_protected_placeholder() -> dict[str, Any]:
 
 
 @pytest.mark.parametrize(
-    "details",
+    ("details", "resolved_allowed"),
     [
         (
-            "SKIP (adoption mode: minimal-preservation; reason: row A); "
-            "DEFER (adoption mode: tailored; reason: row B)."
+            (
+                "SKIP (adoption mode: minimal-preservation; reason: row A); "
+                "DEFER (adoption mode: tailored; reason: row B)."
+            ),
+            True,
         ),
         (
-            "protected decision: TAKE, DEFER "
-            "(adoption mode: tailored (authorized protected-file decision); "
-            "minimal-preservation (protected-file decision); reason: row A); a literal fragment); "
-            "local ownership (adoption mode: downstream-owned; reason: row B)."
+            (
+                "protected decision: TAKE, DEFER "
+                "(adoption mode: tailored (authorized protected-file decision); "
+                "minimal-preservation (protected-file decision); reason: row A); a literal fragment); "
+                "local ownership (adoption mode: downstream-owned; reason: row B)."
+            ),
+            False,
         ),
         (
-            "local override (adoption mode: tailored (marker local override); reason: row A); "
-            "needs maintainer decision (adoption mode: minimal-preservation; reason: row B); "
-            "local ownership (adoption mode: downstream-owned; reason: row C)."
+            (
+                "local override (adoption mode: tailored (marker local override); reason: row A); "
+                "needs maintainer decision (adoption mode: minimal-preservation; reason: row B); "
+                "local ownership (adoption mode: downstream-owned; reason: row C)."
+            ),
+            False,
         ),
         (
-            "SKIP (adoption mode: minimal-preservation; reason: ); "
-            "DEFER (adoption mode: tailored; reason: )."
+            (
+                "SKIP (adoption mode: minimal-preservation; reason: ); "
+                "DEFER (adoption mode: tailored; reason: )."
+            ),
+            True,
         ),
         (
-            "SKIP (adoption mode: custom mode; reason: first); "
-            "human-only instruction (adoption mode: fragment; reason: still the first reason); "
-            "DEFER (adoption mode: another custom mode; reason: last)."
+            (
+                "SKIP (adoption mode: custom mode; reason: first); "
+                "human-only instruction (adoption mode: fragment; reason: still the first reason); "
+                "DEFER (adoption mode: another custom mode; reason: last)."
+            ),
+            True,
         ),
         (
-            "protected decision: PROTECTED-REVIEW, REMOVE-LOCAL, MERGE, TAKE, TAKE "
-            "(adoption mode: any mode; reason: row A); "
-            "protected decision: SKIP (adoption mode: another mode; reason: row B)."
+            (
+                "protected decision: PROTECTED-REVIEW, REMOVE-LOCAL, MERGE, TAKE, TAKE "
+                "(adoption mode: any mode; reason: row A); "
+                "protected decision: SKIP (adoption mode: another mode; reason: row B)."
+            ),
+            False,
         ),
     ],
 )
@@ -2442,9 +2671,9 @@ def _ordered_protected_placeholder() -> dict[str, Any]:
     ],
 )
 def test_ordered_stale_writer_forms_accept_complete_responses(
-    details: str, response: tuple[str, str, str, str]
+    details: str, resolved_allowed: bool, response: tuple[str, str, str, str]
 ) -> None:
-    """Remove complete ordered forms without requiring deleted ledger rows."""
+    """Clean compatible complete forms and retain impossible resolved responses."""
     record = _ordered_protected_placeholder()
     record["question"] = (
         "Does the maintainer authorize the selected action for AGENTS.md? "
@@ -2455,7 +2684,78 @@ def test_ordered_stale_writer_forms_accept_complete_responses(
     ):
         record[name] = value
     result = bootstrap.merge_bootstrap_state({"decisions": []}, {"decisions": [record]})
-    assert result["decisions"] == []
+    expected = [] if response[0] == "not_yet_asked" or resolved_allowed else [record]
+    assert result["decisions"] == expected
+
+
+@pytest.mark.parametrize(
+    ("details", "removed_responses"),
+    [
+        (
+            (
+                "needs maintainer decision (adoption mode: tailored; reason: first); "
+                "protected decision: SKIP (adoption mode: tailored; reason: last)."
+            ),
+            {"pending"},
+        ),
+        (
+            (
+                "protected decision: TAKE (adoption mode: tailored; reason: first); "
+                "needs maintainer decision (adoption mode: tailored; reason: last)."
+            ),
+            {"pending"},
+        ),
+        (
+            (
+                "protected decision: SKIP (adoption mode: tailored; reason: first); "
+                "protected decision: TAKE (adoption mode: tailored; reason: last)."
+            ),
+            {"marker", "ledger"},
+        ),
+        (
+            (
+                "protected decision: SKIP (adoption mode: tailored; reason: first); "
+                "needs maintainer decision (adoption mode: fragment; reason: still first reason); "
+                "protected decision: TAKE (adoption mode: tailored; reason: last)."
+            ),
+            {"pending", "marker", "ledger"},
+        ),
+    ],
+)
+@pytest.mark.parametrize("response_name", ["pending", "marker", "ledger"])
+def test_ordered_cleanup_requires_a_complete_response_compatible_witness(
+    details: str, removed_responses: set[str], response_name: str
+) -> None:
+    """Keep impossible states while accepting a later compatible ambiguous boundary."""
+    responses = {
+        "pending": ("not_yet_asked", "", "", "not_finalized"),
+        "marker": (
+            "resolved",
+            "Recorded in template_sync.protected_file_decisions.",
+            ".template-sync/marker.yml",
+            "authorized",
+        ),
+        "ledger": (
+            "resolved",
+            "Recorded in the template adoption ledger.",
+            "Template Adoption Ledger",
+            "recorded",
+        ),
+    }
+    record = _ordered_protected_placeholder()
+    record["question"] = (
+        "Does the maintainer authorize the selected action for AGENTS.md? "
+        "Ledger rows in source order: " + details
+    )
+    fields = ("status", "answer", "evidence", "dependent_file_status")
+    record.update(zip(fields, responses[response_name], strict=True))
+    before = json.dumps(record, ensure_ascii=False, sort_keys=True)
+    result = bootstrap.merge_bootstrap_state({"decisions": []}, {"decisions": [record]})
+    if response_name in removed_responses:
+        assert result["decisions"] == []
+    else:
+        assert json.dumps(result["decisions"][0], ensure_ascii=False, sort_keys=True) == before
+    assert json.dumps(record, ensure_ascii=False, sort_keys=True) == before
 
 
 @pytest.mark.parametrize(

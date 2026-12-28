@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -12,7 +13,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
-from template_sync_materialization_helpers import (
+_SHARED_SCRIPTS = Path(__file__).resolve().parents[2] / ".github" / "scripts"
+if str(_SHARED_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_SHARED_SCRIPTS))
+
+from instruction_contract_core import (  # noqa: E402 - Use the co-retained shared engine.
+    _BoundedProcessCaptureError,
+    _run_bounded_process,
+)
+from template_sync_materialization_helpers import (  # noqa: E402
     DEFAULT_MARKER_PATH,
     repository_relative_path,
 )
@@ -117,6 +126,14 @@ GitRunner = Callable[[Path, list[str]], subprocess.CompletedProcess[str]]
 
 class BootstrapStateError(RuntimeError):
     """Raised when an owned checklist state block cannot be read."""
+
+
+class GitStateCaptureError(BootstrapStateError):
+    """Reject incomplete process evidence without inventing an exit status."""
+
+
+class _UnavailableGitState(str):
+    """Identify an owned unavailable result without reserving any path spelling."""
 
 
 class PrivacyCheckpointError(BootstrapStateError):
@@ -441,12 +458,46 @@ class FirstAdoptionState:
 
 
 def run_git(repo_root: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
-    """Run a read-only Git command and capture text output."""
-    return subprocess.run(
-        ["git", "-C", str(repo_root), *args],
-        check=False,
-        capture_output=True,
-        text=True,
+    """Bound binary capture while preserving the caller's effective Git policy.
+
+    Path queries use NUL framing, validated as bytes before strict UTF-8
+    decoding. Text diagnostics use backslash replacement only for display;
+    replacement text is never accepted as a repository path identity.
+    """
+    command = ["git", "-C", str(repo_root), *args]
+    try:
+        result = _run_bounded_process(
+            command,
+            environment=dict(os.environ),
+            timeout=30,
+            output_limit=1024 * 1024,
+            stdin=subprocess.DEVNULL,
+        )
+    except OSError as error:
+        raise GitStateCaptureError("Git could not start.") from error
+    except _BoundedProcessCaptureError as error:
+        raise GitStateCaptureError(
+            "Git output could not be captured completely within the process limits."
+        ) from error
+    if args[:1] == ["ls-files"] and result.returncode == 0:
+        if "-z" not in args:
+            raise GitStateCaptureError("Git path output requires NUL-delimited records.")
+        output = result.stdout
+        if output and (
+            not output.endswith(b"\0") or any(not part for part in output[:-1].split(b"\0"))
+        ):
+            raise GitStateCaptureError("Git path output has malformed NUL-delimited records.")
+        try:
+            stdout = output.decode("utf-8", errors="strict")
+        except UnicodeDecodeError as error:
+            raise GitStateCaptureError("Git path output is not valid UTF-8.") from error
+    else:
+        stdout = result.stdout.decode("utf-8", errors="backslashreplace")
+    return subprocess.CompletedProcess(
+        result.args,
+        result.returncode,
+        stdout,
+        result.stderr.decode("utf-8", errors="backslashreplace"),
     )
 
 
@@ -455,7 +506,7 @@ def command_detail(result: subprocess.CompletedProcess[str]) -> str:
     for stream_text in (result.stderr, result.stdout):
         for line in stream_text.splitlines():
             if line.strip():
-                return line.strip()
+                return line.strip()[:500]
     return f"exit {result.returncode}"
 
 
@@ -466,11 +517,19 @@ def git_lines(
     *,
     git_runner: GitRunner,
 ) -> tuple[str, ...]:
-    """Return sorted unique Git output lines or an unavailable-state entry."""
-    result = git_runner(repo_root, args)
+    """Return exact NUL-delimited path identities or an owned unavailable entry."""
+    try:
+        result = git_runner(repo_root, [*args, "-z"])
+    except GitStateCaptureError as error:
+        return (_UnavailableGitState(f"{label}{UNAVAILABLE_STATE_MARKER}{error}"),)
     if result.returncode != 0:
-        return (f"{label}{UNAVAILABLE_STATE_MARKER}{command_detail(result)}",)
-    return tuple(sorted({line for line in result.stdout.splitlines() if line}))
+        return (_UnavailableGitState(f"{label}{UNAVAILABLE_STATE_MARKER}{command_detail(result)}"),)
+    output = result.stdout
+    if not output:
+        return ()
+    if not output.endswith("\0") or any(not part for part in output[:-1].split("\0")):
+        return (_UnavailableGitState(f"{label}{UNAVAILABLE_STATE_MARKER}malformed path records"),)
+    return tuple(sorted(set(output[:-1].split("\0"))))
 
 
 def path_kind(repo_root: Path, relative_path: str) -> tuple[bool, str]:
@@ -496,10 +555,13 @@ def is_ignored_path(repo_root: Path, relative_path: str, *, git_runner: GitRunne
     that case returns ``None`` so the inventory reports ``ignored: unknown``
     instead of misreporting ``ignored: no``.
     """
-    result = git_runner(
-        repo_root,
-        ["check-ignore", "-q", "--", relative_path.rstrip("/")],
-    )
+    try:
+        result = git_runner(
+            repo_root,
+            ["check-ignore", "-q", "--", relative_path.rstrip("/")],
+        )
+    except GitStateCaptureError:
+        return None
     if result.returncode == 0:
         return True
     if result.returncode == 1:
@@ -668,7 +730,8 @@ def format_state_items(
     sample_limit: int,
 ) -> str:
     """Render one bounded or full raw-state category."""
-    lines = [f"### {title}", "", f"- Count: {len(items)}"]
+    count = "unavailable" if any(is_unavailable_entry(item) for item in items) else str(len(items))
+    lines = [f"### {title}", "", f"- Count: {count}"]
     if not items:
         lines.append(f"- {empty_text}")
         return "\n".join(lines)
@@ -689,7 +752,7 @@ def format_state_items(
 
 def is_unavailable_entry(entry: str) -> bool:
     """Return whether ``entry`` is a ``git_lines`` unavailable status, not a path."""
-    return UNAVAILABLE_STATE_MARKER in entry
+    return isinstance(entry, _UnavailableGitState)
 
 
 def format_path_items(paths: tuple[str, ...]) -> tuple[str, ...]:
@@ -699,7 +762,16 @@ def format_path_items(paths: tuple[str, ...]) -> tuple[str, ...]:
     human-readable ``<label> unavailable: <detail>`` status strings rather than
     repository paths, so they are returned without code-span formatting.
     """
-    return tuple(entry if is_unavailable_entry(entry) else f"`{entry}`" for entry in paths)
+    entries: list[str] = []
+    for entry in paths:
+        if is_unavailable_entry(entry):
+            entries.append(entry)
+        elif not entry.isprintable() or entry != entry.strip() or "`" in entry:
+            literal = json.dumps(entry, ensure_ascii=True).replace("`", "\\u0060")
+            entries.append(f"`{literal}` (JSON string)")
+        else:
+            entries.append(f"`{entry}`")
+    return tuple(entries)
 
 
 def format_first_adoption_state(

@@ -305,13 +305,13 @@ def test_privacy_state_checks_calendar_and_utc_timestamp(stamp: str, valid: bool
 
 
 def _run(command: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
-    """Run a test command and capture text output."""
-    return subprocess.run(
-        command,
-        cwd=cwd,
-        check=False,
-        capture_output=True,
-        text=True,
+    """Use the existing bounded binary fixture transport, decoding only afterward."""
+    result = _run_process_bytes(command, cwd=cwd)
+    return subprocess.CompletedProcess(
+        result.args,
+        result.returncode,
+        result.stdout.decode("utf-8", errors="strict"),
+        result.stderr.decode("utf-8", errors="backslashreplace"),
     )
 
 
@@ -476,7 +476,14 @@ def test_inspection_uses_read_only_git_commands_and_preserves_filesystem(
 
 def test_unavailable_git_state_is_rendered_without_code_spans() -> None:
     """git_lines unavailable sentinels render as plain status lines, not code spans."""
-    sentinel = "tracked files unavailable: fatal: not a git repository"
+    sentinel = first_adoption_state.git_lines(
+        Path.cwd(),
+        ["ls-files", "--cached"],
+        "tracked files",
+        git_runner=lambda root, args: subprocess.CompletedProcess(
+            args, 128, "", "fatal: not a git repository"
+        ),
+    )[0]
     state = first_adoption_state.FirstAdoptionState(
         marker_evidence=(),
         adoption_notes=(),
@@ -492,6 +499,130 @@ def test_unavailable_git_state_is_rendered_without_code_spans() -> None:
 
     assert f"  - {sentinel}" in rendered
     assert f"`{sentinel}`" not in rendered
+    assert "- Count: unavailable" in rendered
+
+
+@pytest.mark.parametrize(
+    "name", ["alpha unavailable: beta.md", " leading ", "line\nname", "tab\tname", "tick`name"]
+)
+def test_git_path_records_preserve_identity_and_display_boundaries(name: str) -> None:
+    """A valid filename cannot impersonate status or create another rendered entry."""
+    calls: list[list[str]] = []
+
+    def runner(root: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, name + "\0", "")
+
+    paths = first_adoption_state.git_lines(
+        Path.cwd(), ["ls-files", "--cached"], "tracked files", git_runner=runner
+    )
+    assert paths == (name,)
+    assert calls == [["ls-files", "--cached", "-z"]]
+    assert not first_adoption_state.is_unavailable_entry(paths[0])
+    shown = first_adoption_state.format_path_items(paths)[0]
+    assert "\n" not in shown and "\t" not in shown
+    if name != name.strip() or not name.isprintable() or "`" in name:
+        assert shown.endswith("` (JSON string)")
+        assert json.loads(shown[1 : -len("` (JSON string)")]) == name
+    else:
+        assert shown == f"`{name}`"
+
+
+@pytest.mark.parametrize("payload", [b"\0", b"name", b"a\0\0", b"\xff\0"])
+def test_native_git_paths_reject_malformed_bytes_before_text_identity(
+    tmp_path: Path, monkeypatch: Any, payload: bytes
+) -> None:
+    """Invalid framing and encoding become unavailable, never escaped path names."""
+
+    def capture(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        if kwargs["environment"] != dict(os.environ):
+            pytest.fail("Git capture did not preserve the effective environment.")
+        assert kwargs["stdin"] == subprocess.DEVNULL
+        assert kwargs["output_limit"] == 1024 * 1024
+        assert kwargs["timeout"] == 30
+        return subprocess.CompletedProcess(command, 0, payload, b"")
+
+    monkeypatch.setattr(first_adoption_state, "_run_bounded_process", capture)
+    paths = first_adoption_state.git_lines(
+        tmp_path,
+        ["ls-files", "--cached"],
+        "tracked files",
+        git_runner=first_adoption_state.run_git,
+    )
+    assert len(paths) == 1 and first_adoption_state.is_unavailable_entry(paths[0])
+    assert "\\xff" not in paths[0]
+
+
+def test_native_git_paths_preserve_nul_records_and_display_only_bad_diagnostics(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """No newline conversion, quoting, stripping or locale decoder changes paths."""
+
+    def capture(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.CompletedProcess(command, 0, b" line\r\nname \0caf\xc3\xa9\0", b"\xff")
+
+    monkeypatch.setattr(first_adoption_state, "_run_bounded_process", capture)
+    result = first_adoption_state.run_git(tmp_path, ["ls-files", "--cached", "-z"])
+    assert result.stdout == " line\r\nname \0caf\u00e9\0"
+    assert result.stderr == "\\xff"
+    assert result.returncode == 0
+
+
+@pytest.mark.parametrize("kind", ["timeout", "collection", "reader", "limit", "setup", "lifecycle"])
+def test_git_capture_failure_is_unavailable_and_ignore_status_unknown(
+    tmp_path: Path, monkeypatch: Any, kind: str
+) -> None:
+    """Partial process evidence never becomes a successful empty inventory or status."""
+    failure = first_adoption_state._BoundedProcessCaptureError(kind, b"partial", b"private", None)
+
+    def capture(*args: Any, **kwargs: Any) -> Any:
+        raise failure
+
+    monkeypatch.setattr(first_adoption_state, "_run_bounded_process", capture)
+    paths = first_adoption_state.git_lines(
+        tmp_path,
+        ["ls-files", "--cached"],
+        "tracked files",
+        git_runner=first_adoption_state.run_git,
+    )
+    assert len(paths) == 1 and first_adoption_state.is_unavailable_entry(paths[0])
+    assert "partial" not in paths[0] and "private" not in paths[0]
+    assert (
+        first_adoption_state.is_ignored_path(
+            tmp_path, "AGENTS.md", git_runner=first_adoption_state.run_git
+        )
+        is None
+    )
+
+
+def test_native_git_inventory_keeps_unusual_filenames_and_effective_ignore_policy(
+    tmp_path: Path,
+) -> None:
+    """Real Git preserves UTF-8/NUL identities and caller-provided exclude rules."""
+    _git(tmp_path, "init", "--quiet", "--template=")
+    names = ["caf\u00e9.md", "back`tick.md"]
+    if os.name != "nt":
+        names.extend(["tracked unavailable: path.md", " leading ", "line\nname.md", "tab\tname.md"])
+    for name in names:
+        (tmp_path / name).write_bytes(b"fixture\n")
+    _git(tmp_path, "add", "--all")
+    paths = first_adoption_state.git_lines(
+        tmp_path,
+        ["ls-files", "--cached"],
+        "tracked files",
+        git_runner=first_adoption_state.run_git,
+    )
+    assert paths == tuple(sorted(names))
+    ignore = tmp_path / "owned-excludes"
+    ignore.write_bytes(b"ambient-only.tmp\n")
+    _git(tmp_path, "config", "core.excludesFile", str(ignore))
+    (tmp_path / "ambient-only.tmp").write_bytes(b"ignored\n")
+    assert (
+        first_adoption_state.is_ignored_path(
+            tmp_path, "ambient-only.tmp", git_runner=first_adoption_state.run_git
+        )
+        is True
+    )
 
 
 def test_directory_state_paths_are_reported_absent(tmp_path: Path) -> None:

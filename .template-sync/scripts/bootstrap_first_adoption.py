@@ -12,7 +12,8 @@ import tempfile
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import Any, NoReturn, TextIO, TypedDict, cast
+from types import TracebackType
+from typing import Any, Literal, NoReturn, TextIO, TypedDict, cast
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -229,7 +230,66 @@ class FirstAdoptionBootstrapError(RuntimeError):
 
 
 class ChecklistCleanupError(FirstAdoptionBootstrapError):
-    """Report failed staging cleanup after a confirmed checklist replacement."""
+    """Report failed staging cleanup after a confirmed checklist write."""
+
+
+@dataclass
+class _ChecklistCleanupContext:
+    """Keep safe secondary evidence within one command's write/report scope."""
+
+    primary: BaseException | None = None
+    message: str | None = None
+
+
+class _ChecklistStaging:
+    """Preserve the original exception when owned staging cleanup also fails."""
+
+    def __init__(self, parent: Path, context: _ChecklistCleanupContext | None) -> None:
+        """Create sibling staging and retain only the command-owned report carrier."""
+        self.directory = tempfile.TemporaryDirectory(prefix=".bootstrap-", dir=parent)
+        self.context = context
+        self.committed = False
+
+    def __enter__(self) -> str:
+        """Return the private staging path under the standard directory contract."""
+        return self.directory.__enter__()
+
+    def __exit__(
+        self,
+        exception_type: type[BaseException] | None,
+        primary: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> Literal[False]:
+        """Propagate the original graph, or report cleanup after a committed write."""
+        try:
+            self.directory.__exit__(exception_type, primary, traceback)
+        except OSError as cleanup:
+            summary = os_error_summary(cleanup)
+            if primary is not None:
+                message = f"Checklist staging cleanup also failed: {summary}"
+                BaseException.add_note(primary, message)
+                if self.context is not None:
+                    self.context.primary = primary
+                    self.context.message = message
+                return False
+            if self.committed:
+                raise ChecklistCleanupError(
+                    "The checklist write completed, but staging cleanup failed: " + summary
+                ) from cleanup
+            raise
+        return False
+
+
+def _format_checklist_failure(error: BaseException, context: _ChecklistCleanupContext) -> str:
+    """Render only this call's safe cleanup context for its primary or known wrapper."""
+    message = str(error)
+    if (
+        context.primary is not None
+        and context.message is not None
+        and (error is context.primary or error.__cause__ is context.primary)
+    ):
+        return message + "\n" + context.message
+    return message
 
 
 @dataclass(frozen=True)
@@ -743,12 +803,21 @@ def matches_generated_single_row(path: str, detail: str, response: tuple[object,
 
 def is_generated_ordered_decision(decision: str) -> bool:
     """Recognize emitted decision labels and the required raw SKIP/DEFER forms."""
-    if decision in PROTECTED_LEDGER_DECISIONS or decision in {"SKIP", "DEFER"}:
-        return True
+    return bool(infer_ordered_row_requirements(decision))
+
+
+def infer_ordered_row_requirements(decision: str) -> frozenset[bool]:
+    """Return possible requiring-row states; preserve raw legacy uncertainty."""
+    if decision in PROTECTED_LEDGER_DECISIONS:
+        return frozenset({True})
+    if decision in {"SKIP", "DEFER"}:
+        return frozenset({False, True})
     if not decision.startswith(PROTECTED_MARKER_DECISION_PREFIX):
-        return False
+        return frozenset()
     actions = decision[len(PROTECTED_MARKER_DECISION_PREFIX) :].split(", ")
-    return all(action in PROTECTED_MARKER_ACTIONS for action in actions)
+    if not all(action in PROTECTED_MARKER_ACTIONS for action in actions):
+        return frozenset()
+    return frozenset({any(action in {"DEFER", "PROTECTED-REVIEW"} for action in actions)})
 
 
 def matches_generated_ordered_rows(path: str, detail: str, response: tuple[object, ...]) -> bool:
@@ -756,6 +825,7 @@ def matches_generated_ordered_rows(path: str, detail: str, response: tuple[objec
 
     Row fields are not escaped, and reasons are unrestricted. Two rows can
     reconstruct a longer question because later row-like text can be reason text.
+    Nonempty modes can also contain later delimiter-like text.
     This establishes form membership, not historical authorship or row identity.
     """
     if response not in (PENDING_RESPONSE, MARKER_RESPONSE, LEDGER_RESPONSE):
@@ -766,39 +836,45 @@ def matches_generated_ordered_rows(path: str, detail: str, response: tuple[objec
         return False
     text = detail[:-2]
     first_mode = text.find(PROTECTED_ROW_MODE, 1)
-    if first_mode < 0 or not is_generated_ordered_decision(text[:first_mode]):
+    if first_mode < 0:
+        return False
+    first_requirements = infer_ordered_row_requirements(text[:first_mode])
+    if not first_requirements:
         return False
     first_reason = text.find(PROTECTED_ROW_REASON, first_mode + len(PROTECTED_ROW_MODE) + 1)
     if first_reason < 0:
         return False
-    # Candidate labels contain no parentheses or semicolons. Scan their disjoint
-    # spans once, skipping delimiter-like reason fragments with unknown labels.
+    # Unescaped modes can contain earlier reason delimiters. The final delimiter
+    # supplies a complete second-row witness without searching each suffix again.
+    last_reason = text.rfind(PROTECTED_ROW_REASON)
+    expected = protected_question_prefix(path) + PROTECTED_MULTIPLE_ROWS + detail
     for row_start in PROTECTED_ORDERED_ROW_START.finditer(
         text, first_reason + len(PROTECTED_ROW_REASON)
     ):
-        if is_generated_ordered_decision(row_start["decision"]):
-            break
-    else:
-        return False
-    split = row_start.start()
-    second_mode_end = row_start.end()
-    second_reason = text.find(PROTECTED_ROW_REASON, second_mode_end + 1)
-    if second_reason < 0:
-        return False
-    rows = [
-        (
-            text[:first_mode],
-            text[first_mode + len(PROTECTED_ROW_MODE) : first_reason],
-            text[first_reason + len(PROTECTED_ROW_REASON) : split],
-        ),
-        (
-            row_start["decision"],
-            text[second_mode_end:second_reason],
-            text[second_reason + len(PROTECTED_ROW_REASON) :],
-        ),
-    ]
-    expected = protected_question_prefix(path) + PROTECTED_MULTIPLE_ROWS + detail
-    return protected_question_from_details(path, rows) == expected
+        second_requirements = infer_ordered_row_requirements(row_start["decision"])
+        if not second_requirements or last_reason <= row_start.end():
+            continue
+        compatible = (
+            True in first_requirements or True in second_requirements
+            if response == PENDING_RESPONSE
+            else False in first_requirements and False in second_requirements
+        )
+        if not compatible:
+            continue
+        rows = [
+            (
+                text[:first_mode],
+                text[first_mode + len(PROTECTED_ROW_MODE) : first_reason],
+                text[first_reason + len(PROTECTED_ROW_REASON) : row_start.start()],
+            ),
+            (
+                row_start["decision"],
+                text[row_start.end() : last_reason],
+                text[last_reason + len(PROTECTED_ROW_REASON) :],
+            ),
+        ]
+        return protected_question_from_details(path, rows) == expected
+    return False
 
 
 def merge_bootstrap_state(
@@ -1136,54 +1212,40 @@ def write_draft_marker_if_requested(
     return "created from validated draft marker"
 
 
-def persist_checklist(todo_path: Path, text: str, *, expected_text: str | None) -> None:
+def persist_checklist(
+    todo_path: Path,
+    text: str,
+    *,
+    expected_text: str | None,
+    _cleanup_context: _ChecklistCleanupContext | None = None,
+) -> None:
     """Stage the bytes beside the checklist and replace it only after a full write."""
-    replaced = False
-    primary: BaseException | None = None
-    try:
-        with tempfile.TemporaryDirectory(prefix=".bootstrap-", dir=todo_path.parent) as staging:
-            try:
-                # Regular creation honors the umask; staging keeps the bytes private.
-                pending_path = Path(staging) / "state"
-                pending_path.write_text(text, encoding="utf-8", newline="")
-                if todo_path.is_symlink():
-                    raise FirstAdoptionBootstrapError(
-                        f"Checklist became a symlink: {todo_path.name}"
-                    )
-                current_mode: int | None = None
-                try:
-                    current_mode = todo_path.stat().st_mode
-                    if not stat.S_ISREG(current_mode):
-                        raise FirstAdoptionBootstrapError(
-                            f"Checklist is no longer a regular file: {todo_path.name}"
-                        )
-                    current_bytes = todo_path.read_bytes()
-                except FileNotFoundError:
-                    current_bytes = None
-                expected_bytes = (
-                    expected_text.encode("utf-8") if expected_text is not None else None
+    staging_context = _ChecklistStaging(todo_path.parent, _cleanup_context)
+    with staging_context as staging:
+        # Regular creation honors the umask; staging keeps the bytes private.
+        pending_path = Path(staging) / "state"
+        pending_path.write_text(text, encoding="utf-8", newline="")
+        if todo_path.is_symlink():
+            raise FirstAdoptionBootstrapError(f"Checklist became a symlink: {todo_path.name}")
+        current_mode: int | None = None
+        try:
+            current_mode = todo_path.stat().st_mode
+            if not stat.S_ISREG(current_mode):
+                raise FirstAdoptionBootstrapError(
+                    f"Checklist is no longer a regular file: {todo_path.name}"
                 )
-                if current_bytes != expected_bytes:
-                    raise FirstAdoptionBootstrapError(
-                        f"Checklist changed during bootstrap: {todo_path.name}. Review it and retry."
-                    )
-                if expected_text is not None and current_mode is not None:
-                    pending_path.chmod(stat.S_IMODE(current_mode))
-                os.replace(pending_path, todo_path)
-                replaced = True
-            finally:
-                if not replaced:
-                    # Observe an unwinding failure without catching cancellations.
-                    primary = sys.exception()
-    except OSError as error:
-        if primary is not None and error is not primary:
-            raise primary from error
-        if replaced:
-            raise ChecklistCleanupError(
-                "The checklist was replaced, but staging cleanup failed: "
-                f"{os_error_summary(error)}"
-            ) from error
-        raise
+            current_bytes = todo_path.read_bytes()
+        except FileNotFoundError:
+            current_bytes = None
+        expected_bytes = expected_text.encode("utf-8") if expected_text is not None else None
+        if current_bytes != expected_bytes:
+            raise FirstAdoptionBootstrapError(
+                f"Checklist changed during bootstrap: {todo_path.name}. Review it and retry."
+            )
+        if expected_text is not None and current_mode is not None:
+            pending_path.chmod(stat.S_IMODE(current_mode))
+        os.replace(pending_path, todo_path)
+        staging_context.committed = True
 
 
 def write_todo_if_requested(
@@ -1196,6 +1258,7 @@ def write_todo_if_requested(
     write: bool,
     update_existing_todo_state: bool,
     existing_state: ExistingBootstrapState | None = None,
+    _cleanup_context: _ChecklistCleanupContext | None = None,
 ) -> str:
     """Create or update the checklist only through documented safe paths."""
     todo_relative = repository_relative_path(todo_path, repo_root)
@@ -1211,7 +1274,9 @@ def write_todo_if_requested(
             return "unchanged; existing checklist content was preserved"
         try:
             todo_path.parent.mkdir(parents=True, exist_ok=True)
-            persist_checklist(todo_path, todo_text + "\n", expected_text=None)
+            persist_checklist(
+                todo_path, todo_text + "\n", expected_text=None, _cleanup_context=_cleanup_context
+            )
         except OSError as error:
             raise FirstAdoptionBootstrapError(
                 f"Unable to write checklist {todo_relative}: {os_error_summary(error)}"
@@ -1225,7 +1290,12 @@ def write_todo_if_requested(
         )
         if updated_text == existing_todo_text:
             return "unchanged; structured state block was already current"
-        persist_checklist(todo_path, updated_text, expected_text=existing_todo_text)
+        persist_checklist(
+            todo_path,
+            updated_text,
+            expected_text=existing_todo_text,
+            _cleanup_context=_cleanup_context,
+        )
     except OSError as error:
         raise FirstAdoptionBootstrapError(
             f"Unable to update checklist {todo_relative}: {os_error_summary(error)}"
@@ -1266,6 +1336,7 @@ def perform_writes(
     update_existing_todo_state: bool,
     write_draft_marker: bool,
     existing_state: ExistingBootstrapState,
+    _cleanup_context: _ChecklistCleanupContext | None = None,
 ) -> BootstrapWriteResult:
     """Apply explicit write-mode changes and return their statuses."""
     try:
@@ -1278,6 +1349,7 @@ def perform_writes(
             write=write,
             update_existing_todo_state=update_existing_todo_state,
             existing_state=existing_state,
+            _cleanup_context=_cleanup_context,
         )
     except ChecklistCleanupError as error:
         raise FirstAdoptionBootstrapError(
@@ -1764,6 +1836,7 @@ def fail(message: str) -> NoReturn:
 def main(argv: list[str] | None = None, *, stdout: TextIO = sys.stdout) -> int:
     """Run the first-adoption bootstrap command."""
     args = parse_args(sys.argv[1:] if argv is None else argv)
+    cleanup_context = _ChecklistCleanupContext()
     try:
         if (
             args.github_api_base is not None
@@ -1939,6 +2012,7 @@ def main(argv: list[str] | None = None, *, stdout: TextIO = sys.stdout) -> int:
             update_existing_todo_state=args.update_existing_todo_state,
             write_draft_marker=args.write_draft_marker,
             existing_state=existing_state,
+            _cleanup_context=cleanup_context,
         )
         print(
             render_report(write_result=write_result),
@@ -1954,7 +2028,7 @@ def main(argv: list[str] | None = None, *, stdout: TextIO = sys.stdout) -> int:
         first_adoption_checks.FirstAdoptionCheckError,
         initialize_adoption_journal.AdoptionJournalError,
     ) as error:
-        fail(str(error))
+        fail(_format_checklist_failure(error, cleanup_context))
     return 0
 
 

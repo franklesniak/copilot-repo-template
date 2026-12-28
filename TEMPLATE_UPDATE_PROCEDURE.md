@@ -117,7 +117,13 @@ Write mode is idempotent. It creates `_TODO-repo-init.md` when absent, creates `
 
 Checklist refresh uses atomic replacement after a byte snapshot check. The replacement keeps ordinary mode bits. It does not guarantee preservation of ownership, access-control lists, extended attributes, alternate streams or hard-link identity. Ownership can become the running user's. Hard-linked siblings still refer to the old inode and can contain stale content.
 
-A staging cleanup error can occur after the checklist replacement. The error identifies that completed change. Bootstrap then stops before journal or marker writes. Those files can remain missing or older. Inspect the actual checklist before retrying.
+A staging cleanup error can occur after a completed checklist write. The error identifies that creation or replacement. Bootstrap then stops before journal or marker writes. Those files can remain missing or older. Inspect the actual checklist before retrying.
+
+When the write fails before completion and staging cleanup also fails:
+
+- The original failure and cause chain remain intact.
+- A separate safe diagnostic reports the cleanup failure.
+- Existing exception notes remain available to direct callers and tracebacks.
 
 Read-only behavior depends on the host and filesystem. Parent-directory permissions can permit replacement of a read-only file on some systems. Other hosts or filesystems can refuse replacement. Use manual editing when the checklist's metadata or link relationships must survive. The snapshot check does not prevent an edit after the comparison.
 
