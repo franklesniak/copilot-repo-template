@@ -13,12 +13,13 @@ import sys
 import threading
 import time
 from bisect import bisect_left, bisect_right
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from html import unescape
 from html.entities import html5
 from itertools import pairwise
 from pathlib import Path
-from typing import Any, NoReturn, cast
+from typing import Any, BinaryIO, NoReturn, cast
 from urllib.parse import SplitResult, unquote, urlsplit
 
 import instruction_contract_support as support
@@ -1581,96 +1582,300 @@ def os_error_diagnostic(error: OSError) -> str:
     return f"{type(error).__name__}: {error.strerror or 'I/O error'}"
 
 
+class BoundedProcessCaptureError(RuntimeError):
+    """Carry bounded native evidence when process collection is incomplete."""
+
+    def __init__(
+        self,
+        reason: str,
+        stdout: bytes,
+        stderr: bytes,
+        returncode: int | None,
+        flags: frozenset[str],
+    ) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.stdout = stdout
+        self.stderr = stderr
+        self.returncode = returncode
+        self.flags = flags
+
+
+def run_bounded_process(
+    arguments: Sequence[str],
+    *,
+    env: Mapping[str, str] | None,
+    cwd: Path | None = None,
+    stdin: BinaryIO | int | None = None,
+    timeout_seconds: float = 30,
+    maximum_retained_bytes: int = 1024 * 1024,
+    stop_wait_seconds: float = 2,
+    collection_seconds: float | None = 2,
+    receive_stdout: Callable[[bytes], None] | None = None,
+) -> subprocess.CompletedProcess[bytes]:
+    """Collect complete raw output, or raise with finite partial-evidence bounds.
+
+    Each retained stream has its own byte limit. A stdout consumer owns its own
+    retention and parsing limits and must discard partial state on any failure.
+    A None collection budget shares the execution deadline, for legacy adapters.
+    Stopping and reaping the direct child does not prove descendant termination.
+    The caller owns a supplied stdin handle; this function starts no stdin writer.
+    """
+    if timeout_seconds < 0 or maximum_retained_bytes < 0 or stop_wait_seconds < 0:
+        raise ValueError("Process collection bounds must be nonnegative.")
+    if collection_seconds is not None and collection_seconds < 0:
+        raise ValueError("Process collection bounds must be nonnegative.")
+    options: dict[str, Any] = {"env": env, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
+    if cwd is not None:
+        options["cwd"] = cwd
+    if stdin is not None:
+        options["stdin"] = stdin
+    stdout = bytearray()
+    stderr = bytearray()
+    flags: set[str] = set()
+    reader_errors: list[Exception] = []
+    consumer_errors: list[Exception] = []
+    completed_streams: set[str] = set()
+    cleanup_errors: list[Exception] = []
+    collection_errors: list[Exception] = []
+    state_lock = threading.Lock()
+    try:
+        process = subprocess.Popen(list(arguments), **options)
+    except OSError as error:
+        raise BoundedProcessCaptureError("startup", b"", b"", None, frozenset()) from error
+
+    def stop_child() -> None:
+        try:
+            process.kill()
+        except Exception as error:  # noqa: BLE001 - A failed stop must not skip collection.
+            with state_lock:
+                flags.add("stop-error")
+                cleanup_errors.append(error)
+
+    def read_stream(
+        stream: Any,
+        destination: bytearray,
+        label: str,
+        receive: Callable[[bytes], None] | None = None,
+    ) -> None:
+        eof = False
+        closed = False
+        try:
+            read = getattr(stream, "read1", stream.read)
+            while True:
+                chunk = read(64 * 1024)
+                if not isinstance(chunk, bytes):
+                    raise OSError("Process stream did not return bytes.")
+                if chunk == b"":
+                    eof = True
+                    break
+                if receive is not None:
+                    try:
+                        receive(chunk)
+                    except Exception as error:  # noqa: BLE001 - Propagate callback failures.
+                        with state_lock:
+                            consumer_errors.append(error)
+                        stop_child()
+                        return
+                    continue
+                with state_lock:
+                    remaining = maximum_retained_bytes - len(destination)
+                    destination.extend(chunk[:remaining])
+                    exceeded = len(chunk) > remaining
+                    if exceeded:
+                        flags.add(label + "-limit")
+                if exceeded:
+                    stop_child()
+                    return
+        except Exception as error:  # noqa: BLE001 - Preserve ordinary stream failure causes.
+            with state_lock:
+                reader_errors.append(error)
+            stop_child()
+        finally:
+            try:
+                stream.close()
+                closed = True
+            except Exception as error:  # noqa: BLE001 - Close failure forbids complete evidence.
+                with state_lock:
+                    reader_errors.append(error)
+                    flags.add(label + "-close-error")
+            with state_lock:
+                if eof and closed:
+                    completed_streams.add(label)
+
+    deadline = time.monotonic() + timeout_seconds
+    timeout_error: subprocess.TimeoutExpired | None = None
+    operation_error: Exception | None = None
+    operation_stage = "setup"
+    waited = False
+    attempted: list[tuple[threading.Thread, Any]] = []
+    start_pending = False
+    try:
+        assert process.stdout is not None and process.stderr is not None
+        readers = [
+            (
+                threading.Thread(
+                    target=read_stream,
+                    args=(process.stdout, stdout, "stdout", receive_stdout),
+                    daemon=True,
+                ),
+                process.stdout,
+            ),
+            (
+                threading.Thread(
+                    target=read_stream,
+                    args=(process.stderr, stderr, "stderr"),
+                    daemon=True,
+                ),
+                process.stderr,
+            ),
+        ]
+        for thread, stream in readers:
+            attempted.append((thread, stream))
+            start_pending = True
+            thread.start()
+            start_pending = False
+        operation_stage = "wait"
+        process.wait(timeout=max(0.0, deadline - time.monotonic()))
+        if process.returncode is None:
+            raise RuntimeError("Process wait did not establish an exit status.")
+        waited = True
+    except subprocess.TimeoutExpired as error:
+        timeout_error = error
+        with state_lock:
+            flags.add("execution-timeout")
+    except Exception as error:  # noqa: BLE001 - Preserve post-spawn operational failures.
+        operation_error = error
+        with state_lock:
+            flags.add(operation_stage + "-error")
+    finally:
+        if start_pending:
+            with state_lock:
+                flags.add("start-uncertain")
+        if not waited:
+            stop_child()
+            try:
+                process.wait(timeout=stop_wait_seconds)
+                if process.returncode is None:
+                    raise RuntimeError("Process reap did not establish an exit status.")
+            except subprocess.TimeoutExpired as error:
+                with state_lock:
+                    flags.add("reap-timeout")
+                    cleanup_errors.append(error)
+            except Exception as error:  # noqa: BLE001 - Preserve secondary reap evidence.
+                with state_lock:
+                    flags.add("reap-error")
+                    cleanup_errors.append(error)
+        # A start attempt can launch a reader before raising or being interrupted.
+        for label, unstarted_stream in (("stdout", process.stdout), ("stderr", process.stderr)):
+            if unstarted_stream is None or any(owned is unstarted_stream for _, owned in attempted):
+                continue
+            try:
+                unstarted_stream.close()
+            except Exception as error:  # noqa: BLE001 - Continue the remaining cleanup.
+                with state_lock:
+                    flags.add(label + "-close-error")
+                    cleanup_errors.append(error)
+        collection_deadline = (
+            deadline if collection_seconds is None else time.monotonic() + collection_seconds
+        )
+        for thread, _stream in attempted:
+            try:
+                thread.join(timeout=max(0.0, collection_deadline - time.monotonic()))
+            except Exception as error:  # noqa: BLE001 - Other readers still need their joins.
+                with state_lock:
+                    flags.add("join-error")
+                    collection_errors.append(error)
+        for thread, _stream in attempted:
+            try:
+                alive = thread.is_alive()
+            except Exception as error:  # noqa: BLE001 - Unknown reader state forbids success.
+                alive = True
+                with state_lock:
+                    flags.add("collection-state-error")
+                    collection_errors.append(error)
+            if alive:
+                with state_lock:
+                    flags.add("incomplete-collection")
+    with state_lock:
+        for label in {"stdout", "stderr"} - completed_streams:
+            flags.add(label + "-incomplete")
+        captured_stdout, captured_stderr = bytes(stdout), bytes(stderr)
+        captured_flags = frozenset(flags)
+
+    def fail(reason: str, cause: Exception | None = None) -> NoReturn:
+        raise BoundedProcessCaptureError(
+            reason, captured_stdout, captured_stderr, process.returncode, captured_flags
+        ) from cause
+
+    if timeout_error is not None:
+        fail("execution-timeout", timeout_error)
+    if operation_error is not None:
+        fail(operation_stage, operation_error)
+    if collection_errors:
+        fail("cleanup", collection_errors[0])
+    if "incomplete-collection" in captured_flags:
+        fail("collection-timeout")
+    if consumer_errors:
+        fail("consumer", consumer_errors[0])
+    if reader_errors:
+        fail("reader", reader_errors[0])
+    if captured_flags & {"stdout-limit", "stderr-limit"}:
+        fail("output-limit")
+    if cleanup_errors:
+        fail("cleanup", cleanup_errors[0])
+    if captured_flags & {"stdout-incomplete", "stderr-incomplete"}:
+        fail("reader", OSError("Process stream did not reach normal completion."))
+    return subprocess.CompletedProcess(
+        list(arguments), process.returncode, captured_stdout, captured_stderr
+    )
+
+
 def run_bounded_git(
     repo_root: Path, arguments: list[str], *, allowed_returncodes: tuple[int, ...] = (0,)
 ) -> bytes:
     """Run one shell-free Git query with bounded captured output."""
     try:
-        process = subprocess.Popen(
+        process = run_bounded_process(
             ["git", "-C", str(repo_root), *arguments],
             env=sanitized_git_environment(),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            timeout_seconds=GIT_TIMEOUT_SECONDS,
+            maximum_retained_bytes=MAXIMUM_GIT_OUTPUT_BYTES,
+            stop_wait_seconds=0,
+            collection_seconds=None,
         )
-    except FileNotFoundError as error:
+    except BoundedProcessCaptureError as error:
+        cause = error.__cause__
+        if error.reason == "startup":
+            if isinstance(cause, FileNotFoundError):
+                raise InstructionContractValidationError(
+                    "Git is required to inspect tracked Claude local memory for this worktree."
+                ) from cause
+            assert isinstance(cause, OSError)
+            raise InstructionContractValidationError(
+                f"Git inventory could not start: {os_error_diagnostic(cause)}."
+            ) from cause
+        if error.reason == "execution-timeout":
+            raise InstructionContractValidationError(
+                f"Git inventory timed out after {GIT_TIMEOUT_SECONDS} seconds."
+            ) from cause
+        if error.reason == "collection-timeout":
+            raise InstructionContractValidationError(
+                f"Git inventory streams did not close within {GIT_TIMEOUT_SECONDS} seconds."
+            ) from None
+        if error.reason == "reader":
+            detail = os_error_diagnostic(cause) if isinstance(cause, OSError) else "I/O error"
+            raise InstructionContractValidationError(
+                f"Git inventory output could not be read: {detail}."
+            ) from cause
+        if error.reason == "output-limit":
+            raise InstructionContractValidationError(
+                "Git inventory output exceeded the one-mebibyte per-stream limit."
+            ) from None
         raise InstructionContractValidationError(
-            "Git is required to inspect tracked Claude local memory for this worktree."
-        ) from error
-    except OSError as error:
-        raise InstructionContractValidationError(
-            f"Git inventory could not start: {os_error_diagnostic(error)}."
-        ) from error
-
-    stdout = bytearray()
-    stderr = bytearray()
-    output_exceeded = threading.Event()
-    reader_errors: list[OSError] = []
-    reader_error_lock = threading.Lock()
-
-    def read_stream(stream: Any, destination: bytearray) -> None:
-        try:
-            while True:
-                chunk = stream.read(64 * 1024)
-                if not chunk:
-                    return
-                remaining = MAXIMUM_GIT_OUTPUT_BYTES + 1 - len(destination)
-                destination.extend(chunk[:remaining])
-                if len(destination) > MAXIMUM_GIT_OUTPUT_BYTES:
-                    output_exceeded.set()
-                    try:
-                        process.kill()
-                    except OSError:
-                        pass
-                    return
-        except OSError as error:
-            with reader_error_lock:
-                reader_errors.append(error)
-        finally:
-            try:
-                stream.close()
-            except OSError as error:
-                with reader_error_lock:
-                    reader_errors.append(error)
-
-    assert process.stdout is not None
-    assert process.stderr is not None
-    stdout_stream = process.stdout
-    stderr_stream = process.stderr
-    stdout_thread = threading.Thread(target=read_stream, args=(stdout_stream, stdout), daemon=True)
-    stderr_thread = threading.Thread(target=read_stream, args=(stderr_stream, stderr), daemon=True)
-    stdout_thread.start()
-    stderr_thread.start()
-    deadline = time.monotonic() + GIT_TIMEOUT_SECONDS
-
-    try:
-        process.wait(timeout=max(0.0, deadline - time.monotonic()))
-    except subprocess.TimeoutExpired as error:
-        try:
-            process.kill()
-        except OSError:
-            pass
-        try:
-            process.wait(timeout=max(0.0, deadline - time.monotonic()))
-        except subprocess.TimeoutExpired:
-            pass
-        raise InstructionContractValidationError(
-            f"Git inventory timed out after {GIT_TIMEOUT_SECONDS} seconds."
-        ) from error
-    for thread in (stdout_thread, stderr_thread):
-        thread.join(timeout=max(0.0, deadline - time.monotonic()))
-    if stdout_thread.is_alive() or stderr_thread.is_alive():
-        raise InstructionContractValidationError(
-            f"Git inventory streams did not close within {GIT_TIMEOUT_SECONDS} seconds."
-        )
-    if reader_errors:
-        reader_error = reader_errors[0]
-        raise InstructionContractValidationError(
-            f"Git inventory output could not be read: {os_error_diagnostic(reader_error)}."
-        ) from reader_error
-    if output_exceeded.is_set():
-        raise InstructionContractValidationError(
-            "Git inventory output exceeded the one-mebibyte per-stream limit."
-        )
+            "Git inventory process could not be collected completely."
+        ) from cause
+    stdout, stderr = process.stdout, process.stderr
     if process.returncode not in allowed_returncodes:
         try:
             detail = bytes(stderr).decode("utf-8", errors="strict").strip()

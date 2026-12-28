@@ -3,27 +3,33 @@
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import ntpath
+import os
 import re
 import stat
+import subprocess
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TextIO, cast
+from typing import Any, TextIO, cast
 
 if __name__ == "__main__":
     # The deployed checker must leave the worktree untouched even on its first run.
     sys.dont_write_bytecode = True
 
 from materialize_downstream_adoption import (
+    SOURCE_GIT_ENV_OVERLAY,
     GitVersion,
     MaterializationError,
     detect_git_version,
     partial_promisor_guard_reason,
-    run_source_git,
     source_fsmonitor_safety,
+)
+from materialize_downstream_adoption import (
+    run_source_git as materializer_source_git,
 )
 from template_sync_materialization_helpers import (
     RepositoryPathError,
@@ -45,6 +51,76 @@ TREE_MODES = {
 
 class ArtifactCheckError(ValueError):
     """Raised when the expectation inventory or Git evidence cannot be checked."""
+
+
+def capture_source_git(
+    repo: Path | None, arguments: Sequence[str]
+) -> subprocess.CompletedProcess[bytes]:
+    """Collect bounded evidence from the selected repository and real config scopes."""
+    core_path = Path(__file__).resolve().parents[2] / ".github/scripts"
+    if str(core_path) not in sys.path:
+        sys.path.insert(0, str(core_path))
+    try:
+        core = importlib.import_module("instruction_contract_core")
+    except ImportError as error:
+        raise ArtifactCheckError(
+            "The shared adoption evidence collector is unavailable."
+        ) from error
+    if (
+        core.__file__ is None
+        or Path(core.__file__).resolve() != (core_path / "instruction_contract_core.py").resolve()
+    ):
+        raise ArtifactCheckError(
+            "The shared adoption evidence collector has an unexpected location."
+        )
+    environment = dict(os.environ)
+    for name in (
+        "GIT_DIR",
+        "GIT_COMMON_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_NAMESPACE",
+        "GIT_PREFIX",
+        "GIT_SHALLOW_FILE",
+        "GIT_REPLACE_REF_BASE",
+        "GIT_TEST_FSMONITOR",
+    ):
+        environment.pop(name, None)
+    for name in tuple(environment):
+        if name.startswith("GIT_TRACE"):
+            del environment[name]
+    environment.update(SOURCE_GIT_ENV_OVERLAY)
+    environment.update(GIT_NO_REPLACE_OBJECTS="1", GIT_TERMINAL_PROMPT="0")
+    command = ["git", "--no-replace-objects"]
+    if repo is not None:
+        command.extend(("-C", str(repo)))
+    command.extend(arguments)
+    try:
+        result = core.run_bounded_process(
+            command,
+            env=environment,
+            timeout_seconds=60,
+            maximum_retained_bytes=8 * 1024 * 1024,
+            stop_wait_seconds=2,
+            collection_seconds=2,
+        )
+    except core.BoundedProcessCaptureError as error:
+        raise ArtifactCheckError(f"Git evidence collection failed: {error.reason}.") from error
+    return cast(subprocess.CompletedProcess[bytes], result)
+
+
+def run_source_git(
+    repo: Path, arguments: Sequence[str], *, text: bool = True
+) -> subprocess.CompletedProcess[Any]:
+    """Read checker evidence with guards after separate real-config policy checks."""
+    return materializer_source_git(
+        repo,
+        ["-c", "core.fsmonitor=", "-c", "core.useBuiltinFSMonitor=false", *arguments],
+        text=text,
+        byte_runner=capture_source_git,
+    )
 
 
 @dataclass(frozen=True)
@@ -192,6 +268,75 @@ def git(repo: Path, *args: str) -> bytes:
     return cast(bytes, result.stdout)
 
 
+def nul_fields(raw: bytes, purpose: str) -> list[bytes]:
+    """Frame a complete nonempty-field Git list before decoding its identities."""
+    if not raw:
+        return []
+    if not raw.endswith(b"\0"):
+        raise ArtifactCheckError(f"Incomplete Git {purpose} evidence.")
+    fields = raw[:-1].split(b"\0")
+    if any(not field for field in fields):
+        raise ArtifactCheckError(f"Malformed Git {purpose} evidence.")
+    return fields
+
+
+def semantic_git_name(raw: bytes, purpose: str) -> str:
+    """Decode one already-framed operative name without replacing its identity."""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise ArtifactCheckError(f"Git {purpose} evidence is not valid UTF-8.") from error
+
+
+def git_line(raw: bytes, purpose: str) -> bytes:
+    """Read one complete identifier/metadata line, separate from native paths."""
+    if not raw.endswith(b"\n"):
+        raise ArtifactCheckError(f"Incomplete Git {purpose} evidence.")
+    value = raw[:-1].removesuffix(b"\r")
+    if not value or any(separator in value for separator in (b"\0", b"\r", b"\n")):
+        raise ArtifactCheckError(f"Malformed Git {purpose} evidence.")
+    return value
+
+
+def object_identity(raw: bytes, purpose: str, width: int | None = None) -> str:
+    """Require a complete supported object identifier, retaining repository width."""
+    try:
+        identity = raw.decode("ascii")
+    except UnicodeDecodeError as error:
+        raise ArtifactCheckError(f"Malformed Git {purpose} identity.") from error
+    if not COMMIT_ID.fullmatch(identity) or (width is not None and len(identity) != width):
+        raise ArtifactCheckError(f"Malformed Git {purpose} identity.")
+    return identity.lower()
+
+
+def native_root_text(raw: bytes) -> str:
+    """Preserve native absolute-path bytes while removing only Git's terminator."""
+    if not raw.endswith(b"\n"):
+        raise ArtifactCheckError("Incomplete Git worktree-root evidence.")
+    value = raw[:-1]
+    if os.name == "nt":
+        value = value.removesuffix(b"\r")
+    if not value or b"\0" in value:
+        raise ArtifactCheckError("Malformed Git worktree-root evidence.")
+    try:
+        name = os.fsdecode(value)
+        absolute = Path(name).is_absolute()
+    except (UnicodeError, ValueError) as error:
+        raise ArtifactCheckError("Malformed Git worktree-root evidence.") from error
+    if not absolute:
+        raise ArtifactCheckError("Malformed Git worktree-root evidence.")
+    return name
+
+
+def comparison_parent(raw: bytes, reviewed: str) -> str | None:
+    """Validate the complete parent record before selecting its first parent."""
+    fields = git_line(raw, "parent").split(b" ")
+    identities = [object_identity(field, "parent", len(reviewed)) for field in fields]
+    if identities[0] != reviewed:
+        raise ArtifactCheckError("Git parent evidence does not identify the reviewed commit.")
+    return identities[1] if len(identities) > 1 else None
+
+
 def pinned_commit(repo: Path, value: str) -> str:
     """Accept only the full object ID of an available commit."""
     identity = value.lower()
@@ -205,34 +350,61 @@ def pinned_commit(repo: Path, value: str) -> str:
                 "--end-of-options",
                 f"{identity}^{{commit}}",
             ],
+            text=False,
         )
-        if result.returncode == 0 and result.stdout.strip() == identity:
-            return identity
+        if result.returncode == 0:
+            observed = object_identity(git_line(result.stdout, "commit"), "commit", len(identity))
+            if observed == identity:
+                return identity
     raise ArtifactCheckError("Use a full object ID for an available Git commit.")
 
 
 def head_commit(repo: Path) -> str | None:
     """Capture local HEAD separately from the reviewed commit."""
-    result = run_source_git(repo, ["--no-replace-objects", "rev-parse", "--verify", "-q", "HEAD"])
-    if result.returncode == 1:
+    result = run_source_git(
+        repo, ["--no-replace-objects", "rev-parse", "--verify", "-q", "HEAD"], text=False
+    )
+    if result.returncode == 1 and not result.stdout:
         return None
     if result.returncode != 0:
         raise ArtifactCheckError("Unable to identify local HEAD.")
-    return pinned_commit(repo, cast(str, result.stdout).strip())
+    identity = object_identity(git_line(result.stdout, "HEAD"), "HEAD")
+    return pinned_commit(repo, identity)
 
 
 def tree_kind(repo: Path, revision: str | None, path: str) -> str:
-    """Read the mode of an exact entry in a frozen tree."""
+    """Validate every row before reading the exact entry in a frozen tree."""
     if revision is None:
         return "missing"
-    rows = git(
+    raw = git(
         repo, "--literal-pathspecs", "ls-tree", "-z", "-t", "--full-tree", revision, "--", path
     )
-    for row in rows.split(b"\0"):
-        fields, _, name = row.partition(b"\t")
-        if name == path.encode():
-            return TREE_MODES.get(fields.split()[0], "incompatible entry")
-    return "missing"
+    entries: list[tuple[str, str]] = []
+    for row in nul_fields(raw, "tree"):
+        metadata, separator, raw_name = row.partition(b"\t")
+        fields = metadata.split(b" ")
+        if (
+            separator != b"\t"
+            or not raw_name
+            or len(fields) != 3
+            or not re.fullmatch(rb"[0-7]{6}", fields[0])
+        ):
+            raise ArtifactCheckError("Malformed Git tree entry evidence.")
+        mode, object_type, identity = fields
+        object_identity(identity, "tree object", len(revision))
+        kind = TREE_MODES.get(mode, "incompatible entry")
+        expected_type = {
+            "file": b"blob",
+            "symlink": b"blob",
+            "directory": b"tree",
+            "gitlink": b"commit",
+        }.get(kind)
+        if object_type not in (b"blob", b"tree", b"commit") or (
+            expected_type is not None and object_type != expected_type
+        ):
+            raise ArtifactCheckError("Incompatible Git tree mode/type evidence.")
+        entries.append((semantic_git_name(raw_name, "tree path"), kind))
+    return next((kind for name, kind in entries if name == path), "missing")
 
 
 def literal_display(value: str) -> str:
@@ -241,36 +413,50 @@ def literal_display(value: str) -> str:
 
 
 def changed_paths(raw: bytes) -> dict[str, str]:
-    """Read Git's NUL-delimited name-status report, including both ends of renames."""
-    fields = iter(raw.decode("utf-8", errors="surrogateescape").split("\0"))
+    """Validate Git's complete NUL-framed status/path grammar before returning it."""
+    fields = nul_fields(raw, "change")
     changes: dict[str, str] = {}
     labels = {
-        "A": "added",
-        "D": "deleted",
-        "M": "modified",
-        "T": "entry type changed",
-        "U": "unmerged",
+        b"A": "added",
+        b"D": "deleted",
+        b"M": "modified",
+        b"T": "entry type changed",
+        b"U": "unmerged",
     }
-    for status in fields:
-        if not status:
-            break
-        path = next(fields, "")
-        if not path:
-            raise ArtifactCheckError("Incomplete Git change evidence.")
-        if status.startswith("R"):
-            target = next(fields, "")
-            if not target:
-                raise ArtifactCheckError("Incomplete Git rename evidence.")
-            changes[path] = f"renamed to {literal_display(target)}"
-            changes[target] = f"renamed from {literal_display(path)}"
+    position = 0
+    while position < len(fields):
+        status = fields[position]
+        position += 1
+        match = re.fullmatch(rb"([ACDMRTUXB])([0-9]{1,3})?", status)
+        if match is None:
+            raise ArtifactCheckError("Malformed Git change status evidence.")
+        letter, score = match.groups()
+        if (letter in (b"R", b"C") and score is None) or (
+            score is not None and (letter not in (b"R", b"C", b"M") or int(score) > 100)
+        ):
+            raise ArtifactCheckError("Malformed Git change score evidence.")
+        count = 2 if letter in (b"R", b"C") else 1
+        if len(fields) - position < count:
+            raise ArtifactCheckError("Incomplete Git change path evidence.")
+        name = semantic_git_name(fields[position], "change path")
+        position += 1
+        if count == 2:
+            target = semantic_git_name(fields[position], "change path")
+            position += 1
+            if letter == b"R":
+                changes[name] = f"renamed to {literal_display(target)}"
+                changes[target] = f"renamed from {literal_display(name)}"
+            else:
+                changes.setdefault(name, f"copied to {literal_display(target)}")
+                changes[target] = f"copied from {literal_display(name)}"
         else:
-            changes[path] = labels.get(status[0], "changed")
+            changes[name] = labels.get(letter, "changed")
     return changes
 
 
 def staged_changes(repo: Path, head: str | None, version: GitVersion | None) -> dict[str, str]:
     """Describe actual staged changes with intent-to-add entries excluded."""
-    prefix, reason = source_fsmonitor_safety(repo, version)
+    _prefix, reason = source_fsmonitor_safety(repo, version, byte_runner=capture_source_git)
     if reason is not None:
         raise ArtifactCheckError(
             "Unable to inspect the index safely with the available Git configuration."
@@ -279,7 +465,6 @@ def staged_changes(repo: Path, head: str | None, version: GitVersion | None) -> 
     return changed_paths(
         git(
             repo,
-            *prefix,
             "diff",
             "--cached",
             "--ita-invisible-in-index",
@@ -330,22 +515,22 @@ def index_observation(
     if not descendants:
         return IndexObservation("unchanged", head_kind != "missing")
     if head is not None and head_kind == "directory":
-        names = (
-            git(
-                repo,
-                "--literal-pathspecs",
-                "ls-tree",
-                "-r",
-                "--name-only",
-                "-z",
-                "--full-tree",
-                head,
-                "--",
-                path,
-            )
-            .decode("utf-8", errors="surrogateescape")
-            .split("\0")
+        raw_names = git(
+            repo,
+            "--literal-pathspecs",
+            "ls-tree",
+            "-r",
+            "--name-only",
+            "-z",
+            "--full-tree",
+            head,
+            "--",
+            path,
         )
+        names = [
+            semantic_git_name(name, "descendant path")
+            for name in nul_fields(raw_names, "descendant")
+        ]
         still_tracked = any(name and name not in changes for name in names)
     else:
         still_tracked = False
@@ -359,7 +544,9 @@ def worktree_label(repo: Path, path: str, index: IndexObservation) -> str:
         return "deleted from working tree or not checked out" if index.contains_path else local
     if index.contains_path:
         return local
-    result = run_source_git(repo, ["check-ignore", "--no-index", "-q", "--", f"./{path}"])
+    result = run_source_git(
+        repo, ["check-ignore", "--no-index", "-q", "--", f"./{path}"], text=False
+    )
     if result.returncode == 0:
         return f"ignored {local}"
     if result.returncode == 1:
@@ -430,8 +617,9 @@ def report(
         ok, status, action = outcome(row, reviewed_kind)
         all_satisfied = all_satisfied and ok
         print(f"{row.identity} [{status}] {literal_display(row.path)}", file=stream)
+        expected_entry = "no entry" if row.kind == "absent" else row.entry
         print(
-            f"  Source {literal_display(row.source)} ({row.kind}, expected {row.entry})",
+            f"  Source {literal_display(row.source)} ({row.kind}, expected {expected_entry})",
             file=stream,
         )
         print(f"  Reviewed tree {reviewed_kind}", file=stream)
@@ -458,7 +646,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Run the post-commit check without staging, committing, or running other checks."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--repo-root", type=Path, default=Path.cwd(), help="Downstream Git worktree root."
+        "--repo-root", help="Downstream Git worktree root. Defaults to the current directory."
     )
     parser.add_argument(
         "--reviewed-commit", required=True, help="Full ID of the exact reviewed commit."
@@ -473,13 +661,24 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Repository-relative JSON inventory path, or - to read standard input.",
     )
     args = parser.parse_args(argv)
+    for option, value in (
+        ("--repo-root", args.repo_root),
+        ("--reviewed-commit", args.reviewed_commit),
+        ("--comparison-commit", args.comparison_commit),
+        ("--expectations", args.expectations),
+    ):
+        if value == "":
+            detail = f"{option} requires a nonempty value."
+            if option in ("--reviewed-commit", "--comparison-commit"):
+                detail += " Use a full object ID."
+            parser.error(detail)
     try:
-        repo = args.repo_root.resolve()
-        top_level = Path(git(repo, "rev-parse", "--show-toplevel").decode().strip()).resolve()
+        repo = (Path.cwd() if args.repo_root is None else Path(args.repo_root)).resolve()
+        top_level = Path(native_root_text(git(repo, "rev-parse", "--show-toplevel"))).resolve()
         if top_level != repo:
             raise ArtifactCheckError("Select the downstream Git worktree root.")
-        version = detect_git_version()
-        if partial_promisor_guard_reason(repo, version) is not None:
+        version = detect_git_version(byte_runner=capture_source_git)
+        if partial_promisor_guard_reason(repo, version, byte_runner=capture_source_git) is not None:
             raise ArtifactCheckError(
                 "Unable to guarantee read-only object lookup. Use Git 2.45 or later or a complete local clone."
             )
@@ -488,8 +687,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.comparison_commit is not None:
             comparison = pinned_commit(repo, args.comparison_commit)
         else:
-            parents = git(repo, "rev-list", "--parents", "-n", "1", reviewed).decode().split()
-            comparison = parents[1] if len(parents) > 1 else None
+            comparison = comparison_parent(
+                git(repo, "rev-list", "--parents", "-n", "1", reviewed), reviewed
+            )
         if args.expectations == "-":
             source = sys.stdin.buffer.read().decode("utf-8-sig")
         else:

@@ -2460,7 +2460,7 @@ git commit -m "Initial project setup from template"
 
 > **Note:** Pre-commit hooks will run automatically. If they modify files, review the changes, stage them (`git add .`), and commit again.
 
-Before pushing or claiming completion, [check the required and promised adoption artifacts in the exact downstream commit](TEMPLATE_UPDATE_PROCEDURE.md#verify-first-adoption-artifacts-in-the-reviewed-commit). Record committed presence separately from new-file validation and applicable CI checks.
+Before pushing or claiming completion, [check the required and promised adoption artifacts in the exact downstream commit](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/TEMPLATE_UPDATE_PROCEDURE.md#verify-first-adoption-artifacts-in-the-reviewed-commit). Record committed presence separately from new-file validation and applicable CI checks.
 
 **Push to GitHub:**
 

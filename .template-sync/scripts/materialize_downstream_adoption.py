@@ -76,6 +76,7 @@ SOURCE_GIT_ENV_OVERLAY = {
     "GIT_NO_LAZY_FETCH": "1",
     "GIT_OPTIONAL_LOCKS": "0",
 }
+SourceGitByteRunner = Callable[[Path | None, Sequence[str]], subprocess.CompletedProcess[bytes]]
 PLACEHOLDER_DESTS = (
     "host_provider",
     "repository",
@@ -1140,8 +1141,26 @@ def run_source_git(
     args: Sequence[str],
     *,
     text: bool = True,
+    byte_runner: SourceGitByteRunner | None = None,
 ) -> subprocess.CompletedProcess[Any]:
-    """Run a source-inspection Git command without lazy fetches or optional locks."""
+    """Run a source-inspection Git command without lazy fetches or optional locks.
+
+    An injected byte runner owns the same source-inspection environment overlay.
+    """
+    if byte_runner is not None:
+        result = byte_runner(repo_root, args)
+        if not text:
+            return result
+        try:
+            stdout = result.stdout.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise MaterializationError("Git source evidence is not valid UTF-8.") from error
+        return subprocess.CompletedProcess(
+            result.args,
+            result.returncode,
+            stdout,
+            result.stderr.decode("utf-8", errors="backslashreplace"),
+        )
     return run_git_with_options(
         repo_root,
         args,
@@ -1161,14 +1180,23 @@ def parse_git_version(value: str) -> GitVersion | None:
     )
 
 
-def detect_git_version() -> GitVersion | None:
+def detect_git_version(*, byte_runner: SourceGitByteRunner | None = None) -> GitVersion | None:
     """Return the locally available Git version without requiring a repository."""
     try:
-        result = run_git_with_options(None, ["--version"])
+        if byte_runner is None:
+            result = run_git_with_options(None, ["--version"])
+        else:
+            result = byte_runner(None, ["--version"])
     except MaterializationError:
         return None
     if result.returncode != 0:
         return None
+    if byte_runner is not None:
+        try:
+            version_text = cast(bytes, result.stdout).decode("ascii")
+        except UnicodeDecodeError:
+            return None
+        return parse_git_version(version_text)
     return parse_git_version(command_output_text(result.stdout))
 
 
@@ -1179,35 +1207,87 @@ def git_version_at_least(version: GitVersion | None, major: int, minor: int) -> 
     return (version.major, version.minor) >= (major, minor)
 
 
-def effective_git_config_value(repo_root: Path, key: str) -> subprocess.CompletedProcess[Any]:
+def source_config_bytes(
+    repo_root: Path, args: Sequence[str], byte_runner: SourceGitByteRunner
+) -> subprocess.CompletedProcess[bytes]:
+    """Read one NUL-framed scalar without display decoding or record loss."""
+    result = run_source_git(repo_root, args, text=False, byte_runner=byte_runner)
+    raw = cast(bytes, result.stdout)
+    if result.returncode == 0:
+        if not raw.endswith(b"\0") or raw.count(b"\0") != 1:
+            raise MaterializationError("Malformed Git configuration scalar evidence.")
+        raw = raw[:-1]
+    elif result.returncode == 1 and raw:
+        raise MaterializationError("Unexpected Git configuration evidence for a missing value.")
+    return subprocess.CompletedProcess(result.args, result.returncode, raw, result.stderr)
+
+
+def effective_git_config_value(
+    repo_root: Path, key: str, *, byte_runner: SourceGitByteRunner | None = None
+) -> subprocess.CompletedProcess[Any]:
     """Read a single effective Git config value for ``key``."""
+    if byte_runner is not None:
+        return source_config_bytes(repo_root, ["config", "-z", "--get", key], byte_runner)
     return run_source_git(repo_root, ["config", "--get", key])
 
 
-def local_git_config_value(repo_root: Path, key: str) -> subprocess.CompletedProcess[Any]:
+def local_git_config_value(
+    repo_root: Path, key: str, *, byte_runner: SourceGitByteRunner | None = None
+) -> subprocess.CompletedProcess[Any]:
     """Read a single repository-local Git config value for ``key``."""
+    if byte_runner is not None:
+        return source_config_bytes(
+            repo_root, ["config", "-z", "--local", "--get", key], byte_runner
+        )
     return run_source_git(repo_root, ["config", "--local", "--get", key])
 
 
-def git_config_key_names(repo_root: Path, pattern: str) -> tuple[str, ...] | str:
+def git_config_key_names(
+    repo_root: Path, pattern: str, *, byte_runner: SourceGitByteRunner | None = None
+) -> tuple[str, ...] | str:
     """Return effective Git config key names matching ``pattern`` or an error reason."""
-    result = run_source_git(repo_root, ["config", "--name-only", "--get-regexp", pattern])
+    if byte_runner is None:
+        result = run_source_git(repo_root, ["config", "--name-only", "--get-regexp", pattern])
+    else:
+        result = run_source_git(
+            repo_root,
+            ["config", "-z", "--name-only", "--get-regexp", pattern],
+            text=False,
+            byte_runner=byte_runner,
+        )
     if result.returncode == 1:
+        if byte_runner is not None and result.stdout:
+            raise MaterializationError("Unexpected Git configuration keys on a missing match.")
         return ()
     if result.returncode != 0:
         return f"unable to inspect Git config keys matching {pattern!r}: {command_detail(result)}"
+    if byte_runner is not None:
+        raw = cast(bytes, result.stdout)
+        if (
+            not raw.endswith(b"\0")
+            or not raw[:-1]
+            or any(not name for name in raw[:-1].split(b"\0"))
+        ):
+            raise MaterializationError("Malformed Git configuration key evidence.")
+        return tuple(os.fsdecode(name) for name in raw[:-1].split(b"\0"))
     names = tuple(
         line.strip() for line in command_output_text(result.stdout).splitlines() if line.strip()
     )
     return names
 
 
-def partial_promisor_guard_reason(repo_root: Path, git_version: GitVersion | None) -> str | None:
+def partial_promisor_guard_reason(
+    repo_root: Path,
+    git_version: GitVersion | None,
+    *,
+    byte_runner: SourceGitByteRunner | None = None,
+) -> str | None:
     """Return a blocking partial/promisor reason for Git versions without safe no-fetch."""
     if git_version_at_least(git_version, 2, 45):
         return None
 
-    partial_result = local_git_config_value(repo_root, "extensions.partialClone")
+    options: dict[str, Any] = {} if byte_runner is None else {"byte_runner": byte_runner}
+    partial_result = local_git_config_value(repo_root, "extensions.partialClone", **options)
     if partial_result.returncode == 0:
         return (
             "the template source is a partial clone via extensions.partialClone; "
@@ -1220,11 +1300,16 @@ def partial_promisor_guard_reason(repo_root: Path, git_version: GitVersion | Non
             f"{command_detail(partial_result)}"
         )
 
-    promisor_names = git_config_key_names(repo_root, r"^remote\..*\.promisor$")
+    promisor_names = git_config_key_names(repo_root, r"^remote\..*\.promisor$", **options)
     if isinstance(promisor_names, str):
         return promisor_names
     for key_name in promisor_names:
-        result = run_source_git(repo_root, ["config", "--type=bool", "--get", key_name])
+        if byte_runner is None:
+            result = run_source_git(repo_root, ["config", "--type=bool", "--get", key_name])
+        else:
+            result = source_config_bytes(
+                repo_root, ["config", "-z", "--type=bool", "--get", key_name], byte_runner
+            )
         if result.returncode == 1:
             continue
         if result.returncode != 0:
@@ -1232,18 +1317,24 @@ def partial_promisor_guard_reason(repo_root: Path, git_version: GitVersion | Non
                 f"unable to determine promisor remote state from {key_name}: "
                 f"{command_detail(result)}"
             )
-        if command_output_text(result.stdout).strip() == "true":
+        if byte_runner is not None and result.stdout not in (b"true", b"false"):
+            raise MaterializationError("Malformed Git promisor Boolean evidence.")
+        if (
+            result.stdout == b"true"
+            if byte_runner is not None
+            else command_output_text(result.stdout).strip() == "true"
+        ):
             return (
                 f"the template source has {key_name}=true; use Git detected as "
                 ">=2.45 so GIT_NO_LAZY_FETCH is honored, or use a complete local "
                 "template source"
             )
 
-    filter_names = git_config_key_names(repo_root, r"^remote\..*\.partialCloneFilter$")
+    filter_names = git_config_key_names(repo_root, r"^remote\..*\.partialCloneFilter$", **options)
     if isinstance(filter_names, str):
         return filter_names
     for key_name in filter_names:
-        result = effective_git_config_value(repo_root, key_name)
+        result = effective_git_config_value(repo_root, key_name, **options)
         if result.returncode == 1:
             continue
         if result.returncode != 0:
@@ -1251,7 +1342,11 @@ def partial_promisor_guard_reason(repo_root: Path, git_version: GitVersion | Non
                 f"unable to determine partial-clone filter state from {key_name}: "
                 f"{command_detail(result)}"
             )
-        if command_output_text(result.stdout).strip():
+        if (
+            bool(result.stdout)
+            if byte_runner is not None
+            else bool(command_output_text(result.stdout).strip())
+        ):
             return (
                 f"the template source has non-empty {key_name}; use Git detected as "
                 ">=2.45 so GIT_NO_LAZY_FETCH is honored, or use a complete local "
@@ -1313,12 +1408,19 @@ def source_completeness_reason(
 def source_fsmonitor_safety(
     repo_root: Path,
     git_version: GitVersion | None,
+    *,
+    byte_runner: SourceGitByteRunner | None = None,
 ) -> tuple[tuple[str, ...], str | None]:
     """Choose safe index-query options before completeness or status can run hooks."""
     if git_version_at_least(git_version, 2, 36):
         return ("-c", "core.fsmonitor=false"), None
     # Git <=2.35.1 interprets even Boolean 'false' as a hook pathname.
-    fsmonitor_result = effective_git_config_value(repo_root, "core.fsmonitor")
+    if byte_runner is None:
+        fsmonitor_result = effective_git_config_value(repo_root, "core.fsmonitor")
+    else:
+        fsmonitor_result = effective_git_config_value(
+            repo_root, "core.fsmonitor", byte_runner=byte_runner
+        )
     if fsmonitor_result.returncode == 0:
         return (), (
             "core.fsmonitor is configured; stamping this source requires Git to "

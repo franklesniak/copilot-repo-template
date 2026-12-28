@@ -1,13 +1,13 @@
 <!-- markdownlint-disable MD013 -->
 # Downstream Template Update Procedure
 
-**Version:** 1.4.20261203.0
+**Version:** 1.4.20261228.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-03
+- **Last Updated:** 2026-12-28
 - **Scope:** Defines the selective review procedure for downstream repositories that were created from, or adopted files from, this template repository. Covers manual and agent-assisted syncs from later upstream template changes, first-adoption preflight state, the first-adoption bootstrap command, the read-only first-adoption preflight/questionnaire mode, raw first-adoption state reporting, first-adoption quality-debt reports and suppressions, the adoption difficulties journal, one-shot first-adoption materialization, shell-safe first-adoption args files, package identity and collaboration-policy materialization, first-adoption structural convention assessment, first-adoption working-tree validation, doctor diagnostics, committed artifact review, downstream local path ownership records, the human-readable view of the template sync manifest, required/recommended/deferred structural-change classification, protected-file decision records, the marker-aware retained-state validation helper command, the excluded-module cleanup report, the sync candidate table generator, post-adoption issue drafting, the generated adoption ledger review artifact, and the concise adoption summary for PR descriptions. Does not define an automated ongoing upstream sync tool.
 - **Related:** [Optional Configurations](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/OPTIONAL_CONFIGURATIONS.md), [Getting Started for New Repositories](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/GETTING_STARTED_NEW_REPO.md), [Getting Started for Existing Repositories](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/GETTING_STARTED_EXISTING_REPO.md), [Repository Copilot Instructions](.github/copilot-instructions.md)
 
@@ -1670,11 +1670,24 @@ python .template-sync/scripts/check_committed_adoption_artifacts.py --reviewed-c
 
 The checker reads UTF-8 JSON from standard input with `--expectations -`. Use a repository-relative file only when its visibility and staging status are intentional. To compare deletions and Git-detected renames across a PR, supply its verified base with `--comparison-commit`. The reviewed commit's first parent is the default comparison. The checker reports the source, exact path, reviewed entry, local HEAD, index and worktree evidence, and a next action for each record. It exits with code 0 when the committed-path expectations in the inventory are satisfied, 1 when an expectation remains open, and 2 when input or evidence prevents a check. The check leaves the worktree, index, and commits unchanged. If the local Git configuration cannot guarantee a read-only object lookup, use current Git or a complete local clone.
 
-If the helper was omitted, inspect each exact path with read-only Git commands. For example:
+If the helper was omitted, inspect each exact path with read-only Git commands.
 
-```bash
-git --no-replace-objects --literal-pathspecs ls-tree -t --full-tree "$REVIEWED_SHA" -- _ADOPTION-DIFFICULTIES.md
-```
+1. Check the installed version with `git --version`.
+2. For Git 2.45 or newer, disable lazy fetching explicitly:
+
+   ```bash
+   git --no-lazy-fetch --no-replace-objects --literal-pathspecs ls-tree -t --full-tree "$REVIEWED_SHA" -- _ADOPTION-DIFFICULTIES.md
+   ```
+
+3. On older Git, use this command only in a complete local clone containing every required object:
+
+   ```bash
+   git --no-replace-objects --literal-pathspecs ls-tree -t --full-tree "$REVIEWED_SHA" -- _ADOPTION-DIFFICULTIES.md
+   ```
+
+   Do not use the older-Git route in a partial or filtered clone. If completeness is unknown, stop and record an inconclusive check.
+
+If required objects cannot be read locally, record an inconclusive result. Do not treat that failure as an absent path or a clean check.
 
 Check the returned path and mode. Modes `100644` and `100755` identify regular files. Use local HEAD, the index, the working tree and ignore rules to explain missing committed artifacts. Review Git's deletion or rename evidence against the identified comparison. A missing, ignored, untracked, staged-only, deleted, renamed-away, or incompatible entry stays open when the selected flow or claim still requires delivery at that path. Report the source, path, observed state, and corrective action to the responsible audience. After the artifact is delivered or a discretionary expectation is validly revised, recheck the exact head and remaining expectations.
 
