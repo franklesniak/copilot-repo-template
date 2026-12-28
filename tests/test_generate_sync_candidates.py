@@ -4530,9 +4530,11 @@ def test_directory_junction_rejects_unsupported_workspace(tmp_path: Path, monkey
     if sys.platform != "win32":
         pytest.skip("Native Windows directory junction fixture")
     native_resolve = Path.resolve
+    workspace_resolutions: list[tuple[Path, bool]] = []
 
     def controlled_resolve(path: Path, *, strict: bool = False) -> Path:
         if path == tmp_path:
+            workspace_resolutions.append((path, strict))
             return Path("//fixture-host/share/owned")
         return native_resolve(path, strict=strict)
 
@@ -4546,6 +4548,8 @@ def test_directory_junction_rejects_unsupported_workspace(tmp_path: Path, monkey
         _directory_junction(tmp_path / "alias", tmp_path / "target", tmp_path),
     ):
         raise AssertionError("Unsupported workspace entered the fixture")
+
+    assert workspace_resolutions == [(tmp_path, True)]
 
 
 @pytest.mark.parametrize("kind", ["contained", "outside", "parent"])
