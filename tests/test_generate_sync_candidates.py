@@ -127,6 +127,10 @@ def _directory_junction(link_path: Path, target_path: Path, workspace: Path) -> 
     """Create a native fixture junction and remove only the alias during cleanup."""
     if sys.platform != "win32":
         pytest.skip("Native Windows directory junction fixture")
+    system_root = Path(os.environ.get("SystemRoot", ""))
+    if not system_root.is_absolute():
+        raise ValueError("Native junction fixtures require an absolute SystemRoot")
+    command_processor = system_root / "System32" / "cmd.exe"
     trusted_workspace = workspace.resolve(strict=True)
     drive = trusted_workspace.drive
     if not (
@@ -154,7 +158,15 @@ def _directory_junction(link_path: Path, target_path: Path, workspace: Path) -> 
     is_junction = link_path.is_junction
     try:
         subprocess.run(
-            ["cmd", "/d", "/c", "mklink", "/J", str(relative_link), str(relative_target)],
+            [
+                str(command_processor),
+                "/d",
+                "/c",
+                "mklink",
+                "/J",
+                str(relative_link),
+                str(relative_target),
+            ],
             cwd=trusted_workspace,
             check=True,
             stdout=subprocess.DEVNULL,
@@ -172,7 +184,7 @@ def _directory_junction(link_path: Path, target_path: Path, workspace: Path) -> 
 def _observe_discovery_walk(
     repo_root: Path, junction: Path, monkeypatch: Any
 ) -> tuple[list[str], set[str]]:
-    """Observe the native backend with a finite budget for a regression that loops."""
+    """Bound each native traversal while retaining the complete shared observation trace."""
     native_walk = os.walk
     visited: list[str] = []
     entry_kinds: set[str] = set()
@@ -180,8 +192,10 @@ def _observe_discovery_walk(
     def observed_walk(
         top: Path, *, followlinks: bool = False
     ) -> Iterator[tuple[str, list[str], list[str]]]:
-        for dirpath, dirnames, filenames in native_walk(top, followlinks=followlinks):
-            assert len(visited) < 16, "Discovery exceeded the fixture traversal budget"
+        for index, (dirpath, dirnames, filenames) in enumerate(
+            native_walk(top, followlinks=followlinks)
+        ):
+            assert index < 16, "Discovery exceeded the fixture traversal budget"
             current_dir = Path(dirpath)
             visited.append(current_dir.relative_to(repo_root).as_posix())
             if current_dir == junction.parent:
@@ -4634,6 +4648,98 @@ def test_discover_tooling_stacks_preserves_ordinary_classifications(tmp_path: Pa
         "JSON Schema",
         "Template sync support",
     )
+
+
+def test_discovery_observer_budgets_repeated_finite_walks_separately(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Earlier finite calls must not exhaust a later call's allowance or erase their trace."""
+    expected = {f"dir{index}/file.txt" for index in range(8)}
+    for relative in expected:
+        _write_text(tmp_path, relative)
+    visited, entry_kinds = _observe_discovery_walk(tmp_path, tmp_path / "unused-alias", monkeypatch)
+
+    for _ in range(2):
+        files = sync_candidates.iter_repo_files(tmp_path)
+        assert {path.relative_to(tmp_path).as_posix() for path in files} == expected
+
+    expected_directories = {".", *(f"dir{index}" for index in range(8))}
+    assert len(visited) == 18
+    assert set(visited) == expected_directories
+    assert all(visited.count(directory) == 2 for directory in expected_directories)
+    assert not entry_kinds
+
+
+def test_discovery_observer_refuses_seventeenth_entry_in_one_walk(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """A single over-budget traversal still stops before recording its seventeenth entry."""
+    for index in range(16):
+        (tmp_path / f"dir{index}").mkdir()
+    visited, _ = _observe_discovery_walk(tmp_path, tmp_path / "unused-alias", monkeypatch)
+
+    with pytest.raises(AssertionError, match="Discovery exceeded the fixture traversal budget"):
+        sync_candidates.iter_repo_files(tmp_path)
+
+    assert len(visited) == len(set(visited)) == 16
+    assert "." in visited
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Native Windows directory junction fixture")
+def test_directory_junction_uses_absolute_system_command_processor(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """A native junction uses the system executable despite an unrelated COMSPEC value."""
+    target = tmp_path / "target"
+    target.mkdir()
+    link = tmp_path / "alias"
+    expected = Path(os.environ["SystemRoot"]) / "System32" / "cmd.exe"
+    monkeypatch.setenv("COMSPEC", "unrelated-command-processor")
+    native_run = subprocess.run
+    commands: list[list[str]] = []
+
+    def recorded_run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        commands.append(command.copy())
+        return native_run(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", recorded_run)
+    with _directory_junction(link, target, tmp_path):
+        assert link.is_junction()
+
+    assert len(commands) == 1
+    assert Path(commands[0][0]).is_absolute()
+    assert Path(commands[0][0]) == expected
+    assert commands[0][1:] == ["/d", "/c", "mklink", "/J", "alias", "target"]
+    assert target.is_dir() and not link.is_junction()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Native Windows directory junction fixture")
+@pytest.mark.parametrize("system_root", [None, "relative-system-root"])
+def test_directory_junction_refuses_invalid_system_root_before_execution(
+    tmp_path: Path, monkeypatch: Any, system_root: str | None
+) -> None:
+    """Missing and relative executable roots are refused without spawning or leaking the value."""
+    target = tmp_path / "target"
+    target.mkdir()
+    if system_root is None:
+        monkeypatch.delenv("SystemRoot", raising=False)
+    else:
+        monkeypatch.setenv("SystemRoot", system_root)
+
+    def unexpected_run(*_args: Any, **_kwargs: Any) -> None:
+        pytest.fail("Invalid SystemRoot reached subprocess execution")
+
+    monkeypatch.setattr(subprocess, "run", unexpected_run)
+    with (
+        pytest.raises(ValueError, match="SystemRoot") as failure,
+        _directory_junction(tmp_path / "alias", target, tmp_path),
+    ):
+        pytest.fail("Invalid SystemRoot entered the junction fixture")
+
+    if system_root is not None:
+        assert system_root not in str(failure.value)
+    assert not (tmp_path / "alias").is_junction()
+    assert target.is_dir()
 
 
 def test_unmapped_paths_are_flagged(tmp_path: Path) -> None:
