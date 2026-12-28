@@ -149,22 +149,24 @@ Optional module-owned surfaces include:
 
 ### Language Support
 
+The guide links in this section point to the upstream template.
+
 <!-- template-sync: begin markdown-reference-only -->
 - **JavaScript:** When agent instructions are retained, `.github/instructions/javascript.instructions.md` covers Node.js repository check scripts and their tests.
 <!-- template-sync: end markdown-reference-only -->
-- **Markdown/Docs:** [`.github/instructions/docs.instructions.md`](.github/instructions/docs.instructions.md), `**/*.md`, and `.github/workflows/markdownlint.yml`.
-- **PowerShell:** [`.github/instructions/powershell.instructions.md`](.github/instructions/powershell.instructions.md), `**/*.ps1`, and `.github/workflows/powershell-ci.yml`.
+- **Markdown/Docs:** [`.github/instructions/docs.instructions.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/instructions/docs.instructions.md), `**/*.md`, and `.github/workflows/markdownlint.yml`.
+- **PowerShell:** [`.github/instructions/powershell.instructions.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/instructions/powershell.instructions.md), `**/*.ps1`, and `.github/workflows/powershell-ci.yml`.
 <!-- template-sync: begin json-reference-only -->
-- **JSON/JSONC:** [`.github/instructions/json.instructions.md`](.github/instructions/json.instructions.md), `**/*.json`, and `**/*.jsonc`.
+- **JSON/JSONC:** [`.github/instructions/json.instructions.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/instructions/json.instructions.md), `**/*.json`, and `**/*.jsonc`.
 <!-- template-sync: end json-reference-only -->
 <!-- template-sync: begin yaml-reference-only -->
-- **YAML:** [`.github/instructions/yaml.instructions.md`](.github/instructions/yaml.instructions.md), `**/*.yml`, and `**/*.yaml`.
+- **YAML:** [`.github/instructions/yaml.instructions.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/instructions/yaml.instructions.md), `**/*.yml`, and `**/*.yaml`.
 <!-- template-sync: end yaml-reference-only -->
 <!-- template-sync: begin python-reference-only -->
-- **Python:** [`.github/instructions/python.instructions.md`](.github/instructions/python.instructions.md), `**/*.py`, and `.github/workflows/python-ci.yml`.
+- **Python:** [`.github/instructions/python.instructions.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/instructions/python.instructions.md), `**/*.py`, and `.github/workflows/python-ci.yml`.
 <!-- template-sync: end python-reference-only -->
 <!-- template-sync: begin terraform-reference-only -->
-- **Terraform:** [`.github/instructions/terraform.instructions.md`](.github/instructions/terraform.instructions.md), Terraform files, and `.github/workflows/terraform-ci.yml`.
+- **Terraform:** [`.github/instructions/terraform.instructions.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/instructions/terraform.instructions.md), Terraform files, and `.github/workflows/terraform-ci.yml`.
 <!-- template-sync: end terraform-reference-only -->
 <!-- template-sync: begin azure-devops-guide-reference-only -->
 - **Azure DevOps Services:** [Azure DevOps Services Support Guide](docs/azure-devops-support.md), retained only when an Azure DevOps host module is adopted.
@@ -300,6 +302,8 @@ The report uses a schema-valid `.template-sync/marker.yml` by default. During pr
 ```bash
 python .template-sync/scripts/report_excluded_module_references.py --included-module baseline --included-module agent-instructions
 ```
+
+In a report for explicitly selected modules, `markdown-link.planned-inline-prune` marks a link to an excluded target that disappears after inline-block pruning. A protected source can report `protected_file_authorization_needed` for either a surviving link or one that pruning removes. Use the rule ID to distinguish them.
 
 Findings are informational and do not make the command fail. The command exits nonzero only for runtime or input failures such as invalid manifest data, unsafe paths, unreadable required files, or unknown explicit modules.
 <!-- template-sync: end template-sync-support-reference-only -->

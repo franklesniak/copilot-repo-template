@@ -6,7 +6,7 @@ This directory contains starter YAML linting configurations and a small starter 
 
 ## Purpose
 
-These template files demonstrate how to configure `yamllint` and how to author a minimal human-readable YAML file that aligns with the YAML authoring standards defined in [`.github/instructions/yaml.instructions.md`](../../.github/instructions/yaml.instructions.md). They are copy-and-adapt material, not enforced repository contracts: while these files remain under `templates/`, **none of them is loaded as the active `.yamllint.yml` and their settings are not applied as the linting policy for the rest of the repository**. The active YAML linting configuration for this repository is `.yamllint.yml` at the repository root, which mirrors `templates/yaml/yamllint.lenient.yml`. The starter YAML files themselves are still parsed for syntax by the repository's `check-yaml` pre-commit hook and linted by `yamllint` against the active root configuration, like every other YAML file in the tree; the carve-out is about *which configuration is active*, not about whether these files are validated as YAML at all.
+These template files demonstrate how to configure `yamllint` and how to author a minimal human-readable YAML file that aligns with the upstream YAML authoring standards defined in [`.github/instructions/yaml.instructions.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/instructions/yaml.instructions.md). They are copy-and-adapt material, not enforced repository contracts: while these files remain under `templates/`, **none of them is loaded as the active `.yamllint.yml` and their settings are not applied as the linting policy for the rest of the repository**. The active YAML linting configuration for this repository is `.yamllint.yml` at the repository root, which mirrors `templates/yaml/yamllint.lenient.yml`. The starter YAML files themselves are still parsed for syntax by the repository's `check-yaml` pre-commit hook and linted by `yamllint` against the active root configuration, like every other YAML file in the tree; the carve-out is about *which configuration is active*, not about whether these files are validated as YAML at all.
 
 ## Files Included
 
@@ -51,7 +51,7 @@ If your downstream repository does not already have a `yamllint` pre-commit hook
 
 ```yaml
 - repo: https://github.com/adrienverge/yamllint
-  rev: v1.38.0
+  rev: 'v1.38.0'
   hooks:
     - id: yamllint
       args: [-c, .yamllint.yml]
@@ -65,7 +65,7 @@ This snippet is **optional** and is intended for downstream projects that have a
 
 ```yaml
 - repo: https://github.com/python-jsonschema/check-jsonschema
-  rev: 0.33.3
+  rev: '0.33.3'
   hooks:
     - id: check-jsonschema
       name: Validate <your-name> YAML config
@@ -87,7 +87,7 @@ The files under `templates/yaml/` are **starter content**. They are not loaded b
 
 ## Additional Resources
 
-- [`.github/instructions/yaml.instructions.md`](../../.github/instructions/yaml.instructions.md) — YAML authoring standards
+- [`.github/instructions/yaml.instructions.md`](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/instructions/yaml.instructions.md) — upstream YAML authoring standards
 - [`.yamllint.yml`](../../.yamllint.yml) — the active YAML linting configuration for this repository
 - [Upstream yamllint ADRs](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/.github/TEMPLATE_DESIGN_DECISIONS.md) — rationale for the truthy.check-keys default and line-length warning level
 - [`yamllint` documentation](https://yamllint.readthedocs.io/)
