@@ -7,7 +7,7 @@ description: "YAML authoring standards: explicit, conservative, schema-backed, a
 
 # YAML Writing Style
 
-**Version:** 1.13.20261228.0
+**Version:** 1.14.20261228.0
 
 ## Metadata
 
@@ -33,30 +33,246 @@ To keep YAML safe to edit, easy to diff, and portable across parsers, this repos
 
 ## Quick Reference Checklist
 
-- **[All]** **MUST** use 2-space indentation; **MUST NOT** use tabs.
-- **[All]** **MUST** use block style by default; **SHOULD NOT** use flow style for non-trivial structures.
-- **[All]** **MUST** use lowercase `true`, `false`, and `null`; **MUST NOT** use `yes`/`no`/`on`/`off` (or capitalized variants) as booleans.
-- **[All]** **MUST** quote values that could be misparsed as booleans, nulls, numbers, dates, or YAML 1.1 truthy tokens.
-- **[All]** **MUST** quote version pins (for example, `"3.13"`, `"1.0"`) so they cannot be coerced to numbers.
-- **[All]** **SHOULD** use double quotes only when escape sequences are needed; **SHOULD** use single quotes for literal regexes and Windows paths.
-- **[All]** **SHOULD** use block scalars (`|`, `>`, `|-`, `>-`) for multi-line strings.
-- **[All]** **SHOULD NOT** use anchors, aliases, merge keys, custom tags, or multi-document files unless required and supported by the consumer.
-- **[All]** **MUST NOT** commit secrets in YAML.
-- **[Actions]** **MUST** apply least-privilege `permissions:` on GitHub Actions workflows.
-- **[Actions]** A privileged `pull_request_target` verifier **MUST** keep executable inputs on the trusted revision and verify proposed trust-root inputs as bounded inert Git data. See [GitHub Actions trust roots for proposed content](#github-actions-trust-roots-for-proposed-content).
-- **[Actions]** A privileged verifier that fetches a proposed pull request commit **MUST** check it against the exact expected event commit. A persistent local destination **MUST** reject non-fast-forward updates, and the fetch **MUST NOT** force the update. See [Fetching proposed pull request commits](#fetching-proposed-pull-request-commits).
-- **[Actions]** A `push` trigger that uses `paths` or `paths-ignore` **MUST** [define branch and tag intent explicitly](#github-actions-push-ref-and-path-scope). GitHub ignores path filters for tag pushes. A job-level `if` or shell guard acts after the trigger selects the event.
-- **[Actions]** `setup-*` action `with.*-version:` inputs (for example, `python-version`, `node-version`, `go-version`, and `dotnet-version`) in workflow files under `.github/workflows/` **MUST** resolve from checked-in release-line selectors and **MUST NOT** use a broad floating selector such as `'3.x'`, `'latest'`, or `'*'`. The required granularity follows each ecosystem's release model: Python and Go **MUST** use major.minor (for example, `"3.13"` or `"1.26"`); Node.js **MAY** use major for an LTS line (for example, `"24"`) or major.minor (for example, `"24.17"`); .NET **MAY** use the most specific stable SDK channel selector documented by `actions/setup-dotnet`, such as major.minor.x (for example, `"10.0.x"`); for other ecosystems, use the most specific stable release-line selector documented by the action's README.
-- **[Actions]** `actions/setup-node` **MAY** instead use the guarded [exact Node.js version-file exception](#exact-nodejs-version-file-exception). Its file, precedence, exactness, and verification conditions all apply.
-- **[AzurePipelines]** Repositories that use Azure Pipelines language/runtime/SDK tool-installer tasks **MUST** explicitly provide checked-in compliant selectors for in-scope `version` or `versionSpec` inputs and **MUST NOT** rely on broad task defaults, queue-time-only values, `"latest"`, bare `"*"`, comparator/operator ranges, or composite ranges.
-- **[AzurePipelines]** Azure Pipelines YAML **MUST** pass retained host-neutral local YAML hooks, and pipeline schema/branch-policy validation **MUST** be treated as Azure DevOps Services-backed validation rather than `actionlint`.
-- **[CI]** CI jobs that cache the same path with different intended contents **MUST** use distinct keys. See [CI cache keys](#ci-cache-keys).
-- **[Actions]** Documentation/navigation comments above `uses:` lines **MUST** use versionless upstream URLs; the `uses:` line remains the authoritative action version.
-- **[Actions]** Comments documenting where a GitHub Actions `with:` tool-version input is pinned, or that such a value must stay aligned across files, **SHOULD** describe the membership criterion instead of a hardcoded workflow-file list; if a concrete file list is included for convenience, it **SHOULD** be labeled as a non-authoritative snapshot.
-- **[Actions]** Optional `workflow_dispatch` string inputs that also need defaults on non-dispatch triggers **SHOULD** derive the effective value from a single source, using a fallback only in keys where the needed contexts are available, rather than duplicating an unmarked input `default:` and `env:` literal.
-- **[Schemas]** Schema-backed YAML **MUST** pass any schema validator wired into pre-commit or CI; where no validator is wired up for a particular file family, authors **SHOULD** run the appropriate validator locally before committing.
-- **[Naming]** YAML filenames **SHOULD** be lowercase kebab-case; GitHub Actions workflows **MUST** use the `.yml` extension; project-owned YAML **MUST** choose `.yml` or `.yaml` and use it consistently.
-- **[IssueForms]** In `.github/ISSUE_TEMPLATE/*.yml`, repo-internal targets in both issue-form `value:` Markdown links (e.g., `bug_report.yml`) and `config.yml` `contact_links` `url:` fields **MUST** use absolute GitHub URLs. A schematic post-substitution file URL has the form `https://github.com/<owner>/<repo>/blob/HEAD/<path>`. Unresolved live adopter tokens **MUST** follow the documented repository-local convention. The final rendered URL **MUST** use the real host, owner, and repository. Relative paths **MUST NOT** be used. The two file types fail for different reasons: `value:` Markdown blocks render at `/{owner}/{repo}/issues/new?...` so relative paths resolve against that URL and 404, while `contact_links` `url:` fields are not Markdown at all — GitHub validates them as absolute URLs at form-load time and rejects relative values outright. Authors **MUST** use only absolute `http://` or `https://` URLs in `config.yml` `contact_links[].url`. For email contact through these fields, authors **MUST** link to an HTTPS page such as `SECURITY.md` that lists the email channel.
+Each summary links to its nearest detailed section. Those details retain every condition, exception and requirement level.
+
+Scope tags apply only when their named surface exists. They do not require adopting an absent toolchain, validator or privileged workflow.
+
+Abbreviations: YAML Ain't Markup Language (YAML), JavaScript Object Notation (JSON), continuous integration (CI), and Coordinated Universal Time (UTC).
+Other terms: Uniform Resource Locator (URL), long-term support (LTS), command-line interface (CLI), and Hypertext Transfer Protocol Secure (HTTPS).
+UTF-8 denotes the 8-bit Unicode Transformation Format.
+
+Scope legend:
+
+- **[All]** Human-authored YAML; serializer-owned generated artifacts are outside this guide.
+- **[Actions]** GitHub Actions YAML, with the path and event conditions in the linked rule.
+- **[Setup]** In-scope Actions setup inputs and Azure language/runtime installer tasks.
+- **[AzurePipelines]** Azure Pipelines surfaces and in-scope installer constructs, wherever stored.
+- **[NodeFile]** The optional exact Node.js version-file exception, when selected.
+- **[CI]** Caching already selected within retained providers, dependencies and modules.
+- **[IssueForms]** GitHub issue-form YAML, including issue-chooser configuration.
+- **[Templates]** The retained documented live `OWNER/REPO` substitution convention.
+- **[Schemas]** Schema-backed files and the validation tiers described below.
+- **[SelfHosted]** Actions jobs that can run on self-hosted runners.
+- **[Privileged]** Verification with authority beyond ordinary read-only candidate checks.
+- **[Documents]** Governed-document time checks in the linked verification contract.
+- **[Preview]** An optional unprivileged preview of proposed fixes.
+- **[Validation]** YAML completion checks, using applicable retained tools and configured CI.
+
+### Values and layout (Quick Reference)
+
+- **[All]** Prefer YAML for human-authored configuration and JSON for strict interchange or generated artifacts. → [Purpose and Scope](#purpose-and-scope)
+- **[All]** **MUST** prefer explicit, unambiguous constructs over parser-dependent shortcuts. → [Purpose and Scope](#purpose-and-scope)
+- **[All]** **SHOULD** target YAML 1.2-compatible values without parser-specific extensions. → [Dialect and Consumer Policy](#dialect-and-consumer-policy)
+- **[All]** **MUST** encode YAML as UTF-8 without a byte-order mark. → [Encoding](#encoding)
+- **[All]** **MUST** indent each level by two spaces. **MUST NOT** use tabs. → [Formatting Rules](#formatting-rules)
+- **[All]** **MUST** default to block mappings and sequences. **MAY** use short, bounded flow values when block layout disrupts readability. → [Formatting Rules](#formatting-rules)
+- **[All]** **SHOULD NOT** add separators to single-document files. **MAY** use `---` when consumers require multiple documents or formats mandate a leading separator. → [Formatting Rules](#formatting-rules)
+- **[All]** **SHOULD** remove trailing whitespace and end files with one newline. → [Formatting Rules](#formatting-rules)
+- **[All]** **MUST** quote intended string scalars resembling booleans, nulls or numeric forms. Quote the whole intended scalar when its leading characters would otherwise be parsed as YAML syntax. → [Quoting Rules](#quoting-rules)
+- **[All]** **MUST** quote intended timestamp strings unless the parser's behavior is known and tested for that value. → [Quoting Rules](#quoting-rules)
+- **[All]** **MUST** quote string values that match any YAML 1.1 truthy token. → [Dialect and Consumer Policy](#dialect-and-consumer-policy)
+- **[All]** **MUST** quote version pins. → [Quoting Rules](#quoting-rules)
+- **[All]** Use double quotes for required escapes. Use single quotes for literal regular expressions, Windows paths and backslashes. → [Quoting Rules](#quoting-rules)
+- **[All]** **SHOULD** reserve double quotes for needed escapes and prefer single quotes for literal regular expressions and Windows paths. → [Quoting Rules](#quoting-rules)
+- **[All]** **MUST** use only lowercase `true` and `false` as booleans. → [Booleans, Nulls, and Numbers](#booleans-nulls-and-numbers)
+- **[All]** **MUST** spell null as `null`. **MAY** omit it only when the consumer treats absence and null identically. → [Booleans, Nulls, and Numbers](#booleans-nulls-and-numbers)
+- **[All]** **SHOULD** leave actual numbers unquoted. **MUST** quote numeric strings, including identifiers and version pins. → [Booleans, Nulls, and Numbers](#booleans-nulls-and-numbers)
+- **[All]** **SHOULD NOT** use advanced YAML constructs unless consumer support is documented and a reviewer confirms necessity. → [Conservative YAML Subset](#conservative-yaml-subset)
+- **[All]** This includes anchors, aliases, merge keys, explicit tags, complex flow collections, multiple documents and nonimplicit directives. → [Conservative YAML Subset](#conservative-yaml-subset)
+- **[All]** **SHOULD** explain necessary advanced constructs in a brief comment. Security prohibitions still apply. → [Conservative YAML Subset](#conservative-yaml-subset)
+- **[All]** **SHOULD** use block scalars for multiline strings. → [Multi-line Strings](#multi-line-strings)
+- **[All]** Choose literal or folded form and chomping to match the consumer. Prefer literal `|` for shell scripts. → [Multi-line Strings](#multi-line-strings)
+
+### Names and comments (Quick Reference)
+
+- **[All]** **SHOULD** use lowercase kebab-case filenames. → [Naming Conventions](#naming-conventions)
+- **[Actions]** **MUST** use `.yml` for workflows under `.github/workflows/`. → [Naming Conventions](#naming-conventions)
+- **[All]** Project-owned files outside workflows **MUST** use one YAML extension consistently. Tool-owned files **MUST** use their required extension. → [Naming Conventions](#naming-conventions)
+- **[All]** **SHOULD** explain why configuration values are selected. → [Comments](#comments)
+- **[All]** **MUST NOT** describe behavior only in comments. **MUST** expose necessary context in documentation, surrounding configuration or consuming code. → [Comments](#comments)
+- **[All]** **SHOULD** name external context documents beside the affected value, not only link back from those documents. → [Comments](#comments)
+- **[All]** **SHOULD** identify externally significant values in adjacent comments, or name the document that explains them. → [Comments](#comments)
+
+### Events and runtime selectors (Quick Reference)
+
+- **[Actions]** When using `yamllint`, **SHOULD** disable truthy key checks while retaining value checks. → [GitHub Actions `on:` Key](#github-actions-on-key)
+- **[Actions]** **MAY** quote `on:` for stricter linting. **SHOULD NOT** adopt that form unless repository policy requires it. → [GitHub Actions `on:` Key](#github-actions-on-key)
+- **[Actions]** When push events use path filters, **MUST** define branch and tag intent explicitly. → [GitHub Actions Push Ref and Path Scope](#github-actions-push-ref-and-path-scope)
+- **[Actions]** Tag-enabled workflows **MUST NOT** rely on path filters to select tag events. → [GitHub Actions Push Ref and Path Scope](#github-actions-push-ref-and-path-scope)
+- **[Actions]** For branch-only workflows, define branch filters and omit tag filters. → [GitHub Actions Push Ref and Path Scope](#github-actions-push-ref-and-path-scope)
+- **[Actions]** For tag execution, define tag filters deliberately and document behavior independently of changed paths. → [GitHub Actions Push Ref and Path Scope](#github-actions-push-ref-and-path-scope)
+- **[Actions]** For workflows matching both events, **SHOULD** reserve push for default or long-lived branches and pull requests for review branches. → [GitHub Actions Runs for Both Push and Pull Request Events](#github-actions-runs-for-both-push-and-pull-request-events)
+- **[Actions]** **MUST NOT** remove duplicate runs by skipping a required job with job-level `if:`. → [GitHub Actions Runs for Both Push and Pull Request Events](#github-actions-runs-for-both-push-and-pull-request-events)
+- **[Actions]** When retaining both events, **SHOULD** include the workflow name in concurrency groups and the pull-request ref for pull-request runs. **SHOULD** cancel only pull-request runs. → [GitHub Actions Runs for Both Push and Pull Request Events](#github-actions-runs-for-both-push-and-pull-request-events)
+- **[Actions]** Account for event refs and pending replacement. Separate events or push run identifiers when independent groups are needed. → [GitHub Actions Runs for Both Push and Pull Request Events](#github-actions-runs-for-both-push-and-pull-request-events)
+- **[Setup]** Actions setup-version inputs **MUST** use checked-in release-line selectors, including every value supplied through indirection. → [GitHub Actions Setup Version Pins](#github-actions-setup-version-pins)
+- **[AzurePipelines]** In-scope installer `version` or `versionSpec` inputs **MUST** select compliant checked-in versions wherever pipelines reside. Legacy `NodeTool@0` with `versionSource: fromFile` **MUST** read a compliant, reviewable release-line selector from a repository file. → [GitHub Actions Setup Version Pins](#github-actions-setup-version-pins)
+- **[AzurePipelines]** **MUST NOT** rely on broad task defaults or queue-time-only or external selectors. → [GitHub Actions Setup Version Pins](#github-actions-setup-version-pins)
+- **[AzurePipelines]** Top-level selector parameter defaults **MUST** comply. Constrain queue-time alternatives to compliant selectors where practical, or document that static review guarantees only the checked-in default. → [GitHub Actions Setup Version Pins](#github-actions-setup-version-pins)
+- **[Setup]** Python and Go **MUST** select at least a major.minor release line. → [GitHub Actions Setup Version Pins](#github-actions-setup-version-pins)
+- **[Setup]** Node.js **MAY** select an LTS major or major.minor line. Prefer bare-major spelling, but do not reject equivalent Node X-ranges merely for `.x` spelling. → [GitHub Actions Setup Version Pins](#github-actions-setup-version-pins)
+- **[Setup]** For .NET, **MAY** use the most specific documented stable software development kit (SDK) channel, such as major.minor.x, or exact major.minor.patch. `UseDotNet@2` cannot use bare major.minor. → [GitHub Actions Setup Version Pins](#github-actions-setup-version-pins)
+- **[Setup]** Other ecosystems **MUST** use documented stable release-line forms. Supported narrower exact pins also qualify. → [GitHub Actions Setup Version Pins](#github-actions-setup-version-pins)
+- **[AzurePipelines]** Prefer release lines for hosted cache tasks unless exact pins are required; exact versions may need downloads or be unavailable. → [GitHub Actions Setup Version Pins](#github-actions-setup-version-pins)
+- **[SelfHosted]** The workflow or its linked document **MUST** identify each selected setup version's source. If installation is unavailable, images **MUST** provide selected versions before selectors change. → [GitHub Actions Setup Version Pins](#github-actions-setup-version-pins)
+- **[AzurePipelines]** Range-style installers **MUST NOT** use bare wildcards, comparator/operator ranges or composite alternatives. → [GitHub Actions Setup Version Pins](#github-actions-setup-version-pins)
+- **[Setup]** **MUST NOT** use `latest` or selectors broader than the ecosystem's required granularity. → [GitHub Actions Setup Version Pins](#github-actions-setup-version-pins)
+- **[AzurePipelines]** On hosted agents, **SHOULD NOT** enable `checkLatest` unless intentional and documented. Do not add it to unsupported tasks. → [GitHub Actions Setup Version Pins](#github-actions-setup-version-pins)
+- **[Setup]** For Azure tasks exposing preview or prerelease toggles, **SHOULD NOT** enable them unless intentionally testing and documenting those versions. → [GitHub Actions Setup Version Pins](#github-actions-setup-version-pins)
+- **[Setup]** These selector rules exclude CLI installers, agent images, Java installers, `useGlobalJson`, shell-installed Terraform/TFLint and runtime-currency policy. → [GitHub Actions Setup Version Pins](#github-actions-setup-version-pins)
+
+### Exact Node.js version files (Quick Reference)
+
+- **[NodeFile]** **MAY** replace `node-version` with `node-version-file` only when every linked exception condition holds. → [Exact Node.js version-file exception](#exact-nodejs-version-file-exception)
+- **[NodeFile]** The file **MUST** be tracked, repository-relative and read from the reviewed revision. External, generated or untracked sources do not qualify. → [Exact Node.js version-file exception](#exact-nodejs-version-file-exception)
+- **[NodeFile]** The pinned action **MUST** document the format. Do not infer support from newer documentation. → [Exact Node.js version-file exception](#exact-nodejs-version-file-exception)
+- **[NodeFile]** **MUST** select one exact stable major.minor.patch version, without ranges, wildcards, aliases, channels, prereleases or build metadata. → [Exact Node.js version-file exception](#exact-nodejs-version-file-exception)
+- **[NodeFile]** Use only the exact version in `.nvmrc` or `.node-version`. In `.tool-versions`, use one unambiguous `node` or `nodejs` entry with that exact version. → [Exact Node.js version-file exception](#exact-nodejs-version-file-exception)
+- **[NodeFile]** For `package.json`, follow `volta.node`, first matching `devEngines.runtime`, `engines.node`, then recursive `volta.extends`. → [Exact Node.js version-file exception](#exact-nodejs-version-file-exception)
+- **[NodeFile]** Higher-precedence fields **MUST** be absent or match the canonical version. Multiple Node runtime entries **MUST** agree. → [Exact Node.js version-file exception](#exact-nodejs-version-file-exception)
+- **[NodeFile]** Inherited files **MUST** be tracked, reviewed, repository-contained and cycle-free. → [Exact Node.js version-file exception](#exact-nodejs-version-file-exception)
+- **[NodeFile]** **MUST NOT** supply `node-version` alongside the version file. → [Exact Node.js version-file exception](#exact-nodejs-version-file-exception)
+- **[NodeFile]** Before Node-dependent work, a later step **MUST** read the canonical field and fail unless `process.versions.node` matches exactly. → [Exact Node.js version-file exception](#exact-nodejs-version-file-exception)
+- **[NodeFile]** Disable automatic package-manager caching when it would perform dependent work before verification. → [Exact Node.js version-file exception](#exact-nodejs-version-file-exception)
+- **[NodeFile]** Maintain exact pins deliberately. Correct invalid sources or verification before dependent work; exact pins do not lock transitive dependencies. → [Exact Node.js version-file exception](#exact-nodejs-version-file-exception)
+- **[NodeFile]** A retained inventory scanner **MUST** match the action's parser. Its inventory does not replace provenance, exactness or ordering checks. → [Exact Node.js version-file exception](#exact-nodejs-version-file-exception)
+- **[NodeFile]** For `devEngines.runtime`, select the first case-insensitive `node` entry that supplies a version. → [Exact Node.js version-file exception](#exact-nodejs-version-file-exception)
+
+### Caches and workflow comments (Quick Reference)
+
+- **[CI]** Jobs caching the same path with different intended contents **MUST** use distinct keys. → [CI cache keys](#ci-cache-keys)
+- **[CI]** Keys **SHOULD** identify every content or compatibility input. Jobs with the same intended contents and compatible restore requirements **MAY** share keys. → [CI cache keys](#ci-cache-keys)
+- **[CI]** Check restore prefixes for compatibility and apply security rules to every save and restore within retained providers and modules. → [CI cache keys](#ci-cache-keys)
+- **[CI]** Account for cache scope, version and exact-match immutability. Check partial matches against intended contents. → [CI cache keys](#ci-cache-keys)
+- **[CI]** Evaluate illustrated pre-commit keys after the same job's checkout and successful pinned Python setup. Enable environment updates exporting `pythonLocation`. Review additional required inputs. → [CI cache keys](#ci-cache-keys)
+- **[Actions]** Navigation comments above workflow action references, or elsewhere in YAML documenting action versions, **MUST** use versionless upstream URLs. Specific historical releases are an exception. → [GitHub Actions Documentation Comment URLs](#github-actions-documentation-comment-urls)
+- **[Actions]** Navigation comments **SHOULD** point to current upstream information. Prefer `releases/latest` when releases exist. Otherwise, use versionless project documentation or changelogs. → [GitHub Actions Documentation Comment URLs](#github-actions-documentation-comment-urls)
+- **[Actions]** Historical links **MUST** state their intent. Navigation rules **MUST NOT** change executable references, action inputs, commit pins, version pins or other intentional executable pins. → [GitHub Actions Documentation Comment URLs](#github-actions-documentation-comment-urls)
+- **[Actions]** **MUST NOT** replace metasyntactic upstream owner/repository references with adopter placeholders or repository names. → [GitHub Actions Documentation Comment URLs](#github-actions-documentation-comment-urls)
+- **[Actions]** Prefer one supported source for repeated tool versions; cross-file comments do not justify unnecessary duplication. → [GitHub Actions Tool-Version Alignment Comments](#github-actions-tool-version-alignment-comments)
+- **[Actions]** Alignment comments **SHOULD** describe membership criteria rather than hardcoded workflow lists. → [GitHub Actions Tool-Version Alignment Comments](#github-actions-tool-version-alignment-comments)
+- **[Actions]** Criteria **SHOULD NOT** include the separate setup action version. → [GitHub Actions Tool-Version Alignment Comments](#github-actions-tool-version-alignment-comments)
+- **[Actions]** Convenience lists **SHOULD** be marked non-authoritative snapshots. References outside YAML remain advisory. → [GitHub Actions Tool-Version Alignment Comments](#github-actions-tool-version-alignment-comments)
+
+### Defaults and user input (Quick Reference)
+
+- **[Actions]** For optional strings needing the same default on manual and non-dispatch triggers, **SHOULD** derive effective values from one source. Use truthiness fallback only when blank is the only intended default trigger. → [GitHub Actions Input Default Single Source of Truth](#github-actions-input-default-single-source-of-truth)
+- **[Actions]** **SHOULD NOT** duplicate unmarked literals in input defaults and environment values. → [GitHub Actions Input Default Single Source of Truth](#github-actions-input-default-single-source-of-truth)
+- **[Actions]** Use shared environment values for multiple consumers. Single consumers may use inline defaults. Intentional `vars` defaults may come from repository, organization or environment settings. → [GitHub Actions Input Default Single Source of Truth](#github-actions-input-default-single-source-of-truth)
+- **[Actions]** Use expression fallbacks only where both contexts are available. Do not assume every workflow key supports the environment context. → [GitHub Actions Input Default Single Source of Truth](#github-actions-input-default-single-source-of-truth)
+- **[Actions]** Map inline-script inputs through step environment variables and quote shell references, rather than interpolating expressions into scripts. → [GitHub Actions Input Default Single Source of Truth](#github-actions-input-default-single-source-of-truth)
+- **[Actions]** Treat free-form strings as user input. A shell fallback is step-scoped and **SHOULD** read mapped environment values. → [GitHub Actions Input Default Single Source of Truth](#github-actions-input-default-single-source-of-truth)
+- **[Actions]** Without an input default, descriptions **SHOULD** explain fallback. **MAY** retain manual-prefill defaults, but **SHOULD** mark them as aligned duplicates of the single source. → [GitHub Actions Input Default Single Source of Truth](#github-actions-input-default-single-source-of-truth)
+- **[Actions]** For Boolean, numeric or meaningful-empty inputs, **MUST** use explicit comparison or type-specific handling instead of truthiness fallback. → [GitHub Actions Input Default Single Source of Truth](#github-actions-input-default-single-source-of-truth)
+- **[Actions]** Use `inputs`. **MUST NOT** use string-converting `github.event.inputs` to work around Boolean falsiness. → [GitHub Actions Input Default Single Source of Truth](#github-actions-input-default-single-source-of-truth)
+- **[Actions]** Use prior-step or dependent-job outputs where needed. Outputs cannot retroactively supply earlier-evaluated keys. → [GitHub Actions Input Default Single Source of Truth](#github-actions-input-default-single-source-of-truth)
+
+### Issue forms and template URLs (Quick Reference)
+
+- **[IssueForms]** Repository files and non-file targets **MUST** use absolute GitHub URLs in issue-form `value:` Markdown and `config.yml` contact-link URLs. → [Issue-form Markdown Links in `.github/ISSUE_TEMPLATE/*.yml`](#issue-form-markdown-links-in-githubissue_templateyml)
+- **[IssueForms]** **MUST NOT** use relative targets. Use `blob/HEAD` for file links rather than a hardcoded default branch. → [Issue-form Markdown Links in `.github/ISSUE_TEMPLATE/*.yml`](#issue-form-markdown-links-in-githubissue_templateyml)
+- **[IssueForms]** GitHub Enterprise Server repositories **MUST** use their own host. **MUST** verify each rendered URL's actual host, owner and repository. Earlier angle-bracket URL examples are schematic after substitution. → [Issue-form Markdown Links in `.github/ISSUE_TEMPLATE/*.yml`](#issue-form-markdown-links-in-githubissue_templateyml)
+- **[IssueForms]** Contact-link URLs **MUST** use absolute `http://` or `https://` targets. Email contacts **MUST** link to an HTTPS page listing the channel. → [Issue-form Markdown Links in `.github/ISSUE_TEMPLATE/*.yml`](#issue-form-markdown-links-in-githubissue_templateyml)
+- **[IssueForms]** Templates shipping live adopter tokens **MUST** document and consistently use a local convention. Placeholder validation remains optional. → [Issue-form Markdown Links in `.github/ISSUE_TEMPLATE/*.yml`](#issue-form-markdown-links-in-githubissue_templateyml)
+- **[IssueForms]** Retained Markdown template guidance **SHOULD** restate the link rules in its own scope. → [Issue-form Markdown Links in `.github/ISSUE_TEMPLATE/*.yml`](#issue-form-markdown-links-in-githubissue_templateyml)
+- **[Templates]** Live adopter URLs **MUST** use literal `OWNER/REPO`, not angle-bracket or example-organization variants. → [Live template URL placeholders](#live-template-url-placeholders)
+- **[Templates]** Replace live tokens with the retained tool or a reviewed equivalent, then verify the final host and rendered URL. → [Live template URL placeholders](#live-template-url-placeholders)
+- **[All]** Explicitly labeled schematic or upstream-action notation **MAY** use angle brackets. Do not make schematic examples live adopter tokens or substitute adopter identity into upstream-action references. → [Live template URL placeholders](#live-template-url-placeholders)
+
+### Validation and shared security (Quick Reference)
+
+- **[Schemas]** YAML with published schemas **SHOULD** validate against them. Files covered by wired schema or ecosystem checks **MUST** pass. → [Schema-backed YAML](#schema-backed-yaml)
+- **[Schemas]** Without a wired validator, **SHOULD** validate locally before committing and add family-scoped validation when the contract becomes durable. → [Schema-backed YAML](#schema-backed-yaml)
+- **[Schemas]** Apply the MUST tier to load-bearing configuration, workflows, retained Azure pipelines, pre-commit and stable-schema consumers requiring structural correctness. → [Schema-backed YAML](#schema-backed-yaml)
+- **[Schemas]** Durable fixtures, examples, policy documents, configuration contracts and linter configuration use the SHOULD tier when schemas and convenient validators exist. → [Schema-backed YAML](#schema-backed-yaml)
+- **[Schemas]** Optional or experimental configuration formats whose schemas may change use the MAY tier. Existing wired checks remain mandatory. → [Schema-backed YAML](#schema-backed-yaml)
+- **[AzurePipelines]** **MUST** pass retained local YAML hooks. **MUST NOT** treat `actionlint` as Azure validation. Use Azure DevOps Services pipeline creation, queued runs or Azure Repos branch-policy build validation. → [Schema-backed YAML](#schema-backed-yaml)
+- **[Schemas]** Pre-commit and CI define active validators. Repository schema inventories, worked examples, removal checklists and future candidates **SHOULD** live in schema documentation when present. → [Schema-backed YAML](#schema-backed-yaml)
+- **[All]** Ecosystem validators **SHOULD** be adopted only for used ecosystems. Generic guidance **MUST NOT** require irrelevant validators. → [Dialect and Consumer Policy](#dialect-and-consumer-policy)
+- **[All]** **MUST NOT** commit secrets. Reference them through the consumer's secret-management mechanism. → [Security](#security)
+- **[Actions]** **MUST** declare least-privilege permissions. **SHOULD** start read-only or empty and grant only required scopes. → [Security](#security)
+- **[All]** When application code loads YAML, it **MUST** use safe-loading APIs. → [Security](#security)
+- **[All]** Python **MUST NOT** omit an explicit safe `Loader=` from `yaml.load`. On untrusted input, **MUST NOT** use full or unsafe loaders. → [Security](#security)
+- **[All]** **MUST NOT** include custom or unsafe deserialization tags. Loaders **MUST NOT** honor them. → [Security](#security)
+- **[Schemas]** Add family-scoped schema hooks as additional durable contracts are introduced. → [Schema-backed YAML](#schema-backed-yaml)
+
+### Self-hosted runner boundaries (Quick Reference)
+
+- **[SelfHosted]** The workflow or its linked document **MUST** state the runner-boundary items below. The workflow **SHOULD** identify that document beside its runner selector. → [Self-hosted runners](#self-hosted-runners)
+- **[SelfHosted]** Document every account or app that can start its own code on the runner, including automated pull requests. → [Self-hosted runners](#self-hosted-runners)
+- **[SelfHosted]** Document the repository or organization settings that keep fork code off runners, including relevant visibility and private-fork settings. → [Self-hosted runners](#self-hosted-runners)
+- **[SelfHosted]** Distinguish execution approvals from merge checks. Candidate-controlled workflow checks do not enforce their own execution boundary. → [Self-hosted runners](#self-hosted-runners)
+- **[SelfHosted]** Document required steps before widening settings, including removal of affected runner registrations. → [Self-hosted runners](#self-hosted-runners)
+- **[SelfHosted]** Document each interpreter and tool added to the base operating system, its publisher and release. Verify the publisher's digest or signature before installation. Record publisher, release and digest in the image record. → [Self-hosted runners](#self-hosted-runners)
+- **[SelfHosted]** Document where the runner obtains every version selected by setup actions. → [Self-hosted runners](#self-hosted-runners)
+- **[SelfHosted]** Document runner-update deadlines, measured from newer-version availability when automatic updates are off. Include pinned-action minimum runner versions and their sources, and where logs show the installed runner version. → [Self-hosted runners](#self-hosted-runners)
+- **[SelfHosted]** **MUST NOT** present checks inside the runner job as proof of image tool provenance. → [Self-hosted runners](#self-hosted-runners)
+- **[SelfHosted]** Routing additions or widening **MUST** record owner exposure acceptance or an external control, distinguishing assignment limits from step limits. → [Self-hosted runners](#self-hosted-runners)
+- **[SelfHosted]** Cite GitHub's runner hardening, runner reference and pull-request event documentation beside those statements. → [Self-hosted runners](#self-hosted-runners)
+
+### Privileged proposed-content verification (Quick Reference)
+
+- **[Privileged]** Persistent proposed-data fetches **MUST NOT** force. Use a destination that rejects non-fast-forward updates. → [Fetching proposed pull request commits](#fetching-proposed-pull-request-commits)
+- **[Privileged]** Unexpected non-fast-forward state **MUST** stop the job. Absence of a force flag alone proves no destination guarantee. → [Fetching proposed pull request commits](#fetching-proposed-pull-request-commits)
+- **[Privileged]** After fetching, **MUST** compare the fetched value with the full expected event commit before reading candidate contents. → [Fetching proposed pull request commits](#fetching-proposed-pull-request-commits)
+- **[Privileged]** For `FETCH_HEAD`-only fetches, omit the destination and use `--refmap=`. The same exact identity comparison applies. → [Fetching proposed pull request commits](#fetching-proposed-pull-request-commits)
+- **[Privileged]** The fetch schematic passes event values through environment variables and checks their shapes before constructing a ref. → [Fetching proposed pull request commits](#fetching-proposed-pull-request-commits)
+- **[Privileged]** Run executable inputs from pinned and verified trusted revisions or reviewed immutable tool identities. Keep checkout credentials out of persistent workspace state. → [GitHub Actions trust roots for proposed content](#github-actions-trust-roots-for-proposed-content)
+- **[Privileged]** **MUST** enumerate all relevant executable and installation inputs, including Git attributes, additions and deletions. → [GitHub Actions trust roots for proposed content](#github-actions-trust-roots-for-proposed-content)
+- **[Privileged]** Path filters **MUST** cover the complete inventory and **MUST NOT** be the sole applicability check. → [GitHub Actions trust roots for proposed content](#github-actions-trust-roots-for-proposed-content)
+- **[Privileged]** Verify the expected proposed commit before use. Read allowed paths as exact bounded regular Git blobs without checkout filters. → [GitHub Actions trust roots for proposed content](#github-actions-trust-roots-for-proposed-content)
+- **[Privileged]** Do not check proposed content out over the trusted workspace. → [GitHub Actions trust roots for proposed content](#github-actions-trust-roots-for-proposed-content)
+- **[Privileged]** Fail closed on missing, malformed, ambiguous, oversized, wrongly encoded or indeterminate inputs. Check semantic identity, syntax and shape. → [GitHub Actions trust roots for proposed content](#github-actions-trust-roots-for-proposed-content)
+- **[Privileged]** Trusted pushes use their explicit event commit and the same object reader. Compare trust roots when input and trusted revisions differ. → [GitHub Actions trust roots for proposed content](#github-actions-trust-roots-for-proposed-content)
+- **[Privileged]** Keep event-range checks independent. → [GitHub Actions trust roots for proposed content](#github-actions-trust-roots-for-proposed-content)
+- **[Privileged]** Trusted parser jobs **MUST** establish exact proposed parser identity and runtime dependency closure separately. → [GitHub Actions trust roots for proposed content](#github-actions-trust-roots-for-proposed-content)
+- **[Privileged]** Bind declarations, lock-root identity, resolved artifacts, integrity, transitive dependencies and placement. → [GitHub Actions trust roots for proposed content](#github-actions-trust-roots-for-proposed-content)
+- **[Privileged]** Reject changed executable roots unless an independently reviewed trusted rule validates them inertly. Deliberate parser or runtime migrations need explicit review. → [GitHub Actions trust roots for proposed content](#github-actions-trust-roots-for-proposed-content)
+- **[Privileged]** Install only trusted checkout dependencies. Disabling lifecycle scripts does not make proposed packages safe to import. → [GitHub Actions trust roots for proposed content](#github-actions-trust-roots-for-proposed-content)
+- **[Privileged]** Follow pinned action and installer behavior. When using version files, apply every exact Node exception, precedence and inheritance condition. → [GitHub Actions trust roots for proposed content](#github-actions-trust-roots-for-proposed-content)
+- **[Privileged]** For unchanged runtimes, compare `engines.node`, `volta.node`, `devEngines.runtime` and `volta.extends` presence and values with trusted counterparts. Compare inherited selectors and paths; preserve reviewed migrations. → [GitHub Actions trust roots for proposed content](#github-actions-trust-roots-for-proposed-content)
+- **[Privileged]** When recorded, lock-root runtime metadata must match its manifest value. → [GitHub Actions trust roots for proposed content](#github-actions-trust-roots-for-proposed-content)
+- **[Privileged]** Bind or reject alternate lockfiles and package-manager configuration. → [GitHub Actions trust roots for proposed content](#github-actions-trust-roots-for-proposed-content)
+- **[Privileged]** Without reviewed `overrides` semantics, require absence in both trusted and proposed manifests. → [GitHub Actions trust roots for proposed content](#github-actions-trust-roots-for-proposed-content)
+- **[Privileged]** Require `devEngines` absent or an object on both sides. Compare complete canonical trees and presence, ignoring key order only. → [GitHub Actions trust roots for proposed content](#github-actions-trust-roots-for-proposed-content)
+- **[Privileged]** Check `os`, `cpu` and `libc` separately on both manifest and lock-root surfaces. → [GitHub Actions trust roots for proposed content](#github-actions-trust-roots-for-proposed-content)
+- **[Privileged]** Present selectors **MUST** be nonempty strings or nonempty arrays of nonempty strings. Compare trusted counterparts, presence and array order. → [GitHub Actions trust roots for proposed content](#github-actions-trust-roots-for-proposed-content)
+- **[Privileged]** For lockfiles with npm 11.7.0's observed behavior, compare within each side. Manifest/lock-root `os`/`cpu` presence and values must agree for both trusted and proposed pairs. Compare `libc` per surface against trusted values. Lock-root absence can remain. → [GitHub Actions trust roots for proposed content](#github-actions-trust-roots-for-proposed-content)
+- **[Privileged]** Identify the failed selector and surface in diagnostics. → [GitHub Actions trust roots for proposed content](#github-actions-trust-roots-for-proposed-content)
+- **[Privileged]** Disable automatic dependency caches unless required and separately reviewed for keys, restore, save and provenance. → [GitHub Actions trust roots for proposed content](#github-actions-trust-roots-for-proposed-content)
+- **[Privileged]** Test direct and transitive dependency removal, identity/integrity drift, resolution shadowing, malformed/oversized data and incorrect object modes/types. Cover precedence/configuration additions, selector addition/deletion, direct/inherited selector-value drift, inherited selector-path changes and manifest/lock disagreement. Use independent expectations and a clean baseline. → [GitHub Actions trust roots for proposed content](#github-actions-trust-roots-for-proposed-content)
+- **[Privileged]** Accept permitted object-key reordering and unchanged lock-root `libc` absence. Reject selector presence, array-order and malformed-value changes. → [GitHub Actions trust roots for proposed content](#github-actions-trust-roots-for-proposed-content)
+- **[Documents]** Capture the trusted UTC clock once. Reject current or parent **Last Updated** dates later than that UTC date. → [GitHub Actions trust roots for proposed content](#github-actions-trust-roots-for-proposed-content)
+- **[Documents]** Reject event-range committer timestamps beyond the captured instant plus documented small skew. Apply skew only to timestamps. → [GitHub Actions trust roots for proposed content](#github-actions-trust-roots-for-proposed-content)
+- **[Documents]** Check bounds before early returns or inheritance exemptions. Report offending values, applicable revisions and maxima. → [GitHub Actions trust roots for proposed content](#github-actions-trust-roots-for-proposed-content)
+- **[Documents]** Derive parents from verified commit objects and the event range from validated event data. Acquire missing required commits from the trusted repository. Verify parent/range identities and completeness before time checks. Refuse missing, ambiguous or indeterminate evidence. → [GitHub Actions trust roots for proposed content](#github-actions-trust-roots-for-proposed-content)
+- **[Privileged]** In the schematic, the first two helpers use only trusted Node built-ins and Git before installation. Adapt event scopes and review runner Git provisioning. → [GitHub Actions trust roots for proposed content](#github-actions-trust-roots-for-proposed-content)
+- **[Privileged]** Every acquiring helper **MUST** enforce trusted repository/ref policy and reject missing or ambiguous event identities. → [GitHub Actions trust roots for proposed content](#github-actions-trust-roots-for-proposed-content)
+- **[Privileged]** Scope private read credentials to acquisition helpers. Keep them out of the workspace and unrelated steps. → [GitHub Actions trust roots for proposed content](#github-actions-trust-roots-for-proposed-content)
+- **[Privileged]** Use the schematic only where reviewed policy permits privileged verification. This template's baseline rejects `pull_request_target`. Enabling it requires a separately reviewed policy extension. → [GitHub Actions trust roots for proposed content](#github-actions-trust-roots-for-proposed-content)
+- **[Actions]** Read-only proposal jobs may test installation separately. Isolate credentials, caches and outputs from privileged inputs. → [GitHub Actions trust roots for proposed content](#github-actions-trust-roots-for-proposed-content)
+- **[Privileged]** **MUST** execute verified trusted-base verifier code and keep proposed files and artifacts bounded and inert. → [Privileged verification of proposed changes](#privileged-verification-of-proposed-changes)
+- **[Privileged]** Do not execute proposed scripts, install proposed dependencies or let candidates define their own acceptance oracle. → [Privileged verification of proposed changes](#privileged-verification-of-proposed-changes)
+- **[Privileged]** Read-only checkout credentials **MUST NOT** persist into candidate hook execution. → [Privileged verification of proposed changes](#privileged-verification-of-proposed-changes)
+- **[Preview]** An unprivileged preview **MAY** run proposed hooks and publish untrusted data within configured output limits. → [Privileged verification of proposed changes](#privileged-verification-of-proposed-changes)
+- **[Preview]** The preview wrapper **MUST NOT** commit, push or feed artifacts automatically to privileged code. Same-runner size or provenance checks **MUST NOT** be treated as independent guarantees. Artifacts are untrusted proposals, not acceptance evidence. → [Privileged verification of proposed changes](#privileged-verification-of-proposed-changes)
+- **[Privileged]** Preserve explicit security review. Candidate-owned workflows cannot make their future permissions tamper-proof. → [Privileged verification of proposed changes](#privileged-verification-of-proposed-changes)
+- **[Privileged]** **MUST** cover relevant events with complete trusted enumeration. Filters or bounded change responses alone **MUST NOT** gate security verification. → [Privileged verification of proposed changes](#privileged-verification-of-proposed-changes)
+- **[Privileged]** Fail closed if completeness or the trusted base is unknown. Do not label unobserved or skipped security checks successful. → [Privileged verification of proposed changes](#privileged-verification-of-proposed-changes)
+- **[Privileged]** Before parsing or extraction, **MUST** bind each input's exact path, mode, type, blob identity, byte limit and encoding. → [Privileged verification of proposed changes](#privileged-verification-of-proposed-changes)
+- **[Privileged]** Require `100644` for data; allow `100755` only for executable roles. Reject `120000` and `160000`; filesystem checks remain separate. → [Privileged verification of proposed changes](#privileged-verification-of-proposed-changes)
+- **[Privileged]** Before parser installation, **MUST** verify trusted manifests, lock closure, alternate locks and package-manager configuration. → [Privileged verification of proposed changes](#privileged-verification-of-proposed-changes)
+- **[Privileged]** Use only trusted dependency closure and reject unexpected overrides or inputs. Lifecycle suppression does not make proposed imports safe. → [Privileged verification of proposed changes](#privileged-verification-of-proposed-changes)
+- **[Privileged]** **MUST** test positive, negative and targeted mutations independently. Removing a security assertion must make the suite fail. → [Privileged verification of proposed changes](#privileged-verification-of-proposed-changes)
+- **[Privileged]** Do not derive expectations solely from the production predicate. Record native failures and distinguish missing or skipped checks from passes. → [Privileged verification of proposed changes](#privileged-verification-of-proposed-changes)
+
+### Completion checks (Quick Reference)
+
+- **[Validation]** Before completion, satisfy formatting, quoting, scalar, subset, comment-context and push-filter requirements above. → [Definition of Done for YAML Changes](#definition-of-done-for-yaml-changes)
+- **[Validation]** All configured YAML syntax, style, schema and ecosystem checks **MUST** pass for affected files. → [Definition of Done for YAML Changes](#definition-of-done-for-yaml-changes)
+- **[Validation]** Without wired validation, **SHOULD** run applicable local checks before committing. For this task, **SHOULD** record unavailable Azure service-backed validation. Applicable Azure DevOps Services routes are pipeline creation, queued runs and Azure Repos branch-policy build validation. → [Definition of Done for YAML Changes](#definition-of-done-for-yaml-changes)
+- **[Validation]** When pre-commit is retained, its hooks must pass locally and in configured CI before completion. → [Definition of Done for YAML Changes](#definition-of-done-for-yaml-changes)
+- **[Validation]** Commit no secrets and preserve least privilege. Privileged verification requires complete trust-root inventory, bounded objects and passing boundary tests. → [Definition of Done for YAML Changes](#definition-of-done-for-yaml-changes)
 
 ## Dialect and Consumer Policy
 
