@@ -19,7 +19,12 @@ import yaml  # type: ignore[import-untyped]
 from tests import test_materialize_downstream_adoption as lifecycle
 from tests._pytest_compat import pytest
 from tests.test_contract_wiring import assert_ci, assert_hook
-from tests.test_workflow_security_contract import ROOT, policy
+from tests.test_workflow_security_contract import (
+    PRE_COMMIT_CACHE_JOBS,
+    ROOT,
+    assert_precommit_cache_partition,
+    policy,
+)
 
 pytestmark = pytest.mark.upstream_template_only
 YAML_EXAMPLE = ".github/instructions/yaml.instructions.md"
@@ -250,7 +255,12 @@ def test_retained_profiles_pass_without_unrelated_stacks(
     ]:
         assert (target / f".github/workflows/{filename}.yml").exists() == (module in modules)
     assert (target / "package.json").exists() == ("markdown" in modules)
+    for filename in PRE_COMMIT_CACHE_JOBS:
+        relative = ".github/workflows/" + filename
+        assert (target / relative).is_file() == ("baseline" in modules)
+        assert (relative in contract["workflows"]) == ("baseline" in modules)
     if "baseline" in modules:
+        assert_precommit_cache_partition(target)
         config = yaml.safe_load((target / ".pre-commit-config.yaml").read_text(encoding="utf-8"))
         assert_hook(config, "validate-workflow-security")
         data_ci = yaml.safe_load(
@@ -265,6 +275,16 @@ def test_retained_profiles_pass_without_unrelated_stacks(
         assert "github-actions" in lifecycle.dependabot_update_ecosystems(
             target / ".github/dependabot.yml"
         )
+
+
+def test_precommit_cache_omission_without_actions(tmp_path: Path) -> None:
+    """A real baseline-only adoption omits both caches and their workflow contract."""
+    target = lifecycle.materialize_module_fixture(
+        tmp_path, ("baseline",), authorize_protected_files=True
+    )
+    for filename in PRE_COMMIT_CACHE_JOBS:
+        assert not (target / ".github/workflows" / filename).exists()
+    assert not (target / policy.CONTRACT).exists()
 
 
 def snapshot(root: Path) -> dict[str, bytes]:

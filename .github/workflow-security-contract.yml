@@ -230,7 +230,7 @@ workflows:
           - name: Cache pre-commit hooks
             with:
               path: ~/.cache/pre-commit
-              key: pre-commit-${{ hashFiles('.pre-commit-config.yaml', 'requirements-pre-commit.txt') }}
+              key: pre-commit|data-ci|${{ env.pythonLocation }}|${{ hashFiles('.pre-commit-config.yaml', 'requirements-pre-commit.txt') }}
             action: actions/cache
           - name: Install pre-commit
             shell: python
@@ -493,7 +493,7 @@ workflows:
           - name: Cache pre-commit hooks
             with:
               path: ~/.cache/pre-commit
-              key: pre-commit-${{ hashFiles('.pre-commit-config.yaml', 'requirements-pre-commit.txt') }}
+              key: pre-commit|precommit-ci|${{ env.pythonLocation }}|${{ hashFiles('.pre-commit-config.yaml', 'requirements-pre-commit.txt') }}
             action: actions/cache
           - name: Install pre-commit
             shell: python

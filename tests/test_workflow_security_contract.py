@@ -186,6 +186,136 @@ def test_each_owned_workflow_passes(path: str) -> None:
     assert policy.validate_workflow(policy.read_text(ROOT, path)) == expected
 
 
+PRE_COMMIT_CACHE_JOBS = {
+    "precommit-ci.yml": "pre-commit",
+    "data-ci.yml": "data-file-linting",
+}
+PRE_COMMIT_CACHE_HASH = "${{ hashFiles('.pre-commit-config.yaml', 'requirements-pre-commit.txt') }}"
+
+
+def read_precommit_cache(root: Path, filename: str) -> dict[str, Any]:
+    """Read the one hook-cache input mapping from its actual workflow job."""
+    document = policy.parse_yaml(
+        (root / ".github/workflows" / filename).read_text(encoding="utf-8")
+    )
+    steps = document["jobs"][PRE_COMMIT_CACHE_JOBS[filename]]["steps"]
+    caches = [step for step in steps if step.get("name") == "Cache pre-commit hooks"]
+    assert len(caches) == 1
+    return cast(dict[str, Any], caches[0]["with"])
+
+
+def render_precommit_cache_key(
+    key: str, python_location: str, configuration: bytes, requirements: bytes
+) -> str:
+    """Evaluate only the selected contexts and exact two-file hash expression."""
+    digest = hashlib.sha256(
+        hashlib.sha256(configuration).digest() + hashlib.sha256(requirements).digest()
+    ).hexdigest()
+    rendered = key.replace("${{ env.pythonLocation }}", python_location)
+    rendered = rendered.replace(PRE_COMMIT_CACHE_HASH, digest)
+    assert "${{" not in rendered, "Unhandled pre-commit cache key expression"
+    return rendered
+
+
+def assert_precommit_cache_partition(root: Path) -> None:
+    """Other-job entries cannot match either primary key, even by prefix."""
+    configuration = (root / ".pre-commit-config.yaml").read_bytes()
+    requirements = (root / "requirements-pre-commit.txt").read_bytes()
+    keys = []
+    for filename in PRE_COMMIT_CACHE_JOBS:
+        inputs = read_precommit_cache(root, filename)
+        assert "restore-keys" not in inputs, "Hook caches must not broaden restore selection"
+        keys.append(
+            render_precommit_cache_key(
+                inputs["key"], "/opt/hostedtoolcache/Python/3.14.2/x64", configuration, requirements
+            )
+        )
+    assert keys[0] != keys[1], "Different jobs need different cache identities"
+    for requested, other in (keys, list(reversed(keys))):
+        assert not other.startswith(requested), "Other-job cache must not match the primary prefix"
+        assert not (other + "|newer-entry").startswith(requested)
+
+
+def test_precommit_cache_partition() -> None:
+    """Identical runtime and file inputs retain independent full/data stores."""
+    assert_precommit_cache_partition(ROOT)
+
+
+@pytest.mark.parametrize("filename", PRE_COMMIT_CACHE_JOBS)
+@pytest.mark.parametrize("changed_input", ["python_location", "configuration", "requirements"])
+def test_precommit_cache_input_invalidation(filename: str, changed_input: str) -> None:
+    """Each selected runtime or file input independently changes the effective key."""
+    values: dict[str, Any] = {
+        "python_location": "/opt/hostedtoolcache/Python/3.14.2/x64",
+        "configuration": b"repos: []\n",
+        "requirements": b"pre-commit==4.7.0\n",
+    }
+    key = read_precommit_cache(ROOT, filename)["key"]
+    before = render_precommit_cache_key(key, **values)
+    changed = {
+        "python_location": "/opt/hostedtoolcache/Python/3.14.3/x64",
+        "configuration": b"repos: []\n# another configuration\n",
+        "requirements": b"pre-commit==4.7.1\n",
+    }
+    values[changed_input] = changed[changed_input]
+    assert render_precommit_cache_key(key, **values) != before
+
+
+@pytest.mark.parametrize("filename", PRE_COMMIT_CACHE_JOBS)
+def test_precommit_cache_interpreter_available_before_restore(filename: str) -> None:
+    """The actual setup step precedes restore and keeps environment exports enabled."""
+    document = policy.parse_yaml(
+        (ROOT / ".github/workflows" / filename).read_text(encoding="utf-8")
+    )
+    steps = document["jobs"][PRE_COMMIT_CACHE_JOBS[filename]]["steps"]
+    setup = next(index for index, step in enumerate(steps) if step["name"] == "Setup Python")
+    restore = next(
+        index for index, step in enumerate(steps) if step["name"] == "Cache pre-commit hooks"
+    )
+    assert setup < restore
+    assert steps[setup]["with"].get("update-environment", True) is True
+
+
+@pytest.mark.parametrize("mutation", ["shared", "prefix"])
+def test_precommit_cache_collision_with_matching_contract(tmp_path: Path, mutation: str) -> None:
+    """Independent isolation fails even when a mutated workflow and contract agree."""
+    copy_policy(tmp_path)
+    for filename in (".pre-commit-config.yaml", "requirements-pre-commit.txt"):
+        shutil.copyfile(ROOT / filename, tmp_path / filename)
+    assert_precommit_cache_partition(tmp_path)
+    full_key = read_precommit_cache(tmp_path, "precommit-ci.yml")["key"]
+    other_key = read_precommit_cache(tmp_path, "data-ci.yml")["key"]
+    changed_key = other_key if mutation == "shared" else other_key + "|suffix"
+    for relative in (".github/workflows/precommit-ci.yml", policy.CONTRACT):
+        path = tmp_path / relative
+        text = path.read_text(encoding="utf-8")
+        assert text.count(full_key) == 1
+        path.write_text(text.replace(full_key, changed_key), encoding="utf-8")
+    assert policy.validate_repository(tmp_path) >= 1
+    message = "different cache identities" if mutation == "shared" else "primary prefix"
+    with pytest.raises(AssertionError, match=message):
+        assert_precommit_cache_partition(tmp_path)
+
+
+@pytest.mark.parametrize("filename", PRE_COMMIT_CACHE_JOBS)
+def test_precommit_cache_old_contract_rejected(tmp_path: Path, filename: str) -> None:
+    """Changing either legacy workflow key without its contract fails closed."""
+    copy_policy(tmp_path)
+    selected_key = read_precommit_cache(tmp_path, filename)["key"]
+    old_key = "pre-commit-" + PRE_COMMIT_CACHE_HASH
+    workflow = tmp_path / ".github/workflows" / filename
+    for path in (workflow, tmp_path / policy.CONTRACT):
+        text = path.read_text(encoding="utf-8")
+        assert text.count(selected_key) == 1
+        path.write_text(text.replace(selected_key, old_key), encoding="utf-8")
+    assert policy.validate_repository(tmp_path) >= 1
+    text = workflow.read_text(encoding="utf-8")
+    assert text.count(old_key) == 1
+    workflow.write_text(text.replace(old_key, selected_key), encoding="utf-8")
+    with pytest.raises(policy.PolicyError, match="execution controls"):
+        policy.validate_repository(tmp_path)
+
+
 def test_standalone_required_check_names_are_distinct() -> None:
     """Fixed job identities remain independently selectable across owned workflows."""
     expected = {
