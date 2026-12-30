@@ -17,6 +17,7 @@ import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any, cast
+from urllib.parse import unquote, urlsplit
 
 import yaml  # type: ignore[import-untyped]
 
@@ -9452,3 +9453,326 @@ def test_local_consumer_missing_module_remedy_survives_adoption(tmp_path: Path) 
     )
     assert working.returncode == 0 and not working.stderr, working.stdout + working.stderr
     assert working.stdout.strip() == "Local consumer loaded its required module."
+
+
+def materialize_contributor_templates(
+    tmp_path: Path, *, baseline: bool = False, replace_identity: bool = False
+) -> Path:
+    """Generate the actual two contributor templates on a non-main local branch."""
+    target = tmp_path / "downstream"
+    target.mkdir()
+    core = cast(Any, importlib.import_module("instruction_contract_core"))
+    assert (
+        Path(core.__file__).resolve()
+        == (REPO_ROOT / ".github/scripts/instruction_contract_core.py").resolve()
+    )
+    core.run_bounded_git(target, ["init", "--initial-branch=trunk"])
+    modules = ("baseline", "github-templates") if baseline else ("github-templates",)
+    write_yaml(
+        target / "decisions.yml",
+        marker_document(
+            list(modules), protected_file_decisions=protected_take_decisions_for_modules(modules)
+        ),
+    )
+    replacement_args = (
+        [
+            "--repository",
+            "octocat/contributor-example",
+            "--security-contact",
+            "security@example.com",
+        ]
+        if replace_identity
+        else []
+    )
+    result = run_materialize(
+        REPO_ROOT,
+        target,
+        "--source-repo",
+        SOURCE_REPO,
+        "--decisions-file",
+        "decisions.yml",
+        *replacement_args,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    branch = core.run_bounded_git(target, ["symbolic-ref", "--short", "HEAD"]).decode(
+        "utf-8", errors="strict"
+    )
+    assert branch.removesuffix("\n").removesuffix("\r") == "trunk"
+    return target
+
+
+def assert_contributor_template_targets(
+    target: Path, repository: str = "OWNER/REPO"
+) -> dict[str, tuple[str, ...]]:
+    """Check physical project-guide targets in these two generated templates only."""
+    chooser_path = ".github/ISSUE_TEMPLATE/config.yml"
+    pr_path = ".github/pull_request_template.md"
+    chooser = as_mapping(load_yaml(target / chooser_path), "chooser must be a mapping")
+    contacts = as_list(
+        chooser.get("contact_links", []), "contact_links must be a list when present"
+    )
+    assert "contact_links" not in chooser or contacts
+    urls: dict[str, list[str]] = {chooser_path: [], pr_path: []}
+    for contact in contacts:
+        url = as_mapping(contact, "contact must be a mapping")["url"]
+        assert isinstance(url, str)
+        urls[chooser_path].append(url)
+    urls[pr_path] = [
+        url for _row, url in excluded_reporter.link_targets_outside_fences(target / pr_path)
+    ]
+    prefix = f"https://github.com/{repository}/blob/HEAD/"
+    found: dict[str, tuple[str, ...]] = {}
+    for template, template_urls in urls.items():
+        paths: list[str] = []
+        for url in template_urls:
+            guide = PurePosixPath(unquote(urlsplit(url).path)).name
+            if guide not in {"CONTRIBUTING.md", "SECURITY.md"}:
+                continue
+            assert url.startswith(
+                prefix
+            ), f"{template} must use the configured repository and blob/HEAD for {guide}: {url}"
+            relative = excluded_reporter.resolve_github_blob_target(url)
+            assert relative == guide, f"{template} must link to the root {guide}"
+            assert (target / relative).is_file(), f"{template} points to missing {relative}"
+            paths.append(relative)
+        found[template] = tuple(paths)
+    return found
+
+
+@pytest.mark.upstream_template_only
+@pytest.mark.parametrize("baseline", [False, True], ids=["omitted", "retained"])
+@pytest.mark.parametrize("replace_identity", [False, True], ids=["no-input", "configured"])
+def test_contributor_templates_match_physical_baseline_files(
+    tmp_path: Path, baseline: bool, replace_identity: bool
+) -> None:
+    """Both real templates retain only links whose baseline files were generated."""
+    target = materialize_contributor_templates(
+        tmp_path, baseline=baseline, replace_identity=replace_identity
+    )
+    repository = "octocat/contributor-example" if replace_identity else "OWNER/REPO"
+    found = assert_contributor_template_targets(target, repository)
+    assert (target / "CONTRIBUTING.md").is_file() == baseline
+    assert (target / "SECURITY.md").is_file() == baseline
+    assert found[".github/ISSUE_TEMPLATE/config.yml"] == (
+        ("CONTRIBUTING.md", "SECURITY.md") if baseline else ()
+    )
+    assert found[".github/pull_request_template.md"] == (("CONTRIBUTING.md",) if baseline else ())
+
+
+@pytest.mark.upstream_template_only
+@pytest.mark.parametrize(
+    "template", [".github/ISSUE_TEMPLATE/config.yml", ".github/pull_request_template.md"]
+)
+@pytest.mark.parametrize(
+    ("url", "expected_error"),
+    [
+        ("https://github.com/OWNER/REPO/blob/HEAD/CONTRIBUTING.md", r"missing CONTRIBUTING\.md"),
+        (
+            "https://github.com/OTHER/REPO/blob/HEAD/CONTRIBUTING.md",
+            "must use the configured repository",
+        ),
+        (
+            "https://github.com/OWNER/REPO/blob/main/CONTRIBUTING.md",
+            "must use the configured repository",
+        ),
+    ],
+    ids=["missing-file", "wrong-repository", "wrong-ref"],
+)
+def test_contributor_templates_detect_physical_missing_target_controls(
+    tmp_path: Path, template: str, url: str, expected_error: str
+) -> None:
+    """Missing guide links, wrong repositories and wrong refs cannot evade either check."""
+    target = materialize_contributor_templates(tmp_path)
+    path = target / template
+    if template.endswith(".yml"):
+        data = as_mapping(load_yaml(path), "chooser must be a mapping")
+        data["contact_links"] = [{"name": "Guide", "url": url, "about": "Read the project guide"}]
+        write_yaml(path, data)
+    else:
+        write_file(path, read_file(path) + f"\n- [ ] Read the [project guide]({url})\n")
+    assert not (target / "CONTRIBUTING.md").exists()
+    with pytest.raises(AssertionError, match=expected_error):
+        assert_contributor_template_targets(target)
+
+
+@pytest.mark.upstream_template_only
+@pytest.mark.parametrize("eol", ["\n", "\r\n"], ids=["lf", "crlf"])
+@pytest.mark.parametrize("local_contact", [False, True], ids=["empty", "adopter-contact"])
+def test_generated_empty_chooser_supports_later_discussions_roundtrip(
+    tmp_path: Path, eol: str, local_contact: bool
+) -> None:
+    """Later explicit settings preserve annotations, custom contacts and newlines."""
+    target = materialize_contributor_templates(tmp_path)
+    path = target / ".github/ISSUE_TEMPLATE/config.yml"
+    text = read_file(path).replace(
+        "blank_issues_enabled: true", "blank_issues_enabled: true # adopter preference", 1
+    )
+    custom = "  - name: Local help\n    url: https://example.com/help\n    about: Ask maintainers\n"
+    if local_contact:
+        text = text.replace(
+            "# contact_links: # Uncomment this key before enabling a contact below.\n",
+            "contact_links:\n" + custom,
+            1,
+        )
+    text += "\n# Exact local note: preserve this text.\n"
+    path.write_bytes(text.replace("\n", eol).encode("utf-8"))
+    outputs: list[bytes] = []
+    for policy in ("enabled", "disabled", "disabled", "enabled"):
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(REPO_ROOT / ".github/scripts/replace-template-placeholders.py"),
+                "replace",
+                "--repo-root",
+                str(target),
+                "--repository",
+                "octocat/contributor-example",
+                "--security-contact",
+                "security@example.com",
+                "--discussions-policy",
+                policy,
+                "--scan-mode",
+                "retained-hard",
+                "--manifest",
+                str(REPO_ROOT / ".template-sync/manifest.yml"),
+                "--retained-module",
+                "github-templates",
+            ],
+            check=False,
+            timeout=60,
+        )
+        assert result.returncode == 0
+        actual = path.read_bytes()
+        if eol == "\r\n":
+            remainder = actual.replace(b"\r\n", b"")
+            assert b"\r" not in remainder and b"\n" not in remainder
+        else:
+            assert b"\r" not in actual
+        assert b"blank_issues_enabled: true # adopter preference" in actual
+        assert actual.endswith(("# Exact local note: preserve this text." + eol).encode())
+        config = as_mapping(load_yaml(path), "chooser must be a mapping")
+        contacts = as_list(config.get("contact_links", []), "contacts must be a list")
+        names = [as_mapping(contact, "contact must be a mapping")["name"] for contact in contacts]
+        assert ("Questions & Discussions" in names) == (policy == "enabled")
+        assert ("Local help" in names) == local_contact
+        if local_contact:
+            assert custom.replace("\n", eol).encode() in actual
+        elif policy == "disabled":
+            assert "contact_links" not in config
+        if policy == "enabled":
+            assert contact_link_by_name(config, "Questions & Discussions")["url"] == (
+                "https://github.com/octocat/contributor-example/discussions"
+            )
+        outputs.append(actual)
+    assert outputs[1] == outputs[2]
+    assert outputs[0] == outputs[3]
+
+
+@pytest.mark.upstream_template_only
+def test_generated_empty_chooser_manual_activation_instructions(tmp_path: Path) -> None:
+    """The displayed key instruction and existing example produce real contacts."""
+    target = materialize_contributor_templates(tmp_path)
+    path = target / ".github/ISSUE_TEMPLATE/config.yml"
+    text = read_file(path)
+    assert "HOW TO ENABLE DISCUSSIONS:" in text
+    assert "Uncomment contact_links below before enabling a contact" in text
+    text = text.replace(
+        "# contact_links: # Uncomment this key before enabling a contact below.",
+        "contact_links:",
+        1,
+    )
+    for original, activated in (
+        ("  # - name: 💬 Questions & Discussions", "  - name: 💬 Questions & Discussions"),
+        (
+            "  #   url: https://github.com/OWNER/REPO/discussions",
+            "    url: https://github.com/octocat/manual-example/discussions",
+        ),
+        (
+            "  #   about: Ask questions and discuss ideas (not for bug reports)",
+            "    about: Ask questions and discuss ideas (not for bug reports)",
+        ),
+    ):
+        assert original in text
+        text = text.replace(original, activated, 1)
+    write_file(path, text)
+    config = as_mapping(load_yaml(path), "chooser must be a mapping")
+    contacts = as_list(config["contact_links"], "manual contacts must be a nonempty list")
+    assert len(contacts) == 1
+    assert as_mapping(contacts[0], "manual contact must be a mapping")["url"] == (
+        "https://github.com/octocat/manual-example/discussions"
+    )
+
+
+@pytest.mark.upstream_template_only
+@pytest.mark.parametrize(
+    "body",
+    [
+        "  - name: Local help\n    url: https://example.com/help\n    about: Ask maintainers\n",
+        "  - adopter-defined-value\n",
+        "  - - adopter-defined-value\n",
+        "  unknown: keep-this\n",
+    ],
+)
+def test_empty_chooser_finalizer_preserves_every_active_body(tmp_path: Path, body: str) -> None:
+    """Unrecognized active content is never mistaken for an empty owned body."""
+    source = read_file(REPO_ROOT / ".github/ISSUE_TEMPLATE/config.yml")
+    note = next(
+        line
+        for line in source.splitlines()
+        if line.startswith("# CUSTOMIZE: Uncomment contact_links below")
+    )
+    path = tmp_path / ".github/ISSUE_TEMPLATE/config.yml"
+    raw = (
+        "blank_issues_enabled: true # adopter preference\n" + note + "\ncontact_links:\n" + body
+    ).encode()
+    path.parent.mkdir(parents=True)
+    path.write_bytes(raw)
+    materializer.finalize_empty_chooser(tmp_path)
+    assert path.read_bytes() == raw
+
+
+@pytest.mark.upstream_template_only
+def test_populated_chooser_package_only_stays_standalone(tmp_path: Path) -> None:
+    """Package-only changes do not add PyYAML for a populated annotated chooser."""
+    source = read_file(REPO_ROOT / ".github/ISSUE_TEMPLATE/config.yml")
+    raw = (
+        source.replace("OWNER/REPO", "octocat/contributor-example")
+        .replace("blank_issues_enabled: true", "blank_issues_enabled: true # adopter preference", 1)
+        .encode()
+    )
+    path = tmp_path / ".github/ISSUE_TEMPLATE/config.yml"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(raw)
+    write_file(tmp_path / "package.json", '{"name":"copilot-repo-template"}\n')
+    environment = os.environ.copy()
+    environment.pop("PYTHONPATH", None)
+    unavailable = subprocess.run(
+        [
+            sys.executable,
+            "-S",
+            "-c",
+            "import importlib.util; assert importlib.util.find_spec('yaml') is None",
+        ],
+        check=False,
+        env=environment,
+        timeout=30,
+    )
+    assert unavailable.returncode == 0
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-S",
+            str(REPO_ROOT / ".github/scripts/replace-template-placeholders.py"),
+            "replace",
+            "--repo-root",
+            str(tmp_path),
+            "--package-name",
+            "owned-package",
+        ],
+        check=False,
+        env=environment,
+        timeout=60,
+    )
+    assert result.returncode == 0
+    assert path.read_bytes() == raw
+    assert json.loads(read_file(tmp_path / "package.json"))["name"] == "owned-package"

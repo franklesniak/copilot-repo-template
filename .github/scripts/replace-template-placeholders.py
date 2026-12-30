@@ -2955,6 +2955,47 @@ def flat_config_contact_list(source: Sequence[str]) -> tuple[bool, ConfigContact
     return True, ConfigContactList(first_row, end_row, fields_by_row, identities)
 
 
+CONFIG_EMPTY_CONTACTS_NOTE = "# CUSTOMIZE: Uncomment contact_links below before enabling a contact when the key is commented out."
+CONFIG_EMPTY_CONTACTS_KEY = "# contact_links: # Uncomment this key before enabling a contact below."
+
+
+def normalize_empty_config_contacts(text: str, *, restore: bool = False) -> str:
+    """Change only the precisely owned empty chooser key, preserving other bytes."""
+    lines = text.splitlines(keepends=True)
+    source = [line.rstrip("\r\n") for line in lines]
+    expected = CONFIG_EMPTY_CONTACTS_KEY if restore else "contact_links:"
+    rows = [row for row, line in enumerate(source) if line == expected]
+    if len(rows) != 1:
+        return text
+    row = rows[0]
+    if row == 0 or source[row - 1] != CONFIG_EMPTY_CONTACTS_NOTE:
+        return text
+    for line in source[row + 1 :]:
+        if not line.strip() or line.lstrip(" ").startswith("#"):
+            continue
+        if line.startswith((" ", "\t")):
+            return text
+        break
+    if restore:
+        declared, _ = config_contact_list(text, source)
+        if declared:
+            return text
+        ending = lines[row][len(source[row]) :]
+        lines[row] = "contact_links:" + ending
+        candidate = "".join(lines)
+        candidate_source = [line.rstrip("\r\n") for line in lines]
+        declared, layout = config_contact_list(candidate, candidate_source)
+        if not declared or layout is None or layout.identities:
+            return text
+        return candidate
+    declared, layout = config_contact_list(text, source)
+    if not declared or layout is None or layout.identities:
+        return text
+    ending = lines[row][len(source[row]) :]
+    lines[row] = CONFIG_EMPTY_CONTACTS_KEY + ending
+    return "".join(lines)
+
+
 def chooser_yaml_key(key: Any, yaml_module: Any) -> str:
     """Name the field that occurs at a source node."""
     if isinstance(key, yaml_module.ScalarNode):
@@ -4352,6 +4393,7 @@ def replace_config_discussions_block(
     context: ReplacementContext,
 ) -> tuple[str, int]:
     """Render the owned Discussions section and keep other chooser text in place."""
+    text = normalize_empty_config_contacts(text, restore=True)
     lines = text.splitlines(keepends=True)
     source = [line.rstrip("\r\n") for line in lines]
     headings = (CONFIG_DISCUSSIONS_TITLE, "  # DISCUSSIONS LINK CONFIGURATION")
@@ -4828,6 +4870,15 @@ def replace_placeholders(
                     ReplacementRecord(path=relative_path, rule_name=rule.name, count=count)
                 )
                 file_texts[relative_path] = updated_text
+
+    if ISSUE_CHOOSER_CONFIG in file_texts:
+        before = file_texts[ISSUE_CHOOSER_CONFIG]
+        after = normalize_empty_config_contacts(before)
+        if after != before:
+            file_texts[ISSUE_CHOOSER_CONFIG] = after
+            records.append(
+                ReplacementRecord(path=ISSUE_CHOOSER_CONFIG, rule_name="empty chooser", count=1)
+            )
 
     if not dry_run:
         modified_paths = {record.path for record in records}

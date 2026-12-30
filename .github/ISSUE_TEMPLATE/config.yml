@@ -19,7 +19,9 @@
 # A blank issue shows none of a form's notices.
 blank_issues_enabled: true
 
+# CUSTOMIZE: Uncomment contact_links below before enabling a contact when the key is commented out.
 contact_links:
+# template-sync: begin baseline-reference-only
   # CUSTOMIZE: Update the URL below by replacing `OWNER/REPO` with your org/repo name.
   # NOTE: blob/HEAD is used instead of blob/main to support repos with non-main default branches.
   - name: 📝 Contributing Guide
@@ -31,11 +33,13 @@ contact_links:
   # =============================================================================
   # CUSTOMIZE: Replace `OWNER/REPO` with your org/repo name.
   # GHES users must also replace github.com with their GHES host.
-  # The issue chooser links to SECURITY.md, which is always reachable and
-  # documents the reporting path for the configured security reporting mode.
+  # The retained issue chooser links to the retained SECURITY.md, which documents
+  # the reporting path for the configured security reporting mode.
   - name: Security Vulnerabilities
     url: https://github.com/OWNER/REPO/blob/HEAD/SECURITY.md
     about: Report security issues privately using the instructions in SECURITY.md. Do not open a public issue.
+
+# template-sync: end baseline-reference-only
 
   # =============================================================================
   # DISCUSSIONS LINK (OPTIONAL)

@@ -2782,6 +2782,32 @@ def summarize_helper_failure(
     return "\n".join(message_parts)
 
 
+def finalize_empty_chooser(staging_root: Path) -> None:
+    """Finalize the retained chooser without requesting placeholder replacement."""
+    chooser = staging_root / ".github/ISSUE_TEMPLATE/config.yml"
+    if not chooser.is_file():
+        return
+    helper_path = trusted_tool_path(PLACEHOLDER_HELPER_PATH)
+    name = "_materializer_empty_chooser_helper"
+    spec = importlib.util.spec_from_file_location(name, helper_path)
+    if spec is None or spec.loader is None:
+        raise MaterializationError("Cannot load the installed chooser finalizer")
+    helper = importlib.util.module_from_spec(spec)
+    previous = sys.modules.get(name)
+    sys.modules[name] = helper
+    try:
+        spec.loader.exec_module(helper)
+        before = chooser.read_bytes()
+        after = helper.normalize_empty_config_contacts(before.decode("utf-8")).encode("utf-8")
+        if after != before:
+            chooser.write_bytes(after)
+    finally:
+        if previous is None:
+            sys.modules.pop(name, None)
+        else:
+            sys.modules[name] = previous
+
+
 def run_placeholder_helper(
     *,
     args: argparse.Namespace,
@@ -3446,6 +3472,7 @@ def materialize(args: argparse.Namespace) -> Summary:
                 decisions=decisions,
                 summary=summary,
             )
+            finalize_empty_chooser(staging_root)
             render_instruction_profile(
                 staging_root=staging_root,
                 target_root=target_root,
