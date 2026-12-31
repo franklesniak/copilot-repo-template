@@ -4,7 +4,7 @@
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-30
+- **Last Updated:** 2026-12-31
 - **Scope:** Ready-to-use prompts for responding to PR comments, code review
   feedback, branch management, and common false positives during code review.
 - **Related:** [Copilot Chat Prompts for Template Adoption](../COPILOT_CHAT_PROMPTS.md)
@@ -32,13 +32,13 @@ Require distinct explicit grants for protected-file edits and merging.
 Distinct clauses in this same request may supply those grants.
 ```
 
-Record the scoped grant and its exclusions in the task state record. Reuse it across qualifying rounds in the active session or a verified resume of the same task. Preserve its limits and amendments. See [Continuity and recovery](../.github/copilot-instructions.md#continuity-and-recovery).
+Record the scoped grant and its exclusions in the task state index. Reuse it across qualifying rounds in the active session or a verified resume of the same task. Preserve its limits and amendments. See [Continuity and recovery](../.github/copilot-instructions.md#continuity-and-recovery).
 
 For each direct push, apply every step of [Safe PR-head placement](../.github/copilot-instructions.md#safe-pr-head-placement) in full. Apply the governing Codex placement protocol in this repository's Codex agent instructions in full, including its authorization conditions and fallback. For reference, see the [source template's Codex placement protocol](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/AGENTS.md#protected-content-and-placement). This upstream reference supplies no local authority and creates no exception to local rules. If no local Codex placement protocol governs the task, do not use this prompt.
 
 A bare review-cycle request or conditional merge request supplies no direct-placement grant. Fork heads, unlisted refs, and changes beyond the grant remain outside this prompt's permission. A task-owned working branch that is also the PR head follows ordinary placement. For push placement, the PR list identifies destinations without designating a task working branch. Protected-file edits and merging require distinct explicit grants; distinct clauses in the same request can supply them. Copying this example into repository documentation grants no permission to act.
 
-**Assumption:** In this hypothetical example, an authorized owner submits the prompt for two named, open PRs. Both heads and bases are in the working repository. Every placement check passes, and each fix stays within the grant. The request supplies placement consent for both heads; a later qualifying round reuses it. If the owner only says "run the review cycle," follow the default placement strategy in the local Codex protocol. This example performs no PR operation.
+**Assumption:** In this hypothetical example, an authorized owner submits the prompt for two named, open PRs. Both heads and bases are in the working repository. Every placement check passes, and each fix stays within the grant. The request supplies placement consent for both heads; a later qualifying round reuses it. This example performs no PR operation.
 
 <!-- template-sync: begin github-actions-reference-only -->
 ## Requesting Copilot Review and Recording Effort
