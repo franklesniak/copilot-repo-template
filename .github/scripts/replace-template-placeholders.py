@@ -2988,7 +2988,14 @@ def normalize_empty_config_contacts(text: str, *, restore: bool = False) -> str:
         if not declared or layout is None or layout.identities:
             return text
         return candidate
-    declared, layout = config_contact_list(text, source)
+    try:
+        declared, layout = config_contact_list(text, source)
+    except PlaceholderError as error:
+        LOGGER.warning(
+            "Skipping optional empty chooser normalization; preserving the chooser unchanged: %s",
+            error,
+        )
+        return text
     if not declared or layout is None or layout.identities:
         return text
     ending = lines[row][len(source[row]) :]

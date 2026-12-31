@@ -2787,6 +2787,10 @@ def finalize_empty_chooser(staging_root: Path) -> None:
     chooser = staging_root / ".github/ISSUE_TEMPLATE/config.yml"
     if not chooser.is_file():
         return
+    classification = classify_repository_file(staging_root, ".github/ISSUE_TEMPLATE/config.yml")
+    if classification.is_byte_only:
+        return
+    before = classification.bytes_content
     helper_path = trusted_tool_path(PLACEHOLDER_HELPER_PATH)
     name = "_materializer_empty_chooser_helper"
     spec = importlib.util.spec_from_file_location(name, helper_path)
@@ -2797,7 +2801,6 @@ def finalize_empty_chooser(staging_root: Path) -> None:
     sys.modules[name] = helper
     try:
         spec.loader.exec_module(helper)
-        before = chooser.read_bytes()
         after = helper.normalize_empty_config_contacts(before.decode("utf-8")).encode("utf-8")
         if after != before:
             chooser.write_bytes(after)

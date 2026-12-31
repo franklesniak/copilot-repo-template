@@ -9776,3 +9776,181 @@ def test_populated_chooser_package_only_stays_standalone(tmp_path: Path) -> None
     assert result.returncode == 0
     assert path.read_bytes() == raw
     assert json.loads(read_file(tmp_path / "package.json"))["name"] == "owned-package"
+
+
+@pytest.mark.upstream_template_only
+@pytest.mark.parametrize("eol", ["\n", "\r\n"], ids=["lf", "crlf"])
+@pytest.mark.parametrize("annotated", [False, True], ids=["plain", "annotated"])
+def test_empty_chooser_package_only_stays_standalone(
+    tmp_path: Path, eol: str, annotated: bool
+) -> None:
+    """An unverifiable optional chooser cannot block unrelated package metadata."""
+    source = read_file(REPO_ROOT / ".github/ISSUE_TEMPLATE/config.yml")
+    note = next(
+        line
+        for line in source.splitlines()
+        if line.startswith("# CUSTOMIZE: Uncomment contact_links below")
+    )
+    setting = "blank_issues_enabled: true"
+    if annotated:
+        setting += " # adopter preference"
+    text = f"{setting}\n{note}\ncontact_links:\n  # Keep this local example.\n"
+    raw = text.replace("\n", eol).encode("utf-8")
+    path = tmp_path / ".github/ISSUE_TEMPLATE/config.yml"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(raw)
+    write_file(tmp_path / "package.json", '{"name":"copilot-repo-template"}\n')
+    environment = os.environ.copy()
+    environment.pop("PYTHONPATH", None)
+    unavailable = subprocess.run(
+        [
+            sys.executable,
+            "-S",
+            "-c",
+            (
+                "import importlib.util\n"
+                "if importlib.util.find_spec('yaml') is not None:\n"
+                "    raise RuntimeError('standalone control unexpectedly has PyYAML')\n"
+            ),
+        ],
+        check=False,
+        env=environment,
+        timeout=30,
+    )
+    assert unavailable.returncode == 0
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-S",
+            str(REPO_ROOT / ".github/scripts/replace-template-placeholders.py"),
+            "replace",
+            "--repo-root",
+            str(tmp_path),
+            "--package-name",
+            "owned-package",
+        ],
+        check=False,
+        env=environment,
+        timeout=60,
+    )
+    assert result.returncode == 0
+    expected = text
+    if not annotated:
+        expected = expected.replace(
+            "\ncontact_links:\n",
+            "\n# contact_links: # Uncomment this key before enabling a contact below.\n",
+            1,
+        )
+    assert path.read_bytes() == expected.replace("\n", eol).encode("utf-8")
+    assert json.loads(read_file(tmp_path / "package.json"))["name"] == "owned-package"
+
+
+@pytest.mark.upstream_template_only
+@pytest.mark.parametrize("restore", [False, True], ids=["optional", "explicit-restore"])
+def test_empty_chooser_boundary_errors_remain_scoped(
+    monkeypatch: Any, caplog: Any, restore: bool
+) -> None:
+    """Only optional normalization continues, recording the actual domain failure."""
+    helper_path = REPO_ROOT / ".github/scripts/replace-template-placeholders.py"
+    spec = importlib.util.spec_from_file_location("empty_chooser_error_control", helper_path)
+    assert spec is not None and spec.loader is not None
+    helper = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, helper)
+    spec.loader.exec_module(helper)
+    failure = helper.PlaceholderError("controlled chooser boundary failure")
+
+    def reject_boundary(text: str, source: Sequence[str]) -> Any:
+        raise failure
+
+    monkeypatch.setattr(helper, "config_contact_list", reject_boundary)
+    key = helper.CONFIG_EMPTY_CONTACTS_KEY if restore else "contact_links:"
+    text = f"{helper.CONFIG_EMPTY_CONTACTS_NOTE}\n{key}\n"
+    if restore:
+        with pytest.raises(helper.PlaceholderError, match="controlled chooser boundary") as raised:
+            helper.normalize_empty_config_contacts(text, restore=True)
+        assert raised.value is failure
+    else:
+        with caplog.at_level("WARNING"):
+            assert helper.normalize_empty_config_contacts(text) == text
+        assert "controlled chooser boundary failure" in caplog.text
+        assert "preserving the chooser unchanged" in caplog.text
+
+    def programming_failure(text: str, source: Sequence[str]) -> Any:
+        raise RuntimeError("controlled programming failure")
+
+    monkeypatch.setattr(helper, "config_contact_list", programming_failure)
+    with pytest.raises(RuntimeError, match="controlled programming failure"):
+        helper.normalize_empty_config_contacts(text, restore=restore)
+
+
+BYTE_ONLY_CHOOSER_CASES = (
+    pytest.param(
+        b"\xff\xfe" + "blank_issues_enabled: true\n".encode("utf-16-le"),
+        id="utf16-bom",
+    ),
+    pytest.param(b"\xffchooser\n", id="invalid-utf8-no-nul"),
+    pytest.param(
+        b"blank_issues_enabled: true\n"
+        b"# CUSTOMIZE: Uncomment contact_links below before enabling a contact when the key is commented out.\n"
+        b"contact_links:\n  # Preserve this NUL: \x00\n",
+        id="utf8-with-nul",
+    ),
+)
+
+
+@pytest.mark.upstream_template_only
+@pytest.mark.parametrize("raw", BYTE_ONLY_CHOOSER_CASES)
+def test_empty_chooser_finalizer_skips_byte_only_before_loading_helper(
+    tmp_path: Path, monkeypatch: Any, raw: bytes
+) -> None:
+    """The existing byte-only policy also guards standalone finalization."""
+    path = tmp_path / ".github/ISSUE_TEMPLATE/config.yml"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(raw)
+
+    def unexpected_helper(relative_path: str) -> Path:
+        raise AssertionError("a byte-only chooser must not load a text transformer")
+
+    monkeypatch.setattr(materializer, "trusted_tool_path", unexpected_helper)
+    materializer.finalize_empty_chooser(tmp_path)
+    assert path.read_bytes() == raw
+
+
+@pytest.mark.upstream_template_only
+@pytest.mark.parametrize("raw", BYTE_ONLY_CHOOSER_CASES)
+@pytest.mark.parametrize("replace_package", [False, True], ids=["no-inputs", "package-input"])
+def test_materialization_preserves_byte_only_chooser(
+    tmp_path: Path, raw: bytes, replace_package: bool
+) -> None:
+    """Staging, optional replacement and finalization preserve identical chooser bytes."""
+    template_root = tmp_path / "template"
+    target_root = tmp_path / "target"
+    target_root.mkdir()
+    chooser_path = ".github/ISSUE_TEMPLATE/config.yml"
+    prepare_template(
+        template_root,
+        [
+            {"pattern": chooser_path, "requires_all": ["baseline"]},
+            {"pattern": "package.json", "requires_all": ["baseline"]},
+        ],
+        include_placeholder_helper=True,
+    )
+    source = template_root / chooser_path
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_bytes(raw)
+    write_file(template_root / "package.json", '{"name":"copilot-repo-template"}\n')
+    replacement = ["--package-name", "owned-package"] if replace_package else []
+    result = run_materialize(
+        template_root,
+        target_root,
+        "--source-repo",
+        SOURCE_REPO,
+        "--included-module",
+        "baseline",
+        *replacement,
+    )
+    assert result.returncode == 0, result.stderr
+    assert (target_root / chooser_path).read_bytes() == raw
+    assert chooser_path in result.stdout
+    expected_name = "owned-package" if replace_package else "copilot-repo-template"
+    assert json.loads(read_file(target_root / "package.json"))["name"] == expected_name
