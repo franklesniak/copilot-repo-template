@@ -13,6 +13,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import traceback
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -194,7 +195,13 @@ PRE_COMMIT_CACHE_HASH = "${{ hashFiles('.pre-commit-config.yaml', 'requirements-
 
 
 def read_precommit_cache(root: Path, filename: str) -> dict[str, Any]:
-    """Read the one hook-cache input mapping from its actual workflow job."""
+    """Return the unique named hook-cache step's inputs in a known workflow.
+
+    Read ``filename`` below ``root/.github/workflows`` using the job selected by
+    PRE_COMMIT_CACHE_JOBS. Assert that exactly one step has the cache name.
+    File, decoding and YAML parse errors propagate, as do missing workflow,
+    job or input keys; this helper does not validate or sanitize caller paths.
+    """
     document = policy.parse_yaml(
         (root / ".github/workflows" / filename).read_text(encoding="utf-8")
     )
@@ -207,7 +214,13 @@ def read_precommit_cache(root: Path, filename: str) -> dict[str, Any]:
 def render_precommit_cache_key(
     key: str, python_location: str, configuration: bytes, requirements: bytes
 ) -> str:
-    """Evaluate only the selected contexts and exact two-file hash expression."""
+    """Return a key rendered with the supplied interpreter and two file contents.
+
+    Replace the Python-location context and exact combined configuration and
+    requirements hash expression. Assert that no unsupported ``${{`` expression
+    remains. The deterministic digest models input invalidation, not cache hits
+    or the complete hosted Actions expression language.
+    """
     digest = hashlib.sha256(
         hashlib.sha256(configuration).digest() + hashlib.sha256(requirements).digest()
     ).hexdigest()
@@ -218,7 +231,14 @@ def render_precommit_cache_key(
 
 
 def assert_precommit_cache_partition(root: Path) -> None:
-    """Other-job entries cannot match either primary key, even by prefix."""
+    """Assert full/data cache isolation for workflows and file inputs under root.
+
+    Complete without a return value when both rendered keys are distinct and
+    neither can restore the other's entries by primary prefix. Refuse restore
+    prefixes, unresolved expressions and non-unique named cache steps through
+    the relevant assertions. File reads and workflow parsing/key errors propagate
+    from this helper and read_precommit_cache; no exceptions are translated.
+    """
     configuration = (root / ".pre-commit-config.yaml").read_bytes()
     requirements = (root / "requirements-pre-commit.txt").read_bytes()
     keys = []
@@ -274,6 +294,118 @@ def test_precommit_cache_interpreter_available_before_restore(filename: str) -> 
     )
     assert setup < restore
     assert steps[setup]["with"].get("update-environment", True) is True
+
+
+@pytest.fixture
+def precommit_cache_root(tmp_path: Path) -> Path:
+    """Copy valid policy and cache inputs into this invocation's fresh fixture.
+
+    Return the fixture root for individual workflow mutations. Copy/read errors
+    propagate; all writes stay below pytest's supplied temporary directory.
+    """
+    copy_policy(tmp_path)
+    for filename in (".pre-commit-config.yaml", "requirements-pre-commit.txt"):
+        shutil.copyfile(ROOT / filename, tmp_path / filename)
+    assert_precommit_cache_partition(tmp_path)
+    return tmp_path
+
+
+@pytest.mark.parametrize("filename", PRE_COMMIT_CACHE_JOBS)
+def test_precommit_cache_restore_prefix_rejected(precommit_cache_root: Path, filename: str) -> None:
+    """Adding restore breadth fails its own guard after the valid sibling passes."""
+    workflow = precommit_cache_root / ".github/workflows" / filename
+    document = policy.parse_yaml(workflow.read_text(encoding="utf-8"))
+    steps = document["jobs"][PRE_COMMIT_CACHE_JOBS[filename]]["steps"]
+    cache = next(step for step in steps if step.get("name") == "Cache pre-commit hooks")
+    cache["with"]["restore-keys"] = "pre-commit-"
+    workflow.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
+    with pytest.raises(AssertionError, match="must not broaden restore selection"):
+        assert_precommit_cache_partition(precommit_cache_root)
+
+
+@pytest.mark.parametrize("filename", PRE_COMMIT_CACHE_JOBS)
+@pytest.mark.parametrize("mutation", ["missing", "duplicate"])
+def test_precommit_cache_step_cardinality_rejected(
+    precommit_cache_root: Path, filename: str, mutation: str
+) -> None:
+    """Zero or two differently configured named steps reach the cardinality guard."""
+    inputs = read_precommit_cache(precommit_cache_root, filename)
+    assert isinstance(inputs["key"], str)
+    workflow = precommit_cache_root / ".github/workflows" / filename
+    document = policy.parse_yaml(workflow.read_text(encoding="utf-8"))
+    steps = document["jobs"][PRE_COMMIT_CACHE_JOBS[filename]]["steps"]
+    cache = next(step for step in steps if step.get("name") == "Cache pre-commit hooks")
+    assert cache["with"] == inputs
+    if mutation == "missing":
+        steps.remove(cache)
+    else:
+        duplicate = copy.deepcopy(cache)
+        duplicate["with"]["key"] += "|different-entry"
+        duplicate["with"]["path"] = "~/.cache/different-hooks"
+        steps.append(duplicate)
+    workflow.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
+    with pytest.raises(AssertionError) as failure:
+        read_precommit_cache(precommit_cache_root, filename)
+    refused = traceback.extract_tb(failure.value.__traceback__)[-1]
+    assert refused.name == "read_precommit_cache"
+    assert refused.line == "assert len(caches) == 1"
+
+
+@pytest.mark.parametrize("filename", PRE_COMMIT_CACHE_JOBS)
+def test_precommit_cache_unhandled_expression_rejected(filename: str) -> None:
+    """A supported key renders fully; an added unsupported context is refused."""
+    key = read_precommit_cache(ROOT, filename)["key"]
+    arguments = ("/opt/hostedtoolcache/Python/3.14.2/x64", b"repos: []\n", b"pre-commit==4.7.0\n")
+    rendered = render_precommit_cache_key(key, *arguments)
+    assert "${{" not in rendered
+    assert arguments[0] in rendered
+    with pytest.raises(AssertionError, match="Unhandled pre-commit cache key expression"):
+        render_precommit_cache_key(key + "|${{ runner.unsupported }}", *arguments)
+
+
+@pytest.mark.parametrize("filename", PRE_COMMIT_CACHE_JOBS)
+@pytest.mark.parametrize("mutation", ["order", "export"])
+def test_precommit_cache_setup_guard_rejected(
+    precommit_cache_root: Path, monkeypatch: Any, filename: str, mutation: str
+) -> None:
+    """The actual ROOT consumer rejects each setup defect and restores its binding."""
+    source_root = ROOT
+    workflow = precommit_cache_root / ".github/workflows" / filename
+    original = workflow.read_text(encoding="utf-8")
+    document = policy.parse_yaml(original)
+    steps = document["jobs"][PRE_COMMIT_CACHE_JOBS[filename]]["steps"]
+    setup = next(step for step in steps if step.get("name") == "Setup Python")
+    with monkeypatch.context() as context:
+        context.setattr(sys.modules[__name__], "ROOT", precommit_cache_root)
+        # Both allowed export forms must reach the real check successfully.
+        setup["with"].pop("update-environment", None)
+        workflow.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
+        test_precommit_cache_interpreter_available_before_restore(filename)
+        setup["with"]["update-environment"] = True
+        workflow.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
+        test_precommit_cache_interpreter_available_before_restore(filename)
+        if mutation == "order":
+            steps.remove(setup)
+            steps.append(setup)
+        else:
+            setup["with"]["update-environment"] = False
+        workflow.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
+        try:
+            with pytest.raises(AssertionError) as failure:
+                test_precommit_cache_interpreter_available_before_restore(filename)
+            refused = traceback.extract_tb(failure.value.__traceback__)[-1]
+            assert refused.name == "test_precommit_cache_interpreter_available_before_restore"
+            expected = (
+                "assert setup < restore"
+                if mutation == "order"
+                else 'assert steps[setup]["with"].get("update-environment", True) is True'
+            )
+            assert refused.line == expected
+        finally:
+            workflow.write_text(original, encoding="utf-8")
+        test_precommit_cache_interpreter_available_before_restore(filename)
+    assert ROOT is source_root
+    test_precommit_cache_interpreter_available_before_restore(filename)
 
 
 @pytest.mark.parametrize("mutation", ["shared", "prefix"])
