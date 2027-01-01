@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
 import subprocess
 import sys
 import textwrap
@@ -11,6 +12,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from tests._pytest_compat import pytest
+from tests.test_bootstrap_first_adoption import _run_process_bytes
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT_PATH = REPO_ROOT / ".template-sync" / "scripts" / "first_adoption_state.py"
@@ -20,6 +22,28 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 first_adoption_state = cast(Any, importlib.import_module("first_adoption_state"))
+
+
+@pytest.fixture(autouse=True)
+def _isolate_git_configuration(monkeypatch: Any, tmp_path_factory: Any) -> None:
+    """Exclude ambient Git configuration throughout each fixture and its children."""
+    for name in tuple(os.environ):
+        if name.upper().startswith("GIT_"):
+            monkeypatch.delenv(name, raising=False)
+    home = tmp_path_factory.mktemp("state-git-home")
+    xdg = home / "xdg"
+    xdg.mkdir()
+    for name, value in {
+        "HOME": str(home),
+        "XDG_CONFIG_HOME": str(xdg),
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_SYSTEM": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_ALLOW_PROTOCOL": "file",
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_CONFIG_PARAMETERS": "'core.fsmonitor=' 'core.useBuiltinFSMonitor=false'",
+    }.items():
+        monkeypatch.setenv(name, value)
 
 
 def _privacy_input(decisions: str) -> str:
@@ -98,6 +122,21 @@ def test_privacy_state_rejects_a_valid_record_in_a_later_block(
     assert str(exc.value) == "Invalid first-adoption privacy checkpoint."
 
 
+@pytest.mark.parametrize("later", (False, True))
+def test_privacy_errors_precede_ordinary_duplicate_diagnostics(later: bool) -> None:
+    """Report privacy failures before ordinary duplicate-name diagnostics."""
+    record = first_adoption_state.default_privacy_checkpoint()
+    record["notes"] = "placeholder outside the allowed privacy shape"
+    primary = _privacy_input("[]" if later else json.dumps([record]))
+    primary = primary.replace('"decisions":', '"sample": 1, "sample": 2, "decisions":', 1)
+    following = _privacy_input(json.dumps([record])) if later else ""
+
+    with pytest.raises(first_adoption_state.PrivacyCheckpointError) as exc:
+        first_adoption_state.find_bootstrap_state(primary + following)
+
+    assert str(exc.value) == "Invalid first-adoption privacy checkpoint."
+
+
 def test_privacy_state_ignores_unrelated_later_blocks_and_marker_literals() -> None:
     """Preserve ordinary legacy state and the primary block's replacement offsets."""
     record = first_adoption_state.default_privacy_checkpoint()
@@ -124,7 +163,10 @@ def test_privacy_state_preserves_its_boundaries_before_later_examples(
     """Preserve exact offsets in a legacy checklist containing illustrated state."""
     begin = first_adoption_state.BOOTSTRAP_STATE_BEGIN
     end = first_adoption_state.BOOTSTRAP_STATE_END
-    record = {"key": "custom.choice", "notes": f"An ordinary example uses {begin} and {end}."}
+    record = {
+        "key": "custom.choice",
+        "notes": f"An ordinary example uses {begin} and {end}.",
+    }
     primary = _privacy_input(json.dumps([record]))
     later_record = (
         first_adoption_state.default_privacy_checkpoint()
@@ -150,8 +192,41 @@ def test_privacy_state_rejects_stray_text_before_closing_marker() -> None:
     end = first_adoption_state.BOOTSTRAP_STATE_END
     checklist = f'{begin}\n{{"schema_version":1,"decisions":[]}}\nUnexpected text\n{end}\n'
 
-    with pytest.raises(first_adoption_state.BootstrapStateError, match="unexpected content"):
+    with pytest.raises(first_adoption_state.BootstrapStateError, match="has intervening text"):
         first_adoption_state.find_bootstrap_state(checklist)
+
+
+def test_public_reader_enforces_reported_nesting_budget(monkeypatch: Any) -> None:
+    """Real shallow JSON reaches the post-decode guard without changing runtime limits."""
+    payload = (
+        first_adoption_state.BOOTSTRAP_STATE_BEGIN
+        + "\n"
+        + '{"schema_version":1,"decisions":[],"nested":[[[]]]}'
+        + "\n"
+        + first_adoption_state.BOOTSTRAP_STATE_END
+        + "\n"
+    )
+    observed: list[int] = []
+    original = first_adoption_state.sys.getrecursionlimit
+    budget = 4
+
+    def reported_budget() -> int:
+        observed.append(budget)
+        return budget
+
+    with monkeypatch.context() as controlled:
+        controlled.setattr(first_adoption_state.sys, "getrecursionlimit", reported_budget)
+        assert first_adoption_state.find_bootstrap_state(payload).state["nested"] == [[[]]]
+    budget = 3
+    with (
+        pytest.raises(first_adoption_state.BootstrapStateError) as caught,
+        monkeypatch.context() as controlled,
+    ):
+        controlled.setattr(first_adoption_state.sys, "getrecursionlimit", reported_budget)
+        first_adoption_state.find_bootstrap_state(payload)
+    assert str(caught.value) == "Bootstrap state block is not valid JSON: nesting exceeds 3 levels."
+    assert observed == [4, 3]
+    assert first_adoption_state.sys.getrecursionlimit is original
 
 
 @pytest.mark.parametrize("exception", (ValueError, RecursionError))
@@ -167,13 +242,18 @@ def test_bootstrap_state_reports_decoder_runtime_failures_safely(
     monkeypatch.setattr(first_adoption_state.json.JSONDecoder, "raw_decode", fail_decode)
     with pytest.raises(first_adoption_state.BootstrapStateError) as outcome:
         first_adoption_state.find_bootstrap_state(state)
-    assert str(outcome.value) == "Bootstrap state block JSON could not be decoded."
+    assert (
+        str(outcome.value) == "Bootstrap state block is not valid JSON: JSON could not be decoded."
+    )
     assert isinstance(outcome.value.__cause__, exception)
 
 
 def test_privacy_state_preserves_generic_extensions() -> None:
     """The closed privacy shape does not constrain ordinary checklist decisions."""
-    original = {"key": "custom.downstream.choice", "extra": {"example": "examples/tile-game"}}
+    original = {
+        "key": "custom.downstream.choice",
+        "extra": {"example": "examples/tile-game"},
+    }
     input_text = _privacy_input(
         json.dumps([original, first_adoption_state.default_privacy_checkpoint()])
     )
@@ -225,13 +305,13 @@ def test_privacy_state_checks_calendar_and_utc_timestamp(stamp: str, valid: bool
 
 
 def _run(command: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
-    """Run a test command and capture text output."""
-    return subprocess.run(
-        command,
-        cwd=cwd,
-        check=False,
-        capture_output=True,
-        text=True,
+    """Use the existing bounded binary fixture transport, decoding only afterward."""
+    result = _run_process_bytes(command, cwd=cwd)
+    return subprocess.CompletedProcess(
+        result.args,
+        result.returncode,
+        result.stdout.decode("utf-8", errors="strict"),
+        result.stderr.decode("utf-8", errors="backslashreplace"),
     )
 
 
@@ -240,6 +320,39 @@ def _git(repo_root: Path, *args: str) -> str:
     result = _run(["git", *args], repo_root)
     assert result.returncode == 0, result.stderr
     return result.stdout.strip()
+
+
+def test_git_fixture_monitor_guard_and_local_override(tmp_path: Path) -> None:
+    """The guard preserves unrelated local settings and explicit command overrides."""
+
+    def fixture_git(*arguments: str) -> bytes:
+        result = _run_process_bytes(["git", *arguments], cwd=tmp_path)
+        assert result.returncode == 0, result.stderr
+        return result.stdout
+
+    fixture_git("init")
+    fixture_git("config", "--local", "core.fsmonitor", "owned-local-monitor")
+    fixture_git("config", "--local", "core.useBuiltinFSMonitor", "true")
+    fixture_git("config", "--local", "fixture.retained", "owned-value")
+    assert fixture_git("config", "--get", "core.fsmonitor") in (b"\n", b"\r\n")
+    assert fixture_git("config", "--get", "core.useBuiltinFSMonitor") in (b"false\n", b"false\r\n")
+    assert fixture_git("config", "--get", "fixture.retained") in (
+        b"owned-value\n",
+        b"owned-value\r\n",
+    )
+    assert fixture_git(
+        "-c",
+        "core.fsmonitor=owned-explicit-monitor",
+        "config",
+        "--get",
+        "core.fsmonitor",
+    ) in (b"owned-explicit-monitor\n", b"owned-explicit-monitor\r\n")
+    assert not Path(os.environ["HOME"]).resolve().is_relative_to(tmp_path.resolve())
+    assert not Path(os.environ["XDG_CONFIG_HOME"]).resolve().is_relative_to(tmp_path.resolve())
+    assert os.environ["GIT_CONFIG_GLOBAL"] == os.devnull
+    assert os.environ["GIT_CONFIG_NOSYSTEM"] == "1"
+    assert not any(name.startswith("GIT_CONFIG_KEY_") for name in os.environ)
+    assert "GIT_CONFIG_COUNT" not in os.environ
 
 
 def _write_text(repo_root: Path, relative_path: str, text: str = "content\n") -> None:
@@ -363,7 +476,14 @@ def test_inspection_uses_read_only_git_commands_and_preserves_filesystem(
 
 def test_unavailable_git_state_is_rendered_without_code_spans() -> None:
     """git_lines unavailable sentinels render as plain status lines, not code spans."""
-    sentinel = "tracked files unavailable: fatal: not a git repository"
+    sentinel = first_adoption_state.git_lines(
+        Path.cwd(),
+        ["ls-files", "--cached"],
+        "tracked files",
+        git_runner=lambda root, args: subprocess.CompletedProcess(
+            args, 128, "", "fatal: not a git repository"
+        ),
+    )[0]
     state = first_adoption_state.FirstAdoptionState(
         marker_evidence=(),
         adoption_notes=(),
@@ -379,6 +499,130 @@ def test_unavailable_git_state_is_rendered_without_code_spans() -> None:
 
     assert f"  - {sentinel}" in rendered
     assert f"`{sentinel}`" not in rendered
+    assert "- Count: unavailable" in rendered
+
+
+@pytest.mark.parametrize(
+    "name", ["alpha unavailable: beta.md", " leading ", "line\nname", "tab\tname", "tick`name"]
+)
+def test_git_path_records_preserve_identity_and_display_boundaries(name: str) -> None:
+    """A valid filename cannot impersonate status or create another rendered entry."""
+    calls: list[list[str]] = []
+
+    def runner(root: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, name + "\0", "")
+
+    paths = first_adoption_state.git_lines(
+        Path.cwd(), ["ls-files", "--cached"], "tracked files", git_runner=runner
+    )
+    assert paths == (name,)
+    assert calls == [["ls-files", "--cached", "-z"]]
+    assert not first_adoption_state.is_unavailable_entry(paths[0])
+    shown = first_adoption_state.format_path_items(paths)[0]
+    assert "\n" not in shown and "\t" not in shown
+    if name != name.strip() or not name.isprintable() or "`" in name:
+        assert shown.endswith("` (JSON string)")
+        assert json.loads(shown[1 : -len("` (JSON string)")]) == name
+    else:
+        assert shown == f"`{name}`"
+
+
+@pytest.mark.parametrize("payload", [b"\0", b"name", b"a\0\0", b"\xff\0"])
+def test_native_git_paths_reject_malformed_bytes_before_text_identity(
+    tmp_path: Path, monkeypatch: Any, payload: bytes
+) -> None:
+    """Invalid framing and encoding become unavailable, never escaped path names."""
+
+    def capture(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        if kwargs["environment"] != dict(os.environ):
+            pytest.fail("Git capture did not preserve the effective environment.")
+        assert kwargs["stdin"] == subprocess.DEVNULL
+        assert kwargs["output_limit"] == 1024 * 1024
+        assert kwargs["timeout"] == 30
+        return subprocess.CompletedProcess(command, 0, payload, b"")
+
+    monkeypatch.setattr(first_adoption_state, "_run_bounded_process", capture)
+    paths = first_adoption_state.git_lines(
+        tmp_path,
+        ["ls-files", "--cached"],
+        "tracked files",
+        git_runner=first_adoption_state.run_git,
+    )
+    assert len(paths) == 1 and first_adoption_state.is_unavailable_entry(paths[0])
+    assert "\\xff" not in paths[0]
+
+
+def test_native_git_paths_preserve_nul_records_and_display_only_bad_diagnostics(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """No newline conversion, quoting, stripping or locale decoder changes paths."""
+
+    def capture(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.CompletedProcess(command, 0, b" line\r\nname \0caf\xc3\xa9\0", b"\xff")
+
+    monkeypatch.setattr(first_adoption_state, "_run_bounded_process", capture)
+    result = first_adoption_state.run_git(tmp_path, ["ls-files", "--cached", "-z"])
+    assert result.stdout == " line\r\nname \0caf\u00e9\0"
+    assert result.stderr == "\\xff"
+    assert result.returncode == 0
+
+
+@pytest.mark.parametrize("kind", ["timeout", "collection", "reader", "limit", "setup", "lifecycle"])
+def test_git_capture_failure_is_unavailable_and_ignore_status_unknown(
+    tmp_path: Path, monkeypatch: Any, kind: str
+) -> None:
+    """Partial process evidence never becomes a successful empty inventory or status."""
+    failure = first_adoption_state._BoundedProcessCaptureError(kind, b"partial", b"private", None)
+
+    def capture(*args: Any, **kwargs: Any) -> Any:
+        raise failure
+
+    monkeypatch.setattr(first_adoption_state, "_run_bounded_process", capture)
+    paths = first_adoption_state.git_lines(
+        tmp_path,
+        ["ls-files", "--cached"],
+        "tracked files",
+        git_runner=first_adoption_state.run_git,
+    )
+    assert len(paths) == 1 and first_adoption_state.is_unavailable_entry(paths[0])
+    assert "partial" not in paths[0] and "private" not in paths[0]
+    assert (
+        first_adoption_state.is_ignored_path(
+            tmp_path, "AGENTS.md", git_runner=first_adoption_state.run_git
+        )
+        is None
+    )
+
+
+def test_native_git_inventory_keeps_unusual_filenames_and_effective_ignore_policy(
+    tmp_path: Path,
+) -> None:
+    """Real Git preserves UTF-8/NUL identities and caller-provided exclude rules."""
+    _git(tmp_path, "init", "--quiet", "--template=")
+    names = ["caf\u00e9.md", "back`tick.md"]
+    if os.name != "nt":
+        names.extend(["tracked unavailable: path.md", " leading ", "line\nname.md", "tab\tname.md"])
+    for name in names:
+        (tmp_path / name).write_bytes(b"fixture\n")
+    _git(tmp_path, "add", "--all")
+    paths = first_adoption_state.git_lines(
+        tmp_path,
+        ["ls-files", "--cached"],
+        "tracked files",
+        git_runner=first_adoption_state.run_git,
+    )
+    assert paths == tuple(sorted(names))
+    ignore = tmp_path / "owned-excludes"
+    ignore.write_bytes(b"ambient-only.tmp\n")
+    _git(tmp_path, "config", "core.excludesFile", str(ignore))
+    (tmp_path / "ambient-only.tmp").write_bytes(b"ignored\n")
+    assert (
+        first_adoption_state.is_ignored_path(
+            tmp_path, "ambient-only.tmp", git_runner=first_adoption_state.run_git
+        )
+        is True
+    )
 
 
 def test_directory_state_paths_are_reported_absent(tmp_path: Path) -> None:
@@ -397,7 +641,9 @@ def test_directory_state_paths_are_reported_absent(tmp_path: Path) -> None:
     assert "_ADOPTION-DIFFICULTIES.md" in missing
 
 
-def test_marker_evidence_matches_missing_state_for_symlinked_marker(tmp_path: Path) -> None:
+def test_marker_evidence_matches_missing_state_for_symlinked_marker(
+    tmp_path: Path,
+) -> None:
     """A symlinked marker is reported consistently as not a regular file."""
     marker_path, todo_path, journal_path = _state_paths(tmp_path)
     marker_path.parent.mkdir(parents=True, exist_ok=True)

@@ -3,15 +3,25 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
+import sys
 from calendar import monthrange
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
-from template_sync_materialization_helpers import (
+_SHARED_SCRIPTS = Path(__file__).resolve().parents[2] / ".github" / "scripts"
+if str(_SHARED_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_SHARED_SCRIPTS))
+
+from instruction_contract_core import (  # noqa: E402 - Use the co-retained shared engine.
+    _BoundedProcessCaptureError,
+    _run_bounded_process,
+)
+from template_sync_materialization_helpers import (  # noqa: E402
     DEFAULT_MARKER_PATH,
     repository_relative_path,
 )
@@ -23,9 +33,9 @@ BOOTSTRAP_STATE_SCHEMA_VERSION = 1
 BOOTSTRAP_STATE_BEGIN = "<!-- first-adoption-bootstrap-state: begin v1"
 BOOTSTRAP_STATE_END = "first-adoption-bootstrap-state: end -->"
 _BOOTSTRAP_STATE_BEGIN_LINE = re.compile(
-    rf"^[ \t]*{re.escape(BOOTSTRAP_STATE_BEGIN)}", re.MULTILINE
+    rf"^[ \t]*{re.escape(BOOTSTRAP_STATE_BEGIN)}[^\n]*", re.MULTILINE
 )
-_NON_WHITESPACE = re.compile(r"\S")
+_JSON_WHITESPACE = re.compile(r"[ \t\r\n]*")
 PRIVACY_KEY = "privacy.private_context_quarantine"
 PRIVACY_CATEGORY = "privacy_review"
 PRIVACY_QUESTION = "Has the maintainer reviewed the intended public artifacts for private context?"
@@ -118,6 +128,14 @@ class BootstrapStateError(RuntimeError):
     """Raised when an owned checklist state block cannot be read."""
 
 
+class GitStateCaptureError(BootstrapStateError):
+    """Reject incomplete process evidence without inventing an exit status."""
+
+
+class _UnavailableGitState(str):
+    """Identify an owned unavailable result without reserving any path spelling."""
+
+
 class PrivacyCheckpointError(BootstrapStateError):
     """Reject a privacy record without reporting user-supplied field names or values."""
 
@@ -203,7 +221,9 @@ def _is_utc_timestamp(value: object) -> bool:
     return second < 60
 
 
-def recorded_privacy_checkpoint(state: dict[str, Any] | None) -> dict[str, object] | None:
+def recorded_privacy_checkpoint(
+    state: dict[str, Any] | None,
+) -> dict[str, object] | None:
     """Return a validated stored decision, or None when no privacy decision is recorded."""
     if isinstance(state, _DecodedStateObject) and state.has_duplicate_privacy_lists:
         raise PrivacyCheckpointError()
@@ -244,72 +264,139 @@ def recorded_privacy_checkpoint(state: dict[str, Any] | None) -> dict[str, objec
     return dict(record)
 
 
-def _non_whitespace_offset(text: str, offset: int) -> int:
-    match = _NON_WHITESPACE.search(text, offset)
-    return len(text) if match is None else match.start()
-
-
 def privacy_checkpoint(state: dict[str, Any] | None) -> dict[str, object]:
     """Return the recorded privacy decision or the default for the generating views."""
     return recorded_privacy_checkpoint(state) or default_privacy_checkpoint()
 
 
-def _reject_later_privacy_blocks(text: str, after: int) -> None:
-    """Keep the first owned block authoritative and reject a later privacy decision."""
-    decoder = json.JSONDecoder(object_pairs_hook=_DecodedStateObject)
-    for marker in _BOOTSTRAP_STATE_BEGIN_LINE.finditer(text, after):
-        line_end = text.find("\n", marker.end())
-        if line_end == -1:
-            return
-        try:
-            block, end = decoder.raw_decode(text, _non_whitespace_offset(text, line_end + 1))
-        except ValueError, RecursionError:
+def _validate_state_nesting(value: object) -> None:
+    """Apply the runtime nesting budget even when the decoder accepts a deeper value."""
+    limit = sys.getrecursionlimit()
+    pending = [(value, 1)]
+    while pending:
+        item, depth = pending.pop()
+        children: Iterable[object]
+        if isinstance(item, dict):
+            children = cast(dict[str, object], item).values()
+        elif isinstance(item, list):
+            children = cast(list[object], item)
+        else:
             continue
-        if (
-            isinstance(block, _DecodedStateObject)
-            and text.startswith(BOOTSTRAP_STATE_END, _non_whitespace_offset(text, end))
-            and (
-                block.has_duplicate_privacy_lists
-                or _contains_privacy_record(block.get("decisions"))
+        if depth > limit:
+            raise BootstrapStateError(
+                f"Bootstrap state block is not valid JSON: nesting exceeds {limit} levels."
             )
+        pending.extend((child, depth + 1) for child in children if isinstance(child, (dict, list)))
+
+
+def _decode_state_block(
+    text: str, begin: re.Match[str]
+) -> tuple[ExistingBootstrapState, tuple[str, str | None] | None]:
+    """Read one framed JSON object and retain an ordinary duplicate from the decoder."""
+    if begin.end() == len(text):
+        raise BootstrapStateError("Bootstrap state block begin marker is incomplete.")
+    leading_space = _JSON_WHITESPACE.match(text, begin.end() + 1)
+    assert leading_space is not None
+    json_start = leading_space.end()
+    if json_start == len(text) or text.startswith(BOOTSTRAP_STATE_END, json_start):
+        raise BootstrapStateError("Bootstrap state block begin marker is incomplete.")
+
+    duplicate: tuple[str, str | None] | None = None
+
+    def decode_object(pairs: list[tuple[str, object]]) -> _DecodedStateObject:
+        nonlocal duplicate
+        item = _DecodedStateObject(pairs)
+        if duplicate is None and item.has_duplicates:
+            seen: set[str] = set()
+            for name, _ in pairs:
+                if name in seen:
+                    key = next(
+                        (
+                            value
+                            for field, value in pairs
+                            if field == "key" and isinstance(value, str)
+                        ),
+                        None,
+                    )
+                    duplicate = (name, key)
+                    break
+                seen.add(name)
+        return item
+
+    try:
+        parsed, json_end = json.JSONDecoder(object_pairs_hook=decode_object).raw_decode(
+            text, json_start
+        )
+    except json.JSONDecodeError as error:
+        raise BootstrapStateError(f"Bootstrap state block is not valid JSON: {error}") from error
+    except (ValueError, RecursionError) as error:
+        raise BootstrapStateError(
+            "Bootstrap state block is not valid JSON: JSON could not be decoded."
+        ) from error
+
+    trailing_space = _JSON_WHITESPACE.match(text, json_end)
+    assert trailing_space is not None
+    end = trailing_space.end()
+    if not text.startswith(BOOTSTRAP_STATE_END, end):
+        next_begin = _BOOTSTRAP_STATE_BEGIN_LINE.search(text, end)
+        block_limit = next_begin.start() if next_begin is not None else len(text)
+        if text.find(BOOTSTRAP_STATE_END, end, block_limit) != -1:
+            raise BootstrapStateError(
+                "Bootstrap state block has intervening text between its JSON and end marker."
+            )
+        raise BootstrapStateError("Bootstrap state block end marker is missing.")
+
+    if not isinstance(parsed, dict):
+        raise BootstrapStateError("Bootstrap state block must contain a JSON object.")
+    return (
+        ExistingBootstrapState(
+            state=cast(dict[str, Any], parsed),
+            start=begin.start(),
+            end=end + len(BOOTSTRAP_STATE_END),
+        ),
+        duplicate,
+    )
+
+
+def _reject_later_privacy_blocks(text: str, start: int) -> None:
+    """Reject a later owned privacy decision and leave unrelated blocks alone."""
+    for begin in _BOOTSTRAP_STATE_BEGIN_LINE.finditer(text, start):
+        try:
+            parsed, _ = _decode_state_block(text, begin)
+        except BootstrapStateError:
+            # An unrelated malformed block does not replace the authoritative state.
+            continue
+        state = parsed.state
+        if isinstance(state, _DecodedStateObject) and (
+            state.has_duplicate_privacy_lists or _contains_privacy_record(state.get("decisions"))
         ):
             raise PrivacyCheckpointError()
 
 
 def find_bootstrap_state(text: str) -> ExistingBootstrapState:
-    """Parse the owned block and validate its privacy record before returning it."""
-    begin = text.find(BOOTSTRAP_STATE_BEGIN)
-    if begin == -1:
+    """Read the authoritative block and validate privacy before ordinary diagnostics."""
+    # Treat lone CR as a line boundary without changing the original text offsets.
+    text = re.sub(r"\r(?!\n)", "\n", text)
+    begin = _BOOTSTRAP_STATE_BEGIN_LINE.search(text)
+    if begin is None:
         return ExistingBootstrapState(state=None, start=None, end=None)
-    line_end = text.find("\n", begin)
-    if line_end == -1:
-        raise BootstrapStateError("Bootstrap state block begin marker is incomplete.")
-    json_start = _non_whitespace_offset(text, line_end + 1)
-    if text.find(BOOTSTRAP_STATE_END, json_start) == -1:
-        raise BootstrapStateError("Bootstrap state block end marker is missing.")
-    decoder = json.JSONDecoder(object_pairs_hook=_DecodedStateObject)
-    try:
-        parsed, json_end = decoder.raw_decode(text, json_start)
-    except json.JSONDecodeError as error:
-        raise BootstrapStateError(f"Bootstrap state block is not valid JSON: {error}") from error
-    except (ValueError, RecursionError) as error:
-        raise BootstrapStateError("Bootstrap state block JSON could not be decoded.") from error
-    end = _non_whitespace_offset(text, json_end)
-    if not text.startswith(BOOTSTRAP_STATE_END, end):
-        if text.find(BOOTSTRAP_STATE_END, end) == -1:
-            raise BootstrapStateError("Bootstrap state block end marker is missing.")
+
+    parsed, duplicate = _decode_state_block(text, begin)
+    assert parsed.state is not None and parsed.end is not None
+    recorded_privacy_checkpoint(parsed.state)
+    _reject_later_privacy_blocks(text, parsed.end)
+    if duplicate is not None:
+        name, key = duplicate
+        context = f" in object with key {key!r}" if key is not None else ""
         raise BootstrapStateError(
-            "Bootstrap state block is not valid JSON: unexpected content before the end marker."
+            f"Bootstrap state block has duplicate JSON object name {name!r}{context}."
         )
-    if not isinstance(parsed, dict):
-        raise BootstrapStateError("Bootstrap state block must contain a JSON object.")
-    state = cast(dict[str, Any], parsed)
-    recorded_privacy_checkpoint(state)
-    if state.get("schema_version") != BOOTSTRAP_STATE_SCHEMA_VERSION:
+
+    _validate_state_nesting(parsed.state)
+    version = parsed.state.get("schema_version")
+    if type(version) is not int or version != BOOTSTRAP_STATE_SCHEMA_VERSION:
         raise BootstrapStateError("Unsupported bootstrap state schema_version.")
-    block_end = end + len(BOOTSTRAP_STATE_END)
-    _reject_later_privacy_blocks(text, block_end)
-    return ExistingBootstrapState(state=state, start=begin, end=block_end)
+    return parsed
 
 
 def format_privacy_checkpoint(state: dict[str, Any] | None) -> str:
@@ -371,12 +458,46 @@ class FirstAdoptionState:
 
 
 def run_git(repo_root: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
-    """Run a read-only Git command and capture text output."""
-    return subprocess.run(
-        ["git", "-C", str(repo_root), *args],
-        check=False,
-        capture_output=True,
-        text=True,
+    """Bound binary capture while preserving the caller's effective Git policy.
+
+    Path queries use NUL framing, validated as bytes before strict UTF-8
+    decoding. Text diagnostics use backslash replacement only for display;
+    replacement text is never accepted as a repository path identity.
+    """
+    command = ["git", "-C", str(repo_root), *args]
+    try:
+        result = _run_bounded_process(
+            command,
+            environment=dict(os.environ),
+            timeout=30,
+            output_limit=1024 * 1024,
+            stdin=subprocess.DEVNULL,
+        )
+    except OSError as error:
+        raise GitStateCaptureError("Git could not start.") from error
+    except _BoundedProcessCaptureError as error:
+        raise GitStateCaptureError(
+            "Git output could not be captured completely within the process limits."
+        ) from error
+    if args[:1] == ["ls-files"] and result.returncode == 0:
+        if "-z" not in args:
+            raise GitStateCaptureError("Git path output requires NUL-delimited records.")
+        output = result.stdout
+        if output and (
+            not output.endswith(b"\0") or any(not part for part in output[:-1].split(b"\0"))
+        ):
+            raise GitStateCaptureError("Git path output has malformed NUL-delimited records.")
+        try:
+            stdout = output.decode("utf-8", errors="strict")
+        except UnicodeDecodeError as error:
+            raise GitStateCaptureError("Git path output is not valid UTF-8.") from error
+    else:
+        stdout = result.stdout.decode("utf-8", errors="backslashreplace")
+    return subprocess.CompletedProcess(
+        result.args,
+        result.returncode,
+        stdout,
+        result.stderr.decode("utf-8", errors="backslashreplace"),
     )
 
 
@@ -385,7 +506,7 @@ def command_detail(result: subprocess.CompletedProcess[str]) -> str:
     for stream_text in (result.stderr, result.stdout):
         for line in stream_text.splitlines():
             if line.strip():
-                return line.strip()
+                return line.strip()[:500]
     return f"exit {result.returncode}"
 
 
@@ -396,11 +517,19 @@ def git_lines(
     *,
     git_runner: GitRunner,
 ) -> tuple[str, ...]:
-    """Return sorted unique Git output lines or an unavailable-state entry."""
-    result = git_runner(repo_root, args)
+    """Return exact NUL-delimited path identities or an owned unavailable entry."""
+    try:
+        result = git_runner(repo_root, [*args, "-z"])
+    except GitStateCaptureError as error:
+        return (_UnavailableGitState(f"{label}{UNAVAILABLE_STATE_MARKER}{error}"),)
     if result.returncode != 0:
-        return (f"{label}{UNAVAILABLE_STATE_MARKER}{command_detail(result)}",)
-    return tuple(sorted({line for line in result.stdout.splitlines() if line}))
+        return (_UnavailableGitState(f"{label}{UNAVAILABLE_STATE_MARKER}{command_detail(result)}"),)
+    output = result.stdout
+    if not output:
+        return ()
+    if not output.endswith("\0") or any(not part for part in output[:-1].split("\0")):
+        return (_UnavailableGitState(f"{label}{UNAVAILABLE_STATE_MARKER}malformed path records"),)
+    return tuple(sorted(set(output[:-1].split("\0"))))
 
 
 def path_kind(repo_root: Path, relative_path: str) -> tuple[bool, str]:
@@ -426,10 +555,13 @@ def is_ignored_path(repo_root: Path, relative_path: str, *, git_runner: GitRunne
     that case returns ``None`` so the inventory reports ``ignored: unknown``
     instead of misreporting ``ignored: no``.
     """
-    result = git_runner(
-        repo_root,
-        ["check-ignore", "-q", "--", relative_path.rstrip("/")],
-    )
+    try:
+        result = git_runner(
+            repo_root,
+            ["check-ignore", "-q", "--", relative_path.rstrip("/")],
+        )
+    except GitStateCaptureError:
+        return None
     if result.returncode == 0:
         return True
     if result.returncode == 1:
@@ -598,7 +730,8 @@ def format_state_items(
     sample_limit: int,
 ) -> str:
     """Render one bounded or full raw-state category."""
-    lines = [f"### {title}", "", f"- Count: {len(items)}"]
+    count = "unavailable" if any(is_unavailable_entry(item) for item in items) else str(len(items))
+    lines = [f"### {title}", "", f"- Count: {count}"]
     if not items:
         lines.append(f"- {empty_text}")
         return "\n".join(lines)
@@ -619,7 +752,7 @@ def format_state_items(
 
 def is_unavailable_entry(entry: str) -> bool:
     """Return whether ``entry`` is a ``git_lines`` unavailable status, not a path."""
-    return UNAVAILABLE_STATE_MARKER in entry
+    return isinstance(entry, _UnavailableGitState)
 
 
 def format_path_items(paths: tuple[str, ...]) -> tuple[str, ...]:
@@ -629,7 +762,16 @@ def format_path_items(paths: tuple[str, ...]) -> tuple[str, ...]:
     human-readable ``<label> unavailable: <detail>`` status strings rather than
     repository paths, so they are returned without code-span formatting.
     """
-    return tuple(entry if is_unavailable_entry(entry) else f"`{entry}`" for entry in paths)
+    entries: list[str] = []
+    for entry in paths:
+        if is_unavailable_entry(entry):
+            entries.append(entry)
+        elif not entry.isprintable() or entry != entry.strip() or "`" in entry:
+            literal = json.dumps(entry, ensure_ascii=True).replace("`", "\\u0060")
+            entries.append(f"`{literal}` (JSON string)")
+        else:
+            entries.append(f"`{entry}`")
+    return tuple(entries)
 
 
 def format_first_adoption_state(

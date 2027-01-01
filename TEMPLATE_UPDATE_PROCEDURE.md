@@ -1,13 +1,13 @@
 <!-- markdownlint-disable MD013 -->
 # Downstream Template Update Procedure
 
-**Version:** 1.3.20261227.0
+**Version:** 1.3.20261228.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-27
+- **Last Updated:** 2026-12-28
 - **Scope:** Defines the selective review procedure for downstream repositories that were created from, or adopted files from, this template repository. Covers manual and agent-assisted syncs from later upstream template changes, first-adoption preflight state, the first-adoption bootstrap command, the read-only first-adoption preflight/questionnaire mode, raw first-adoption state reporting, first-adoption quality-debt reports and suppressions, the adoption difficulties journal, one-shot first-adoption materialization, shell-safe first-adoption args files, package identity and collaboration-policy materialization, first-adoption structural convention assessment, first-adoption working-tree validation and doctor diagnostics, downstream local path ownership records, the human-readable view of the template sync manifest, required/recommended/deferred structural-change classification, protected-file decision records, the marker-aware retained-state validation helper command, the excluded-module cleanup report, the sync candidate table generator, post-adoption issue drafting, the generated adoption ledger review artifact, and the concise adoption summary for PR descriptions. Does not define an automated ongoing upstream sync tool.
 - **Related:**
   - [Optional Configurations](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/OPTIONAL_CONFIGURATIONS.md), [Getting Started for New Repositories](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/GETTING_STARTED_NEW_REPO.md), [Getting Started for Existing Repositories](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/GETTING_STARTED_EXISTING_REPO.md)
@@ -101,7 +101,11 @@ When `.template-sync/scripts/bootstrap_first_adoption.py`, `.template-sync/scrip
 python .template-sync/scripts/bootstrap_first_adoption.py
 ```
 
-The default bootstrap mode is read-only. It prints proposed `_TODO-repo-init.md`, `_ADOPTION-DIFFICULTIES.md`, and optional draft `.template-sync/marker.yml` content, reuses the existing preflight protected-file authorization questions, reports raw first-adoption state, names intended operations and protocol-preservation constraints, and surfaces a runnable validation plan from `.template-sync/scripts/run_first_adoption_checks.py`.
+The default bootstrap mode is read-only. It prints proposed `_TODO-repo-init.md`, `_ADOPTION-DIFFICULTIES.md`, and optional draft `.template-sync/marker.yml` content, reports raw first-adoption state, names intended operations and protocol-preservation constraints, and surfaces a runnable validation plan from `.template-sync/scripts/run_first_adoption_checks.py`. It combines preflight ledger rows for the same protected path into one authorization question. For a single row, the stored question names the decision. The report shows the row's mode and reason.
+
+The command respects the selected output encoding. Human-readable sections use a labeled escaped display when needed. Stored values remain exact. Copyable file previews and commands remain unchanged. If their text cannot round-trip through that encoding, the command refuses before writing. Select a lossless output configuration, such as 8-bit Unicode Transformation Format (UTF-8), before retrying.
+
+The validation plan uses files observed before bootstrap writes. Its runnable check command collects the current files when executed. Reported write results describe actual outcomes.
 
 After reviewing the report, use write mode only to create missing bootstrap-owned files:
 
@@ -109,7 +113,58 @@ After reviewing the report, use write mode only to create missing bootstrap-owne
 python .template-sync/scripts/bootstrap_first_adoption.py --write
 ```
 
-Write mode is idempotent. It creates `_TODO-repo-init.md` when absent, creates `_ADOPTION-DIFFICULTIES.md` when absent, and preserves existing checklist, journal, and marker content. Use `--update-existing-todo-state` only to insert or refresh the bootstrap-owned structured state block in an existing checklist while preserving free-form Markdown notes outside that block. Use `--write-draft-marker` only to create a missing validated draft marker; existing marker content is never overwritten.
+Write mode is idempotent. It creates `_TODO-repo-init.md` when absent, creates `_ADOPTION-DIFFICULTIES.md` when absent, and preserves existing checklist, journal, and marker content. Use `--update-existing-todo-state` only to insert or refresh the existing checklist's bootstrap-owned structured state block. The command preserves free-form Markdown notes outside that block.
+
+Checklist refresh uses atomic replacement after a byte snapshot check. The replacement keeps ordinary mode bits. It does not guarantee preservation of ownership, access-control lists, extended attributes, alternate streams or hard-link identity. Ownership can become the running user's. Hard-linked siblings still refer to the old inode and can contain stale content.
+
+A staging cleanup error can occur after a completed checklist write. The error identifies that creation or replacement. Bootstrap then stops before journal or marker writes. Those files can remain missing or older. Inspect the actual checklist before retrying.
+
+When the write fails before completion and staging cleanup also fails:
+
+- The original failure and cause chain remain intact.
+- A separate safe diagnostic reports the cleanup failure.
+- Existing exception notes remain available to direct callers and tracebacks.
+
+Read-only behavior depends on the host and filesystem. Parent-directory permissions can permit replacement of a read-only file on some systems. Other hosts or filesystems can refuse replacement. Use manual editing when the checklist's metadata or link relationships must survive. The snapshot check does not prevent an edit after the comparison.
+
+If the command reports `Checklist changed during bootstrap`, use these steps:
+
+1. Review the current file.
+2. Retry the command.
+
+An interrupted bootstrap can leave a private `.bootstrap-*` staging directory beside the checklist. A matching prefix proves neither abandonment nor permission to remove it. Bootstrap does not share the lock protocol used by other writers. Use these recovery steps:
+
+1. Inspect the actual checklist state.
+2. Confirm that no writer is active.
+3. Inspect one exact suspected staging directory.
+4. Confirm that the directory belongs to the interrupted bootstrap.
+5. Confirm that the directory is abandoned.
+6. Remove only that confirmed directory.
+
+Do not remove matching directories as a group. Cleanup is not guaranteed after an interruption.
+
+Use `--write-draft-marker` only to create a missing validated draft marker. Existing marker content is never overwritten.
+
+The hidden checklist block contains one JavaScript Object Notation (JSON) object. Set `schema_version` to the JSON integer `1`. Give each field a unique name within its object. If a block has two fields named `answer` in the same object, the command reports the duplicate and leaves the checklist intact. Correct the duplicate before retrying.
+
+The decoder also accepts Python's nonstandard `NaN`, `Infinity` and `-Infinity` number extensions. The serializer can emit those extensions. Large exponents can overflow Python's floating-point representation into an infinity. These behaviors do not guarantee interchange with strict JSON consumers. Bootstrap does not coerce those values or reject those extensions. Review stored values before using another JSON consumer.
+
+Refresh preserves maintainer answers and annotations, including custom fields at the top level and on decisions. `asked_and_deferred` and `unavailable_manual_review_required` keep the recorded response and leave the decision unresolved. To resume automatic evaluation, set its status to `not_yet_asked`. The command updates eligible generated responses and empty answer placeholders from the current marker and ledger. For example, if the marker records an empty module list, the module answer becomes `Recorded modules: []`. A maintainer answer survives the reset.
+
+For an eligible generated response, refresh replaces evidence only when it is empty or matches the previous generated evidence. Other recorded evidence stays unchanged.
+
+A protected path resolves automatically only when every ledger row for that path records that a maintainer decision is unnecessary. An exact marker authorization records an authorized status. When the ledger alone resolves the question, the response records that source. The materializer still requires its independent per-path write authorization for protected changes. Refresh removes an obsolete protected decision only when all these conditions hold:
+
+- The complete record matches a generated form.
+- The record has no maintainer annotations.
+- The record has no extensions.
+
+Obsolete cleanup recognizes the closed single-row question forms and the complete ordered multi-row writer form. It does not require removed ledger rows. Matching a writer form is an inference about generated state. It cannot distinguish a form-conforming maintainer edit from text that a previous ledger could generate. The exact record, annotation and extension guards still apply.
+
+The report lists retained obsolete protected decisions separately. Unrecognized legacy single-row questions and nonconforming ordered questions remain available for manual review. The single-row matcher also preserves known response ambiguities. For a wildcard single-row question that lists several marker actions, the obsolete record alone cannot establish which source paths supplied the actions. Use these steps for retained records:
+
+1. Review the retained records.
+2. Remove the retained records that you no longer need.
 
 Use `--include-github-metadata` only after the maintainer explicitly opts in to read-only GitHub metadata discovery through the `gh` CLI. Without that opt-in, GitHub-only settings remain manual-review items in the generated report.
 

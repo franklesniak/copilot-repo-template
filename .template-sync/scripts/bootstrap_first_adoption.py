@@ -4,11 +4,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import stat
 import sys
+import tempfile
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
-from typing import Any, NoReturn, TextIO, TypedDict, cast
+from types import TracebackType
+from typing import Any, Literal, NoReturn, TextIO, TypedDict, cast
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -26,6 +31,8 @@ from template_sync_materialization_helpers import (  # noqa: E402
     DEFAULT_MARKER_SCHEMA_PATH,
     TemplateSyncMaterializationError,
     format_marker_yaml,
+    has_wildcard,
+    is_protected_manifest_pattern,
     is_string_list,
     os_error_summary,
     repository_relative_path,
@@ -40,21 +47,66 @@ BOOTSTRAP_STATE_END = first_adoption_state.BOOTSTRAP_STATE_END
 ExistingBootstrapState = first_adoption_state.ExistingBootstrapState
 DEFAULT_SOURCE_REPO = "https://github.com/franklesniak/copilot-repo-template.git"
 DEFAULT_ADOPTION_MODE = "minimal-preservation"
+NOT_YET_ASKED = "not_yet_asked"
 RESOLVED_STATUS = "resolved"
 DEFERRED_STATUS = "asked_and_deferred"
-UNRESOLVED_STATUSES = frozenset(
-    {
-        "not_yet_asked",
-        DEFERRED_STATUS,
-        "unavailable_manual_review_required",
-    }
+MANUAL_REVIEW_STATUS = "unavailable_manual_review_required"
+EXPLICIT_UNRESOLVED_STATUSES = frozenset({DEFERRED_STATUS, MANUAL_REVIEW_STATUS})
+UNRESOLVED_STATUSES = EXPLICIT_UNRESOLVED_STATUSES | {NOT_YET_ASKED}
+MODULE_SELECTION_KEY = "template_sync.included_modules"
+MODULE_ANSWER_PREFIX = "Recorded modules: "
+EMPTY_MODULE_ANSWER = MODULE_ANSWER_PREFIX + "[]"
+MODULE_NAME_PATTERN = r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*"
+MODULE_ANSWER_PATTERN = re.compile(
+    rf"{re.escape(MODULE_ANSWER_PREFIX)}(?P<modules>{MODULE_NAME_PATTERN}"
+    rf"(?:, {MODULE_NAME_PATTERN})*)"
+)
+PROTECTED_CATEGORY = "protected_file_authorization"
+PROTECTED_SINGLE_ROW = "Ledger decision: "
+PROTECTED_MULTIPLE_ROWS = "Ledger rows in source order: "
+PROTECTED_ROW_MODE = " (adoption mode: "
+PROTECTED_ROW_REASON = "; reason: "
+PROTECTED_ROW_SEPARATOR = "; "
+PROTECTED_LEDGER_DECISIONS = frozenset(
+    {"needs maintainer decision", "local override", "local ownership"}
+)
+PROTECTED_MARKER_DECISION_PREFIX = "protected decision: "
+PROTECTED_MARKER_ACTIONS = frozenset(
+    {"TAKE", "MERGE", "SKIP", "REMOVE-LOCAL", "DEFER", "PROTECTED-REVIEW"}
+)
+PROTECTED_ORDERED_ROW_START = re.compile(
+    re.escape(")" + PROTECTED_ROW_SEPARATOR)
+    + r"(?P<decision>[^();]+)"
+    + re.escape(PROTECTED_ROW_MODE)
+)
+MARKER_ANSWER = "Recorded in template_sync.protected_file_decisions."
+LEDGER_ANSWER = "Recorded in the template adoption ledger."
+LEDGER_EVIDENCE = "Template Adoption Ledger"
+RESPONSE_FIELDS = ("status", "answer", "evidence", "dependent_file_status")
+DECISION_FIELDS = (
+    "key",
+    "category",
+    "question",
+    "status",
+    "answer",
+    "evidence",
+    "owner",
+    "updated_utc",
+    "dependent_files",
+    "dependent_file_status",
+    "notes",
+)
+MARKER_RESPONSE = (RESOLVED_STATUS, MARKER_ANSWER, DEFAULT_MARKER_PATH, "authorized")
+LEDGER_RESPONSE = (RESOLVED_STATUS, LEDGER_ANSWER, LEDGER_EVIDENCE, "recorded")
+PENDING_RESPONSE = (NOT_YET_ASKED, "", "", "not_finalized")
+LEGACY_PROTECTED_PLACEHOLDER_REASONS = (
+    "Protected retained path requires explicit owner authorization.",
+    "Protected path is not retained by included modules; confirm deferral or skip.",
 )
 STATUS_DISPLAY = {
-    "not_yet_asked": "not yet asked",
+    NOT_YET_ASKED: "not yet asked",
     DEFERRED_STATUS: "asked and deferred",
-    "unavailable_manual_review_required": (
-        "unavailable through current safe tooling / manual review required"
-    ),
+    MANUAL_REVIEW_STATUS: "unavailable through current safe tooling / manual review required",
     RESOLVED_STATUS: "resolved",
 }
 
@@ -139,7 +191,7 @@ OWNER_DECISION_TEMPLATES: tuple[OwnerDecisionTemplate, ...] = (
         "dependent_files": ("repository URLs and GitHub API calls",),
     },
     {
-        "key": "template_sync.included_modules",
+        "key": MODULE_SELECTION_KEY,
         "category": "template_sync_state",
         "question": "Which manifest modules should this repository retain?",
         "dependent_files": (DEFAULT_MARKER_PATH,),
@@ -154,15 +206,17 @@ OWNER_DECISION_TEMPLATES: tuple[OwnerDecisionTemplate, ...] = (
         "dependent_files": ("selected module paths and validation commands",),
     },
 )
-PROTECTED_QUESTION_PATH_PATTERN = re.compile(r"`(?P<path>[^`]+)`")
 QUESTION_KEY_PHRASES = (
-    ("Which manifest modules", "template_sync.included_modules"),
+    ("Which manifest modules", MODULE_SELECTION_KEY),
     ("Which contact path", "policy.conduct_contact"),
     ("Which vulnerability reporting channel", "policy.security_reporting"),
     ("Which CODEOWNERS owner", "policy.codeowners"),
     ("Should template issue labels", "manual.github.labels"),
     ("Should GitHub Discussions", "manual.github.discussions"),
-    ("Should private vulnerability reporting", "manual.github.private_vulnerability_reporting"),
+    (
+        "Should private vulnerability reporting",
+        "manual.github.private_vulnerability_reporting",
+    ),
     ("Should the default branch remain", "manual.github.default_branch"),
     ("Should the default branch use", "manual.github.branch_protection"),
     ("Is there a GHES host override", "policy.ghes_host"),
@@ -173,6 +227,69 @@ QUESTION_KEY_PHRASES = (
 
 class FirstAdoptionBootstrapError(RuntimeError):
     """Raised when the bootstrap command cannot safely complete."""
+
+
+class ChecklistCleanupError(FirstAdoptionBootstrapError):
+    """Report failed staging cleanup after a confirmed checklist write."""
+
+
+@dataclass
+class _ChecklistCleanupContext:
+    """Keep safe secondary evidence within one command's write/report scope."""
+
+    primary: BaseException | None = None
+    message: str | None = None
+
+
+class _ChecklistStaging:
+    """Preserve the original exception when owned staging cleanup also fails."""
+
+    def __init__(self, parent: Path, context: _ChecklistCleanupContext | None) -> None:
+        """Create sibling staging and retain only the command-owned report carrier."""
+        self.directory = tempfile.TemporaryDirectory(prefix=".bootstrap-", dir=parent)
+        self.context = context
+        self.committed = False
+
+    def __enter__(self) -> str:
+        """Return the private staging path under the standard directory contract."""
+        return self.directory.__enter__()
+
+    def __exit__(
+        self,
+        exception_type: type[BaseException] | None,
+        primary: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> Literal[False]:
+        """Propagate the original graph, or report cleanup after a committed write."""
+        try:
+            self.directory.__exit__(exception_type, primary, traceback)
+        except OSError as cleanup:
+            summary = os_error_summary(cleanup)
+            if primary is not None:
+                message = f"Checklist staging cleanup also failed: {summary}"
+                BaseException.add_note(primary, message)
+                if self.context is not None:
+                    self.context.primary = primary
+                    self.context.message = message
+                return False
+            if self.committed:
+                raise ChecklistCleanupError(
+                    "The checklist write completed, but staging cleanup failed: " + summary
+                ) from cleanup
+            raise
+        return False
+
+
+def _format_checklist_failure(error: BaseException, context: _ChecklistCleanupContext) -> str:
+    """Render only this call's safe cleanup context for its primary or known wrapper."""
+    message = str(error)
+    if (
+        context.primary is not None
+        and context.message is not None
+        and (error is context.primary or error.__cause__ is context.primary)
+    ):
+        return message + "\n" + context.message
+    return message
 
 
 @dataclass(frozen=True)
@@ -351,7 +468,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def state_block_text(state: dict[str, Any]) -> str:
     """Return the hidden, machine-readable bootstrap state block."""
     first_adoption_state.privacy_checkpoint(state)
-    state_text = json.dumps(state, indent=2, sort_keys=True)
+    try:
+        state_text = json.dumps(state, indent=2)
+    except (ValueError, RecursionError) as error:
+        raise FirstAdoptionBootstrapError(
+            f"Bootstrap state block is not valid JSON: {error}"
+        ) from error
+    state_text = state_text.replace("<", r"\u003c").replace(">", r"\u003e")
     return f"{BOOTSTRAP_STATE_BEGIN}\n{state_text}\n{BOOTSTRAP_STATE_END}"
 
 
@@ -379,8 +502,10 @@ def normalize_decision(raw_decision: dict[str, Any]) -> dict[str, Any]:
             f"Bootstrap decision {key} must define a string question."
         )
 
-    status = raw_decision.get("status", "not_yet_asked")
-    if status not in UNRESOLVED_STATUSES and status != RESOLVED_STATUS:
+    status = raw_decision.get("status", NOT_YET_ASKED)
+    if not isinstance(status, str) or (
+        status not in UNRESOLVED_STATUSES and status != RESOLVED_STATUS
+    ):
         raise FirstAdoptionBootstrapError(
             f"Bootstrap decision {key} has unsupported status: {status!r}"
         )
@@ -391,7 +516,7 @@ def normalize_decision(raw_decision: dict[str, Any]) -> dict[str, Any]:
             f"Bootstrap decision {key} dependent_files must be a string list."
         )
 
-    return {
+    decision = {
         "key": key,
         "category": category,
         "question": question,
@@ -404,10 +529,14 @@ def normalize_decision(raw_decision: dict[str, Any]) -> dict[str, Any]:
         "dependent_file_status": raw_decision.get("dependent_file_status", "not_finalized"),
         "notes": raw_decision.get("notes", ""),
     }
+    decision.update((name, value) for name, value in raw_decision.items() if name not in decision)
+    return decision
 
 
-def decision_by_key(state: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """Return normalized decisions keyed by stable decision key."""
+def decision_by_key(
+    state: dict[str, Any], *, preserve_raw: bool = False
+) -> dict[str, dict[str, Any]]:
+    """Validate and index decisions, optionally keeping omitted fields omitted."""
     first_adoption_state.privacy_checkpoint(state)
     raw_decisions = state.get("decisions", [])
     if not isinstance(raw_decisions, list):
@@ -417,17 +546,82 @@ def decision_by_key(state: dict[str, Any]) -> dict[str, dict[str, Any]]:
     for raw_decision in cast(list[object], raw_decisions):
         if not isinstance(raw_decision, dict):
             raise FirstAdoptionBootstrapError("Every bootstrap decision must be a mapping.")
-        decision = normalize_decision(cast(dict[str, Any], raw_decision))
+        raw = cast(dict[str, Any], raw_decision)
+        decision = normalize_decision(raw)
         key = decision["key"]
         if key in decisions:
             raise FirstAdoptionBootstrapError(f"Duplicate bootstrap decision key: {key}")
-        decisions[key] = decision
+        decisions[key] = raw if preserve_raw else decision
     return decisions
 
 
 def protected_decision_key(path: str) -> str:
     """Return the stable state key for a protected-file authorization question."""
-    return f"protected_file_authorization:{path}"
+    return f"{PROTECTED_CATEGORY}:{path}"
+
+
+def is_protected_decision_record(decision: dict[str, Any]) -> bool:
+    """Identify a protected record even when a maintainer has edited its key or category."""
+    key = cast(str, decision["key"])
+    category = cast(str, decision["category"])
+    return category == PROTECTED_CATEGORY or key.startswith(f"{PROTECTED_CATEGORY}:")
+
+
+def group_protected_rows(
+    ledger_rows: tuple[sync_candidates.LedgerRow, ...],
+) -> dict[str, list[sync_candidates.LedgerRow]]:
+    """Group protected rows by their exact path, retaining source order."""
+    groups: dict[str, list[sync_candidates.LedgerRow]] = {}
+    for row in ledger_rows:
+        if row.protected_file == "Yes":
+            groups.setdefault(row.path, []).append(row)
+    return groups
+
+
+def protected_question_prefix(path: str) -> str:
+    """Return the path-specific part of a generated authorization question."""
+    return f"Does the maintainer authorize the selected action for {path}? "
+
+
+def protected_question(
+    path: str,
+    rows: list[sync_candidates.LedgerRow],
+    *,
+    markdown: bool = False,
+) -> str:
+    """Describe every row that contributes to an authorization question."""
+    return protected_question_from_details(
+        path,
+        [(row.decision, row.adoption_mode, row.reason) for row in rows],
+        markdown=markdown,
+    )
+
+
+def protected_question_from_details(
+    path: str, rows: list[tuple[str, str, str]], *, markdown: bool = False
+) -> str:
+    """Share exact question construction with obsolete-record recognition."""
+    display = decision_code_span if markdown else str
+    prefix = protected_question_prefix(display(path))
+    if len(rows) == 1:
+        decision, mode, reason = rows[0]
+        if not markdown:
+            return f"{prefix}{PROTECTED_SINGLE_ROW}{decision}."
+        return (
+            f"{prefix}{PROTECTED_SINGLE_ROW}{display(decision)}; "
+            f"adoption mode: {display(mode)}; reason: {display(reason)}"
+        )
+    details = PROTECTED_ROW_SEPARATOR.join(
+        f"{display(decision)}{PROTECTED_ROW_MODE}{display(mode)}"
+        f"{PROTECTED_ROW_REASON}{display(reason)})"
+        for decision, mode, reason in rows
+    )
+    return f"{prefix}{PROTECTED_MULTIPLE_ROWS}{details}."
+
+
+def module_answer(modules: frozenset[str]) -> str:
+    """Format the marker's sorted, unique module selection."""
+    return MODULE_ANSWER_PREFIX + ", ".join(sorted(modules)) if modules else EMPTY_MODULE_ANSWER
 
 
 def protected_marker_resolved_paths(
@@ -457,7 +651,7 @@ def default_decision(
         "key": key,
         "category": category,
         "question": question,
-        "status": "not_yet_asked",
+        "status": NOT_YET_ASKED,
         "answer": "",
         "evidence": "",
         "owner": "",
@@ -472,6 +666,7 @@ def default_bootstrap_state(
     *,
     ledger_rows: tuple[sync_candidates.LedgerRow, ...],
     marker_data: sync_candidates.MarkerData,
+    marker_present: bool = False,
 ) -> dict[str, Any]:
     """Return the bootstrap-owned durable state contract for a first run."""
     decisions: list[dict[str, Any]] = []
@@ -482,35 +677,26 @@ def default_bootstrap_state(
             question=template["question"],
             dependent_files=tuple(template["dependent_files"]),
         )
-        if template["key"] == "template_sync.included_modules" and marker_data.included_modules:
+        if template["key"] == MODULE_SELECTION_KEY and (
+            marker_present or marker_data.included_modules
+        ):
             decision["status"] = RESOLVED_STATUS
-            decision["answer"] = "Recorded modules: " + ", ".join(
-                sorted(marker_data.included_modules)
-            )
+            decision["answer"] = module_answer(marker_data.included_modules)
             decision["evidence"] = DEFAULT_MARKER_PATH
             decision["dependent_file_status"] = "recorded"
         decisions.append(decision)
 
     marker_resolved_paths = protected_marker_resolved_paths(marker_data)
-    for row in ledger_rows:
-        if row.protected_file != "Yes":
-            continue
-        status = RESOLVED_STATUS if row.path in marker_resolved_paths else "not_yet_asked"
+    for path, rows in group_protected_rows(ledger_rows).items():
         decision = default_decision(
-            key=protected_decision_key(row.path),
-            category="protected_file_authorization",
-            question=(
-                "Does the maintainer authorize the selected action for "
-                f"{row.path}? Ledger decision: {row.decision}; adoption mode: "
-                f"{row.adoption_mode}; reason: {row.reason}"
-            ),
-            dependent_files=(row.path,),
+            key=protected_decision_key(path),
+            category=PROTECTED_CATEGORY,
+            question=protected_question(path, rows),
+            dependent_files=(path,),
         )
-        decision["status"] = status
-        if status == RESOLVED_STATUS:
-            decision["answer"] = "Recorded in template_sync.protected_file_decisions."
-            decision["evidence"] = DEFAULT_MARKER_PATH
-            decision["dependent_file_status"] = "authorized"
+        if all(row.requires_maintainer_decision == "No" for row in rows):
+            response = MARKER_RESPONSE if path in marker_resolved_paths else LEDGER_RESPONSE
+            decision.update(zip(RESPONSE_FIELDS, response, strict=True))
         decisions.append(decision)
 
     decisions.append(first_adoption_state.default_privacy_checkpoint())
@@ -524,22 +710,171 @@ def default_bootstrap_state(
             ),
             "resolved_status": RESOLVED_STATUS,
             "unresolved_statuses": sorted(UNRESOLVED_STATUSES),
-            "required_decision_fields": [
-                "key",
-                "category",
-                "question",
-                "status",
-                "answer",
-                "evidence",
-                "owner",
-                "updated_utc",
-                "dependent_files",
-                "dependent_file_status",
-                "notes",
-            ],
+            "required_decision_fields": list(DECISION_FIELDS),
         },
         "decisions": decisions,
     }
+
+
+def generated_answer_evidence(decision: dict[str, Any]) -> str | None:
+    """Identify a refreshable answer and its original generated evidence."""
+    answer = decision["answer"]
+    if not isinstance(answer, str):
+        return None
+    if decision["key"] == MODULE_SELECTION_KEY:
+        if answer == "":
+            return ""
+        if answer == EMPTY_MODULE_ANSWER:
+            return DEFAULT_MARKER_PATH
+        match = MODULE_ANSWER_PATTERN.fullmatch(answer)
+        if match is not None:
+            modules = match["modules"].split(", ")
+            if modules != ["none"] and modules == sorted(set(modules)):
+                return DEFAULT_MARKER_PATH
+    elif decision["category"] == PROTECTED_CATEGORY:
+        return {
+            "": "",
+            MARKER_ANSWER: DEFAULT_MARKER_PATH,
+            LEDGER_ANSWER: LEDGER_EVIDENCE,
+        }.get(answer)
+    return None
+
+
+def is_obsolete_generated_decision(decision: dict[str, Any]) -> bool:
+    """Recognize complete obsolete records with an exact generated question form."""
+    prefix = f"{PROTECTED_CATEGORY}:"
+    key = decision["key"]
+    if not key.startswith(prefix) or decision["category"] != PROTECTED_CATEGORY:
+        return False
+    path = key[len(prefix) :]
+    if (
+        not path
+        or decision.get("dependent_files") != [path]
+        or not is_protected_manifest_pattern(path.removesuffix("/"))
+    ):
+        return False
+    if set(decision) != set(DECISION_FIELDS):
+        return False
+    if any(decision[field] != "" for field in ("owner", "updated_utc", "notes")):
+        return False
+
+    question = decision["question"]
+    response = tuple(decision[field] for field in RESPONSE_FIELDS)
+    prefix = protected_question_prefix(path)
+    single_prefix = prefix + PROTECTED_SINGLE_ROW
+    if question.startswith(single_prefix):
+        return matches_generated_single_row(path, question[len(single_prefix) :], response)
+    ordered_prefix = prefix + PROTECTED_MULTIPLE_ROWS
+    return question.startswith(ordered_prefix) and matches_generated_ordered_rows(
+        path, question[len(ordered_prefix) :], response
+    )
+
+
+def matches_generated_single_row(path: str, detail: str, response: tuple[object, ...]) -> bool:
+    """Recognize a fixed question paired with a response its writer could emit."""
+    if not detail.endswith("."):
+        return False
+    decision = detail[:-1]
+    if decision in PROTECTED_LEDGER_DECISIONS:
+        return response == PENDING_RESPONSE
+    if decision.startswith(PROTECTED_MARKER_DECISION_PREFIX):
+        if path.endswith("/"):
+            return False
+        action = decision[len(PROTECTED_MARKER_DECISION_PREFIX) :]
+        # Without the source entries, a wildcard action list cannot establish
+        # that the writer had the matching paths needed to produce the list.
+        if action not in PROTECTED_MARKER_ACTIONS:
+            return False
+        if action in {"DEFER", "PROTECTED-REVIEW"}:
+            return response == PENDING_RESPONSE
+        if action == "SKIP":
+            return response == LEDGER_RESPONSE
+        # The same wildcard question can be generated with either exact marker
+        # authorization or ledger-only resolution. Preserve that ambiguity.
+        return not has_wildcard(path) and response == MARKER_RESPONSE
+    # The old reason was unbounded persisted text. Only these exact static
+    # branches can be recognized after their ledger inputs have been removed.
+    return response == PENDING_RESPONSE and any(
+        detail == f"needs maintainer decision; adoption mode: {mode}; reason: {reason}"
+        for mode in ("minimal-preservation", "tailored")
+        for reason in LEGACY_PROTECTED_PLACEHOLDER_REASONS
+    )
+
+
+def is_generated_ordered_decision(decision: str) -> bool:
+    """Recognize emitted decision labels and the required raw SKIP/DEFER forms."""
+    return bool(infer_ordered_row_requirements(decision))
+
+
+def infer_ordered_row_requirements(decision: str) -> frozenset[bool]:
+    """Return possible requiring-row states; preserve raw legacy uncertainty."""
+    if decision in PROTECTED_LEDGER_DECISIONS:
+        return frozenset({True})
+    if decision in {"SKIP", "DEFER"}:
+        return frozenset({False, True})
+    if not decision.startswith(PROTECTED_MARKER_DECISION_PREFIX):
+        return frozenset()
+    actions = decision[len(PROTECTED_MARKER_DECISION_PREFIX) :].split(", ")
+    if not all(action in PROTECTED_MARKER_ACTIONS for action in actions):
+        return frozenset()
+    return frozenset({any(action in {"DEFER", "PROTECTED-REVIEW"} for action in actions)})
+
+
+def matches_generated_ordered_rows(path: str, detail: str, response: tuple[object, ...]) -> bool:
+    """Recognize the whole writer form without inventing removed row boundaries.
+
+    Row fields are not escaped, and reasons are unrestricted. Two rows can
+    reconstruct a longer question because later row-like text can be reason text.
+    Nonempty modes can also contain later delimiter-like text.
+    This establishes form membership, not historical authorship or row identity.
+    """
+    if response not in (PENDING_RESPONSE, MARKER_RESPONSE, LEDGER_RESPONSE):
+        return False
+    if path.endswith("/") and response == MARKER_RESPONSE:
+        return False
+    if not detail.endswith(")."):
+        return False
+    text = detail[:-2]
+    first_mode = text.find(PROTECTED_ROW_MODE, 1)
+    if first_mode < 0:
+        return False
+    first_requirements = infer_ordered_row_requirements(text[:first_mode])
+    if not first_requirements:
+        return False
+    first_reason = text.find(PROTECTED_ROW_REASON, first_mode + len(PROTECTED_ROW_MODE) + 1)
+    if first_reason < 0:
+        return False
+    # Unescaped modes can contain earlier reason delimiters. The final delimiter
+    # supplies a complete second-row witness without searching each suffix again.
+    last_reason = text.rfind(PROTECTED_ROW_REASON)
+    expected = protected_question_prefix(path) + PROTECTED_MULTIPLE_ROWS + detail
+    for row_start in PROTECTED_ORDERED_ROW_START.finditer(
+        text, first_reason + len(PROTECTED_ROW_REASON)
+    ):
+        second_requirements = infer_ordered_row_requirements(row_start["decision"])
+        if not second_requirements or last_reason <= row_start.end():
+            continue
+        compatible = (
+            True in first_requirements or True in second_requirements
+            if response == PENDING_RESPONSE
+            else False in first_requirements and False in second_requirements
+        )
+        if not compatible:
+            continue
+        rows = [
+            (
+                text[:first_mode],
+                text[first_mode + len(PROTECTED_ROW_MODE) : first_reason],
+                text[first_reason + len(PROTECTED_ROW_REASON) : row_start.start()],
+            ),
+            (
+                row_start["decision"],
+                text[row_start.end() : last_reason],
+                text[last_reason + len(PROTECTED_ROW_REASON) :],
+            ),
+        ]
+        return protected_question_from_details(path, rows) == expected
+    return False
 
 
 def merge_bootstrap_state(
@@ -551,43 +886,52 @@ def merge_bootstrap_state(
         return default_state
 
     default_decisions = decision_by_key(default_state)
-    existing_decisions = decision_by_key(existing_state)
+    existing_decisions = decision_by_key(existing_state, preserve_raw=True)
     merged_decisions: list[dict[str, Any]] = []
     for key, default_decision_record in default_decisions.items():
         existing_decision = existing_decisions.pop(key, None)
         if existing_decision is None:
             merged_decisions.append(default_decision_record)
             continue
-        merged = dict(default_decision_record)
-        for field_name in (
-            "status",
-            "answer",
-            "evidence",
-            "owner",
-            "updated_utc",
-            "dependent_file_status",
-            "notes",
-        ):
-            merged[field_name] = existing_decision.get(field_name, merged[field_name])
-        merged["dependent_files"] = existing_decision.get(
-            "dependent_files",
-            merged["dependent_files"],
-        )
+        if key == first_adoption_state.PRIVACY_KEY:
+            merged_decisions.append(existing_decision)
+            continue
+        merged = normalize_decision(existing_decision)
+        for field_name in ("key", "category", "question"):
+            merged[field_name] = default_decision_record[field_name]
+        generated_evidence = generated_answer_evidence(merged)
+        if generated_evidence is not None and merged["status"] not in EXPLICIT_UNRESOLVED_STATUSES:
+            merged.update(
+                (name, default_decision_record[name])
+                for name in RESPONSE_FIELDS
+                if name != "evidence" or merged[name] in ("", generated_evidence)
+            )
         merged_decisions.append(normalize_decision(merged))
 
     for leftover_key in sorted(existing_decisions):
-        merged_decisions.append(existing_decisions[leftover_key])
+        leftover = existing_decisions[leftover_key]
+        if is_protected_decision_record(leftover):
+            if not is_obsolete_generated_decision(leftover):
+                merged_decisions.append(dict(leftover))
+        else:
+            merged_decisions.append(normalize_decision(leftover))
 
     merged_state = dict(default_state)
+    merged_state.update(
+        (name, value) for name, value in existing_state.items() if name not in merged_state
+    )
     merged_state["decisions"] = merged_decisions
     return merged_state
 
 
-def replace_or_append_state_block(text: str, state: dict[str, Any]) -> str:
+def replace_or_append_state_block(
+    text: str, state: dict[str, Any], *, existing: ExistingBootstrapState | None = None
+) -> str:
     """Insert or replace only the bootstrap-owned hidden state block."""
     # The parser recognizes LF boundaries. Present lone CR as LF without changing offsets.
     parser_text = re.sub(r"\r(?!\n)", "\n", text)
-    existing = find_existing_state(parser_text)
+    if existing is None:
+        existing = find_existing_state(parser_text)
     if existing.start is None or existing.end is None:
         ending = re.search(r"\r\n|\n|\r", text)
         newline = ending[0] if ending else "\n"
@@ -613,19 +957,31 @@ def bootstrap_contract_section(state: dict[str, Any]) -> str:
             "## Bootstrap Durable State Contract",
             "",
             (
-                "The hidden JSON block below is the bootstrap-owned durable state. "
-                "Later tooling parses only the exact "
-                "`first-adoption-bootstrap-state` delimiters and the stable `key`, "
-                "`status`, `answer`, and `evidence` fields. Free-form Markdown notes "
-                "outside the block are preserved and are not used to suppress questions."
+                "The hidden JavaScript Object Notation (JSON) block below is the "
+                "bootstrap-owned durable state. Set `schema_version` to the JSON integer `1`. "
+                "Use unique field names within each object. "
+                "Refresh preserves free-form Markdown outside the block "
+                "and extension fields at the top level and on each decision."
             ),
             "",
             (
-                "Use `status: resolved` only after the maintainer answer and evidence "
-                "are recorded. Use `not_yet_asked`, `asked_and_deferred`, or "
-                "`unavailable_manual_review_required` for unresolved or blocked "
-                "decisions, and keep dependent files unfinalized until their state "
-                "allows finalization."
+                "Record the maintainer answer and evidence before marking a manual decision "
+                "`resolved`. Refresh keeps maintainer answers and annotations. Decisions "
+                "marked `asked_and_deferred` or `unavailable_manual_review_required` "
+                "stay unresolved and keep their recorded responses. Set the status to "
+                "`not_yet_asked` to refresh eligible generated responses or empty answers "
+                "from the current marker and ledger."
+            ),
+            "",
+            ("Refresh removes an obsolete protected decision only when all these conditions hold:"),
+            "",
+            "- The complete record is recognizable as tool-generated.",
+            "- The record has no maintainer annotations.",
+            "- The record has no extensions.",
+            "",
+            (
+                "The report lists preserved obsolete records for manual review. "
+                "Protected file writes require separate per-path authorization."
             ),
             "",
             state_block_text(state),
@@ -655,7 +1011,9 @@ def format_bootstrap_todo(
     )
 
 
-def read_existing_todo_state(todo_path: Path) -> tuple[str | None, ExistingBootstrapState]:
+def read_existing_todo_state(
+    todo_path: Path,
+) -> tuple[str | None, ExistingBootstrapState]:
     """Return existing checklist text and parsed bootstrap state details."""
     # Reject symlinks before the existence check: Path.exists() follows symlinks,
     # so a broken symlink would otherwise read as "missing" instead of being flagged
@@ -672,13 +1030,13 @@ def read_existing_todo_state(todo_path: Path) -> tuple[str | None, ExistingBoots
             f"First-adoption checklist exists but is not a regular file: {todo_path.name}"
         )
     try:
-        text = todo_path.read_text(encoding="utf-8")
-    except UnicodeError as error:
-        raise FirstAdoptionBootstrapError("First-adoption checklist must use UTF-8.") from error
+        text = todo_path.read_text(encoding="utf-8", newline="")
     except OSError as error:
         raise FirstAdoptionBootstrapError(
             f"Unable to read {todo_path.name}: {os_error_summary(error)}"
         ) from error
+    except UnicodeDecodeError as error:
+        raise FirstAdoptionBootstrapError(f"{todo_path.name} must be encoded as UTF-8.") from error
     return text, find_existing_state(text)
 
 
@@ -854,14 +1212,53 @@ def write_draft_marker_if_requested(
     return "created from validated draft marker"
 
 
+def persist_checklist(
+    todo_path: Path,
+    text: str,
+    *,
+    expected_text: str | None,
+    _cleanup_context: _ChecklistCleanupContext | None = None,
+) -> None:
+    """Stage the bytes beside the checklist and replace it only after a full write."""
+    staging_context = _ChecklistStaging(todo_path.parent, _cleanup_context)
+    with staging_context as staging:
+        # Regular creation honors the umask; staging keeps the bytes private.
+        pending_path = Path(staging) / "state"
+        pending_path.write_text(text, encoding="utf-8", newline="")
+        if todo_path.is_symlink():
+            raise FirstAdoptionBootstrapError(f"Checklist became a symlink: {todo_path.name}")
+        current_mode: int | None = None
+        try:
+            current_mode = todo_path.stat().st_mode
+            if not stat.S_ISREG(current_mode):
+                raise FirstAdoptionBootstrapError(
+                    f"Checklist is no longer a regular file: {todo_path.name}"
+                )
+            current_bytes = todo_path.read_bytes()
+        except FileNotFoundError:
+            current_bytes = None
+        expected_bytes = expected_text.encode("utf-8") if expected_text is not None else None
+        if current_bytes != expected_bytes:
+            raise FirstAdoptionBootstrapError(
+                f"Checklist changed during bootstrap: {todo_path.name}. Review it and retry."
+            )
+        if expected_text is not None and current_mode is not None:
+            pending_path.chmod(stat.S_IMODE(current_mode))
+        os.replace(pending_path, todo_path)
+        staging_context.committed = True
+
+
 def write_todo_if_requested(
     *,
     todo_path: Path,
     todo_text: str,
+    existing_todo_text: str | None,
     merged_state: dict[str, Any],
     repo_root: Path,
     write: bool,
     update_existing_todo_state: bool,
+    existing_state: ExistingBootstrapState | None = None,
+    _cleanup_context: _ChecklistCleanupContext | None = None,
 ) -> str:
     """Create or update the checklist only through documented safe paths."""
     todo_relative = repository_relative_path(todo_path, repo_root)
@@ -872,27 +1269,33 @@ def write_todo_if_requested(
             f"Refusing to write checklist `{todo_relative}` because it is a symlink. "
             "Replace it with a regular file or remove it before writing."
         )
-    if not todo_path.exists():
+    if existing_todo_text is None:
+        if todo_path.exists() and not update_existing_todo_state:
+            return "unchanged; existing checklist content was preserved"
         try:
             todo_path.parent.mkdir(parents=True, exist_ok=True)
-            todo_path.write_text(todo_text + "\n", encoding="utf-8")
+            persist_checklist(
+                todo_path, todo_text + "\n", expected_text=None, _cleanup_context=_cleanup_context
+            )
         except OSError as error:
             raise FirstAdoptionBootstrapError(
                 f"Unable to write checklist {todo_relative}: {os_error_summary(error)}"
             ) from error
         return "created"
-    if not todo_path.is_file():
-        raise FirstAdoptionBootstrapError(
-            f"Refusing to update checklist `{todo_relative}` because it is not a regular file."
-        )
     if not update_existing_todo_state:
         return "unchanged; existing checklist content was preserved"
     try:
-        existing_text = todo_path.read_text(encoding="utf-8", newline="")
-        updated_text = replace_or_append_state_block(existing_text, merged_state)
-        if updated_text == existing_text:
+        updated_text = replace_or_append_state_block(
+            existing_todo_text, merged_state, existing=existing_state
+        )
+        if updated_text == existing_todo_text:
             return "unchanged; structured state block was already current"
-        todo_path.write_text(updated_text, encoding="utf-8", newline="")
+        persist_checklist(
+            todo_path,
+            updated_text,
+            expected_text=existing_todo_text,
+            _cleanup_context=_cleanup_context,
+        )
     except OSError as error:
         raise FirstAdoptionBootstrapError(
             f"Unable to update checklist {todo_relative}: {os_error_summary(error)}"
@@ -926,21 +1329,32 @@ def perform_writes(
     *,
     inputs: BootstrapInputs,
     todo_text: str,
+    existing_todo_text: str | None,
     merged_state: dict[str, Any],
     marker_text: str | None,
     write: bool,
     update_existing_todo_state: bool,
     write_draft_marker: bool,
+    existing_state: ExistingBootstrapState,
+    _cleanup_context: _ChecklistCleanupContext | None = None,
 ) -> BootstrapWriteResult:
     """Apply explicit write-mode changes and return their statuses."""
-    todo_status = write_todo_if_requested(
-        todo_path=inputs.todo_path,
-        todo_text=todo_text,
-        merged_state=merged_state,
-        repo_root=inputs.repo_root,
-        write=write,
-        update_existing_todo_state=update_existing_todo_state,
-    )
+    try:
+        todo_status = write_todo_if_requested(
+            todo_path=inputs.todo_path,
+            todo_text=todo_text,
+            existing_todo_text=existing_todo_text,
+            merged_state=merged_state,
+            repo_root=inputs.repo_root,
+            write=write,
+            update_existing_todo_state=update_existing_todo_state,
+            existing_state=existing_state,
+            _cleanup_context=_cleanup_context,
+        )
+    except ChecklistCleanupError as error:
+        raise FirstAdoptionBootstrapError(
+            f"{error}. Journal and marker writes were not attempted."
+        ) from error
     journal_status = write_journal_if_requested(
         repo_root=inputs.repo_root,
         journal_path=inputs.journal_path,
@@ -963,23 +1377,25 @@ def perform_writes(
     )
 
 
-def active_and_resolved_decisions(
+def partition_report_decisions(
     state: dict[str, Any],
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Split decisions into active and resolved records."""
+    ledger_rows: tuple[sync_candidates.LedgerRow, ...],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Separate obsolete protected records from current answers and questions."""
     active: list[dict[str, Any]] = []
     resolved: list[dict[str, Any]] = []
-    for decision in decision_by_key(state).values():
-        if decision["key"] == first_adoption_state.PRIVACY_KEY:
+    obsolete: list[dict[str, Any]] = []
+    current_keys = {protected_decision_key(path) for path in group_protected_rows(ledger_rows)}
+    for key, decision in sorted(decision_by_key(state).items()):
+        if key == first_adoption_state.PRIVACY_KEY:
             continue
-        if decision["status"] == RESOLVED_STATUS:
+        if is_protected_decision_record(decision) and key not in current_keys:
+            obsolete.append(decision)
+        elif decision["status"] == RESOLVED_STATUS:
             resolved.append(decision)
         else:
             active.append(decision)
-    return (
-        sorted(active, key=lambda item: item["key"]),
-        sorted(resolved, key=lambda item: item["key"]),
-    )
+    return active, resolved, obsolete
 
 
 def format_decision_list(decisions: list[dict[str, Any]]) -> str:
@@ -989,24 +1405,30 @@ def format_decision_list(decisions: list[dict[str, Any]]) -> str:
 
     lines: list[str] = []
     for decision in decisions:
-        dependent_files = ", ".join(f"`{path}`" for path in decision["dependent_files"])
+        dependent_files = ", ".join(
+            decision_code_span(path) for path in decision["dependent_files"]
+        )
         status = STATUS_DISPLAY.get(decision["status"], decision["status"])
+        answer = decision["answer"] if decision["answer"] != "" else "[record answer]"
+        evidence = decision["evidence"] if decision["evidence"] != "" else "[record evidence]"
         lines.append(
-            f"- `{decision['key']}` ({decision['category']}): {decision['question']} "
+            f"- {decision_code_span(decision['key'])} ({decision_code_span(decision['category'])}): "
+            f"{decision_code_span(decision['question'])} "
             f"Status: `{status}`; dependent files/settings: {dependent_files or '`none`'}; "
-            f"dependent-file status: `{decision['dependent_file_status']}`; "
-            f"answer field: `{decision['answer'] or '[record answer]'}`; "
-            f"evidence field: `{decision['evidence'] or '[record evidence]'}`."
+            f"dependent-file status: {decision_code_span(decision['dependent_file_status'])}; "
+            f"answer field: {decision_code_span(answer)}; "
+            f"evidence field: {decision_code_span(evidence)}."
         )
     return "\n".join(lines)
 
 
-def line_path(line: str) -> str | None:
-    """Extract the first path-like code span from a protected question line."""
-    match = PROTECTED_QUESTION_PATH_PATTERN.search(line)
-    if match is None:
-        return None
-    return match.group("path")
+def decision_code_span(value: object) -> str:
+    """Display a recorded value as single-line Markdown without raw control characters."""
+    text = value if isinstance(value, str) else json.dumps(value)
+    if text == "":
+        return sync_candidates.checklist_literal(text)
+    printable = "".join(char if char.isprintable() else ascii(char)[1:-1] for char in text)
+    return sync_candidates.markdown_code_span(printable, table_cell=False)
 
 
 def format_filtered_protected_questions(
@@ -1014,29 +1436,25 @@ def format_filtered_protected_questions(
     ledger_rows: tuple[sync_candidates.LedgerRow, ...],
     state: dict[str, Any],
 ) -> str:
-    """Render preflight protected questions, suppressing only resolved state keys."""
-    resolved_keys = {
-        decision["key"]
-        for decision in decision_by_key(state).values()
-        if decision["status"] == RESOLVED_STATUS
-    }
-    rendered = sync_candidates.format_protected_authorization_questions(ledger_rows)
-    if rendered.startswith("No protected"):
-        return rendered
+    """Render one prompt or suppressed entry for each protected path."""
+    groups = group_protected_rows(ledger_rows)
+    if not groups:
+        return sync_candidates.format_protected_authorization_questions(ledger_rows)
 
-    kept_lines: list[str] = []
+    decisions = decision_by_key(state)
+    lines: list[str] = []
     suppressed_paths: list[str] = []
-    for line in rendered.splitlines():
-        path = line_path(line)
-        if path is not None and protected_decision_key(path) in resolved_keys:
+    for path, rows in groups.items():
+        status = decisions[protected_decision_key(path)]["status"]
+        if status == RESOLVED_STATUS:
             suppressed_paths.append(path)
             continue
-        kept_lines.append(line)
+        line = "- [ ] " + protected_question(path, rows, markdown=True).removesuffix(".")
+        if status in EXPLICIT_UNRESOLVED_STATUSES:
+            line += f"; Status: `{STATUS_DISPLAY[status]}`"
+        lines.append(line + ".")
 
-    lines: list[str] = []
-    if kept_lines:
-        lines.extend(kept_lines)
-    else:
+    if not lines:
         lines.append("No unresolved protected-file authorization questions remain.")
     if suppressed_paths:
         lines.extend(
@@ -1045,7 +1463,7 @@ def format_filtered_protected_questions(
                 "Resolved protected-file questions suppressed from active prompts:",
             ]
         )
-        lines.extend(f"- `{path}`" for path in sorted(suppressed_paths))
+        lines.extend(f"- {decision_code_span(path)}" for path in sorted(suppressed_paths))
     return "\n".join(lines)
 
 
@@ -1231,29 +1649,36 @@ def format_report(
     full_state: bool,
     max_command_length: int,
     output_encoding: str | None = None,
+    validation_plan_text: str | None = None,
 ) -> str:
     """Render the full first-adoption bootstrap report."""
-    active_decisions, resolved_decisions = active_and_resolved_decisions(merged_state)
+    human_display = partial(format_human_display, encoding=output_encoding)
+    active_decisions, resolved_decisions, obsolete_decisions = partition_report_decisions(
+        merged_state, inputs.ledger_rows
+    )
     lines = [
         "# First-Adoption Bootstrap Report",
         "",
         (
             "Default mode is read-only. This report composes existing preflight, "
             "journal, raw-state, marker-validation, and first-adoption validation-plan "
-            "helpers so owner decisions survive context transitions before pruning."
+            "helpers so owner decisions survive context transitions before pruning. "
+            "The checklist uses JavaScript Object Notation (JSON) for its structured state."
         ),
         "",
         "## Existing Durable State",
         "",
-        format_existing_state_summary(
-            todo_text=existing_todo_text,
-            existing_state=existing_state,
-            inputs=inputs,
+        human_display(
+            format_existing_state_summary(
+                todo_text=existing_todo_text,
+                existing_state=existing_state,
+                inputs=inputs,
+            )
         ),
         "",
         "## Intended Operations",
         "",
-        format_intended_operations(inputs=inputs, write_result=write_result),
+        human_display(format_intended_operations(inputs=inputs, write_result=write_result)),
         "",
         "## Protocol-Preservation Constraints",
         "",
@@ -1261,38 +1686,63 @@ def format_report(
         "",
         "## Active Owner Questions And Blocked State",
         "",
-        format_decision_list(active_decisions),
+        human_display(format_decision_list(active_decisions)),
         "",
         "## Resolved Structured Decisions",
         "",
-        format_decision_list(resolved_decisions),
+        human_display(format_decision_list(resolved_decisions)),
         "",
+        *(
+            [
+                "## Retained Obsolete Protected Decisions",
+                "",
+                ("These records have no matching current protected-decision key."),
+                "",
+                "1. Review the stored records.",
+                "2. Remove the stored records that you no longer need.",
+                "",
+                human_display(format_decision_list(obsolete_decisions)),
+                "",
+            ]
+            if obsolete_decisions
+            else []
+        ),
         "## Maintainer Questionnaire",
         "",
-        format_filtered_maintainer_questionnaire(
-            discovery=inputs.discovery,
-            state=merged_state,
+        human_display(
+            format_filtered_maintainer_questionnaire(
+                discovery=inputs.discovery,
+                state=merged_state,
+            )
         ),
         "",
         "## Protected-File Authorization Questions",
         "",
-        format_filtered_protected_questions(
-            ledger_rows=inputs.ledger_rows,
-            state=merged_state,
+        human_display(
+            format_filtered_protected_questions(
+                ledger_rows=inputs.ledger_rows,
+                state=merged_state,
+            )
         ),
         "",
         "## Raw First-Adoption State",
         "",
-        first_adoption_state.format_first_adoption_state(
-            inputs.raw_state,
-            full_state=full_state,
+        human_display(
+            first_adoption_state.format_first_adoption_state(
+                inputs.raw_state,
+                full_state=full_state,
+            )
         ),
         "",
         "## Runnable Validation Plan",
         "",
-        format_validation_plan(
-            repo_root=inputs.repo_root,
-            max_command_length=max_command_length,
+        (
+            validation_plan_text
+            if validation_plan_text is not None
+            else format_validation_plan(
+                repo_root=inputs.repo_root,
+                max_command_length=max_command_length,
+            )
         ),
         "",
         "## Proposed `_TODO-repo-init.md`",
@@ -1330,14 +1780,51 @@ def format_report(
             "",
             "## Reused Adoption Ledger",
             "",
-            sync_candidates.append_deferred_candidate_section(
-                inputs.ledger_document,
-                inputs.marker_data.deferred_candidates,
-                encoding=output_encoding,
+            human_display(
+                sync_candidates.append_deferred_candidate_section(
+                    inputs.ledger_document,
+                    inputs.marker_data.deferred_candidates,
+                    encoding=output_encoding,
+                )
             ),
         ]
     )
     return "\n".join(lines)
+
+
+def output_round_trips(text: str, encoding: str | None) -> bool:
+    """Check strict output representability without changing the selected codec."""
+    if encoding is None:
+        return True
+    try:
+        return text.encode(encoding).decode(encoding) == text
+    except LookupError, UnicodeError:
+        return False
+
+
+def format_human_display(text: str, *, encoding: str | None) -> str:
+    """Keep encodable reports unchanged and label an unambiguous diagnostic view."""
+    if output_round_trips(text, encoding):
+        return text
+    escaped_lines = (
+        sync_candidates.escape_deferred_field(line, ascii_only=True) for line in text.split("\n")
+    )
+    notice = (
+        "Escaped display. Nonrepresentable text uses Python-style escapes. "
+        "Literal backslashes are doubled. This section is diagnostic. "
+        "Do not copy it as file content."
+    )
+    return notice + "\n\n" + "\n".join("    " + line for line in escaped_lines)
+
+
+def require_output_encoding(text: str, *, label: str, encoding: str | None) -> None:
+    """Refuse an inexact operative preview before any requested mutation."""
+    if not output_round_trips(text, encoding):
+        raise FirstAdoptionBootstrapError(
+            f"The output encoding cannot represent {label} exactly. "
+            "Select a lossless output configuration, such as 8-bit Unicode Transformation Format "
+            "(UTF-8). No writes were attempted."
+        )
 
 
 def fail(message: str) -> NoReturn:
@@ -1349,6 +1836,7 @@ def fail(message: str) -> NoReturn:
 def main(argv: list[str] | None = None, *, stdout: TextIO = sys.stdout) -> int:
     """Run the first-adoption bootstrap command."""
     args = parse_args(sys.argv[1:] if argv is None else argv)
+    cleanup_context = _ChecklistCleanupContext()
     try:
         if (
             args.github_api_base is not None
@@ -1416,6 +1904,7 @@ def main(argv: list[str] | None = None, *, stdout: TextIO = sys.stdout) -> int:
         default_state = default_bootstrap_state(
             ledger_rows=inputs.ledger_rows,
             marker_data=inputs.marker_data,
+            marker_present=inputs.discovery.marker_present,
         )
         merged_state = merge_bootstrap_state(default_state, existing_state.state)
         todo_text = format_bootstrap_todo(
@@ -1468,34 +1957,69 @@ def main(argv: list[str] | None = None, *, stdout: TextIO = sys.stdout) -> int:
             marker_text = format_marker_yaml(marker_document)
         marker_preview_text = marker_text if print_draft_marker else None
 
+        # Keep operative commands identical across preflight and final reporting.
+        # The runnable check command collects the then-current files when executed.
+        validation_plan_text = format_validation_plan(
+            repo_root=repo_root,
+            max_command_length=args.max_command_length,
+        )
+        source_review_text = (
+            format_human_display(
+                "\n".join(read_adopter_tasks(args.source_review_state_dir, repo_root)),
+                encoding=stdout.encoding,
+            )
+            if args.source_review_state_dir is not None
+            else ""
+        )
+        render_report = partial(
+            format_report,
+            inputs=inputs,
+            todo_text=todo_text,
+            journal_text=journal_text,
+            marker_text=marker_preview_text,
+            existing_todo_text=existing_todo_text,
+            existing_state=existing_state,
+            merged_state=merged_state,
+            full_state=args.full_state,
+            max_command_length=args.max_command_length,
+            output_encoding=stdout.encoding,
+            validation_plan_text=validation_plan_text,
+        )
+        operative_texts = {
+            "the checklist preview": todo_text,
+            "the journal preview": journal_text,
+            "the validation commands": validation_plan_text,
+        }
+        if marker_preview_text is not None:
+            operative_texts["the marker preview"] = marker_preview_text
+        for label, text in operative_texts.items():
+            require_output_encoding(text, label=label, encoding=stdout.encoding)
+        preflight_report = render_report(
+            write_result=BootstrapWriteResult("not attempted", "not attempted", "not attempted")
+        )
+        require_output_encoding(
+            preflight_report + source_review_text,
+            label="the complete report",
+            encoding=stdout.encoding,
+        )
         write_result = perform_writes(
             inputs=inputs,
             todo_text=todo_text,
+            existing_todo_text=existing_todo_text,
             merged_state=merged_state,
             marker_text=marker_text,
             write=args.write,
             update_existing_todo_state=args.update_existing_todo_state,
             write_draft_marker=args.write_draft_marker,
+            existing_state=existing_state,
+            _cleanup_context=cleanup_context,
         )
         print(
-            format_report(
-                inputs=inputs,
-                todo_text=todo_text,
-                journal_text=journal_text,
-                marker_text=marker_preview_text,
-                existing_todo_text=existing_todo_text,
-                existing_state=existing_state,
-                merged_state=merged_state,
-                write_result=write_result,
-                full_state=args.full_state,
-                max_command_length=args.max_command_length,
-                output_encoding=stdout.encoding,
-            ),
+            render_report(write_result=write_result),
             file=stdout,
         )
-        if args.source_review_state_dir is not None:
-            for line in read_adopter_tasks(args.source_review_state_dir, repo_root):
-                print(line, file=stdout)
+        if source_review_text:
+            print(source_review_text, file=stdout)
     except (
         FirstAdoptionBootstrapError,
         first_adoption_state.BootstrapStateError,
@@ -1504,7 +2028,7 @@ def main(argv: list[str] | None = None, *, stdout: TextIO = sys.stdout) -> int:
         first_adoption_checks.FirstAdoptionCheckError,
         initialize_adoption_journal.AdoptionJournalError,
     ) as error:
-        fail(str(error))
+        fail(_format_checklist_failure(error, cleanup_context))
     return 0
 
 

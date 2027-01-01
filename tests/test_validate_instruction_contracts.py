@@ -8,6 +8,7 @@ import importlib
 import importlib.util
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -48,6 +49,376 @@ from tests.test_instruction_input_spellings import _owned_fixture_git
 
 anchor_validator = instruction_contract_test_support.anchor_validator
 rendered_source_core = instruction_contract_test_support.rendered_source_core
+
+
+def test_shared_capture_retains_raw_bytes_actual_status_and_explicit_environment(
+    rendered_source_core: Any,
+) -> None:
+    """The explicit adapter changes no identity bytes or nonzero process status."""
+    core = rendered_source_core
+    result = core._run_bounded_process(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import os,sys; assert os.environ['CAPTURE_OWNED']=='yes'; "
+                "sys.stdout.buffer.write(b' a\\r\\nb\\x00\\xff'); "
+                "sys.stderr.buffer.write(b'err\\xff'); sys.exit(7)"
+            ),
+        ],
+        environment={**os.environ, "CAPTURE_OWNED": "yes"},
+        timeout=15,
+        output_limit=1024,
+        stdin=subprocess.DEVNULL,
+    )
+    assert result.returncode == 7
+    assert result.stdout == b" a\r\nb\0\xff"
+    assert result.stderr == b"err\xff"
+
+
+@pytest.mark.parametrize("kind", ["overflow", "timeout"])
+def test_shared_capture_bounds_retention_and_reaps_native_child(
+    rendered_source_core: Any,
+    monkeypatch: Any,
+    kind: str,
+) -> None:
+    """Excess bytes and execution timeout have distinct controlled failures."""
+    core = rendered_source_core
+    program = (
+        "import sys; sys.stdout.buffer.write(b'x'*65536); sys.stdout.flush()"
+        if kind == "overflow"
+        else "import time; time.sleep(30)"
+    )
+    children: list[Any] = []
+    native_popen = core.subprocess.Popen
+
+    def spawn(*args: Any, **kwargs: Any) -> Any:
+        child = native_popen(*args, **kwargs)
+        children.append(child)
+        return child
+
+    monkeypatch.setattr(core.subprocess, "Popen", spawn)
+    try:
+        with pytest.raises(core._BoundedProcessCaptureError) as caught:
+            core._run_bounded_process(
+                [sys.executable, "-c", program],
+                environment=dict(os.environ),
+                timeout=0.15 if kind == "timeout" else 15,
+                output_limit=101,
+                stdin=subprocess.DEVNULL,
+            )
+        assert len(children) == 1 and children[0].returncode is not None
+        assert children[0].wait(timeout=0) == children[0].returncode
+        assert children[0].stdout.closed and children[0].stderr.closed
+    finally:
+        for child in children:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=5)
+    error = caught.value
+    assert error.kind == ("timeout" if kind == "timeout" else "limit")
+    assert len(error.stdout) <= 101 and len(error.stderr) <= 101
+    if kind == "overflow":
+        assert error.stdout == b"x" * 101
+
+
+@pytest.mark.parametrize("behavior", ["none", "false", "text", "read", "close"])
+def test_shared_capture_requires_byte_eof_and_successful_reader_close(
+    rendered_source_core: Any,
+    monkeypatch: Any,
+    behavior: str,
+) -> None:
+    """Falsy non-byte returns and ordinary reader/close errors cannot mean EOF."""
+    core = rendered_source_core
+    original = ValueError("owned reader failure")
+
+    class Stream:
+        closed = False
+
+        def read(self, size: int) -> Any:
+            if behavior == "read":
+                raise original
+            return {"none": None, "false": False, "text": "", "close": b""}[behavior]
+
+        def close(self) -> None:
+            self.closed = True
+            if behavior == "close":
+                raise original
+
+    stream = Stream()
+    process = SimpleNamespace(stdout=stream, stderr=io.BytesIO(), returncode=0)
+    process.wait = lambda **kwargs: 0
+    process.kill = lambda: None
+    monkeypatch.setattr(core.subprocess, "Popen", lambda *args, **kwargs: process)
+    with pytest.raises(core._BoundedProcessCaptureError) as caught:
+        core._run_bounded_process(["owned"], environment={}, timeout=1, output_limit=10)
+    assert caught.value.kind == "reader"
+    assert stream.closed and process.stderr.closed
+    if behavior in {"read", "close"}:
+        assert caught.value.__cause__ is original
+    else:
+        assert isinstance(caught.value.__cause__, TypeError)
+
+
+@pytest.mark.parametrize("stage", ["construct", "start-before", "start-after", "wait", "join"])
+@pytest.mark.parametrize("cancel", [False, True])
+def test_shared_capture_partial_setup_and_cancellation_preserve_primary_failure(
+    rendered_source_core: Any,
+    monkeypatch: Any,
+    stage: str,
+    cancel: bool,
+) -> None:
+    """A synchronized handoff covers failed starts before and after reader entry."""
+    core = rendered_source_core
+    original = KeyboardInterrupt("owned cancellation") if cancel else RuntimeError("owned failure")
+
+    class Pipe:
+        def __init__(self) -> None:
+            self.inner = io.BytesIO()
+            self.reads = 0
+            self.closes = 0
+
+        @property
+        def closed(self) -> bool:
+            return self.inner.closed
+
+        def read(self, size: int) -> bytes:
+            self.reads += 1
+            return self.inner.read(size)
+
+        def close(self) -> None:
+            self.closes += 1
+            self.inner.close()
+
+    process = SimpleNamespace(stdout=Pipe(), stderr=Pipe(), returncode=None, kills=0)
+    waits: list[float] = []
+    threads: list[Any] = []
+
+    def kill() -> None:
+        process.kills += 1
+
+    def wait(*, timeout: float) -> int:
+        waits.append(timeout)
+        if stage == "wait" and len(waits) == 1:
+            raise original
+        process.returncode = -9 if process.kills else 0
+        return cast(int, process.returncode)
+
+    class Thread:
+        def __init__(self, *, target: Any, args: Any, daemon: bool) -> None:
+            assert daemon
+            self.target = target
+            self.args = args
+            self.joins = 0
+            threads.append(self)
+            if stage == "construct" and len(threads) == 2:
+                raise original
+
+        def start(self) -> None:
+            if stage == "start-before" and len(threads) == 2:
+                raise original
+            self.target(*self.args)
+            if stage == "start-after" and len(threads) == 2:
+                raise original
+
+        def join(self, *, timeout: float) -> None:
+            assert 0 <= timeout <= 2
+            self.joins += 1
+            if stage == "join" and self.joins == 1:
+                raise original
+
+        def is_alive(self) -> bool:
+            return False
+
+    process.kill = kill
+    process.wait = wait
+    monkeypatch.setattr(core.subprocess, "Popen", lambda *args, **kwargs: process)
+    monkeypatch.setattr(core.threading, "Thread", Thread)
+    expected = KeyboardInterrupt if cancel else core._BoundedProcessCaptureError
+    with pytest.raises(expected) as caught:
+        core._run_bounded_process(["owned"], environment={}, timeout=1, output_limit=10)
+    if cancel:
+        assert caught.value is original
+    else:
+        assert caught.value.__cause__ is original
+        assert caught.value.kind == (
+            "setup" if stage in {"construct", "start-before", "start-after"} else "lifecycle"
+        )
+    assert process.stdout.closed
+    assert process.stderr.closed
+    assert process.stdout.closes == process.stderr.closes == 1
+    if stage == "start-before":
+        assert process.stderr.reads == 0
+        # Simulate a target entering only after cleanup reclaimed its pipe.
+        threads[-1].target(*threads[-1].args)
+        assert process.stderr.reads == 0 and process.stderr.closes == 1
+    assert all(0 <= timeout <= 2 for timeout in waits)
+    assert process.returncode is not None
+
+
+@pytest.mark.parametrize("termination_timeout", [False, True])
+def test_shared_capture_close_failure_stops_live_child_and_retains_wait_policy(
+    rendered_source_core: Any,
+    monkeypatch: Any,
+    tmp_path: Path,
+    termination_timeout: bool,
+) -> None:
+    """Close failure stops a live child; a real wait timeout keeps its legacy category."""
+    core = rendered_source_core
+    stopped = core.threading.Event()
+    original = OSError(5, "owned close failure", "private-close-path")
+
+    class Stream:
+        closed = False
+
+        def read(self, size: int) -> bytes:
+            return b""
+
+        def close(self) -> None:
+            self.closed = True
+            raise original
+
+    process = SimpleNamespace(stdout=Stream(), stderr=io.BytesIO(), returncode=None, kills=0)
+
+    def kill() -> None:
+        process.kills += 1
+        stopped.set()
+
+    def wait(*, timeout: float) -> int:
+        if not stopped.wait(timeout) or termination_timeout:
+            raise subprocess.TimeoutExpired(["owned"], timeout)
+        process.returncode = -9
+        return -9
+
+    process.kill = kill
+    process.wait = wait
+    monkeypatch.setattr(core.subprocess, "Popen", lambda *args, **kwargs: process)
+    monkeypatch.setattr(core, "GIT_TIMEOUT_SECONDS", 0.5)
+    with pytest.raises(core.InstructionContractValidationError) as caught:
+        core.run_bounded_git(tmp_path, ["status"])
+    assert process.kills == 1
+    assert process.stdout.closed and process.stderr.closed
+    assert "private-close-path" not in str(caught.value)
+    captured = caught.value.__context__
+    assert isinstance(captured, core._BoundedProcessCaptureError)
+    assert ("reader", original) in captured.worker_errors
+    if termination_timeout:
+        assert "timed out" in str(caught.value)
+        assert isinstance(caught.value.__cause__, subprocess.TimeoutExpired)
+        assert process.returncode is None
+    else:
+        assert "output could not be read" in str(caught.value)
+        assert caught.value.__cause__ is original
+        assert process.returncode == -9
+
+
+@pytest.mark.parametrize("kind", ["consumer", "limit"])
+def test_shared_capture_legacy_overlapping_failure_precedence(
+    rendered_source_core: Any,
+    monkeypatch: Any,
+    tmp_path: Path,
+    kind: str,
+) -> None:
+    """Legacy categories remain stable when failures arrive in the opposite order."""
+    core = rendered_source_core
+    stdout_closed = core.threading.Event()
+    stderr_entered = core.threading.Event()
+    consumer_error = ValueError("owned callback")
+    reader_error = OSError(5, "owned reader")
+
+    class Stdout(io.BytesIO):
+        def close(self) -> None:
+            super().close()
+            stdout_closed.set()
+
+    class Stderr:
+        closed = False
+        owner: Any = None
+
+        def read(self, size: int) -> bytes:
+            self.owner = core.threading.current_thread()
+            stderr_entered.set()
+            if kind == "limit":
+                assert stdout_closed.wait(1)
+            return b""
+
+        def close(self) -> None:
+            self.closed = True
+            raise reader_error
+
+    stderr = Stderr()
+    process = SimpleNamespace(stdout=Stdout(b"x" * 20), stderr=stderr, returncode=0)
+    process.wait = lambda **kwargs: 0
+    process.kill = lambda: None
+
+    def receive(chunk: bytes) -> None:
+        assert stderr_entered.wait(1)
+        stderr.owner.join(timeout=1)
+        assert not stderr.owner.is_alive()
+        raise consumer_error
+
+    monkeypatch.setattr(core.subprocess, "Popen", lambda *args, **kwargs: process)
+    monkeypatch.setattr(core, "MAXIMUM_GIT_OUTPUT_BYTES", 10)
+    with pytest.raises(core.InstructionContractValidationError) as caught:
+        core.run_bounded_git(
+            tmp_path, ["status"], receive_stdout=receive if kind == "consumer" else None
+        )
+    assert caught.value.__cause__ is (consumer_error if kind == "consumer" else reader_error)
+    assert process.stdout.closed and stderr.closed
+
+
+def test_shared_capture_live_reader_precedes_recorded_consumer_failure(
+    rendered_source_core: Any,
+    monkeypatch: Any,
+    tmp_path: Path,
+) -> None:
+    """A held second pipe preserves the legacy incomplete-collection outcome."""
+    core = rendered_source_core
+    release = core.threading.Event()
+    entered = core.threading.Event()
+    original = ValueError("owned callback")
+
+    class HeldStream:
+        owner: Any = None
+        closed = False
+
+        def read(self, size: int) -> bytes:
+            self.owner = core.threading.current_thread()
+            entered.set()
+            release.wait()
+            return b""
+
+        def close(self) -> None:
+            self.closed = True
+
+    stream = HeldStream()
+    process = SimpleNamespace(stdout=io.BytesIO(b"path"), stderr=stream, returncode=0)
+
+    def wait(*, timeout: float) -> int:
+        assert entered.wait(1)
+        return 0
+
+    def receive(chunk: bytes) -> None:
+        raise original
+
+    process.wait = wait
+    process.kill = lambda: None
+    monkeypatch.setattr(core.subprocess, "Popen", lambda *args, **kwargs: process)
+    monkeypatch.setattr(core, "GIT_TIMEOUT_SECONDS", 0.05)
+    try:
+        with pytest.raises(core.InstructionContractValidationError) as caught:
+            core.run_bounded_git(tmp_path, ["status"], receive_stdout=receive)
+        assert "streams did not close" in str(caught.value)
+        captured = caught.value.__context__
+        assert isinstance(captured, core._BoundedProcessCaptureError)
+        assert ("consumer", original) in captured.worker_errors
+        assert not stream.closed
+    finally:
+        release.set()
+        if stream.owner is not None:
+            stream.owner.join(timeout=2)
+            assert not stream.owner.is_alive()
+    assert stream.closed
 
 
 @pytest.mark.parametrize("mode", ["upstream-template", "downstream"])
