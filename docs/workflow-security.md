@@ -4,7 +4,7 @@
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-23
+- **Last Updated:** 2026-12-31
 - **Scope:** Documents the retained workflow contract, validation commands, security limits, and module lifecycle.
 
 The `github-actions` module owns the workflow contract, this guide, and the standalone Workflow Security job. The validator, its parsing helper, and its schema are shared with `template-sync-support` as trusted materializer dependencies. The same helper supports instruction enforcement, but Actions does not require that module or its core/profile files. Actions validation remains usable without the Markdown, Python project, baseline, or template-sync-support modules. Install the validator dependencies declared in the standalone workflow before running the direct command:
@@ -57,6 +57,23 @@ By default, GitHub requires a user with repository write access to approve workf
 Governed fences inside nested list and quote containers receive the same complete YAML checks. The scanner removes container prefixes while preserving physical line positions, so splitting a `uses` key from its value cannot bypass validation. Indented governed examples following list prose remain checked. An action-containing block that ends without a matching closing fence fails, including when its containing list or quote ends.
 
 The executable-workflow parser bounds each input to 1 MiB, limits nesting, rejects duplicate keys, anchors, aliases, custom tags, multiple YAML documents, traversal, and symlink inputs. It uses YAML 1.2 boolean behavior so `on` is a string key. Documentation composition uses the same input and nesting bounds with cycle-safe node traversal. Separate prose comments from commented YAML examples with a blank comment line so each example can parse as one fragment. The hook installs its exact Python parser and schema-validator dependencies independently of language scaffolding.
+
+## Pre-commit hook caches
+
+When baseline and GitHub Actions are retained, the full and data-only pre-commit jobs use separate cache identities for `~/.cache/pre-commit`. Each key includes its job purpose, the resolved Python installation and the combined hash of `.pre-commit-config.yaml` and `requirements-pre-commit.txt`.
+
+The source-template definitions are:
+
+- [Full-job cache definition](https://github.com/franklesniak/copilot-repo-template/blob/d0f727e225a26b31ec303561beb8a0a0b25a163f/.github/workflows/precommit-ci.yml#L85-L89)
+- [Data-job cache definition](https://github.com/franklesniak/copilot-repo-template/blob/d0f727e225a26b31ec303561beb8a0a0b25a163f/.github/workflows/data-ci.yml#L173-L177)
+- [Full-job contract entry](https://github.com/franklesniak/copilot-repo-template/blob/d0f727e225a26b31ec303561beb8a0a0b25a163f/.github/workflow-security-contract.yml#L493-L497)
+- [Data-job contract entry](https://github.com/franklesniak/copilot-repo-template/blob/d0f727e225a26b31ec303561beb8a0a0b25a163f/.github/workflow-security-contract.yml#L230-L234)
+
+Given the same interpreter and file inputs, the two jobs still request different keys because their purpose components differ. Changing either file changes the combined hash. Both cache steps omit restore prefixes.
+
+A shared key is a regression even when each workflow agrees with its contract entry. The workflow-security validator checks that agreement; [the source-template pytest regressions](https://github.com/franklesniak/copilot-repo-template/blob/HEAD/tests/test_workflow_security_contract.py) check the separate-key property. This does not establish downstream enforcement of that property.
+
+The keys do not identify every hosted-image library or floating managed Node release. With unchanged interpreter and file inputs, a key can remain unchanged across image updates. This partition does not guarantee fully reproducible dependencies.
 
 ## Updates and removal
 
