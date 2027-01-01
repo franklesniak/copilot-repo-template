@@ -85,7 +85,9 @@ outside the scope of that rule and CI check.
 
 ### General
 
+<!-- template-sync: begin baseline-reference-only -->
 - [ ] I have read the [contributing guidelines](https://github.com/OWNER/REPO/blob/HEAD/CONTRIBUTING.md)
+<!-- template-sync: end baseline-reference-only -->
 - [ ] My code follows the coding standards in `.github/instructions/`
 - [ ] My changes follow `.github/copilot-instructions.md` and any applicable `.github/instructions/*`
 - [ ] No secrets, real PII, or production credentials appear in any committed file
