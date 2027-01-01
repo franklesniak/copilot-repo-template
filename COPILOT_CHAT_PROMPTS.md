@@ -97,6 +97,7 @@ For module selection:
 - Use `docs/azure-devops-support.md` as the durable template reference for Azure DevOps Services hosting, security scanning, dependency-update, and service-validation boundaries.
 ```
 <!-- template-sync: end azure-devops-guide-reference-only -->
+
 ```markdown
 - Consider all plausible module selections and meaningful permutations for this repository. You may group invalid, dominated, redundant, or nonsensical permutations, but explain why they were grouped instead of individually scored.
 - Develop a defensible evaluation rubric.
