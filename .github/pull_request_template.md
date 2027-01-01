@@ -1,21 +1,30 @@
 <!--
-Template users: see OPTIONAL_CONFIGURATIONS.md for guidance on tailoring this PR
-template. Delete this comment once the PR template is tailored for your needs.
+Template users: if OPTIONAL_CONFIGURATIONS.md is retained, see its PR-template
+customization guidance. Delete this comment once the PR template is tailored
+for your needs.
 
 LINK STYLE: Markdown links to repo-internal files in this template MUST use
 absolute `https://github.com/<OWNER>/<REPO>/blob/HEAD/<path>` URLs (with the
 angle-bracket placeholders replaced by your actual values). Relative forms
 (e.g., `../blob/HEAD/<file>`) are unreliable across non-GitHub.com
-renderers, GitHub Mobile, and email notifications. See the
-"Issue and PR templates" carve-out in `.github/instructions/docs.instructions.md`.
+renderers, GitHub Mobile, and email notifications. If the Documentation Writing
+Style guide is retained at `.github/instructions/docs.instructions.md`, its
+"Issue and PR templates" section explains this absolute-URL rule.
 
 CUSTOMIZE: Replace `OWNER/REPO` below with your actual org/repo.
-If you keep `.github/workflows/check-placeholders.yml` (an optional
-adoption step), CI will fail until this substitution is made; if you
-do not adopt that workflow or you remove it after setup, no CI
-guardrail catches a missed substitution and you must verify the
-replacement manually.
-GHES users: Replace `github.com` with your GHES host (e.g., `github.company.com`).
+The `github-templates` module retains this template independently of `baseline`
+and `github-actions`. Keeping this template alone does not configure a
+continuous integration (CI) check. The shipped GitHub Actions placeholder
+workflow, `.github/workflows/check-placeholders.yml`, requires both `baseline`
+and `github-actions`; retaining that workflow is an optional adoption step.
+When retained and enabled for an adopter, its default scan fails on unresolved
+declared placeholders, including matching text in this comment. Other entry
+points can also invoke the placeholder helper. If you omit that workflow or
+remove it after setup, you must verify substitutions manually; do not assume
+another check is configured.
+GitHub Enterprise Server (GHES) users: Replace `github.com` with your GHES host
+(e.g., `github.company.com`). The placeholder scan does not verify this host
+substitution.
 
 KNOWN LIMITATION (template repo only): The contributing-guidelines link
 below contains the literal `OWNER/REPO` placeholder in its URL rather than
@@ -26,42 +35,40 @@ the checklist link is intentionally not substituted in the template repo —
 that substitution is the responsibility of downstream adopters cloning
 this template. The reason the unsubstituted placeholder is allowed to
 persist here (rather than being rejected by CI) is that
-`.github/workflows/check-placeholders.yml` is gated off in the template repo
-itself (`if: github.repository != 'franklesniak/copilot-repo-template'`);
-downstream adopters who keep `.github/workflows/check-placeholders.yml`
-(an optional adoption step) do not have that gate and so have their
-substitution enforced by CI before merge. Downstream adopters who do not
-adopt that workflow, or who remove it after initial setup, have no CI
-guardrail and must verify the substitution manually. This is an accepted
-trade-off: downstream adopters who keep the placeholder workflow get a
-working absolute link after running the placeholder substitution, which
-is the dominant audience. Contributors to the template
-repo itself can navigate to `CONTRIBUTING.md` via the file tree.
+the shipped placeholder workflow skips its job in the template repo itself
+(`if: github.repository != 'franklesniak/copilot-repo-template'`). This is a
+workflow condition, not a scanner exemption. Adopters who retain and enable
+that workflow get its substitution check. Adopters without it must verify
+substitutions manually. Downstream adopters are the primary audience for the
+absolute link; template contributors can navigate to `CONTRIBUTING.md` in the
+file tree. A successful placeholder scan alone does not establish that a link
+target exists.
 
-The illustrative URL in this comment uses the angle-bracket placeholder form
-`<OWNER>/<REPO>` so that the only absolute `github.com` URL in this file
-that contains the literal `OWNER/REPO` placeholder is the live
-contributing-guidelines link below — that live link is the substitution
-target described in the placeholder table in `GETTING_STARTED_NEW_REPO.md`,
-and the only hit reported by section [6] of
-`.github/workflows/check-placeholders.yml` (which greps for the literal
-`OWNER/REPO`-bearing absolute `github.com` URL form; see the workflow for
-the exact pattern). The literal `OWNER/REPO` placeholder also
-appears as plain text in the `CUSTOMIZE`, `KNOWN LIMITATION`, and rationale
-paragraphs above; those occurrences are not absolute `github.com` URLs and
-are not flagged by section [6]. The file-wide `OWNER/REPO` substitution
-scripts under *Initial Placeholder Replacement* in
-`GETTING_STARTED_NEW_REPO.md` (PowerShell `.Replace`, GNU `sed -i`, and
-BSD `sed -i ''`) will rewrite those plain-text references too, but that is
-harmless because adopters delete this entire HTML comment block per the
-*Delete Template Comment* step under *Customizing the Pull Request Template*
-in the same guide. See the "Issue and PR templates" carve-out in
-`.github/instructions/docs.instructions.md` for the broader rule against
-shipping live placeholder URLs disguised as comments. That rule and section
-[6]'s grep both target the literal `OWNER/REPO`-bearing URL form (which is
-why the live checklist link below is detected and customized); the
-angle-bracket documentation form used in this comment block is intentionally
-outside the scope of that rule and CI check.
+The illustrative URL above uses schematic `<OWNER>/<REPO>` notation. It is
+not the literal `OWNER/REPO` token used for live adopter substitution, such as
+the contributing-guidelines link below. Do not use schematic notation as a
+different live substitution convention.
+
+When the helper is present, its unresolved-token scan checks tokens on paths
+declared in the placeholder manifest, `.github/template-placeholders.json`.
+That manifest declares this template for GitHub URL and plain `OWNER/REPO`
+tokens. Matching text can occur in comments as well as rendered content;
+comments and plain-token prose are not exemptions. Replacing only the live
+checklist URL can therefore leave unresolved findings in this comment.
+
+A separate pass checks for possible corruption from broad replacement when
+the helper receives a repository value. The shipped GitHub workflow supplies
+`--repository` for this pass. It checks safely discovered repository text
+files beyond the unresolved-token paths for common damaged word patterns,
+such as altered REPORT or REPOSITORY text; it does not detect every possible
+replacement error. This pass is distinct from unresolved-token matching.
+
+File-wide replacement also rewrites plain `OWNER/REPO` references here.
+Delete this entire opening comment after tailoring, rather than leaving
+placeholder-bearing instructions in comments. If GETTING_STARTED_NEW_REPO.md
+is retained, its Initial Placeholder Replacement and Delete Template Comment
+steps give the corresponding adoption guidance. These guides, the manifest,
+helper and workflow need not be present merely because this template remains.
 -->
 
 ## Description
