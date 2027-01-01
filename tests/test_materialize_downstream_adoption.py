@@ -277,7 +277,6 @@ ISSUE_693_RETAINED_DOC_REFERENCES: dict[str, tuple[str, ...]] = {
     ),
 }
 NESTED_MARKDOWN_LINT_NODE_MODULES = (
-    "glob",
     "jsonc-parser",
     "markdown-it",
     "markdownlint",
@@ -426,6 +425,41 @@ def nested_markdown_lint_prerequisites_available() -> bool:
         (REPO_ROOT / "node_modules" / module_name).exists()
         for module_name in NESTED_MARKDOWN_LINT_NODE_MODULES
     )
+
+
+def test_nested_markdown_lint_prerequisites_ignore_unrelated_packages(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Require Node and the nested linter packages without the separate checker's glob."""
+    monkeypatch.setitem(globals(), "REPO_ROOT", tmp_path)
+    node_available = True
+    lookups: list[str] = []
+
+    def locate_node(command: str) -> str | None:
+        """Record the controlled Node lookup without importing a Node package."""
+        lookups.append(command)
+        assert command == "node"
+        return str(tmp_path / "fixture-node") if node_available else None
+
+    monkeypatch.setattr(shutil, "which", locate_node)
+    modules = tmp_path / "node_modules"
+    modules.mkdir()
+    required_packages = ("jsonc-parser", "markdown-it", "markdownlint")
+    for package in required_packages:
+        (modules / package).mkdir()
+    assert not (modules / "glob").exists()
+    assert nested_markdown_lint_prerequisites_available()
+    assert lookups == ["node"]
+    lookups.clear()
+    for package in required_packages:
+        (modules / package).rmdir()
+        assert not nested_markdown_lint_prerequisites_available()
+        assert lookups == ["node"]
+        lookups.clear()
+        (modules / package).mkdir()
+    node_available = False
+    assert not nested_markdown_lint_prerequisites_available()
+    assert lookups == ["node"]
 
 
 def check_jsonschema_command() -> list[str] | None:

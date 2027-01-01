@@ -1791,7 +1791,7 @@ If your project already has a `package.json`:
 
 2. **Merge devDependencies** — Add the Markdown tooling packages used by the retained scripts. Use the repository's `package.json` as the source of truth for exact current versions so adopted dependency pins do not drift from the template.
 
-   > **Note:** If adopting the nested markdown linting script, also add the package entries it uses, such as `glob`, `jsonc-parser`, and `markdown-it`.
+   > **Note:** If adopting the nested Markdown linting script, also add its runtime package entries: `markdown-it`, `markdownlint`, and `jsonc-parser`. When retaining `.github/scripts/check-toolchain-eol.js`, add or retain its dependencies from `package.json`, including `glob`.
 
 3. Run `npm install --ignore-scripts` to intentionally update dependencies and the lockfile. Review both files and validate the merged tooling. Subsequent ordinary setup uses `npm ci --ignore-scripts` with that committed lockfile.
 
@@ -2301,7 +2301,7 @@ Before adopting workflows, understand their requirements:
 
 | Workflow | Dependencies | Prerequisites |
 | --- | --- | --- |
-| `markdownlint.yml` | `package.json` with markdownlint-cli2 | Node.js |
+| `markdownlint.yml` | Partial: `package.json`, `package-lock.json`; see [Markdown Lint Workflow](#markdown-lint-workflow) | Inspect the retained workflow and npm scripts for other prerequisites and runtime selectors |
 | `auto-fix-precommit.yml` | `.pre-commit-config.yaml`, `requirements-pre-commit.txt` | Python |
 | `check-placeholders.yml` | None | Template placeholders in files |
 | `python-ci.yml` | Python project structure, `pyproject.toml` | Python |
@@ -2318,12 +2318,19 @@ Name and comment the workflow so it is clearly repository hygiene tooling, not P
 
 **Location:** `.github/workflows/markdownlint.yml`
 
-**Purpose:** Enforces consistent Markdown formatting in CI.
+**Purpose:** The source template's workflow checks outer Markdown, nested code fences, local links, and nested-linter/toolchain regressions. The primary job uses Node.js 24; a separate job runs the complete nested-linter suite at the exact declared minimum, currently Node.js `22.0.0`. See [Changing Node.js Version](OPTIONAL_CONFIGURATIONS.md#changing-nodejs-version) for customization and minimum-job maintenance.
 
-**Prerequisites:**
+This section applies when the GitHub Actions and Markdown workflow assets are retained.
 
-- `markdownlint-cli2` in `package.json`
-- `.markdownlint.jsonc` configuration file
+**Prerequisites for the nested Markdown steps (partial workflow list):**
+
+- Retained Markdown npm scripts and their dependencies in `package.json` and `package-lock.json`
+- The nested-linter script and its adjacent regression test
+- `.markdownlint.jsonc` when retaining the template's Markdown policy
+
+The nested linter uses defaults if configuration is absent. It also supports `.markdownlint.json` as a fallback.
+
+For other steps' prerequisites, inspect `.github/workflows/markdownlint.yml` and the npm scripts in `package.json`.
 
 **Steps:**
 

@@ -374,6 +374,28 @@ workflows:
             if: steps.lint-outer.outcome == 'failure' || steps.lint-nested.outcome == 'failure' || steps.lint-links.outcome
               == 'failure' || steps.test-nested.outcome == 'failure' || steps.test-toolchain.outcome == 'failure'
             run_sha256: 3207fda8e828274127545fc578655eeb4bd26981854e2c24d853da65cdab0a55
+      nested-markdown-minimum:
+        controls:
+          name: Nested Markdown minimum (Node.js 22.0.0)
+          permissions:
+            contents: read
+          runs-on: ubuntu-latest
+          timeout-minutes: 15
+        steps:
+          - name: Checkout repository
+            with:
+              persist-credentials: false
+            action: actions/checkout
+          - name: Setup minimum Node.js
+            with:
+              node-version: '22.0.0'
+              package-manager-cache: false
+            action: actions/setup-node
+          - name: Install dependencies
+            run_sha256: e568f48e4564d1ada4a272f93f6e94a1db7c70212a765c414a6ec92d2a889e21
+          - name: Run nested Markdown regression tests
+            run_sha256: 405ed0ede3cbee7641158f06a976a1584c5f493df6a1cd39c4671bfec35fc40a
+
   .github/workflows/powershell-ci.yml:
     events:
       push:

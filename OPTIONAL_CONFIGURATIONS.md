@@ -1788,7 +1788,9 @@ npm run lint:md:nested
 node .github/scripts/lint-nested-markdown.js file1.md file2.md
 ```
 
-When file arguments are provided, only those files are linted (useful for pre-commit hooks). When no arguments are provided, all `.md` files are scanned via glob (excluding `node_modules` and `.pytest_cache`).
+When file arguments are provided, only those files are linted after validation (useful for pre-commit hooks). Without arguments, the script requires a Git working tree and uses Git's tracked and nonignored-untracked inventory of `.md` and `.mdc` files, then applies repository-containment and excluded-directory checks. Git's outer-repository inventory determines which paths under nested repositories or submodules are listed; the script does not recursively enumerate a separate inner repository. Malformed 8-bit Unicode Transformation Format (UTF-8) filename bytes abort discovery. Automatic discovery skips candidates beneath directory links. A remaining symbolic-link file stops automatic discovery with an error. Excluded directory names are `node_modules`, `.git`, `.venv`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, and `__pycache__`. On Windows and macOS, automatic discovery matches both extensions and excluded directory names without case sensitivity. On other platforms, those matches are case-sensitive.
+
+When the nested Markdown script is retained, it selects `.markdownlint.jsonc` before `.markdownlint.json`. It tries the next file only when the preferred path is absent. An existing selection that is unreadable, nonregular or a symbolic link stops linting and identifies the selected path. Malformed content or a non-object root has the same result. If neither file exists, markdownlint defaults apply, with the automatic adjustments below.
 
 ### Automatic Rule Adjustments
 
@@ -1822,27 +1824,33 @@ This feature is most useful for:
 - **Template repositories** that include example Markdown snippets
 - **Projects with contributing guides** that show Markdown formatting examples
 
-### Removing This Feature
+### Removing Nested Markdown Linting
 
 If you decide you don't need nested markdown linting, you can remove this optional feature to reduce your dependency footprint. The linter is optional. Some of its dependencies also support other retained checks.
 
-> **Note:** Removing this feature is optional. The script doesn't cause any problems if left in place—it simply won't be used if you don't invoke it.
+Complete removal requires closing retained callers before deleting the implementation. The source-template examples below can be absent from an adopted repository. Each cleanup step applies only to retained files and commands.
 
-**Steps to remove:**
+**Before deleting assets:**
 
-1. **Delete the script file:**
+1. **Audit retained references first.** Search configuration, scripts, tests, and retained template-sync assets for `lint-nested-markdown`, `nested_markdown`, `lint:md:nested`, and `test:md:nested`.
 
-   **Windows (PowerShell):**
+2. **Remove or adjust each retained nested-linter caller identified by that audit:**
 
-   ```powershell
-   Remove-Item -Path ".github/scripts/lint-nested-markdown.js" -Force
-   ```
+   - Any `lint:md:nested` and `test:md:nested` aliases retained in `package.json`.
+   - The `lint-nested-markdown` hook in `.pre-commit-config.yaml`, when retained. The shipped hook calls the Python launcher. Other local hooks can share its `repo: local` block.
+   - The primary `lint-nested` and `test-nested` steps, when the Markdown workflow is retained. Remove only their references from its final failure condition. Preserve outer linting, link checking, and `test-toolchain` failure checks.
+   - The `nested-markdown-minimum` job, when retained in that workflow.
+   - Nested-linter calls in retained materializer and actual-hook regressions. Source-template examples include `tests/test_materialize_downstream_adoption.py` and `tests/test_precommit_runner.py`. Those modules also contain unrelated tests.
+   - The matching source-template workflow steps and their separate failure aggregation, when the corresponding template-sync support remains.
+   - Nested-linter commands and their result handling in `.azuredevops/pipelines/markdownlint.yml`, when retained. Preserve its other checks and their result handling.
 
-   **macOS/Linux/FreeBSD:**
+3. **Reconcile conditional ownership and controls.** If `.github/workflow-security-contract.yml` is retained, reconcile its entries with the resulting workflow. If `.template-sync/manifest.yml` is retained, reconcile its ownership entries with the resulting assets. Follow the repository's authorization rules for protected-file changes.
 
-   ```bash
-   rm .github/scripts/lint-nested-markdown.js
-   ```
+The audit above removes every nested-linter alias, including `test:md:nested`. The following npm illustration covers `lint:md:nested`; preserve unrelated scripts.
+
+**After the caller and ownership audit:**
+
+1. **Delete only assets with no remaining executable caller.** Source-template assets include `.github/scripts/lint-nested-markdown.js`, its adjacent `.test.js` file, and the Python hook launcher. The launcher path is `.github/scripts/lint_nested_markdown_hook.py`.
 
 2. **Remove the npm script from `package.json`:**
 
@@ -1876,29 +1884,11 @@ If you decide you don't need nested markdown linting, you can remove this option
    npm uninstall jsonc-parser
    ```
 
-4. **Update the lock file:**
+4. **Validate the resulting lock file.** When packages are uninstalled, `npm uninstall` updates `package-lock.json`.
 
-   Run npm install to update `package-lock.json` to reflect the removed dependencies:
+5. **Run the remaining configured checks before committing the removal.** These include retained outer linting, links, toolchain regressions, local hooks, and source-template regressions.
 
-   ```bash
-   npm install
-   ```
-
-5. **If you added pre-commit integration, remove the hook:**
-
-   Open `.pre-commit-config.yaml` and remove the `lint-nested-markdown` hook section:
-
-   ```yaml
-   # Remove this entire block if present:
-   - repo: local
-     hooks:
-       - id: lint-nested-markdown
-         name: Lint nested Markdown
-         entry: node .github/scripts/lint-nested-markdown.js
-         language: node
-         files: \.md$
-         pass_filenames: true
-   ```
+For scan-only disabling that retains the implementation and tests, use [Disabling Nested Markdown Linting in CI](#disabling-nested-markdown-linting-in-ci).
 
 ---
 
@@ -1906,7 +1896,7 @@ If you decide you don't need nested markdown linting, you can remove this option
 
 **File:** `.github/workflows/markdownlint.yml`
 
-The Markdown Lint workflow enforces consistent Markdown formatting, nested Markdown code-fence linting, and offline local-link validation on every push and pull request. While it works out-of-the-box, you can customize it to match your project's needs.
+The source template's Markdown workflow enforces outer formatting, nested code-fence linting, and offline local-link validation on pushes and pull requests. Its primary job also runs nested-linter and toolchain regressions. A separate exact-minimum job runs the nested-linter suite at the declared Node.js floor. These customization instructions apply when the Markdown workflow and its npm configuration are retained. See [Changing Node.js Version](#changing-nodejs-version) for the two jobs' maintenance relationship.
 
 ### Restricting Branch Triggers
 
@@ -1970,57 +1960,64 @@ on:
 
 ### Changing Node.js Version
 
-The workflow uses Node.js 24 by default:
+The source template's primary `markdownlint` job uses Node.js 24. Its `Setup Node.js` step selects that runtime through `with.node-version`.
 
-```yaml
-- name: Setup Node.js
-  uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-  with:
-    node-version: '24'
-```
+The source template's `nested-markdown-minimum` job runs the complete nested-linter suite at Node.js `22.0.0`, the declared minimum in `package.json`. Its `Setup minimum Node.js` step has a separate `with.node-version` input.
 
-**To use a different Node.js version:**
+When the workflow is retained, use `.github/workflows/markdownlint.yml` as the source for its action pins, job names, and version inputs.
 
-```yaml
-- name: Setup Node.js
-  uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-  with:
-    node-version: '22'
-```
+Apply the following instructions only if your project retains the workflow and Markdown npm configuration.
 
-> **Note:** Ensure the Node.js version you choose is compatible with your project's dependencies. Check the markdownlint-cli2 and remark documentation for supported Node.js versions.
->
-> **Markdown tooling floor:** The retained Markdown tooling currently requires Node.js `>=22`. Before lowering workflow Node.js versions below that line, replace or downgrade incompatible Markdown tooling and validate the resulting `package-lock.json`, Markdown lint scripts, and pre-commit hook behavior.
+**To customize only the primary runtime:**
+
+Set the primary job's `with.node-version` to a compatible version line, such as `'22'`. That customization does not change the declared floor or the separate exact-minimum job.
+
+**To change the declared support floor:**
+
+1. Confirm that the retained Markdown dependencies support the proposed minimum.
+2. Update `engines.node` in `package.json` to the intended supported range.
+3. Set the minimum job's `with.node-version` to the exact minimum version allowed by that range.
+4. Update the minimum job's display name to describe its selected runtime.
+5. Reconcile the matching workflow security contract when retained controlled inputs or commands change. Follow the repository's approval rules.
+6. If branch protection or a ruleset requires the versioned check name, coordinate that requirement with the display-name change.
+7. Validate the primary runtime and the exact minimum before relying on the new floor.
+
+No automatic equality assertion synchronizes the engine range and minimum-job selector; their synchronization is manual.
+
+> **Markdown tooling floor:** The retained Markdown tooling currently requires Node.js `>=22`. Replace or downgrade incompatible tooling before lowering workflow runtimes below that line. Validate the resulting `package-lock.json`, Markdown lint scripts, and pre-commit hook behavior.
 
 ### Disabling Nested Markdown Linting in CI
 
-The workflow runs three validation steps: one for outer Markdown files, one for nested Markdown code fences, and one for offline Markdown link checking. If you want to keep the outer linting and link checking but disable the nested linting step in CI:
+Scan-only disabling keeps the nested-linter implementation and its regression tests. The primary job also checks outer Markdown, local links, and toolchain regressions. Both options below retain the `test-nested` and `test-toolchain` steps and the exact-minimum regression job.
 
-**Option 1: Remove the step entirely**
+**Option 1: Remove the scan step**
 
-Delete or comment out the nested linting step:
+Delete only this primary-job step:
 
 ```yaml
-# Remove or comment out this step:
-# - name: Run markdownlint on nested Markdown code fences
-#   id: lint-nested
-#   continue-on-error: true
-#   run: npm run lint:md:nested
+- name: Run markdownlint on nested Markdown code fences
+  id: lint-nested
+  continue-on-error: true
+  run: npm run lint:md:nested
 ```
 
-And update the final check step to check only the outer linting and link-check results:
+Remove only `steps.lint-nested.outcome` from the primary final failure condition. The resulting check retains every other validation outcome:
 
 ```yaml
-- name: Check linting results
-  if: steps.lint-outer.outcome == 'failure' || steps.lint-links.outcome == 'failure'
+- name: Check validation results
+  if: >-
+    steps.lint-outer.outcome == 'failure' ||
+    steps.lint-links.outcome == 'failure' ||
+    steps.test-nested.outcome == 'failure' ||
+    steps.test-toolchain.outcome == 'failure'
   run: |
-    echo "::error::Markdown linting failed. Check the logs above for details."
+    echo "::error::Markdown and toolchain checks failed. Check the logs above for details."
     exit 1
 ```
 
-**Option 2: Skip the step conditionally**
+**Option 2: Skip the scan step conditionally**
 
-Add a condition to skip the nested linting step:
+Add a condition to the primary scan step:
 
 ```yaml
 - name: Run markdownlint on nested Markdown code fences
@@ -2030,7 +2027,11 @@ Add a condition to skip the nested linting step:
   run: npm run lint:md:nested
 ```
 
-> **Note:** If you disable nested linting in CI, you may still want to run it locally using `npm run lint:md:nested` to catch issues before pushing.
+Keep the existing final failure condition for this option. A skipped scan is not a failure, while the retained regression outcomes still are.
+
+For either option, preserve the separate source-template regression check when its callers remain. Reconcile any retained workflow security contract under the repository's approval rules.
+
+Local scanning remains available through `npm run lint:md:nested`. For complete removal of the implementation and tests, use [Removing Nested Markdown Linting](#removing-nested-markdown-linting).
 
 ### Disabling Markdown Link Checking in CI
 
