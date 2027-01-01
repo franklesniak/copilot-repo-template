@@ -7,13 +7,13 @@ description: "Documentation standards:  contract-first, traceable, drift-resista
 
 # Documentation Writing Style
 
-**Version:** 1.19.20261226.0
+**Version:** 1.20.20270101.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-26
+- **Last Updated:** 2027-01-01
 - **Scope:** Defines documentation standards for Markdown (`**/*.md`) and Cursor Markdown rule (`**/*.mdc`) files in this repository, including specs, design docs, runbooks, ADRs, instruction files, and developer documentation. Does not cover code comments or inline documentation in source files.
 - **Related:** [Repository Copilot Instructions](../copilot-instructions.md)
 
@@ -250,10 +250,12 @@ To decide genuinely uncertain applicability, first determine whether the rule go
 Per-exemplar applicability excludes rules for aggregate coverage. Those rules continue to govern the document or exemplar set. For example, the input, output, and explanation requirement and the edge-case requirement below concern coverage across the document. An individual wording exemplar can illustrate its point without separate input, output, and explanation sections or its own edge case. Apply the example-only symbol rule to each code exemplar that triggers it.
 
 - When documenting behavior, include at least one example that shows:
-  - Input
+  - Input, including each configuration value or setting that the output depends on. State the values in the example or link to a repository configuration that produces the output.
   - Output
   - Explanation (why that output is correct)
 - For edge cases, include at least one "failure or ambiguous input" example and the expected handling.
+- **Recommendations in examples.** An example SHOULD follow each recommendation applicable to the case it shows, including advice expressed without an uppercase requirement keyword. When an example departs from a recommendation, text next to the example MUST name the recommendation and explain the valid reason for the departure. The example remains subject to every applicable MUST. For example, an example can say it leaves the recommended stable-ID key unset because its sample input has no stable identifier.
+- **Conditions for a result over time.** When an example states a result for a period or for each later run, it MUST name each state the result depends on and that a run, action, or rule can change, or MUST explicitly label the list of conditions as partial. If a run can change a relevant state before producing the result, the example MUST identify the step at which those conditions apply.
 - When a code example intentionally uses an example-only helper function, method, type, module, or similarly non-obvious symbol (i.e., one invented for the example and not defined within the example or elsewhere in the same document), the example SHOULD orient the reader in at least one of these ways: label the symbol or example as illustrative, incomplete, or example-only (in surrounding prose, a language-appropriate comment, or a clear document-level or section-level note that applies to the example); or include a minimal declaration, signature, or definition. When the example-only symbol appears as a function call, method call, or type/constructor instantiation (for example, an undefined `do_thing(x)`, `thing.do()`, `Widget()`, or `new Widget()` expression), the example MUST do at least one of these, because calls and instantiations read as runnable code more strongly than bare values. An obvious generic local variable or parameter name with clear local meaning (such as `text`, `value`, `input`, `expected`, or `result`) does not by itself trigger this rule, and neither does a reference to a known real, documented API (for example, a standard-library API, documented third-party API, or repo-owned API referenced by the surrounding document), even when that API is not defined within the document.
 
 ### Markdown Conventions
