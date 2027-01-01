@@ -1158,6 +1158,10 @@ instruction_contracts:
             loop. The loop runs only while the Codex session is active; it MUST NOT be presented as
             autonomous.'
           - >-
+            For a copyable launch prompt with scoped placement consent, see [Launching a Codex
+            Review Loop with Direct-Push
+            Consent](docs/PR_REVIEW_PROMPTS.md#launching-a-codex-review-loop-with-direct-push-consent).
+          - >-
             1. **Request the reviewer pair.** Before either request, apply the qualified service hold in [Review
             recovery decisions](.github/copilot-instructions.md#review-recovery-decisions). Apply the shared
             input, attribution, and recovery rules. Capture both native baselines, prefer supported Copilot

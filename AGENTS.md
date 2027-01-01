@@ -1,13 +1,13 @@
 <!-- markdownlint-disable MD013 -->
 # Agent Instructions for OpenAI Codex CLI
 
-**Version:** 1.6.20261225.0
+**Version:** 1.6.20261231.0
 
 ## Metadata
 
 - **Status:** Active
 - **Owner:** Repository Maintainers
-- **Last Updated:** 2026-12-25
+- **Last Updated:** 2026-12-31
 - **Scope:** Agent-specific entry point for OpenAI Codex CLI and compatible AI coding agents operating in this repository. Mirrors a minimal inline summary of the highest-priority shared rules; `.github/copilot-instructions.md` remains the canonical source of truth.
 <!-- template-sync: begin markdown-reference-only -->
 - **Related:** [Repository Copilot Instructions](.github/copilot-instructions.md), [Documentation Writing Style](.github/instructions/docs.instructions.md)
@@ -274,6 +274,8 @@ When direct PR-head placement is used, record the resulting PR-head commit SHA(s
 ### Optional user-initiated review cycle
 
 When the PR owner explicitly asks Codex to drive multiple review rounds inside an active session (for example, *"run the review cycle on PR #N"*), Codex MAY iterate on the following loop. The loop runs only while the Codex session is active; it MUST NOT be presented as autonomous.
+
+For a copyable launch prompt with scoped placement consent, see [Launching a Codex Review Loop with Direct-Push Consent](docs/PR_REVIEW_PROMPTS.md#launching-a-codex-review-loop-with-direct-push-consent).
 
 1. **Request the reviewer pair.** Before either request, apply the qualified service hold in [Review recovery decisions](.github/copilot-instructions.md#review-recovery-decisions). Apply the shared input, attribution, and recovery rules. Capture both native baselines, prefer supported Copilot Balanced selection, and accept Lite fallback. Use the GitHub plugin first; the documented CLI fallback is `gh pr edit PR-NUMBER --add-reviewer '@copilot'`. Confirm Copilot delivery before sending the exact remote trigger `@codex review`, subject to the qualified Copilot hold and order exceptions in [Review inputs and attribution](.github/copilot-instructions.md#review-inputs-and-attribution). Do not duplicate a pending request.
 2. **Observe both services.** While the session is active, poll each pending service at least 60 seconds apart through authenticated tooling. Collect complete reviews, all-state inline threads with nested pagination, conversation results, and relevant runs. Codex MUST apply the shared ten-observation limit independently to each pending reviewer, the five-observation missing-body limit, and the terminal-failure/retry table. Repeated stale results or one completed reviewer cannot freeze the other's counter. Missing capability or exhausted recovery leaves the gate incomplete. For hold rechecks and discovered requests or results, apply [Review recovery decisions](.github/copilot-instructions.md#review-recovery-decisions).
