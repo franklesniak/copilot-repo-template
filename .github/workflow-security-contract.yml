@@ -56,7 +56,7 @@ workflows:
             run_sha256: 570cf10242a241a17e00930b3a987f6f6f86f1fb46f1289930f2f528f9222d23
           - name: Install PowerShell validation modules
             shell: pwsh
-            run_sha256: 1bc2e8aee62dfcc8333c1912c9ead1b047891c879dfc1ed0de93a36376831640
+            run_sha256: b47996bb4d462d77a254d453dff62e4e5ded6223b3859620d510579321d4ede7
   .github/workflows/instruction-contracts.yml:
     events:
       push: null
