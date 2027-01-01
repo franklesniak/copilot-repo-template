@@ -20,6 +20,9 @@ This guide covers optional customizations you can make after completing the init
   - [Feature Request Template Customization](#feature-request-template-customization)
   - [Documentation Issue Template Customization](#documentation-issue-template-customization)
 - [Security Configuration](#security-configuration)
+<!-- template-sync: begin github-actions-only -->
+- [GitHub Actions Repository Settings](#github-actions-repository-settings)
+<!-- template-sync: end github-actions-only -->
 - [Code of Conduct Configuration](#code-of-conduct-configuration)
 - [Pull Request Template Customization](#pull-request-template-customization)
   - [Adjusting the Data-File-Specific Pull Request Checklist](#adjusting-the-data-file-specific-pull-request-checklist)
@@ -625,6 +628,30 @@ The default `SECURITY.md` includes a minimal supported versions table:
 Update this table to reflect which versions of your project receive security updates.
 
 ---
+
+<!-- template-sync: begin github-actions-only -->
+
+## GitHub Actions Repository Settings
+
+If you retain GitHub Actions, review these settings under **Settings** > **Actions** > **General** in the adopting repository. Save each change. The template and its sync process operate on repository files. An administrator manages these settings separately, subject to applicable organization or enterprise policy. [GitHub repository settings](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository)
+
+### Approval for Public-Fork Workflow Runs
+
+Under **Approval for running fork pull request workflows from contributors**, select **Require approval for all external contributors**. This keeps approval in place for returning external contributors. GitHub evaluates both the pull request author and the actor who triggers the run.
+
+A maintainer with write access reviews each held run. Inspect workflow, dependency, and tool configuration changes before selecting **Approve workflows to run**. Once approved, the run can execute the proposed code. The review adds work for repositories that accept frequent outside contributions. Pushes by contributors with write access and base-branch `pull_request_target` runs follow their own rules. [Approving workflow runs from forks](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/approve-runs-from-forks)
+
+This setting is most relevant when you accept pull requests from external contributors' public forks. Private repositories without fork contributions have little use for fork approvals. If your private repository accepts fork contributions, review GitHub's [separate private-fork policy](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository#enabling-workflows-for-forks-of-private-repositories).
+
+### Default Workflow Token Permissions
+
+Under **Workflow permissions**, select **Read repository contents and packages permissions**. This sets a read-only default for `GITHUB_TOKEN` when a workflow inherits the repository setting. New personal repositories default to this setting. Organization repositories inherit their organization's default.
+
+Retained template workflows declare their permissions explicitly. Keep those declarations and give each job only the access it needs. A workflow can still request additional scopes explicitly, subject to GitHub policy and the event's restrictions. [GitHub token permissions](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository#setting-the-permissions-of-the-github_token-for-your-repository)
+
+---
+
+<!-- template-sync: end github-actions-only -->
 
 ## Code of Conduct Configuration
 
