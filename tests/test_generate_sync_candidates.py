@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import yaml  # type: ignore[import-untyped]
@@ -108,12 +112,101 @@ def _write_yaml(repo_root: Path, relative_path: str, data: dict[str, Any]) -> No
     path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
 
 
-def _symlink_or_skip(link_path: Path, target_path: Path) -> None:
-    """Create a directory symlink, or skip when the platform refuses it."""
+def _symlink_or_skip(
+    link_path: Path, target_path: Path, *, target_is_directory: bool = True
+) -> None:
+    """Create a symlink, or skip when the platform refuses it."""
     try:
-        link_path.symlink_to(target_path, target_is_directory=True)
+        link_path.symlink_to(target_path, target_is_directory=target_is_directory)
     except OSError as error:
         pytest.skip(f"Symlink creation unavailable in this environment: {error}")
+
+
+@contextmanager
+def _directory_junction(link_path: Path, target_path: Path, workspace: Path) -> Iterator[None]:
+    """Create a native fixture junction and remove only the alias during cleanup."""
+    if sys.platform != "win32":
+        pytest.skip("Native Windows directory junction fixture")
+    system_root = Path(os.environ.get("SystemRoot", ""))
+    if not system_root.is_absolute():
+        raise ValueError("Native junction fixtures require an absolute SystemRoot")
+    command_processor = system_root / "System32" / "cmd.exe"
+    trusted_workspace = workspace.resolve(strict=True)
+    drive = trusted_workspace.drive
+    if not (
+        len(drive) == 2
+        and drive[0].isascii()
+        and drive[0].isalpha()
+        and drive[1] == ":"
+        and trusted_workspace.root == "\\"
+    ):
+        raise ValueError("Native junction fixtures require a local drive-rooted workspace")
+    assert workspace.is_absolute() and link_path.is_absolute() and target_path.is_absolute()
+    relative_link = link_path.relative_to(workspace)
+    relative_target = target_path.relative_to(workspace)
+    for relative in (relative_link, relative_target):
+        assert relative.parts and all(
+            part not in {".", ".."}
+            and all(char.isascii() and (char.isalnum() or char in "_.-") for char in part)
+            for part in relative.parts
+        )
+    link_path = trusted_workspace / relative_link
+    target_path = trusted_workspace / relative_target
+    assert link_path.parent.resolve(strict=True).is_relative_to(trusted_workspace)
+    assert target_path.resolve(strict=True).is_relative_to(trusted_workspace)
+    assert not link_path.exists() and not link_path.is_symlink() and not link_path.is_junction()
+    is_junction = link_path.is_junction
+    try:
+        subprocess.run(
+            [
+                str(command_processor),
+                "/d",
+                "/c",
+                "mklink",
+                "/J",
+                str(relative_link),
+                str(relative_target),
+            ],
+            cwd=trusted_workspace,
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+        )
+        assert is_junction() and not link_path.is_symlink()
+        yield
+    finally:
+        if is_junction():
+            assert link_path.parent.resolve(strict=True).is_relative_to(trusted_workspace)
+            link_path.rmdir()
+
+
+def _observe_discovery_walk(
+    repo_root: Path, junction: Path, monkeypatch: Any
+) -> tuple[list[str], set[str]]:
+    """Bound each native traversal while retaining the complete shared observation trace."""
+    native_walk = os.walk
+    visited: list[str] = []
+    entry_kinds: set[str] = set()
+
+    def observed_walk(
+        top: Path, *, followlinks: bool = False
+    ) -> Iterator[tuple[str, list[str], list[str]]]:
+        for index, (dirpath, dirnames, filenames) in enumerate(
+            native_walk(top, followlinks=followlinks)
+        ):
+            assert index < 16, "Discovery exceeded the fixture traversal budget"
+            current_dir = Path(dirpath)
+            visited.append(current_dir.relative_to(repo_root).as_posix())
+            if current_dir == junction.parent:
+                if junction.name in dirnames:
+                    entry_kinds.add("directory")
+                if junction.name in filenames:
+                    entry_kinds.add("file")
+            yield dirpath, dirnames, filenames
+
+    monkeypatch.setattr(sync_candidates, "os", SimpleNamespace(walk=observed_walk))
+    return visited, entry_kinds
 
 
 def _copy_schemas(repo_root: Path) -> None:
@@ -4382,6 +4475,275 @@ def test_repository_path_exists_rejects_symlinked_ancestor(tmp_path: Path) -> No
     (repo_root / "real").mkdir()
     (repo_root / "real" / "in_repo.yml").write_text("ok\n", encoding="utf-8")
     assert sync_candidates.repository_path_exists(repo_root, "real/in_repo.yml") is True
+
+
+def test_iter_repo_files_preserves_ordinary_files_and_skipped_directories(tmp_path: Path) -> None:
+    """Ordinary files appear once while existing discovery exclusions stay excluded."""
+    _write_text(tmp_path, "regular.py")
+    _write_text(tmp_path, "normal/data.txt")
+    _write_text(tmp_path, ".git/hidden.py")
+    _write_text(tmp_path, "node_modules/hidden.tf")
+    _write_text(tmp_path, ".venv/hidden.md")
+
+    files = sync_candidates.iter_repo_files(tmp_path)
+
+    assert tuple(path.relative_to(tmp_path).as_posix() for path in files) == (
+        "normal/data.txt",
+        "regular.py",
+    )
+
+
+@pytest.mark.parametrize("kind", ["directory", "file"])
+def test_iter_repo_files_preserves_symlink_pruning(tmp_path: Path, kind: str) -> None:
+    """An in-root alias cannot duplicate an eligible ordinary file."""
+    _write_text(tmp_path, "target/regular.py")
+    target = tmp_path / ("target" if kind == "directory" else "target/regular.py")
+    link = tmp_path / ("alias" if kind == "directory" else "alias.py")
+    _symlink_or_skip(link, target, target_is_directory=kind == "directory")
+
+    assert sync_candidates.relative_file_set(tmp_path) == frozenset({"target/regular.py"})
+
+
+@pytest.mark.parametrize("kind", ["directory", "file"])
+def test_iter_repo_files_preserves_resolved_containment(
+    tmp_path: Path, monkeypatch: Any, kind: str
+) -> None:
+    """Controlled resolution still excludes an otherwise ordinary out-of-root candidate."""
+    repo_root = tmp_path / "repo"
+    _write_text(repo_root, "regular.py")
+    _write_text(repo_root, "rejected/hidden.py")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    rejected = repo_root / ("rejected" if kind == "directory" else "rejected/hidden.py")
+    native_resolve = Path.resolve
+
+    def controlled_resolve(path: Path, strict: bool = False) -> Path:
+        return outside if path == rejected else native_resolve(path, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", controlled_resolve)
+
+    assert sync_candidates.relative_file_set(repo_root) == frozenset({"regular.py"})
+
+
+def test_directory_junction_rejects_unsupported_workspace(tmp_path: Path, monkeypatch: Any) -> None:
+    """A controlled UNC workspace is refused before any shell is invoked."""
+    if sys.platform != "win32":
+        pytest.skip("Native Windows directory junction fixture")
+    native_resolve = Path.resolve
+    workspace_resolutions: list[tuple[Path, bool]] = []
+
+    def controlled_resolve(path: Path, *, strict: bool = False) -> Path:
+        if path == tmp_path:
+            workspace_resolutions.append((path, strict))
+            return Path("//fixture-host/share/owned")
+        return native_resolve(path, strict=strict)
+
+    def refuse_shell(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("Unsupported workspace reached subprocess creation")
+
+    monkeypatch.setattr(Path, "resolve", controlled_resolve)
+    monkeypatch.setattr(subprocess, "run", refuse_shell)
+    with (
+        pytest.raises(ValueError, match="local drive-rooted workspace"),
+        _directory_junction(tmp_path / "alias", tmp_path / "target", tmp_path),
+    ):
+        raise AssertionError("Unsupported workspace entered the fixture")
+
+    assert workspace_resolutions == [(tmp_path, True)]
+
+
+@pytest.mark.parametrize("kind", ["contained", "outside", "parent"])
+def test_iter_repo_files_prunes_native_junctions(
+    tmp_path: Path, monkeypatch: Any, kind: str
+) -> None:
+    """Native aliases are pruned before descent, including a potential parent cycle."""
+    repo_root = tmp_path / "repo"
+    _write_text(repo_root, "regular.py")
+    _write_text(repo_root, "normal/data.txt")
+    expected = {"regular.py", "normal/data.txt"}
+    link = repo_root / "alias"
+    if kind == "contained":
+        target = repo_root / "target"
+        _write_text(target, "only.tf")
+        expected.add("target/only.tf")
+    elif kind == "outside":
+        target = tmp_path / "outside"
+        _write_text(target, "only.tf")
+    else:
+        target = repo_root
+        link = repo_root / "normal" / "parent"
+
+    with _directory_junction(link, target, tmp_path):
+        visited, entry_kinds = _observe_discovery_walk(repo_root, link, monkeypatch)
+        files = sync_candidates.iter_repo_files(repo_root)
+
+        assert tuple(path.relative_to(repo_root).as_posix() for path in files) == tuple(
+            sorted(expected)
+        )
+        relative_link = link.relative_to(repo_root).as_posix()
+        assert all(
+            path != relative_link and not path.startswith(relative_link + "/") for path in visited
+        )
+        assert entry_kinds and entry_kinds <= {"directory", "file"}
+        print(f"Native Windows junction {kind}: entries={sorted(entry_kinds)}; dirs={len(visited)}")
+
+
+def test_discover_tooling_stacks_prunes_contained_junction_independently(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Loss of pruning changes the real caller even though containment still accepts the alias."""
+    repo_root = tmp_path / "repo"
+    _write_text(repo_root, "regular.py")
+    _write_text(repo_root, ".github/workflows/ci.yml", "name: local\n")
+    target = repo_root / ".git" / "payload"
+    _write_text(target, "hidden.tf")
+    link = repo_root / "alias"
+
+    with _directory_junction(link, target, tmp_path):
+        assert link.resolve().is_relative_to(repo_root.resolve())
+        visited, entry_kinds = _observe_discovery_walk(repo_root, link, monkeypatch)
+        workflows = sync_candidates.discover_workflows(repo_root)
+        assert workflows == (".github/workflows/ci.yml",)
+        expected = ("GitHub Actions", "Python", "YAML")
+        assert sync_candidates.discover_tooling_stacks(repo_root, workflows) == expected
+        assert "alias" not in visited
+
+        native_is_junction = Path.is_junction
+        with monkeypatch.context() as bypass:
+            bypass.setattr(
+                Path,
+                "is_junction",
+                lambda path: False if path == link else native_is_junction(path),
+            )
+            assert "alias/hidden.tf" in sync_candidates.relative_file_set(repo_root)
+            assert "Terraform" in sync_candidates.discover_tooling_stacks(repo_root, workflows)
+
+        assert sync_candidates.discover_tooling_stacks(repo_root, workflows) == expected
+        print(
+            f"Native contained caller: entries={sorted(entry_kinds)}; pruning-only bypass detected"
+        )
+
+
+def test_discover_tooling_stacks_preserves_ordinary_classifications(tmp_path: Path) -> None:
+    """The filtered inventory retains each existing ordinary language and tooling classification."""
+    for relative in (
+        "README.md",
+        "package.json",
+        "src/main.py",
+        "scripts/build.ps1",
+        "infra/main.tf",
+        "schemas/example.schema.json",
+        ".github/workflows/ci.yml",
+        ".template-sync/state.txt",
+    ):
+        _write_text(tmp_path, relative)
+
+    assert sync_candidates.discover_tooling_stacks(
+        tmp_path, sync_candidates.discover_workflows(tmp_path)
+    ) == (
+        "GitHub Actions",
+        "Markdown",
+        "Node/npm",
+        "Python",
+        "PowerShell",
+        "Terraform",
+        "JSON",
+        "YAML",
+        "JSON Schema",
+        "Template sync support",
+    )
+
+
+def test_discovery_observer_budgets_repeated_finite_walks_separately(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Earlier finite calls must not exhaust a later call's allowance or erase their trace."""
+    expected = {f"dir{index}/file.txt" for index in range(8)}
+    for relative in expected:
+        _write_text(tmp_path, relative)
+    visited, entry_kinds = _observe_discovery_walk(tmp_path, tmp_path / "unused-alias", monkeypatch)
+
+    for _ in range(2):
+        files = sync_candidates.iter_repo_files(tmp_path)
+        assert {path.relative_to(tmp_path).as_posix() for path in files} == expected
+
+    expected_directories = {".", *(f"dir{index}" for index in range(8))}
+    assert len(visited) == 18
+    assert set(visited) == expected_directories
+    assert all(visited.count(directory) == 2 for directory in expected_directories)
+    assert not entry_kinds
+
+
+def test_discovery_observer_refuses_seventeenth_entry_in_one_walk(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """A single over-budget traversal still stops before recording its seventeenth entry."""
+    for index in range(16):
+        (tmp_path / f"dir{index}").mkdir()
+    visited, _ = _observe_discovery_walk(tmp_path, tmp_path / "unused-alias", monkeypatch)
+
+    with pytest.raises(AssertionError, match="Discovery exceeded the fixture traversal budget"):
+        sync_candidates.iter_repo_files(tmp_path)
+
+    assert len(visited) == len(set(visited)) == 16
+    assert "." in visited
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Native Windows directory junction fixture")
+def test_directory_junction_uses_absolute_system_command_processor(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """A native junction uses the system executable despite an unrelated COMSPEC value."""
+    target = tmp_path / "target"
+    target.mkdir()
+    link = tmp_path / "alias"
+    expected = Path(os.environ["SystemRoot"]) / "System32" / "cmd.exe"
+    monkeypatch.setenv("COMSPEC", "unrelated-command-processor")
+    native_run = subprocess.run
+    commands: list[list[str]] = []
+
+    def recorded_run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        commands.append(command.copy())
+        return native_run(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", recorded_run)
+    with _directory_junction(link, target, tmp_path):
+        assert link.is_junction()
+
+    assert len(commands) == 1
+    assert Path(commands[0][0]).is_absolute()
+    assert Path(commands[0][0]) == expected
+    assert commands[0][1:] == ["/d", "/c", "mklink", "/J", "alias", "target"]
+    assert target.is_dir() and not link.is_junction()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Native Windows directory junction fixture")
+@pytest.mark.parametrize("system_root", [None, "relative-system-root"])
+def test_directory_junction_refuses_invalid_system_root_before_execution(
+    tmp_path: Path, monkeypatch: Any, system_root: str | None
+) -> None:
+    """Missing and relative executable roots are refused without spawning or leaking the value."""
+    target = tmp_path / "target"
+    target.mkdir()
+    if system_root is None:
+        monkeypatch.delenv("SystemRoot", raising=False)
+    else:
+        monkeypatch.setenv("SystemRoot", system_root)
+
+    def unexpected_run(*_args: Any, **_kwargs: Any) -> None:
+        pytest.fail("Invalid SystemRoot reached subprocess execution")
+
+    monkeypatch.setattr(subprocess, "run", unexpected_run)
+    with (
+        pytest.raises(ValueError, match="SystemRoot") as failure,
+        _directory_junction(tmp_path / "alias", target, tmp_path),
+    ):
+        pytest.fail("Invalid SystemRoot entered the junction fixture")
+
+    if system_root is not None:
+        assert system_root not in str(failure.value)
+    assert not (tmp_path / "alias").is_junction()
+    assert target.is_dir()
 
 
 def test_unmapped_paths_are_flagged(tmp_path: Path) -> None:
